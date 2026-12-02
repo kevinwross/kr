@@ -8,6 +8,8 @@
 # Required: BUILD_DIR, WORK, EXPECT_BACKEND ("win32", "sdl2" or "null"); optional
 # CONFIG (the multi-config configuration to install/build).
 
+cmake_policy(SET CMP0053 NEW)
+
 foreach(required BUILD_DIR WORK EXPECT_BACKEND)
     if(NOT DEFINED ${required})
         message(FATAL_ERROR "${required} is required")
@@ -34,9 +36,9 @@ project(krc_presenter_consumer LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(krcm CONFIG REQUIRED)
-if(NOT KRC_PRESENTER_BACKEND STREQUAL "@EXPECT_BACKEND@")
+if(NOT KRC_PRESENTER_BACKEND STREQUAL "__EXPECTED_BACKEND__")
     message(FATAL_ERROR
-        "the installed package names backend '${KRC_PRESENTER_BACKEND}', expected '@EXPECT_BACKEND@'")
+        "the installed package names backend '${KRC_PRESENTER_BACKEND}', expected '__EXPECTED_BACKEND__'")
 endif()
 if(NOT EXISTS "${KRC_PRESENTER_FONTS_DIR}/OFL-JetBrainsMono.txt")
     message(FATAL_ERROR
@@ -50,7 +52,7 @@ add_executable(consumer main.cpp)
 target_link_libraries(consumer PRIVATE krcm::presenter)
 ]])
 file(READ "${WORK}/consumer/CMakeLists.txt" consumer_cmake)
-string(REPLACE "@EXPECT_BACKEND@" "${EXPECT_BACKEND}" consumer_cmake_text "${consumer_cmake}")
+string(REPLACE "__EXPECTED_BACKEND__" "${EXPECT_BACKEND}" consumer_cmake_text "${consumer_cmake}")
 file(WRITE "${WORK}/consumer/CMakeLists.txt" "${consumer_cmake_text}")
 
 file(WRITE "${WORK}/consumer/main.cpp" [[
