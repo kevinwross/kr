@@ -6,10 +6,11 @@
 # its own build entry point, so a component change is checked without the whole
 # tree. The root build is the integration configure, not the only configure.
 
-set(KR_COMPONENTS krcm krc vm/kr232)
+set(KR_COMPONENTS krcm krc vm/kr216 vm/kr232)
 
 option(KR_WITH_KRCM "Build the krcm host layer (display, presenter, vmcli)" ON)
 option(KR_WITH_KRC "Build the compiler (krc, krld)" ON)
+option(KR_WITH_KR216 "Build the kr216 VM" ON)
 option(KR_WITH_KR232 "Build the kr232 VM" ON)
 
 if(NOT KR_WITH_KRCM)
@@ -18,6 +19,9 @@ endif()
 if(NOT KR_WITH_KRC)
     list(REMOVE_ITEM KR_COMPONENTS krc)
 endif()
+if(NOT KR_WITH_KR216)
+    list(REMOVE_ITEM KR_COMPONENTS vm/kr216)
+endif()
 if(NOT KR_WITH_KR232)
     list(REMOVE_ITEM KR_COMPONENTS vm/kr232)
 endif()
@@ -25,9 +29,9 @@ endif()
 # P2 adds `vm/kr216` and `vm/kr32`, and P3 adds `debugger` to KR_COMPONENTS
 # with matching KR_WITH_* switches. Until then they are not configured at all, so a
 # missing component directory is not an error.
-set(KR_FUTURE_COMPONENTS "vm/kr216" "vm/kr32" "debugger")
+set(KR_FUTURE_COMPONENTS "vm/kr32" "debugger")
 
 # Guest roots are compiled by krc, never by the host compiler. They are registered
 # here so the host/guest guard (migration.md §7.5) can reject a host target that
 # names one; P2 adds each VM's guest tree as it is imported.
-set(KR_GUEST_ROOTS "vm/kr232/targets")
+set(KR_GUEST_ROOTS "vm/kr216/src216" "vm/kr232/targets")
