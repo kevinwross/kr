@@ -4,9 +4,11 @@ One repository for the KR teaching machines — **kr32**, **kr232** and **kr216*
 with their compiler (`krc`, `krld`), the shared host layer (`krcm`) and the debugger
 (`krdbg`).
 
-**Status:** planning approved 2026-12-01. P0 (baselines, licence, parity corpus) is in
-progress. No source has been imported yet; the five existing repositories remain the
-authoritative trees until their phase replaces them.
+**Status:** P1 is complete (compiler, host layer and the top-level build in place; Windows
+Debug, Windows Release and Linux from the mirror are green, the two packages install and a
+separate consumer builds, and compiler parity is byte-identical). P2 has started with kr232
+imported under `vm/kr232`. The five existing repositories remain the authoritative trees
+until their phase replaces them.
 
 **kr16 is out of scope.** It keeps its own repository and is not imported, built or released
 from this tree. The compiler's kr16 target support is removed with it.

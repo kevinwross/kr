@@ -1,0 +1,4 @@
+# A `krc --dump-symbols` listing for trap-null.bin: the flat image starts at
+# 0x104, and the program is one instruction at that address followed by two that
+# never run. The VM reads only the `function NAME 0xSTART-0xEND` lines.
+function _start 0x104-0x114 frame=0 type=0

@@ -644,6 +644,17 @@ at `-O1` and `-O2`. Root gate entry points are `scripts/gate-windows.ps1` and
 **P1 exit is met**, with the measured counts carried forward: Windows Debug 1011/1011,
 Windows Release 1011/1011, Linux Debug 753/753, two installable packages, parity green.
 
+**P2.1 progress (2026-12-02):** the kr232 sources are imported under `vm/kr232`
+(133 files) and registered in `KrLayout` as the first VM. The component's host layer
+now resolves the `krcm` targets instead of the removed `krc-*` packages, its guest
+kernel and fixtures are built by the **in-tree `krc`** through target generator
+expressions (no installed prefix), its sibling paths point at `krc/` and `krcm/`, and
+its obsolete scaffolding (component presets, gate scripts, agent templates, nested
+git attributes) is gone. Measured on the root configure: **1053/1053 pass** (1011 prior
++ 42 kr232 rows, kernel and fixtures built by the tree's compiler). The surface-2
+`krcm::app` front end, test-name prefixing and the G-008 console/keyboard wiring are the
+next P2.1 steps.
+
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
 Each is a commit series and a gate; no VM starts while the previous one is red. Within each:
