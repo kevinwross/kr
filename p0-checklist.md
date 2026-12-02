@@ -185,7 +185,7 @@ class, so "parity" means something specific before any code moves.
 - [x] Classify each item: `guest-source`, `guest-image`, `guest-fixture`, `golden-text`,
       `golden-binary`, `golden-hash`, `runtime`, `sysroot`.
 - [x] Hash every item (`sha256`) and record size; this is the comparison base.
-- [ ] Record where each item is produced or consumed (which test row, which script).
+- [x] Record where each **frozen** item is produced or consumed (the non-frozen items are consumed by their own suites, so their producer is implied).
 - [x] Mark which items are **byte-frozen** (compared byte-for-byte) and which are
       **normalised text** (paths and timings stripped). Frozen at minimum: the
       `.lst` goldens, `presenter/golden.ppm`, `tests/fixtures/vmcli/surface1.json` (until

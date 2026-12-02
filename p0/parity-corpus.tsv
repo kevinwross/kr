@@ -1204,12 +1204,12 @@ krcompiler	tests/fixtures/kr16/entry.s	F600956D5947DEC12AE4AE19FEFC1B0C21337DA85
 krcompiler	tests/fixtures/kr16/shipped_fileio_crt0.s	28652E6C05FB091A86CB17606F047243CAF55A19AE6FC6CC5A2F24E9CF305E31	87	fixture	review	no
 krcompiler	tests/fixtures/kr216/debug_include.hpp	EEB84CC79F83E1DB5E3D2C37CE7319EF3704C40DE062DCC57212D461933B0A36	277	fixture	review	no
 krcompiler	tests/fixtures/kr216/hello.s	3850947617A06AE86268E55CED301C76786A3ECCD795E32E830DB15E826CAF5D	93	fixture	review	no
-krcompiler	tests/fixtures/listing/kr16-crt0.lst	6186F2BC0EB2DD08EF704806CC406DEB252253E2D55E7B449010343C40F24B2F	697	golden-text	review	yes
-krcompiler	tests/fixtures/listing/kr216-crt0.lst	5CE6F47B416A2CA7FCDD04D0939BA660A2EB28041881D6467623D0F3B0D09B61	2163	golden-text	review	yes
-krcompiler	tests/fixtures/listing/kr232-crt0.lst	A32B656761E20F4EFD91461D0E20A5FFF9166019E6FE56AC532E1F75D6C67FBA	332	golden-text	review	yes
-krcompiler	tests/fixtures/listing/kr32-crt0.lst	5C37AA6BD6DC0752BF3419217820211B5A9C7096E9CF3DC8EFA062E95E23FBC0	1273	golden-text	review	yes
-krcompiler	tests/fixtures/presenter/golden.ppm	DBF0BF3084AFBAD4B76D4F67832DD2CBF5F13A3A5F0DCEFD25B23CFEE4BC9FD4	46094	golden-binary	review	yes
-krcompiler	tests/fixtures/vmcli/surface1.json	337985419D18A07DFEEBF55BCEC186129FB543C4F95DF66DB1D14A92B0B87A0C	46076	fixture	review	yes
+krcompiler	tests/fixtures/listing/kr16-crt0.lst	6186F2BC0EB2DD08EF704806CC406DEB252253E2D55E7B449010343C40F24B2F	697	golden-text	krc listing golden (krc_listing_* rows)	yes
+krcompiler	tests/fixtures/listing/kr216-crt0.lst	5CE6F47B416A2CA7FCDD04D0939BA660A2EB28041881D6467623D0F3B0D09B61	2163	golden-text	krc listing golden (krc_listing_* rows)	yes
+krcompiler	tests/fixtures/listing/kr232-crt0.lst	A32B656761E20F4EFD91461D0E20A5FFF9166019E6FE56AC532E1F75D6C67FBA	332	golden-text	krc listing golden (krc_listing_* rows)	yes
+krcompiler	tests/fixtures/listing/kr32-crt0.lst	5C37AA6BD6DC0752BF3419217820211B5A9C7096E9CF3DC8EFA062E95E23FBC0	1273	golden-text	krc listing golden (krc_listing_* rows)	yes
+krcompiler	tests/fixtures/presenter/golden.ppm	DBF0BF3084AFBAD4B76D4F67832DD2CBF5F13A3A5F0DCEFD25B23CFEE4BC9FD4	46094	golden-binary	krc presenter screenshot golden (krc_presenter_screenshot_golden)	yes
+krcompiler	tests/fixtures/vmcli/surface1.json	337985419D18A07DFEEBF55BCEC186129FB543C4F95DF66DB1D14A92B0B87A0C	46076	fixture	krc vmcli schema golden (test_vmcli, CheckVmcliSchema)	yes
 krcompiler	tests/presenter/golden_main.cpp	054F9DA8A4339AA632F56E66EF78418E844B1BFCDD56995041957836EE8805FF	2945	host-source	review	no
 krcompiler	tests/unit/main.cpp	05DEEA9792C7B78F9F28B53231B73552A0EE0F9F62E3CD5FF4C28297AD54022A	66	host-source	review	no
 krcompiler	tests/unit/test_archive.cpp	5B02B5EF393ADB4931D065BB0D050122CF8869E2B1DC586BC5F74B9C46B9B7AC	1992	host-source	review	no
@@ -1608,7 +1608,7 @@ kr216	tests/presenter_test.cpp	D6A745F71CB22AE0B5BEEFFA9110CB974599610BF7C5BC3E1
 kr216	tests/traps_test.cpp	6634BC1443D7E54E688848E68B3412C3AC404B672105D68A6BE501C2F5411AFB	12172	host-source	review	no
 kr216	tests/vector_test.cpp	E6614160DD620F0DF664EE3FB3FD7B993C42E0019D59F9167CFA0EE1FB050BB7	9730	host-source	review	no
 kr216	tests/vmcli_test.cpp	0C637479380FE2084B553E8376ABF8366384C07420A5B64B6DCF955C9158B132	20586	host-source	review	no
-kr216	tests/fixtures/presenter/hello-golden.ppm	5E2EC409A851DB9CF7CB684442DE056C4EF7BA2479D68BE7D397D62A969EC181	921615	golden-binary	review	yes
+kr216	tests/fixtures/presenter/hello-golden.ppm	5E2EC409A851DB9CF7CB684442DE056C4EF7BA2479D68BE7D397D62A969EC181	921615	golden-binary	kr216 presenter row (presenter_test)	yes
 kr216	tools/check-vmcli-schema.mjs	57D2B8B3BAA0886272363832A145E2337130ECE0F801BD8E524760D5B27B890B	8229	text	review	no
 kr216	tools/CMakeLists.txt	7D51F5727146D809DD8522190E32910BE48A025C1A24FDA124BA8C5CAE6C6A8C	85	text	review	no
 kr216	tools/kr216-bench/CMakeLists.txt	1E6E4263AE8EDD20BE4ACD44CDFF2AC56555E68AC4C4B42315839D9139E69C48	91	text	review	no
@@ -1734,14 +1734,14 @@ kr232	tests/test_memory.cpp	294F45030E56DF45EE514EF2FE1C44044E38C26D01F4866FFE18
 kr232	tests/test_version.cpp	5F471AC6199D2012AC741FC1AF7E52A0E6F430E40E165C02784983A22E7E8BC7	234	host-source	review	no
 kr232	tests/fixtures/blank-flip.s	27B310EAEB9AC499CF5617AFE40F2A030E9FF229C2C902414C7DE8B4F7316260	254	fixture	review	no
 kr232	tests/fixtures/display-stdio.c	C7C8CBC71BB76B5322317F43C98582A4CB3BAF1E8FB1146DCFD163008503932B	535	fixture	review	no
-kr232	tests/fixtures/display-text.presentation-hash	D8DBBF7EEF4133B3BD6C649AE4E8AD28B230D2FD7C0CD2E3E3D24460EA054424	17	golden-hash	review	yes
-kr232	tests/fixtures/display-text.screenshot.sha256	9A249DE4E242C01DDA24CC98B12E80E5729E56C63858E52058341DBD14A99076	65	golden-hash	review	yes
+kr232	tests/fixtures/display-text.presentation-hash	D8DBBF7EEF4133B3BD6C649AE4E8AD28B230D2FD7C0CD2E3E3D24460EA054424	17	golden-hash	kr232 gate (CheckFrameHash, CheckDisplayRender)	yes
+kr232	tests/fixtures/display-text.screenshot.sha256	9A249DE4E242C01DDA24CC98B12E80E5729E56C63858E52058341DBD14A99076	65	golden-hash	kr232 gate (CheckFrameHash, CheckDisplayRender)	yes
 kr232	tests/fixtures/halt.s	1C0186B69ECC0DCD8E29F96CEA5C7FFEF043D27A1F31E5C3C44F5B8556A918F8	970	fixture	review	no
 kr232	tests/fixtures/kernel-draw.s	C32347F66ED43A4378A399BAC82194FF00EFEDDA837AB7B3E013B3DDF39E5E92	1114	fixture	review	no
-kr232	tests/fixtures/kernel-gate.hash	D53ED1E8DB7C1892876F06523F7CA9FF8F0A72763D477F3C91923B418FAE43A7	18	golden-hash	review	yes
-kr232	tests/fixtures/kernel-gate.presentation-hash	3E79F9F838C6C9332BC659376B124395C6A2D912215383078BB43170F983E256	17	golden-hash	review	yes
+kr232	tests/fixtures/kernel-gate.hash	D53ED1E8DB7C1892876F06523F7CA9FF8F0A72763D477F3C91923B418FAE43A7	18	golden-hash	kr232 gate (CheckFrameHash, CheckDisplayRender)	yes
+kr232	tests/fixtures/kernel-gate.presentation-hash	3E79F9F838C6C9332BC659376B124395C6A2D912215383078BB43170F983E256	17	golden-hash	kr232 gate (CheckFrameHash, CheckDisplayRender)	yes
 kr232	tests/fixtures/kernel-gate.s	DFA47C5FF39C86DDD94A075D9D60F71670497246337EA5643A515815AE7AE96E	552	fixture	review	no
-kr232	tests/fixtures/kernel-gate.screenshot.sha256	0C06D0675EE750CC8E25F97E36B525D8F8467559C430794B4A0375302D14379F	65	golden-hash	review	yes
+kr232	tests/fixtures/kernel-gate.screenshot.sha256	0C06D0675EE750CC8E25F97E36B525D8F8467559C430794B4A0375302D14379F	65	golden-hash	kr232 gate (CheckFrameHash, CheckDisplayRender)	yes
 kr232	tests/fixtures/trap-frameless.s	488E108A6CE86A8889A86879ACC0D10DC642CF04510B1281EE6D0632E1566A68	479	fixture	review	no
 kr232	tests/fixtures/trap-frameless.sym	7556A3B507B72266ABDCC2C1FDC67EEFA242CAC4D1A49BB3DCBFB8CD514185D3	285	fixture	review	no
 kr232	tests/fixtures/trap-null.s	BF6ED60CAB5540D78D9723B5B7466B7192333621BA364EBF1915BAA65DF2346C	500	fixture	review	no
@@ -1816,29 +1816,29 @@ krdbg	docs/requests/licensing.md	4BA08C5997410A64F5249DB9E79BB5B26C993F2FF0E216A
 krdbg	examples/fake/main.c	49CC3836428F4D9ABE866F079B50DCF2C7DAF3BE9F540CDBB770E8D94DFE6674	212	guest-source	review	no
 krdbg	examples/fake/util.c	9B828736448BEFD601F820C9C7FED7A71ABC1AA40797B8F2899660678CBAA14E	102	guest-source	review	no
 krdbg	examples/fake/util.h	54BA0077E96D627760EB70EB2BF6D3495643DFC3DA0551493F08F9F8AC3C8911	42	guest-source	review	no
-krdbg	goldens/com.hash	47BDA540926B4B895F3721946F93EFBFFF3EF51089DD949C7342F867F160088D	18	golden-hash	review	yes
-krdbg	goldens/context.hash	4D33FE5DE1EE103F5BDE6F039A457B022412CDB85CF973F17DBB1B46A938B0E2	18	golden-hash	review	yes
-krdbg	goldens/display.hash	7CD666A81B81E07A061A36D84A3F866D168A80226988A606CC7C02973FD4464B	18	golden-hash	review	yes
-krdbg	goldens/empty.hash	1656191D9792D80F037EB928A657F4CC2C94ED4BA777EDDED3D53018DFF5E3C2	18	golden-hash	review	yes
-krdbg	goldens/error.hash	FA6400F8740C65DD093FA1704E36041E00E086C027264BEFBEBB0CEE01A0E880	18	golden-hash	review	yes
-krdbg	goldens/kr16-loaded.hash	A6C97D32F01B9336BCDF5276F20FF20A350379FF63D89A0FE1C4CB642146FE5B	18	golden-hash	review	yes
-krdbg	goldens/kr232-breakpoint-linux.hash	3801DF3BC525380AC946542F551E5E53021FB799C819E3F9BFCFF5CF9FFCF6D8	17	golden-hash	review	yes
-krdbg	goldens/kr232-breakpoint.hash	E8449EF980F941DAB0A51C0208DCE6D768D9E87F7A4DB58E3E7440FEAA091239	16	golden-hash	review	yes
-krdbg	goldens/kr232-loaded.hash	AD0C8C37CEC3C9BD83941D67474539319CB98F7F80BDFDBD4C39B31F1F1F4BB9	17	golden-hash	review	yes
-krdbg	goldens/kr232-settings.hash	72AF63F0FC3FE5504BE09CE3DBFC32C347EDDCFB670A109E7098D5D1D0FA11C4	17	golden-hash	review	yes
-krdbg	goldens/kr232-variables-linux.hash	3C25D13C6838ED271E4AD9CE0B637DEFB05DBBF07793351D784B05BEB22BEBB4	17	golden-hash	review	yes
-krdbg	goldens/kr232-variables.hash	B5AB022F0D312E8ACFAEBDF299CAB73D7B276B1C9215511355201564C5470FB0	16	golden-hash	review	yes
-krdbg	goldens/kr32-loaded.hash	B5D6E2BBA2AA64341F433D5E771E7E9C92D8D57EBEBBBCD826F5D22649F69018	18	golden-hash	review	yes
-krdbg	goldens/loaded.hash	193E5C2EAFF38259BBA5C52AC9084AFC1F845F199C10B8B92CB914CA371A8FDD	18	golden-hash	review	yes
-krdbg	goldens/no-com.hash	5180904BF0ED43B00BB431D74F68477B238173B6DF8ABF873F928861835C3496	18	golden-hash	review	yes
-krdbg	goldens/no-video.hash	FE6596B852479D35ED304A539180007715CF056A2DB88137C68F3CB4421CB2D9	18	golden-hash	review	yes
-krdbg	goldens/running.hash	65951A4AD0744C676FA519F63354C45EBD3582F04F6048FB9E751F0CFDAA7C06	18	golden-hash	review	yes
-krdbg	goldens/settings.hash	D63A00EA8F6C840A197405BA59590AD122AA1BA0CDDA1467E156B8BA7CB27E29	18	golden-hash	review	yes
-krdbg	goldens/tool-settings.hash	6F426C6F1EF3E4DF5777EE829045419397B6493E11BEACC1C4169D65430807B9	17	golden-hash	review	yes
-krdbg	goldens/tooltip.hash	8F752B7C829A60A4E30A6BDFD572E779C57378749C56A48B7DFA561470D61004	18	golden-hash	review	yes
-krdbg	goldens/variables.hash	15CF5616D45250CC3E5CC6FBFF5269ACA1DF7A7FB0E0B287C2A6AF2E0F2C4BAC	18	golden-hash	review	yes
-krdbg	goldens/video.hash	F64D40045C1BB8E1FF0161BC0E8E58C3F628B97353493B44BEBA1AC427BDD83A	18	golden-hash	review	yes
-krdbg	goldens/video16.hash	3509FC34F7BACE06E599014956CA89E122D75B1CE0F14928D330872DA9D697F0	18	golden-hash	review	yes
+krdbg	goldens/com.hash	47BDA540926B4B895F3721946F93EFBFFF3EF51089DD949C7342F867F160088D	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/context.hash	4D33FE5DE1EE103F5BDE6F039A457B022412CDB85CF973F17DBB1B46A938B0E2	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/display.hash	7CD666A81B81E07A061A36D84A3F866D168A80226988A606CC7C02973FD4464B	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/empty.hash	1656191D9792D80F037EB928A657F4CC2C94ED4BA777EDDED3D53018DFF5E3C2	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/error.hash	FA6400F8740C65DD093FA1704E36041E00E086C027264BEFBEBB0CEE01A0E880	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr16-loaded.hash	A6C97D32F01B9336BCDF5276F20FF20A350379FF63D89A0FE1C4CB642146FE5B	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr232-breakpoint-linux.hash	3801DF3BC525380AC946542F551E5E53021FB799C819E3F9BFCFF5CF9FFCF6D8	17	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr232-breakpoint.hash	E8449EF980F941DAB0A51C0208DCE6D768D9E87F7A4DB58E3E7440FEAA091239	16	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr232-loaded.hash	AD0C8C37CEC3C9BD83941D67474539319CB98F7F80BDFDBD4C39B31F1F1F4BB9	17	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr232-settings.hash	72AF63F0FC3FE5504BE09CE3DBFC32C347EDDCFB670A109E7098D5D1D0FA11C4	17	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr232-variables-linux.hash	3C25D13C6838ED271E4AD9CE0B637DEFB05DBBF07793351D784B05BEB22BEBB4	17	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr232-variables.hash	B5AB022F0D312E8ACFAEBDF299CAB73D7B276B1C9215511355201564C5470FB0	16	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/kr32-loaded.hash	B5D6E2BBA2AA64341F433D5E771E7E9C92D8D57EBEBBBCD826F5D22649F69018	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/loaded.hash	193E5C2EAFF38259BBA5C52AC9084AFC1F845F199C10B8B92CB914CA371A8FDD	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/no-com.hash	5180904BF0ED43B00BB431D74F68477B238173B6DF8ABF873F928861835C3496	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/no-video.hash	FE6596B852479D35ED304A539180007715CF056A2DB88137C68F3CB4421CB2D9	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/running.hash	65951A4AD0744C676FA519F63354C45EBD3582F04F6048FB9E751F0CFDAA7C06	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/settings.hash	D63A00EA8F6C840A197405BA59590AD122AA1BA0CDDA1467E156B8BA7CB27E29	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/tool-settings.hash	6F426C6F1EF3E4DF5777EE829045419397B6493E11BEACC1C4169D65430807B9	17	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/tooltip.hash	8F752B7C829A60A4E30A6BDFD572E779C57378749C56A48B7DFA561470D61004	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/variables.hash	15CF5616D45250CC3E5CC6FBFF5269ACA1DF7A7FB0E0B287C2A6AF2E0F2C4BAC	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/video.hash	F64D40045C1BB8E1FF0161BC0E8E58C3F628B97353493B44BEBA1AC427BDD83A	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
+krdbg	goldens/video16.hash	3509FC34F7BACE06E599014956CA89E122D75B1CE0F14928D330872DA9D697F0	18	golden-hash	krdbg golden rows (surface, kr232 adapter)	yes
 krdbg	include/krdbg/canvas.h	A83F676737B82204D852F6CE1B2DEAD99F94A178DF5E046D7E413EF2E9827506	2932	host-source	review	no
 krdbg	include/krdbg/debug_info.h	FA0A73BAF458F2098AC14678F682194709F943C950BCA99C4C46B0D6C2AB192A	7660	host-source	review	no
 krdbg	include/krdbg/kdbg.h	A7E414D1A69B7621A3DD09A4459CA3793BCBF143A1A5497E0F843D43447B1525	738	host-source	review	no

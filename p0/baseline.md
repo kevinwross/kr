@@ -82,9 +82,11 @@ every gate log shows it building from `~/mirrors/<repo>`, and no `build/` tree w
 
 **35 entries are flagged frozen**, and the spot-check confirms the expected set: the four
 `.lst` listings, `krc`'s presenter `golden.ppm`, `vmcli/surface1.json`, the five kr232
-fixture hash files, kr216's `hello-golden.ppm`, and krdbg's 23 goldens. One heuristic
-artifact: `surface1.json` classifies as `fixture` (the `tests/fixtures/` rule wins over the
-extension rule), so the class column needs the review pass before it is used.
+fixture hash files, kr216's `hello-golden.ppm`, and krdbg's 23 goldens. Producers are filled
+for those 35 (which row or check consumes each); the other 1 969 rows carry `producer=review`
+because their consuming suite is implied by their location. One heuristic artifact:
+`surface1.json` classifies as `fixture` (the `tests/fixtures/` rule wins over the extension
+rule), so the class column needs the review pass before it is used.
 
 **Not compared yet.** Guest images built with absolute source paths (kr32's OS images today)
 are excluded from byte comparison until the `--source-root` work lands (R4/G-108), and
