@@ -12,8 +12,8 @@
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
-$krc = if ($env:KRC) { $env:KRC } else { Join-Path $repo 'build\krc-new-prefix\bin\krc.exe' }
-$krld = if ($env:KRLD) { $env:KRLD } else { Join-Path $repo 'build\krc-new-prefix\bin\krld.exe' }
+$krc = if ($env:KRC) { $env:KRC } else { Join-Path $root 'build\windows-msvc-debug\krc\host\bin\Debug\krc.exe' }
+$krld = if ($env:KRLD) { $env:KRLD } else { Join-Path $root 'build\windows-msvc-debug\krc\host\bin\Debug\krld.exe' }
 $krcompiler = if ($env:KRCOMPILER_SOURCE) { $env:KRCOMPILER_SOURCE } else { Join-Path $repo '..\krcompiler' }
 $work = Join-Path $repo 'build\kr216-fixtures'
 

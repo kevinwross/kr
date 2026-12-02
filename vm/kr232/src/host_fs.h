@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,7 +38,8 @@ public:
         std::uint64_t quota = 1024U * 1024U;  // 0 = unlimited
     };
 
-    explicit HostFileSystem(Options options = {});
+    HostFileSystem();
+    explicit HostFileSystem(Options options);
     ~HostFileSystem();
 
     HostFileSystem(const HostFileSystem&) = delete;

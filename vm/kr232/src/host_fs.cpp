@@ -32,6 +32,8 @@ struct HostFileSystem::File {
     bool writable = false;
 };
 
+HostFileSystem::HostFileSystem() : HostFileSystem(Options{}) {}
+
 HostFileSystem::HostFileSystem(Options options) : options_(std::move(options)) {
     std::error_code error;
     std::filesystem::path root =

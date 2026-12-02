@@ -147,9 +147,9 @@ constexpr CompactMem kCompactMem[15] = {
 
 Machine::Machine(std::uint32_t ram_bytes, FileSystemOptions files)
     : memory_(ram_bytes),
-      instruction_cache_(kInstructionCacheEntries),
       files_(std::make_shared<HostFileSystem>(HostFileSystem::Options{
-          files.root, files.read_only, files.quota})) {
+          files.root, files.read_only, files.quota})),
+      instruction_cache_(kInstructionCacheEntries) {
     devices_.set_block_handler(
         [this](std::uint32_t command, std::uint32_t a, std::uint32_t b,
                std::uint32_t c) { return block_command(command, a, b, c); });

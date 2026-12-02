@@ -11,10 +11,11 @@
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
-$krc = if ($env:KRC) { $env:KRC } else { Join-Path $repo '..\krcompiler\build\windows-msvc-debug\host\bin\Debug\krc.exe' }
-$krld = if ($env:KRLD) { $env:KRLD } else { Join-Path $repo '..\krcompiler\build\windows-msvc-debug\host\bin\Debug\krld.exe' }
-$kr232 = if ($env:KR232_SOURCE) { $env:KR232_SOURCE } else { Join-Path $repo '..\kr232' }
-$sources = Join-Path $repo '..\krcompiler'
+$root = Split-Path -Parent $repo
+$krc = if ($env:KRC) { $env:KRC } else { Join-Path $root 'build\windows-msvc-debug\krc\host\bin\Debug\krc.exe' }
+$krld = if ($env:KRLD) { $env:KRLD } else { Join-Path $root 'build\windows-msvc-debug\krc\host\bin\Debug\krld.exe' }
+$kr232 = if ($env:KR232_SOURCE) { $env:KR232_SOURCE } else { Join-Path $root 'vm\kr232' }
+$sources = if ($env:KRCOMPILER_SOURCE) { $env:KRCOMPILER_SOURCE } else { Join-Path $root 'krc' }
 $work = Join-Path $repo 'build\kr232-fixtures'
 
 if (-not (Test-Path $krc)) { throw "krc not found at $krc; set KRC" }
