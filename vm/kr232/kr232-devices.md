@@ -211,6 +211,14 @@ An event word is packed little-endian:
 - The scancode byte is a device-defined code. `kr232-plan.md` will fix the table; until then a guest
   that wants text uses the ASCII byte and the modifiers, which are stable.
 - No interrupt. A guest polls `STATUS.AVAILABLE` and then reads `DATA`.
+   - **Host text input (surface 2, `--keyboard-input`/`--keyboard-inputfile`).** The
+     driver turns the text into key-down events with the layout above: one event per
+     printable ASCII character, scancode 0, SHIFT set for an uppercase letter and for
+     the US-layout Shift symbols (`!@#$%^&*()_+{}|:"<>?~`). `\n` and `\t` become their
+     control codes with no modifiers; any other byte below `0x20` or above `0x7E` is
+     skipped, because this convention has no key for it. The text is queued before the
+     first machine step. Console input (`--console-input*`) is bytes, verbatim, in the
+     page 2 queue.
 
 ## 7. Terminal — page 8 (`0xFFF08000`)
 

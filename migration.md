@@ -677,8 +677,14 @@ scripts; the row set is the surface-2 one (kernel/user rows, the four named
 diagnostics, help/version/schema, `dis`, `size`, frame hash, transcript, budget stop,
 path hygiene) plus in-process configure-coverage and run rows in the unit binary.
 Measured: full suite **1034/1034** (the kr232 rows consolidate 42 -> 21; the compiler
-and host-layer rows are unchanged). Remaining P2.1: the G-008 console/keyboard wiring,
-the test-name prefix, and the batch gate with kr232 on Linux.
+and host-layer rows are unchanged). **G-008 is closed** (2026-12-02): `src/input_encoding.cpp` defines the text
+convention (documented in `kr232-devices.md` §6), the application reads
+`--console-input`, `--console-inputfile`, `--keyboard-input` and
+`--keyboard-inputfile` (missing files are host errors), and the engine queues the
+bytes and events before the first step. The model cells are `implemented` and the
+schema golden is regenerated. Measured: full suite **1037/1037** (three input rows
+plus two encoding unit cases). Remaining P2.1: the test-name prefix and the batch
+gate with kr232 on Linux.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
