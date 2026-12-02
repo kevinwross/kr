@@ -37,8 +37,6 @@ constexpr std::array<std::string_view, 3> kDumpKr32{"display", "disassembly", "f
 constexpr std::array<std::string_view, 2> kDumpKr216{"display", "disassembly"};
 constexpr std::array<std::string_view, 3> kDumpKr232{"display", "frame-hash", "disassembly"};
 
-constexpr std::string_view kGapDisplayNote = "G-002";
-constexpr std::string_view kGapKeyboardNote = "G-020";
 constexpr std::string_view kGapFsKr232Note = "G-022";
 
 constexpr std::array<Support, kVmCount> all_implemented() noexcept {
