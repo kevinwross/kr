@@ -1,4 +1,3 @@
-#include "kr32/cli/cli.h"
 
 #include "kr32/container/container.h"
 #include "kr32/core/devices.h"
@@ -9,6 +8,9 @@
 #include "kr32/os/bootinfo.h"
 #include "kr32/os/kernel_meta.h"
 #include "kr32/os/defaults.h"
+#include "krcm/app/app.h"
+
+#include "vm_run.h"
 #include "kr32/version.h"
 #include "kr32/vm/host.h"
 
@@ -30,7 +32,7 @@
 #include <unistd.h>
 #endif
 
-namespace kr32::cli {
+namespace kr32 {
 namespace {
 
 #if 0
@@ -52,17 +54,6 @@ bool read_file(const std::string& path, std::vector<std::uint8_t>& bytes, std::s
         return false;
     }
     bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    return true;
-}
-
-bool parse_u32(std::string_view text, std::uint32_t& value) {
-    const std::string copy(text);
-    char* end = nullptr;
-    const unsigned long long parsed = std::strtoull(copy.c_str(), &end, 0);
-    if (end == copy.c_str() || *end != '\0' || parsed > 0xFFFF'FFFFULL) {
-        return false;
-    }
-    value = static_cast<std::uint32_t>(parsed);
     return true;
 }
 
@@ -220,19 +211,21 @@ void print_fault_report(core::Machine& machine,
     }
 }
 
-int run_machine(core::Machine& machine,
-                std::uint64_t max_steps,
-                bool trace,
-                bool stats,
-                const vm::HostOptions& host_options = {},
-                bool setup_arguments = true,
-                core::DeviceBus* devices = nullptr,
-                bool console = false) {
+krcm::app::Stop run_machine(core::Machine& machine,
+                           std::uint64_t max_steps,
+                           bool trace,
+                           bool stats,
+                           const vm::HostOptions& host_options,
+                           bool setup_arguments,
+                           core::DeviceBus* devices,
+                           bool console,
+                           krcm::app::Stats& stats_out) {
     if (setup_arguments) {
         std::string argument_error;
         if (!machine.setup_arguments(host_options.args, "program", argument_error)) {
             std::printf("ARGV %s\n", argument_error.c_str());
-            return 1;
+            stats_out.steps = 0;
+            return {krcm::app::StopKind::HostError, 0};
         }
     }
     vm::Host host(host_options);
@@ -242,7 +235,8 @@ int run_machine(core::Machine& machine,
     // counter is only a loop bound, so it does not need to be capped here.
     const bool unlimited = max_steps == 0;
     bool halted = false;
-    for (std::uint64_t step = 0; unlimited || step < max_steps; ++step) {
+    std::uint64_t steps_taken = 0;
+    for (std::uint64_t step = 0; unlimited || step < max_steps; ++step, ++steps_taken) {
         if (trace) {
             std::uint32_t word = 0;
             if (machine.read32(machine.pc(), word)) {
@@ -263,7 +257,8 @@ int run_machine(core::Machine& machine,
                 std::printf("  [sp+%2d] = 0x%08X\n", 4 * word, value);
             }
             if (++g_debug.break_hits >= g_debug.break_limit) {
-                return 0;
+                stats_out.steps = steps_taken;
+                return {krcm::app::StopKind::Clean, 0};
             }
         }
         const std::uint32_t debug_pc = machine.pc();
@@ -378,14 +373,17 @@ int run_machine(core::Machine& machine,
         print_fault_report(machine, result.fault, debug_pc, debug_sp_before,
                            console ? stderr : stdout);
         print_machine(machine, console ? stderr : stdout);
-        return 1;
+        stats_out.steps = steps_taken;
+        stats_out.traps = 1;
+        return {krcm::app::StopKind::Trap, 0};
     }
 
     if (!halted && !unlimited) {
         std::fprintf(console ? stderr : stdout, "LIMIT after %llu steps\n",
                      static_cast<unsigned long long>(max_steps));
         print_machine(machine, console ? stderr : stdout);
-        return 1;
+        stats_out.steps = steps_taken;
+        return {krcm::app::StopKind::Budget, 0};
     }
 
     print_machine(machine, console ? stderr : stdout);
@@ -402,7 +400,9 @@ int run_machine(core::Machine& machine,
     if (stats) {
         std::printf("ticks=%llu\n", static_cast<unsigned long long>(machine.ticks()));
     }
-    return exit_code;
+    stats_out.steps = steps_taken;
+    stats_out.cycles = machine.ticks();
+    return {krcm::app::StopKind::Clean, exit_code};
 }
 
 std::string fault_name(core::FaultKind kind) {
@@ -435,333 +435,59 @@ void print_machine(const core::Machine& machine, std::FILE* out) {
                  static_cast<unsigned long long>(machine.ticks()));
 }
 
-void print_version() {
-    std::printf("kr32 %s (ISA %s, container %s, M7 host services)\n",
-                kr32::kVersion, kr32::kIsaVersion, kr32::kContainerVersion);
-}
+} // namespace
 
-void print_help() {
-    std::printf(
-        "Usage: kr32 <command> [options]\n"
-        "\n"
-        "Commands:\n"
-        "  version              print the version tuple\n"
-        "  help                 print this help\n"
-        "  dis <image>          disassemble a raw image\n"
-        "  vm <file>            load and run a .kr32 image\n"
-        "  run <file>           alias for vm\n"
-        "  os [kernel.kr32]      boot KR32OS with the default BIOS\n"
-        "  size <file>          print .kr32 section sizes\n"
-        "  debug <file>         dump debug information (M5)\n"
-        "  dap <file>           Debug Adapter Protocol server (stdio or --port)\n"
-        "  shell                interactive command shell\n"
-#if defined(KR32_HAS_UI)
-        "  gui                  open the windowed debugger (M6)\n"
-        "  --smoke-ui           initialize and tear down the GUI platform\n"
-#else
-        "  gui                  not built (KR32_BUILD_UI=OFF)\n"
-        "  --smoke-ui           not built (KR32_BUILD_UI=OFF)\n"
-#endif
-        "\n"
-        "Options for dis: --base <addr> --start <addr> --max-words <n>\n"
-        "Options for vm:  --base <addr> --max-steps <n> (0 = no limit) --ram-size <n> "
-        "--trace --stats --fs-root <dir> --read-only --quota <bytes> --arg <value> --input <text> "
-        "--inputfile <path> --console --symbols <file>\n"
-        "Options for os:  --embedded --bios <rom> --max-steps <n> (0 = no limit) "
-        "--ram-size <n> --trace --stats --fs-root <dir> --read-only --quota <bytes> "
-        "--arg <value> --input <text> --inputfile <path> --console\n");
-}
+krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext& context,
+                          krcm::app::Stats& stats) {
+    (void)context;
+    // Per-run instruments: one process runs one command, and a test may call the
+    // engine more than once in process.
+    g_debug = DebugInstruments{};
+    g_debug.symbols_path = options.debug.symbols_path;
+    g_debug.break_address = options.debug.break_address;
+    g_debug.breakpoint = options.debug.want_break;
+    g_debug.break_limit = options.debug.break_limit;
+    g_debug.watch_address = options.debug.watch_address;
+    g_debug.watch = options.debug.want_watch;
+    g_debug.page_base = options.debug.watch_page;
+    g_debug.page = options.debug.want_watch_page;
+    g_debug.frame_pointer = options.debug.watch_fp;
+    g_debug.trace_tail = options.debug.trace_tail;
+    g_debug.trace_leave = options.debug.trace_leave;
+    g_debug.trace_sp = options.debug.trace_sp;
+    g_debug.trace_fault = options.debug.trace_fault;
 
-void print_dis_usage() {
-    std::printf("Usage: kr32 dis <image> [--base <addr>] [--start <addr>] [--max-words <n>]\n");
-}
-
-void print_vm_usage() {
-    std::printf("Usage: kr32 vm <file> [--bios <rom>] [--os [kernel.bin]] [--embedded] [--base <addr>] "
-                "[--max-steps <n>] [--ram-size <n>] [--trace] [--stats] "
-                "[--fs-root <dir>] [--read-only] [--quota <bytes>] [--arg <value>] "
-                "[--input <text>] [--inputfile <path>] [--console] [--symbols <file>]\n");
-}
-
-int command_dis(int argc, char** argv) {
-    std::string image;
-    std::uint32_t base = kDefaultBase;
-    std::uint32_t start = 0;
-    std::uint32_t max_words = 0;
-
-    for (int index = 2; index < argc; ++index) {
-        const std::string_view argument(argv[index]);
-        if (argument == "--help" || argument == "-h") {
-            print_dis_usage();
-            return 0;
-        }
-        if (argument == "--base" || argument == "--start" || argument == "--max-words") {
-            if (index + 1 >= argc) {
-                std::fprintf(stderr, "kr32 dis: %.*s needs a value\n",
-                             static_cast<int>(argument.size()), argument.data());
-                return 2;
-            }
-            std::uint32_t value = 0;
-            if (!parse_u32(argv[++index], value)) {
-                std::fprintf(stderr, "kr32 dis: invalid value for %.*s\n",
-                             static_cast<int>(argument.size()), argument.data());
-                return 2;
-            }
-            if (argument == "--base") base = value;
-            if (argument == "--start") start = value;
-            if (argument == "--max-words") max_words = value;
-            continue;
-        }
-        if (!image.empty()) {
-            std::fprintf(stderr, "kr32 dis: unexpected argument '%.*s'\n",
-                         static_cast<int>(argument.size()), argument.data());
-            return 2;
-        }
-        image = std::string(argument);
-    }
-
-    if (image.empty()) {
-        print_dis_usage();
-        return 2;
-    }
-
-    std::vector<std::uint8_t> bytes;
-    std::string error;
-    if (!read_file(image, bytes, error)) {
-        std::fprintf(stderr, "kr32 dis: %s\n", error.c_str());
-        return 1;
-    }
-
-    disassembler::Options options;
-    options.base = base;
-    options.start = start;
-    options.max_words = max_words;
-    std::printf("%s", disassembler::disassemble(bytes, options).c_str());
-    return 0;
-}
-
-int command_size(int argc, char** argv) {
-    if (argc != 3) {
-        std::printf("Usage: kr32 size <image.kr32>\n");
-        return 2;
-    }
-    container::Image image;
-    std::string error;
-    if (!read_container_file(argv[2], image, error)) {
-        std::fprintf(stderr, "kr32 size: %s\n", error.c_str());
-        return 1;
-    }
-    std::printf("%-16s %10s %10s %10s\n", "SECTION", "ADDRESS", "SIZE", "ALIGN");
-    for (const container::Section& section : image.sections) {
-        std::printf("%-16s 0x%08X 0x%08X %10u\n", section.name.c_str(), section.address,
-                    section.size, section.alignment);
-    }
-    std::printf("entry=0x%08X base=0x%08X type=%s\n", image.entry, image.base,
-                image.type == container::ImageType::Executable ? "executable" : "object");
-    return 0;
-}
-
-
-
-
-
-int command_vm(int argc, char** argv) {
-    std::string program;
-    std::string bios;
-    std::string os_path;
-    std::uint32_t base = kDefaultBase;
-    std::uint32_t ram_size = core::kDefaultRamSize;
-    std::uint64_t max_steps = kDefaultMaxSteps;
-    bool trace = false;
-    bool stats = false;
-    bool os_mode = false;
-    bool embedded_images = false;
-    std::string serial_input;
-    bool console_mode = false;
-    vm::HostOptions host_options;
-#if 0
-    host_options.file_dialog = platform_file_dialog();
-#endif
-
-    for (int index = 2; index < argc; ++index) {
-        const std::string_view argument(argv[index]);
-        if (argument == "--help" || argument == "-h") {
-            print_vm_usage();
-            return 0;
-        }
-        if (argument == "--os") {
-            os_mode = true;
-            if (index + 1 < argc && argv[index + 1][0] != '-') {
-                os_path = argv[++index];
-            }
-            continue;
-        }
-        if (argument == "--trace") {
-            trace = true;
-            continue;
-        }
-        // The debugging instruments, described in debug-instruments.md.
-        if (argument == "--watch" && index + 1 < argc) {
-            g_debug.watch_address =
-                static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 0));
-            g_debug.watch = true;
-            continue;
-        }
-        if (argument == "--break" && index + 1 < argc) {
-            g_debug.break_address =
-                static_cast<std::uint32_t>(std::strtoul(argv[++index], nullptr, 0));
-            g_debug.breakpoint = true;
-            continue;
-        }
-        if (argument == "--break-max" && index + 1 < argc) {
-            g_debug.break_limit =
-                static_cast<unsigned>(std::strtoul(argv[++index], nullptr, 0));
-            continue;
-        }
-        if (argument == "--watch-page" && index + 1 < argc) {
-            g_debug.page_base = static_cast<std::uint32_t>(
-                                    std::strtoul(argv[++index], nullptr, 0)) &
-                                ~0xFFFu;
-            g_debug.page = true;
-            continue;
-        }
-        if (argument == "--trace-tail") {
-            g_debug.trace_tail = true;
-            continue;
-        }
-        if (argument == "--trace-leave") {
-            g_debug.trace_leave = true;
-            continue;
-        }
-        if (argument == "--trace-sp") {
-            g_debug.trace_sp = true;
-            continue;
-        }
-        if (argument == "--trace-fault") {
-            g_debug.trace_fault = true;
-            continue;
-        }
-        if (argument == "--watch-fp") {
-            g_debug.frame_pointer = true;
-            continue;
-        }
-        if (argument == "--stats") {
-            stats = true;
-            continue;
-        }
-        if (argument == "--read-only") {
-            host_options.read_only = true;
-            continue;
-        }
-        if (argument == "--console") {
-            console_mode = true;
-            continue;
-        }
-        if (argument == "--symbols" && index + 1 < argc) {
-            g_debug.symbols_path = argv[++index];
-            continue;
-        }
-        if (argument == "--fs-root" || argument == "--quota" || argument == "--arg" ||
-            argument == "--input" || argument == "--inputfile" ||
-            argument == "--serial-input") {
-            if (index + 1 >= argc) {
-                std::fprintf(stderr, "kr32 vm: %.*s needs a value\n",
-                             static_cast<int>(argument.size()), argument.data());
-                return 2;
-            }
-            const std::string value = argv[++index];
-            if (argument == "--fs-root") host_options.fs_root = value;
-            if (argument == "--input") host_options.input = value;
-            if (argument == "--inputfile") {
-                std::vector<std::uint8_t> bytes;
-                std::string error;
-                if (!read_file(value, bytes, error)) {
-                    std::fprintf(stderr, "kr32 vm: --inputfile: %s\n", error.c_str());
-                    return 1;
-                }
-                host_options.input.assign(bytes.begin(), bytes.end());
-                // The file is a script; once it is consumed, the guest reads
-                // stdin like --console so an interactive session can continue.
-                host_options.console = true;
-            }
-            if (argument == "--serial-input") serial_input = value;
-            if (argument == "--arg") host_options.args.push_back(value);
-            if (argument == "--quota") {
-                std::uint32_t quota = 0;
-                if (!parse_u32(value, quota)) {
-                    std::fprintf(stderr, "kr32 vm: invalid --quota\n");
-                    return 2;
-                }
-                host_options.quota = quota;
-            }
-            continue;
-        }
-        if (argument == "--embedded") {
-            embedded_images = true;
-            continue;
-        }
-        if (argument == "--bios") {
-            if (index + 1 >= argc) {
-                std::fprintf(stderr, "kr32 vm: --bios needs a path\n");
-                return 2;
-            }
-            bios = argv[++index];
-            continue;
-        }
-        if (argument == "--base" || argument == "--ram-size" || argument == "--max-steps") {
-            if (index + 1 >= argc) {
-                std::fprintf(stderr, "kr32 vm: %.*s needs a value\n",
-                             static_cast<int>(argument.size()), argument.data());
-                return 2;
-            }
-            std::uint32_t value = 0;
-            if (!parse_u32(argv[++index], value)) {
-                std::fprintf(stderr, "kr32 vm: invalid value for %.*s\n",
-                             static_cast<int>(argument.size()), argument.data());
-                return 2;
-            }
-            if (argument == "--base") base = value;
-            if (argument == "--ram-size") ram_size = value;
-            if (argument == "--max-steps") max_steps = value;
-            continue;
-        }
-        if (!program.empty()) {
-            std::fprintf(stderr, "kr32 vm: unexpected argument '%.*s'\n",
-                         static_cast<int>(argument.size()), argument.data());
-            return 2;
-        }
-        program = std::string(argument);
-    }
-
-    if (embedded_images && !os_mode) {
-        std::fprintf(stderr, "kr32 vm: --embedded requires --os\n");
-        return 2;
-    }
+    const bool trace = options.execution.trace;
+    const bool stats_flag = options.observation.stats;
+    const std::uint64_t max_steps = options.execution.max_steps;
+    const std::uint32_t ram_size =
+        options.load.ram_size == 0 ? core::kDefaultRamSize : options.load.ram_size;
 
     if (!g_debug.symbols_path.empty()) {
         g_debug.symbols = debug::load_fault_symbols(g_debug.symbols_path);
         if (g_debug.symbols.empty()) {
             std::fprintf(stderr, "kr32 vm: no function symbols in %s\n",
                          g_debug.symbols_path.c_str());
-            return 2;
+            return {krcm::app::StopKind::HostError, 0};
         }
     }
 
-    if (os_mode) {
-        if (os_path.empty() && !program.empty()) {
-            os_path = program;
-            program.clear();
-        }
-        if (!program.empty()) {
-            std::fprintf(stderr, "kr32 os: unexpected argument '%s'\n", program.c_str());
-            return 2;
-        }
+    vm::HostOptions host_options;
+    host_options.fs_root = options.fs.root;
+    host_options.read_only = options.fs.read_only;
+    host_options.quota = options.fs.quota;
+    host_options.console = options.input.console;
+    host_options.input = options.input.console_input;
+
+    if (options.load.os) {
+        // The image is the kernel when given; without one the embedded images boot.
+        const std::string kernel_path = options.load.program;
         os::ImagePaths paths;
         std::string resolve_error;
-        if (!os::resolve(argv[0], os_path, bios, paths, resolve_error,
-                         embedded_images)) {
+        if (!os::resolve("kr32", kernel_path, options.load.bios, paths, resolve_error,
+                         options.load.embedded)) {
             std::fprintf(stderr, "kr32 os: %s\n", resolve_error.c_str());
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
         std::vector<std::uint8_t> kernel;
         std::vector<std::uint8_t> rom;
@@ -773,26 +499,26 @@ int command_vm(int argc, char** argv) {
         } else {
             if (!read_file(paths.kernel, kernel, error)) {
                 std::fprintf(stderr, "kr32 os: %s\n", error.c_str());
-                return 1;
+                return {krcm::app::StopKind::HostError, 0};
             }
             if (!read_file(paths.bios, rom, error)) {
                 std::fprintf(stderr, "kr32 os: %s\n", error.c_str());
-                return 1;
+                return {krcm::app::StopKind::HostError, 0};
             }
         }
         core::Machine machine(core::Machine::Options{ram_size});
-        const auto is_container = [](const std::vector<std::uint8_t>& bytes) {
+        const auto is_container_bytes = [](const std::vector<std::uint8_t>& bytes) {
             return bytes.size() >= 4 && bytes[0] == 'K' && bytes[1] == '3' &&
                    bytes[2] == '2' && bytes[3] == 0;
         };
-        const bool kernel_container = is_container(kernel);
-        const bool bios_container = is_container(rom);
+        const bool kernel_container = is_container_bytes(kernel);
+        const bool bios_container = is_container_bytes(rom);
         std::uint32_t kernel_size = static_cast<std::uint32_t>(kernel.size());
         if (kernel_container || bios_container) {
             if (!kernel_container || !bios_container) {
-                std::fprintf(stderr, "kr32 os: kernel and BIOS must both be .kr32 "
-                                     "or both be raw .bin\n");
-                return 1;
+                std::fprintf(stderr,
+                             "kr32 os: kernel and BIOS must both be .kr32 or both be raw .bin\n");
+                return {krcm::app::StopKind::HostError, 0};
             }
             container::Image kernel_image;
             container::Image bios_image;
@@ -800,7 +526,7 @@ int command_vm(int argc, char** argv) {
             if (!container::read(kernel, kernel_image, container_error) ||
                 !container::read(rom, bios_image, container_error)) {
                 std::fprintf(stderr, "kr32 os: %s\n", container_error.message.c_str());
-                return 1;
+                return {krcm::app::StopKind::HostError, 0};
             }
             const auto load_sections = [&](const container::Image& image) {
                 for (const container::Section& section : image.sections) {
@@ -820,23 +546,23 @@ int command_vm(int argc, char** argv) {
             };
             if (!load_sections(kernel_image) || !load_sections(bios_image)) {
                 std::fprintf(stderr, "kr32 os: .kr32 sections do not fit\n");
-                return 1;
+                return {krcm::app::StopKind::HostError, 0};
             }
             kernel_size = 0;
             for (const container::Section& section : kernel_image.sections) {
                 if ((section.flags & container::Alloc) != 0) {
-                    kernel_size = std::max(kernel_size, section.address + section.size -
-                                                        0x0002'0000U);
+                    kernel_size = std::max(kernel_size,
+                                           section.address + section.size - 0x0002'0000U);
                 }
             }
         } else {
             if (!machine.load_image(0x0002'0000, kernel)) {
                 std::fprintf(stderr, "kr32 os: kernel does not fit at 0x00020000\n");
-                return 1;
+                return {krcm::app::StopKind::HostError, 0};
             }
             if (!machine.load_image(core::kRomBase, rom)) {
                 std::fprintf(stderr, "kr32 os: BIOS does not fit in ROM\n");
-                return 1;
+                return {krcm::app::StopKind::HostError, 0};
             }
         }
         machine.reset();
@@ -860,27 +586,17 @@ int command_vm(int argc, char** argv) {
             boot.initrd_size = meta.initrd_size;
         } else if (!kernel_container && !meta_error.empty()) {
             std::fprintf(stderr, "kr32 os: %s\n", meta_error.c_str());
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
         std::string boot_error;
         if (!os::write_boot_info(machine, boot, boot_error)) {
             std::fprintf(stderr, "kr32 os: %s\n", boot_error.c_str());
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
         core::DeviceBus devices;
         devices.attach_machine(machine);
         machine.attach_devices(&devices);
-        if (console_mode) {
-            // The serial tty asks for a line when the kernel reads an empty DATA
-            // register, so the run blocks where a terminal would wait.
-            devices.serial().set_input_refill([&devices] {
-                std::string line;
-                if (std::getline(std::cin, line)) {
-                    devices.serial().push_input(line + "\n");
-                }
-            });
-        }
-        devices.serial().push_input(serial_input);
+        devices.serial().push_input(options.input.serial_input);
         if (paths.embedded) {
             std::printf("os: embedded kernel (%.*s)\nbios: embedded (%.*s)\n",
                         static_cast<int>(os::embedded_os().build_id.size()),
@@ -890,30 +606,39 @@ int command_vm(int argc, char** argv) {
         } else {
             std::printf("os: %s\nbios: %s\n", paths.kernel.c_str(), paths.bios.c_str());
         }
-        return run_machine(machine, max_steps, trace, stats, host_options, true,
-                           &devices, console_mode);
+        return run_machine(machine, max_steps, trace, stats_flag, host_options, true,
+                           &devices, options.input.console, stats);
     }
 
-    if (program.empty()) {
-        print_vm_usage();
-        return 2;
+    if (options.load.program.empty()) {
+        std::fprintf(stderr, "kr32 vm: no program\n");
+        return {krcm::app::StopKind::HostError, 0};
     }
-    host_options.console = console_mode;
+    if (options.observation.disassembly) {
+        std::vector<std::uint8_t> bytes;
+        std::string listing_error;
+        if (!read_file(options.load.program, bytes, listing_error)) {
+            std::fprintf(stderr, "kr32 vm: %s\n", listing_error.c_str());
+            return {krcm::app::StopKind::HostError, 0};
+        }
+        disassembler::Options listing_options;
+        listing_options.base = options.load.base;
+        std::printf("%s", disassembler::disassemble(bytes, listing_options).c_str());
+        return {krcm::app::StopKind::Clean, 0};
+    }
 
     core::Machine machine(core::Machine::Options{ram_size});
     std::string error;
-    if (is_container(program)) {
+    if (!options.load.flat && is_container(options.load.program)) {
         container::Image executable;
-        if (!read_container_file(program, executable, error)) {
+        if (!read_container_file(options.load.program, executable, error)) {
             std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
         if (!load_executable(machine, executable, error)) {
             std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
-        // Without --symbols, the container's own debug info names the functions
-        // and carries each frame size, which is what the unwind needs.
         if (g_debug.symbols.empty()) {
             debug::Info info;
             std::string info_error;
@@ -927,160 +652,31 @@ int command_vm(int argc, char** argv) {
         }
     } else {
         std::vector<std::uint8_t> flat;
-        if (!load_program(program, base, flat, error)) {
+        if (!load_program(options.load.program, options.load.base, flat, error)) {
             std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
-        if (!machine.load_image(base, flat)) {
-            std::fprintf(stderr, "kr32 vm: image does not fit at 0x%08X\n", base);
-            return 1;
+        if (!machine.load_image(options.load.base, flat)) {
+            std::fprintf(stderr, "kr32 vm: image does not fit at 0x%08X\n", options.load.base);
+            return {krcm::app::StopKind::HostError, 0};
         }
-        machine.reset(base);
+        machine.reset(options.load.base);
     }
 
-    if (!bios.empty()) {
+    if (!options.load.bios.empty()) {
         std::vector<std::uint8_t> rom;
-        if (!read_file(bios, rom, error)) {
+        if (!read_file(options.load.bios, rom, error)) {
             std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
         if (!machine.load_image(core::kRomBase, rom)) {
             std::fprintf(stderr, "kr32 vm: BIOS does not fit in ROM\n");
-            return 1;
+            return {krcm::app::StopKind::HostError, 0};
         }
         machine.reset();
     }
 
-    return run_machine(machine, max_steps, trace, stats, host_options,
-                       bios.empty(), nullptr, console_mode);
+    return run_machine(machine, max_steps, trace, stats_flag, host_options,
+                       options.load.bios.empty(), nullptr, options.input.console, stats);
 }
-
-int command_os(int argc, char** argv) {
-    std::vector<std::string> arguments{"kr32", "vm", "--os"};
-    for (int index = 2; index < argc; ++index) {
-        arguments.emplace_back(argv[index]);
-    }
-    std::vector<char*> raw;
-    raw.reserve(arguments.size());
-    for (std::string& argument : arguments) {
-        raw.push_back(argument.data());
-    }
-    return command_vm(static_cast<int>(raw.size()), raw.data());
-}
-
-std::vector<std::string> tokenize_shell(const std::string& line) {
-    std::vector<std::string> tokens;
-    std::string current;
-    bool in_single = false;
-    bool in_double = false;
-    for (std::size_t index = 0; index < line.size(); ++index) {
-        const char c = line[index];
-        if (in_single) {
-            if (c == '\'') {
-                in_single = false;
-            } else {
-                current.push_back(c);
-            }
-            continue;
-        }
-        if (in_double) {
-            if (c == '"') {
-                in_double = false;
-            } else if (c == '\\' && index + 1 < line.size()) {
-                current.push_back(line[++index]);
-            } else {
-                current.push_back(c);
-            }
-            continue;
-        }
-        if (c == '\'') {
-            in_single = true;
-        } else if (c == '"') {
-            in_double = true;
-        } else if (std::isspace(static_cast<unsigned char>(c)) != 0) {
-            if (!current.empty()) {
-                tokens.push_back(current);
-                current.clear();
-            }
-        } else {
-            current.push_back(c);
-        }
-    }
-    if (!current.empty()) {
-        tokens.push_back(current);
-    }
-    return tokens;
-}
-
-bool shell_interactive() {
-#if defined(_WIN32)
-    return _isatty(_fileno(stdin)) != 0;
-#else
-    return isatty(fileno(stdin)) != 0;
-#endif
-}
-
-
-
-} // namespace
-
-int run(int argc, char** argv) {
-    if (argc <= 1) {
-#if defined(KR32_HAS_UI)
-        return kr32::ui::run(argc, argv);
-#else
-        print_help();
-        return 0;
-#endif
-    }
-
-    const std::string_view command(argv[1]);
-
-    if (command == "version" || command == "--version") {
-        print_version();
-        return 0;
-    }
-    if (command == "help" || command == "--help" || command == "-h") {
-        print_help();
-        return 0;
-    }
-
-#if defined(KR32_HAS_UI)
-    if (command == "gui") {
-        return kr32::ui::run(argc - 1, argv + 1);
-    }
-    if (command == "display") {
-        return kr32::ui::run_display(argc - 1, argv + 1);
-    }
-    if (command == "--smoke-ui") {
-        const bool ok = kr32::ui::smoke_test();
-        std::printf("ui-smoke: %s\n", ok ? "ok" : "failed");
-        return ok ? 0 : 1;
-    }
-#else
-    if (command == "gui" || command == "display" || command == "--smoke-ui") {
-        std::fprintf(stderr, "kr32: the GUI was not built (KR32_BUILD_UI=OFF).\n");
-        return 2;
-    }
-#endif
-
-    if (command == "dis") {
-        return command_dis(argc, argv);
-    }
-    if (command == "vm" || command == "run") {
-        return command_vm(argc, argv);
-    }
-    if (command == "os") {
-        return command_os(argc, argv);
-    }
-    if (command == "size") {
-        return command_size(argc, argv);
-    }
-
-    std::fprintf(stderr, "kr32: unknown command '%.*s'.\n",
-                 static_cast<int>(command.size()), command.data());
-    print_help();
-    return 2;
-}
-
-} // namespace kr32::cli
+}  // namespace kr32

@@ -535,14 +535,16 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 | `krc` + `krld` | **1003** (1002 + 1) | **745** (744 + 1) | the compiler rows the VM overrides allow; the Linux gap is still VM-gated until P2.3 imports kr32 |
 | `krcm` | **10** | **10** | display, presenter, vmcli, surface2, app, assets, screenshot, three package consumers |
 | `vm/kr232` | **24** | **24** | surface 2; the P0 count of 42 included the surface-1 alias/exit-policy/diagnostic rows, replaced by the in-process conformance cases and the four named diagnostics |
-| `vm/kr32` | **38** | **38** | plain import: UI, DAP and platform removed; surface 2 replaces this set next |
+| `vm/kr32` | **48** | **48** | surface 2 with the `os` command; the plain-import set was 38 rows |
 | `vm/kr216` | **81** | **81** | surface 2; the plain-import set was 85 rows, of which 17 surface-1 contract rows were replaced by 13 conformance/command rows |
 | `debugger` | - | - | P3 |
 
 **P2.1 batch gate (2026-12-02):** Windows Debug **1037/1037** and, concurrently, Linux
 Debug from the ext4 mirror **779/779**. **P2.2 batch gate (2026-12-02):** Windows Debug
 **1118/1118** and, concurrently, Linux Debug from the mirror **860/860** (the kr216 rows
-are 81 on both, presenter PPM and presentation-hash rows included). The Linux row set runs 258 fewer compiler rows
+are 81 on both, presenter PPM and presentation-hash rows included). **P2.3 batch gate
+(2026-12-02):** Windows Debug **1166/1166** and, concurrently, Linux Debug from the
+mirror **908/908**; kr32 is 48 rows on both. The Linux row set runs 258 fewer compiler rows
 because the VM overrides in this configure still point at the frozen binaries; that gap
 closes in P2.3. The gate found one real Linux-only failure: the kr232 executable passed
 `libkr232_app.a` before `libkrcm-app-entry.a`, so GNU ld left `make_app()` unresolved;
@@ -745,8 +747,24 @@ test-image tool links `krc::toolchain`, and the staged KR32 runtime now carries
 `fileio.s`/`eh.s` beside `libkrcrt.kro` so an in-tree consumer needs no install.
 The CLI is still the hand-rolled one minus the removed verbs; the `debug` module
 is retained only until the surface-2 CLI replaces the code that parses its symbol
-list. Measured: full suite **1156/1156** (38 kr32 rows). Next: the surface-2 front
-end with the `os` command, then the batch gate.
+list. Measured: full suite **1156/1156** (38 kr32 rows). The **kr32 surface-2 front end landed**: `src/app.cpp` implements
+`krcm::app::App` with typed `RunOptions`, `src/vm_run.cpp` is the machine engine
+converted from the old CLI (the debugger instruments, OS boot path and fault report
+are unchanged; `Stop` replaces the legacy return codes), and `src/commands.cpp` adds
+`dis` and `size`. The hand-rolled CLI is deleted. The `os` command's image is
+optional — with none it boots the images built into the executable — and the parser
+now allows that (the only optional-image command). Decisions: the trap report keeps
+its byte-identical strings (the five trap rows pass unchanged); `--dump disassembly`
+prints the listing and does not execute; `--flat` forces the raw-image path. The
+debugger module remains only as the container symbol reader the fault report uses;
+folding that reader into `fault_report` is deferred to P3, where the debugger import
+gives it a home.
+
+**P2.3 exit is met (2026-12-02).** The batch gate runs Windows Debug and WSL Debug
+concurrently and both are green (1166/1166 and 908/908); kr32 is the surface-2 set
+(48 measured rows), the `os` command boots both the embedded and the file images,
+the trap strings are byte-identical, and there is no `find_package(krc-*)` or
+surface-1 row left. Next: P3, the debugger import.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

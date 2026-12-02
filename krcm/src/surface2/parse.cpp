@@ -295,7 +295,7 @@ ParseResult parse(VmId vm, std::vector<std::string_view> args) {
         ++index;
     }
 
-    if (!seen_image) {
+    if (!seen_image && command->name != "os") {
         result.error = line(vm, quote(command->name) + " needs an image");
         return result;
     }

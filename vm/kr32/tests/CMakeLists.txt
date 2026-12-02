@@ -78,17 +78,81 @@ kr32_add_test_image(trap_null ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_null.c F
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
-add_test(NAME kr32_cli_version COMMAND $<TARGET_FILE:kr32> version)
-set_tests_properties(kr32_cli_version PROPERTIES
-    PASS_REGULAR_EXPRESSION "kr32 0\\.3\\.0")
+add_test(NAME kr32_version COMMAND $<TARGET_FILE:kr32> --version)
+set_tests_properties(kr32_version PROPERTIES
+    PASS_REGULAR_EXPRESSION "krvm surface 2 \\(schema 2\\)")
+add_test(NAME kr32_help COMMAND $<TARGET_FILE:kr32> --help)
+set_tests_properties(kr32_help PROPERTIES PASS_REGULAR_EXPRESSION "krvm surface 2")
+add_test(NAME kr32_help_command COMMAND $<TARGET_FILE:kr32> help vm)
+set_tests_properties(kr32_help_command PROPERTIES PASS_REGULAR_EXPRESSION "run an image")
+add_test(NAME kr32_dump_schema COMMAND $<TARGET_FILE:kr32> --dump-schema)
+set_tests_properties(kr32_dump_schema PROPERTIES
+    PASS_REGULAR_EXPRESSION "schema_version.: 2")
 
-add_test(NAME kr32_cli_help COMMAND $<TARGET_FILE:kr32> help)
-set_tests_properties(kr32_cli_help PROPERTIES PASS_REGULAR_EXPRESSION "Usage:")
+# The application conformance row: configure coverage plus a run row per command.
+add_executable(kr32_app_test app_test.cpp)
+target_link_libraries(kr32_app_test PRIVATE kr32_app kr32_warnings)
+target_compile_definitions(kr32_app_test PRIVATE
+    "KR32_DOC_PATH=\"${PROJECT_SOURCE_DIR}/docs/isa-v1.md\"")
 
 add_test(NAME kr32_run_c_hello
     COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32)
 set_tests_properties(kr32_run_c_hello PROPERTIES
     PASS_REGULAR_EXPRESSION "Hello, KR32!")
+
+set(KR32_CHECK_CLI "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake")
+add_test(NAME kr32_unknown_option
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=vm|image.kr32|--bogus"
+            -DEXPECT_EXIT=125
+            "-DSTDERR_CONTAINS=kr32: unknown option '--bogus'"
+            -P ${KR32_CHECK_CLI})
+add_test(NAME kr32_gap_option
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=vm|image.kr32|--display|null"
+            -DEXPECT_EXIT=125
+            "-DSTDERR_CONTAINS=kr32: '--display' is not implemented on this machine (G-002)"
+            -P ${KR32_CHECK_CLI})
+add_test(NAME kr32_na_option
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=vm|image.kr32|--user|user.kr32"
+            -DEXPECT_EXIT=125
+            "-DSTDERR_CONTAINS=kr32: '--user' is not applicable; kr32 has no user image"
+            -P ${KR32_CHECK_CLI})
+add_test(NAME kr32_missing_image
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=vm"
+            -DEXPECT_EXIT=125
+            "-DSTDERR_CONTAINS=kr32: 'vm' needs an image"
+            -P ${KR32_CHECK_CLI})
+
+set(hello_image "${KR32_TEST_IMAGE_DIR}/hello_c.kr32")
+add_test(NAME kr32_app COMMAND kr32_app_test "${hello_image}")
+add_test(NAME kr32_dis_command
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=dis|${hello_image}"
+            -DEXPECT_EXIT=0
+            "-DSTDOUT_CONTAINS=0x0001"
+            -P ${KR32_CHECK_CLI})
+add_test(NAME kr32_size_command
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=size|${hello_image}"
+            -DEXPECT_EXIT=0
+            "-DSTDOUT_CONTAINS=entry=0x"
+            -P ${KR32_CHECK_CLI})
+add_test(NAME kr32_vm_disassembly
+    COMMAND ${CMAKE_COMMAND}
+            -DVM=$<TARGET_FILE:kr32>
+            "-DARGS=vm|--dump|disassembly|--max-steps|10|${hello_image}"
+            -DEXPECT_EXIT=0
+            "-DSTDOUT_CONTAINS=0x0001"
+            -P ${KR32_CHECK_CLI})
 
 add_test(NAME kr32_run_c_hello_zero_budget
     COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --max-steps 0)

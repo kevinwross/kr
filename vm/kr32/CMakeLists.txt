@@ -229,17 +229,27 @@ if(KR32_BUILD_TESTS)
     endfunction()
 endif()
 
-kr32_add_library(kr32_cli src/cli/cli.cpp)
-target_link_libraries(kr32_cli PUBLIC
+# The surface-2 application: krcm::app_entry owns main(), the VM fills typed
+# options, and the engine, the commands and the OS-image path are linked behind it.
+add_library(kr32_app STATIC
+    src/app.cpp
+    src/commands.cpp
+    src/vm_run.cpp
+)
+target_include_directories(kr32_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(kr32_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(kr32_app PUBLIC
     kr32_core
     kr32_container
     kr32_dis
     kr32_debug
     kr32_vm
-    kr32_os_images)
+    kr32_os_images
+    kr32_warnings
+    krcm::app)
 
-add_executable(kr32 src/main.cpp)
-target_link_libraries(kr32 PRIVATE kr32_cli kr32_warnings)
+add_executable(kr32 src/entry.cpp)
+target_link_libraries(kr32 PRIVATE krcm::app_entry kr32_app)
 target_compile_features(kr32 PRIVATE cxx_std_20)
 
 if(KR32_BUILD_TESTS)
