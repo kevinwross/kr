@@ -356,6 +356,22 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
         "${PROJECT_SOURCE_DIR}/src216/signed_div.c" 42 "")
     add_guest_program_test(kr216_guest_display
         "${PROJECT_SOURCE_DIR}/src216/display.c" 42 "display ok")
+
+    # gaps.md G-021: the guest C file API. The fixture includes <unistd.h> and calls the
+    # runtime's open/close/read/write/seek wrappers, so it cannot link without them; the
+    # row runs it under a temporary --fs-root and checks the host file it wrote as well.
+    add_test(NAME kr216_guest_file_io
+        COMMAND ${CMAKE_COMMAND}
+                "-DKRC=${KRG_KRC}"
+                "-DKRLD=${KRG_KRLD}"
+                "-DEMU=$<TARGET_FILE:kr216>"
+                "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/guest_file_io.c"
+                "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/kr216_guest_file_io"
+                "-DEXPECT_EXIT=42"
+                "-DEXPECT_DISPLAY=file ok"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/RunGuestFileIo.cmake)
+
         add_test(NAME kr216_guest_stdio
         COMMAND ${CMAKE_COMMAND}
                 "-DKRC=${KRG_KRC}"

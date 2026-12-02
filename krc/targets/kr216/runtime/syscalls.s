@@ -29,7 +29,7 @@ __krc_display:
     pop fp
     ret
 
-; File host services (zaps.md G-021): kr32's host-service numbers so a guest
+; File host services (gaps.md G-021): kr32's host-service numbers so a guest
 ; runtime source reads the same. R2..R5 are the C argument registers and R2 the
 ; return register, so the trampolines need no shuffling.
         .global __krc_file_open

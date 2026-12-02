@@ -12,6 +12,17 @@
 
 int __krc_write(int fd, const char *buffer, int count);
 void __krc_exit(int status);
+
+/*
+ * The file host services (SYS 35-39, kr216-isa.md section 13.1). The trampolines are
+ * assembly in syscalls.s; they use kr32's host-service numbers so the guest runtime
+ * source reads the same on both machines.
+ */
+int __krc_file_open(const char *path, int flags);
+int __krc_file_close(int descriptor);
+int __krc_file_read(int descriptor, void *buffer, int count);
+int __krc_file_write(int descriptor, const void *buffer, int count);
+int __krc_file_seek(int descriptor, int offset, int whence);
 void *malloc(unsigned int size);
 void free(void *pointer);
 void _Unwind_Resume(void *exception);
@@ -738,6 +749,32 @@ int puts(const char *text) {
  */
 int __krc_debug_write(const char *buffer, int count) {
     return __krc_write(1, buffer, count);
+}
+
+/*
+ * The <unistd.h> and <krc/host.h> file API: each wrapper is one SYS trampoline, so a
+ * guest that includes either header links against the runtime instead of declaring the
+ * host call itself. This profile has no errno, so a failure is the host's negative code
+ * (kr216-isa.md section 13.1) passed through unchanged rather than folded to -1.
+ */
+int open(const char *path, int flags) {
+    return __krc_file_open(path, flags);
+}
+
+int close(int descriptor) {
+    return __krc_file_close(descriptor);
+}
+
+int read(int descriptor, void *buffer, int count) {
+    return __krc_file_read(descriptor, buffer, count);
+}
+
+int write(int descriptor, const void *buffer, int count) {
+    return __krc_file_write(descriptor, buffer, count);
+}
+
+int seek(int descriptor, int offset, int whence) {
+    return __krc_file_seek(descriptor, offset, whence);
 }
 
 /*
