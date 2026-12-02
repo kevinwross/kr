@@ -234,6 +234,18 @@ krcm::app::Stop run_machine(core::Machine& machine,
     const bool unlimited = max_steps == 0;
     bool halted = false;
     std::uint64_t steps_taken = 0;
+    // Guest serial output can end mid-line (KR32OS prints "Scrolling" without a
+    // trailing newline before the budget stops it). The stop report starts a line
+    // of its own instead of gluing onto the guest's last character.
+    bool last_serial_newline = true;
+    const auto report_stream = [&]() -> std::FILE* {
+        if (!console && !last_serial_newline) {
+            std::fputc('\n', stdout);
+            std::fflush(stdout);
+            last_serial_newline = true;
+        }
+        return console ? stderr : stdout;
+    };
     for (std::uint64_t step = 0; unlimited || step < max_steps; ++step, ++steps_taken) {
         if (trace) {
             std::uint32_t word = 0;
@@ -352,6 +364,7 @@ krcm::app::Stop run_machine(core::Machine& machine,
             if (!serial_output.empty()) {
                 std::fwrite(serial_output.data(), 1, serial_output.size(), stdout);
                 std::fflush(stdout);
+                last_serial_newline = serial_output.back() == '\n';
             }
         }
         if (result.kind == core::StepResult::Kind::Retired ||
@@ -364,37 +377,40 @@ krcm::app::Stop run_machine(core::Machine& machine,
             // double fault, so report the preserved origin instead.
             if (result.fault.kind != core::FaultKind::None) {
                 print_fault_report(machine, machine.fault_origin(), debug_pc,
-                                   debug_sp_before, console ? stderr : stdout);
+                                   debug_sp_before, report_stream());
             }
             break;
         }
-        print_fault_report(machine, result.fault, debug_pc, debug_sp_before,
-                           console ? stderr : stdout);
-        print_machine(machine, console ? stderr : stdout);
+        std::FILE* const fault_out = report_stream();
+        print_fault_report(machine, result.fault, debug_pc, debug_sp_before, fault_out);
+        print_machine(machine, fault_out);
         stats_out.steps = steps_taken;
         stats_out.traps = 1;
         return {krcm::app::StopKind::Trap, 0};
     }
 
     if (!halted && !unlimited) {
-        std::fprintf(console ? stderr : stdout, "LIMIT after %llu steps\n",
+        std::FILE* const out = report_stream();
+        std::fprintf(out, "LIMIT after %llu steps\n",
                      static_cast<unsigned long long>(max_steps));
-        print_machine(machine, console ? stderr : stdout);
+        print_machine(machine, out);
         stats_out.steps = steps_taken;
         return {krcm::app::StopKind::Budget, 0};
     }
 
-    print_machine(machine, console ? stderr : stdout);
+    std::FILE* const out = report_stream();
+    print_machine(machine, out);
     const int exit_code = machine.exit_code_set()
                               ? static_cast<int>(machine.exit_code() & 0xFFU)
                               : static_cast<int>(machine.reg(0) & 0xFFU);
     if (g_debug.trace_tail) {
-        std::printf("tail: last %zu instruction addresses, oldest first\n", g_debug.recent_pc.size());
+        std::fprintf(out, "tail: last %zu instruction addresses, oldest first\n",
+                     g_debug.recent_pc.size());
         for (const std::uint32_t address : g_debug.recent_pc) {
-            std::printf("  pc=0x%08X\n", address);
+            std::fprintf(out, "  pc=0x%08X\n", address);
         }
     }
-    std::fprintf(console ? stderr : stdout, "HALTED exit=%d\n", exit_code);
+    std::fprintf(out, "HALTED exit=%d\n", exit_code);
     if (stats) {
         std::printf("ticks=%llu\n", static_cast<unsigned long long>(machine.ticks()));
     }
@@ -422,8 +438,8 @@ std::string fault_name(core::FaultKind kind) {
 void print_machine(const core::Machine& machine, std::FILE* out) {
     std::fprintf(
         out,
-        "R0=%u R1=%u R2=%u R3=%u R4=%u R5=%u R6=%u R7=%u\n"
-        "R8=%u R9=%u R10=%u R11=%u R12=%u R13=%u R14=%u R15=%u\n",
+        "R0=0x%08X R1=0x%08X R2=0x%08X R3=0x%08X R4=0x%08X R5=0x%08X R6=0x%08X R7=0x%08X\n"
+        "R8=0x%08X R9=0x%08X R10=0x%08X R11=0x%08X R12=0x%08X R13=0x%08X R14=0x%08X R15=0x%08X\n",
         machine.reg(0), machine.reg(1), machine.reg(2), machine.reg(3),
         machine.reg(4), machine.reg(5), machine.reg(6), machine.reg(7),
         machine.reg(8), machine.reg(9), machine.reg(10), machine.reg(11),

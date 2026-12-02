@@ -245,7 +245,9 @@ indistinguishable from the corresponding host stop.
 
 Output: results and observations on stdout; diagnostics on stderr. `--stats` is printed by
 the driver from the `Stats` the VM fills (decided 2026-12-01, §8 E), so the shape is the same
-on every machine. `--version`:
+on every machine. A stop report (`HALTED`, `LIMIT`, trap) prints `R0`–`R15`, `PC`, `SP` and
+`FLAGS` in hexadecimal and starts on a fresh line, even when the guest's last serial byte
+did not end one. `--version`:
 
 ```
 krvm surface 2 (schema 2)

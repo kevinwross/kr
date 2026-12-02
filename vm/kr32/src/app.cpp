@@ -75,7 +75,11 @@ private:
         options_.load.embedded = os && !bios.set && image_path_.empty();
 
         const auto max_steps = reader.number("--max-steps");
-        options_.execution.max_steps = max_steps.set ? max_steps.value : 1'000'000;
+        // The family default is 0 = run until the machine stops (cli-contract
+        // §4.9 and the help/schema text). kr32 alone used to apply an implicit
+        // one-million-step budget, which made `kr32 os` stop with LIMIT although
+        // the flag was never given and the contract promises no limit.
+        options_.execution.max_steps = max_steps.set ? max_steps.value : 0;
         options_.execution.trace = reader.flag("--trace");
 
         options_.debug.trace_tail = reader.flag("--trace-tail");
