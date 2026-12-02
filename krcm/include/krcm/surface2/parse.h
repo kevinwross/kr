@@ -35,6 +35,9 @@ struct Parsed {
     // Option values in declaration order (Value not set when absent).
     std::vector<Value> values;
 
+    // Repeatable options keep every occurrence, in order.
+    std::vector<std::vector<std::string_view>> repeat_values;
+
     [[nodiscard]] const Value& find(std::string_view name) const noexcept;
     [[nodiscard]] bool has(std::string_view name) const noexcept;
 };

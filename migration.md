@@ -659,10 +659,17 @@ every option × VM cell recorded as implemented, a numbered gap or structurally 
 strict typed parser with the contract's one-line diagnostics (unknown-option suggestion,
 named gap, n/a sentence, enum/address/count/size validation, `--` guest arguments);
 help and version text; and the schema v2 document with its byte golden
-(`krcm/tests/fixtures/surface2/schema.json`, 7 847 bytes). The `krcm::app` driver
-(`App`/`Stop`/`Stats`/`Reader`) and the kr232 front-end swap are the next steps, then
-test-name prefixing and the G-008 console/keyboard wiring. Measured: 14 surface-2 cases
-/ 232 assertions; full suite **1054/1054**.
+(`krcm/tests/fixtures/surface2/schema.json`, 7 847 bytes). Measured: 14 surface-2 cases
+/ 232 assertions; suite 1054/1054.
+
+The **`krcm::app` driver then landed** (contract §6): the process flow that resolves the
+machine from the executable name, pre-scans help/version/schema before any configure,
+parses the command line, hands the typed consumption-recording `Reader` to the VM,
+runs it, formats `--stats` from the VM's `Stats`, and maps `Stop` to the single exit
+policy (guest verbatim, 124 budget, 126 trap, 125 host error). `krcm::app_entry` is the
+one object with `main()`, so libraries link the app layer without gaining an entry
+point. Measured: 10 driver cases / 82 assertions; full suite **1055/1055**. The kr232
+front-end swap is next, then test-name prefixing and the G-008 wiring.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

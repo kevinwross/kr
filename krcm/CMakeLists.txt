@@ -134,10 +134,42 @@ target_include_directories(krcm_surface2 PUBLIC
 target_compile_features(krcm_surface2 PUBLIC cxx_std_20)
 krc_apply_warnings(krcm_surface2)
 krc_apply_sanitizers(krcm_surface2)
+# `krcm::app` is the surface-2 driver: the process flow that resolves the machine,
+# pre-scans help/version/schema, parses, configures, runs, formats stats and maps
+# the Stop to a status. `krcm::app_entry` is the one object with main(); a VM
+# executable links it, a library does not.
+add_library(krcm_app STATIC
+    src/app/app.cpp
+    src/app/reader.cpp
+)
+add_library(krcm::app ALIAS krcm_app)
+set_target_properties(krcm_app PROPERTIES
+    OUTPUT_NAME krcm-app
+    EXPORT_NAME app
+)
+target_include_directories(krcm_app PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_link_libraries(krcm_app PUBLIC krcm::surface2)
+target_compile_features(krcm_app PUBLIC cxx_std_20)
+krc_apply_warnings(krcm_app)
+krc_apply_sanitizers(krcm_app)
+
+add_library(krcm_app_entry STATIC src/app/entry.cpp)
+add_library(krcm::app_entry ALIAS krcm_app_entry)
+set_target_properties(krcm_app_entry PROPERTIES
+    OUTPUT_NAME krcm-app-entry
+    EXPORT_NAME app_entry
+)
+target_link_libraries(krcm_app_entry PUBLIC krcm::app)
+target_compile_features(krcm_app_entry PUBLIC cxx_std_20)
+krc_apply_warnings(krcm_app_entry)
+krc_apply_sanitizers(krcm_app_entry)
 
 # The package: one export set, `krcm::display`, `krcm::presenter` and `krcm::vmcli`.
 set(KRC_PRESENTER_FONTS_INSTALL_REL "${CMAKE_INSTALL_DATADIR}/krcm/presenter/fonts")
-set(KRCM_INSTALL_TARGETS krcm_display krcm_vmcli krcm_surface2)
+set(KRCM_INSTALL_TARGETS krcm_display krcm_vmcli krcm_surface2 krcm_app)
 if(_krcm_presenter_installable)
     list(APPEND KRCM_INSTALL_TARGETS krcm_presenter)
 endif()

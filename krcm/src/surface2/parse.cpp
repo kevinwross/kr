@@ -168,6 +168,7 @@ std::string_view type_name(ValueType type) noexcept {
 ParseResult parse(VmId vm, std::vector<std::string_view> args) {
     ParseResult result;
     result.parsed.values.assign(spec().options.size(), Value{});
+    result.parsed.repeat_values.resize(spec().options.size());
 
     std::size_t index = 0;
     if (index >= args.size()) {
@@ -217,14 +218,6 @@ ParseResult parse(VmId vm, std::vector<std::string_view> args) {
             if (slot.set && !option->repeatable) {
                 result.error = line(vm, "option " + quote(option->name) + " was given more than once");
                 return result;
-            }
-            if (slot.set && option->repeatable) {
-                // A repeatable option's repeated values are appended by the consumer
-                // through the image/guest-argument channel it owns; the model keeps
-                // the last value here and the consumer may re-read argv. The switch
-                // currently has one repeatable option, --dump.
-                ++index;
-                continue;
             }
             if (!check_support(vm, *option, result)) {
                 return result;
@@ -280,6 +273,9 @@ ParseResult parse(VmId vm, std::vector<std::string_view> args) {
             case ValueType::Path:
             case ValueType::None:
                 break;
+            }
+            if (option->repeatable) {
+                result.parsed.repeat_values[option_index].push_back(raw);
             }
             index += 2;
             continue;

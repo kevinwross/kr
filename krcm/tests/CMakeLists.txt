@@ -9,8 +9,9 @@ add_executable(krcm_tests
     unit/test_vmcli.cpp
     unit/test_presenter.cpp
     unit/test_surface2.cpp
+    unit/test_app.cpp
 )
-target_link_libraries(krcm_tests PRIVATE krcm::display krcm::vmcli krcm::presenter krcm::surface2)
+target_link_libraries(krcm_tests PRIVATE krcm::display krcm::vmcli krcm::presenter krcm::surface2 krcm::app)
 target_include_directories(krcm_tests SYSTEM PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../krc/third_party/doctest")
 target_compile_definitions(krcm_tests PRIVATE
@@ -24,6 +25,7 @@ add_test(NAME krcm_tests COMMAND krcm_tests)
 add_test(NAME krcm_vmcli_unit COMMAND krcm_tests "--test-case=vmcli:*")
 add_test(NAME krcm_presenter_unit COMMAND krcm_tests "--test-case=presenter:*")
 add_test(NAME krcm_surface2_unit COMMAND krcm_tests "--test-case=surface2:*")
+add_test(NAME krcm_app_unit COMMAND krcm_tests "--test-case=app:*")
 
 # The presenter ships its font asset with its licence and provenance (ADR 0074);
 # the assets row reads the source tree, the screenshot row writes its own work dir.
