@@ -540,7 +540,9 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 | `debugger` | - | - | P3 |
 
 **P2.1 batch gate (2026-12-02):** Windows Debug **1037/1037** and, concurrently, Linux
-Debug from the ext4 mirror **779/779**. The Linux row set runs 258 fewer compiler rows
+Debug from the ext4 mirror **779/779**. **P2.2 batch gate (2026-12-02):** Windows Debug
+**1118/1118** and, concurrently, Linux Debug from the mirror **860/860** (the kr216 rows
+are 81 on both, presenter PPM and presentation-hash rows included). The Linux row set runs 258 fewer compiler rows
 because the VM overrides in this configure still point at the frozen binaries; that gap
 closes in P2.3. The gate found one real Linux-only failure: the kr232 executable passed
 `libkr232_app.a` before `libkrcm-app-entry.a`, so GNU ld left `make_app()` unresolved;
@@ -723,6 +725,15 @@ folded into `dis` and `CheckDisassembly.cmake` is deleted because the `dis` and
 entries leave the component configure. Measured: full suite **1118/1118** (the 85
 plain-import rows become 81: 17 surface-1 contract rows replaced by 13 conformance
 and command rows). Remaining P2.2: the batch gate with kr216 on Linux.
+
+**P2.2 exit is met (2026-12-02).** The batch gate runs Windows Debug and WSL Debug
+concurrently and both are green (1118/1118 and 860/860); the kr216 rows are the
+surface-2 set (81 measured, replacing the 85 plain-import rows), the disassembly and
+size commands have their rows, the presenter PPM and presentation hash are unchanged,
+and there is no `find_package(krc-*)` or surface-1 row left. The component has
+`project(VERSION 0.1.0)`, the `find_dependency` defect is gone with the package path,
+and the bundled `-dis` tool is retired. The declared gaps stay declared: G-003 (trace),
+G-004 (stats) and G-021 (host filesystem). Next: P2.3, kr32.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
