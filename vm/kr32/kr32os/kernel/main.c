@@ -16,7 +16,9 @@ void kmain(void) {
     user_install_syscalls();
     memory_init();
     process_init();
-    timer_init();
+    // TODO(G-217): timer_init() halts the boot; disabled while the timer/IRQ
+    // path is investigated. Re-enable it with the timer fix.
+    // timer_init();
     kernel_enable_interrupts();
     int status = run_init();
     if (status >= 0) {
