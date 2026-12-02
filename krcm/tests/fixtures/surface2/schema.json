@@ -7,7 +7,8 @@
     {"name": "vm", "arguments": "<image>", "purpose": "run an image", "vms": ["kr32", "kr216", "kr232"]},
     {"name": "dis", "arguments": "<image>", "purpose": "disassemble an image, no execution", "vms": ["kr32", "kr216", "kr232"]},
     {"name": "size", "arguments": "<image>", "purpose": "section table: name, address, size, alignment, entry, base", "vms": ["kr32", "kr216", "kr232"]},
-    {"name": "os", "arguments": "[<kernel>]", "purpose": "boot KR32OS (embedded or BIOS+kernel)", "vms": ["kr32"]}
+    {"name": "os", "arguments": "[<kernel>]", "purpose": "boot KR32OS (embedded or BIOS+kernel)", "vms": ["kr32"]},
+    {"name": "dbg", "arguments": "[<image>|os]", "purpose": "debug an image (or, on kr32, the embedded OS) in the krdbg window", "vms": ["kr32", "kr216", "kr232"]}
   ],
   "options": [
     {"name": "--base", "kind": "value", "type": "addr", "default": "per-VM", "repeatable": false, "vms": ["implemented", "n/a:kr216 images are self-addressed", "implemented"]},
@@ -47,7 +48,16 @@
     {"name": "--fs-disable", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["n/a:retired with kr16; the --fs-* options are the family interface", "n/a:retired with kr16; the --fs-* options are the family interface", "n/a:retired with kr16; the --fs-* options are the family interface"]},
     {"name": "--help", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--version", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
-    {"name": "--dump-schema", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]}
+    {"name": "--dump-schema", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--load", "kind": "value", "type": "path", "default": "none", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--toolchain", "kind": "value", "type": "path", "default": "none", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--source-root", "kind": "value", "type": "path", "default": "cwd", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--break-line", "kind": "value", "type": "count", "default": "0", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--run", "kind": "value", "type": "count", "default": "0", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--frames", "kind": "value", "type": "count", "default": "0", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--headless", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--no-stop-at-main", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--print-status", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]}
   ],
   "exit_policy": {"guest": "verbatim", "budget": 124, "host_error": 125, "trap": 126},
   "vms": [

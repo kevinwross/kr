@@ -3,6 +3,13 @@
 #include <krcm/app/app.h>
 #include <krcm/app/reader.h>
 
+#include <cstdio>
+#include <vector>
+
+#if defined(KR32_WITH_DEBUGGER)
+#include "krdbg/embed.h"
+#endif
+
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -33,11 +40,27 @@ bool read_input_file(const std::string& path, std::string& text, std::string& er
     return true;
 }
 
+struct DebuggerOptions {
+    std::string load;
+    std::string toolchain;
+    std::string source_root;
+    bool source_root_set = false;
+    long break_line = 0;
+    long instructions = 0;
+    long frames = 0;
+    bool headless = false;
+    bool no_stop_at_main = false;
+    bool print_status = false;
+};
 class Kr32App final : public krcm::app::App {
 public:
     krcm::app::Result configure(krcm::app::Reader& reader) override {
         command_ = std::string(reader.command());
         image_path_ = std::string(reader.image());
+        read_debugger_options(reader);
+        if (command_ == "dbg") {
+            return {};
+        }
         if (command_ == "vm" || command_ == "os") {
             return configure_run(reader, command_ == "os");
         }
@@ -49,6 +72,9 @@ public:
         stats_ = {};
         if (command_ == "vm" || command_ == "os") {
             return kr32::run_image(options_, context, stats_);
+        }
+        if (command_ == "dbg") {
+            return run_debugger();
         }
         if (command_ == "dis") {
             return kr32::run_dis(image_path_);
@@ -151,6 +177,53 @@ private:
         return {};
     }
 
+    void read_debugger_options(krcm::app::Reader& reader) {
+        debugger_.load = std::string(reader.text("--load").value);
+        debugger_.toolchain = std::string(reader.text("--toolchain").value);
+        const auto root = reader.text("--source-root");
+        debugger_.source_root = std::string(root.value);
+        debugger_.source_root_set = root.set;
+        debugger_.break_line = static_cast<long>(reader.number("--break-line").value);
+        debugger_.instructions = static_cast<long>(reader.number("--run").value);
+        debugger_.frames = static_cast<long>(reader.number("--frames").value);
+        debugger_.headless = reader.flag("--headless");
+        debugger_.no_stop_at_main = reader.flag("--no-stop-at-main");
+        debugger_.print_status = reader.flag("--print-status");
+    }
+    krcm::app::Stop run_debugger() {
+#if defined(KR32_WITH_DEBUGGER)
+        if (!image_path_.empty() && !debugger_.load.empty()) {
+            std::fprintf(stderr, "kr32: dbg takes an image or --load, not both\n");
+            return {krcm::app::StopKind::HostError, 0};
+        }
+        krdbg::embed::DebugOptions options;
+        options.embedded_os = image_path_ == "os";
+        options.image = image_path_ == "os" ? std::string{} : image_path_;
+        options.load = debugger_.load;
+        options.toolchain = debugger_.toolchain;
+        options.source_root = debugger_.source_root;
+        options.source_root_set = debugger_.source_root_set;
+        options.break_line = debugger_.break_line;
+        options.instructions = debugger_.instructions;
+        options.frames = debugger_.frames;
+        options.headless = debugger_.headless;
+        options.no_stop_at_main = debugger_.no_stop_at_main;
+        options.print_status = debugger_.print_status;
+        const std::vector<std::string> words = krdbg::embed::command_arguments(options, "--kr32");
+        std::vector<std::string_view> arguments;
+        arguments.reserve(words.size());
+        for (const std::string& word : words) {
+            arguments.push_back(word);
+        }
+        const int status = krdbg::embed::run(arguments);
+        return status == 0 ? krcm::app::Stop{krcm::app::StopKind::Clean, 0}
+                           : krcm::app::Stop{krcm::app::StopKind::HostError, 0};
+#else
+        std::fprintf(stderr, "kr32: this build has no debugger (KR_WITH_DEBUGGER=OFF)\n");
+        return {krcm::app::StopKind::HostError, 0};
+#endif
+    }
+    DebuggerOptions debugger_;
     std::string command_;
     std::string image_path_;
     kr32::RunOptions options_;

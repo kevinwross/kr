@@ -37,8 +37,8 @@ bool is_ascii(const std::string& text) {
 
 TEST_CASE("surface2: the tables are well formed") {
     const auto& model = spec();
-    CHECK(model.commands.size() == 4);
-    CHECK(model.options.size() == 38);
+    CHECK(model.commands.size() == 5);
+    CHECK(model.options.size() == 47);
     CHECK(model.vms.size() == kVmCount);
     for (const auto& command : model.commands) {
         CHECK(command.vm_mask != 0);
@@ -144,7 +144,7 @@ TEST_CASE("surface2: addresses and counts are strict") {
 TEST_CASE("surface2: structural command errors are one line") {
     const auto no_command = parse(VmId::Kr216, {});
     CHECK_FALSE(no_command.ok);
-    CHECK(no_command.error.find("expected a command (vm, dis, size)") != std::string::npos);
+    CHECK(no_command.error.find("expected a command (vm, dis, size, dbg)") != std::string::npos);
 
     const auto unknown = run(VmId::Kr216, {"boot", "image.kr216"});
     CHECK_FALSE(unknown.ok);

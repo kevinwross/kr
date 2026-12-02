@@ -231,6 +231,23 @@ endif()
 
 # The surface-2 application: krcm::app_entry owns main(), the VM fills typed
 # options, and the engine, the commands and the OS-image path are linked behind it.
+# The KDBG adapter belongs to the machine it debugs: it links kr32::core and its
+# container/disassembler targets, and is defined before the executable that hosts it.
+add_subdirectory(src/adapter)
+
+# The in-VM debugger: the shared embedded entry compiled with only this machine's
+# adapter. The VM executable links it for the `dbg` command.
+if(KR_WITH_DEBUGGER)
+    add_library(kr32_embed STATIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/apps/demo/main.cpp")
+    target_include_directories(kr32_embed PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/include")
+    target_compile_definitions(kr32_embed PRIVATE KRDBG_HAVE_KR32=1)
+    target_link_libraries(kr32_embed PRIVATE
+        krdbg_kr32 krdbg_ui krdbg_host ${KRDBG_PLATFORM_TARGET}
+        krc::toolchain krdbg_warnings kr32_warnings)
+endif()
+
 add_library(kr32_app STATIC
     src/app.cpp
     src/commands.cpp
@@ -251,6 +268,13 @@ target_link_libraries(kr32_app PUBLIC
 add_executable(kr32 src/entry.cpp)
 target_link_libraries(kr32 PRIVATE krcm::app_entry kr32_app)
 target_compile_features(kr32 PRIVATE cxx_std_20)
+
+if(KR_WITH_DEBUGGER)
+    target_compile_definitions(kr32_app PRIVATE KR32_WITH_DEBUGGER=1)
+    target_include_directories(kr32_app PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/include")
+    target_link_libraries(kr32_app PUBLIC kr32_embed)
+endif()
 
 if(KR32_BUILD_TESTS)
     enable_testing()

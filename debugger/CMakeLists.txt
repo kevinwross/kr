@@ -14,22 +14,17 @@ if(NOT TARGET krdbg_core)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/surface")
 endif()
 
-# Each adapter is built when its machine core is in this configure. The cores are
-# linked, never compiled: a debugger that rebuilt a VM would drift from the
-# emulator it debugs (D4 of the build cleanup plan).
-if(TARGET kr32_core)
+# Each adapter is built by its VM component (vm/krN/src/adapter) and links the VM
+# core; the debugger component only consumes the libraries that exist, so a
+# debugger-only configure still builds the demo and tests without adapters.
+if(TARGET krdbg_kr32)
     set(KRDBG_KR32_ADAPTER ON)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/adapters/kr32")
 endif()
-
-if(TARGET kr216_core)
+if(TARGET krdbg_kr216)
     set(KRDBG_KR216_ADAPTER ON)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/adapters/kr216")
 endif()
-
-if(TARGET kr232_core)
+if(TARGET krdbg_kr232)
     set(KRDBG_KR232_ADAPTER ON)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/adapters/kr232")
 endif()
 
 # The embedded debugger entry (krdbg/include/krdbg/embed.h). The demo binary and a

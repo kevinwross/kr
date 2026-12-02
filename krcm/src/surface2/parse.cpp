@@ -172,14 +172,14 @@ ParseResult parse(VmId vm, std::vector<std::string_view> args) {
 
     std::size_t index = 0;
     if (index >= args.size()) {
-        result.error = line(vm, "expected a command (vm, dis, size" +
+        result.error = line(vm, "expected a command (vm, dis, size, dbg" +
                                     std::string(vm == VmId::Kr32 ? ", os" : "") + ")");
         return result;
     }
     const CommandSpec* command = find_command(args[index]);
     if (command == nullptr) {
         result.error = line(vm, "unknown command " + quote(args[index]) +
-                                    "; expected vm, dis, size" +
+                                    "; expected vm, dis, size, dbg" +
                                     std::string(vm == VmId::Kr32 ? ", os" : ""));
         return result;
     }
@@ -295,7 +295,7 @@ ParseResult parse(VmId vm, std::vector<std::string_view> args) {
         ++index;
     }
 
-    if (!seen_image && command->name != "os") {
+    if (!seen_image && command->name != "os" && command->name != "dbg") {
         result.error = line(vm, quote(command->name) + " needs an image");
         return result;
     }

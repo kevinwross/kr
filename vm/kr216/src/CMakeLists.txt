@@ -51,6 +51,15 @@ add_library(kr216_app STATIC
 target_include_directories(kr216_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include)
 target_include_directories(kr216_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(kr216_app PUBLIC kr216_core kr216_warnings krcm::app)
+
+if(KR_WITH_DEBUGGER)
+    target_compile_definitions(kr216_app PRIVATE KR216_WITH_DEBUGGER=1)
+    target_include_directories(kr216_app PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../debugger/include")
+    # The embedded entry is defined by the parent directory (after the adapter);
+    # consumers of the app receive it through this link.
+    target_link_libraries(kr216_app PUBLIC kr216_embed)
+endif()
 if(KR216_DISPLAY)
     target_sources(kr216_app PRIVATE display_session.cpp)
     target_link_libraries(kr216_app PRIVATE krcm::presenter)

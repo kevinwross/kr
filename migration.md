@@ -834,11 +834,11 @@ clang test targets, as the compiler's own suite already did.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1186/1186 |
-| Windows Release | 1186/1186 |
-| Linux gcc Debug (mirror) | 1186/1186 |
-| Linux gcc Release (mirror) | 1186/1186 |
-| Linux clang Debug (mirror) | 1186/1186 |
+| Windows Debug | 1190/1190 |
+| Windows Release | 1190/1190 |
+| Linux gcc Debug (mirror) | 1190/1190 |
+| Linux gcc Release (mirror) | 1190/1190 |
+| Linux clang Debug (mirror) | 1190/1190 |
 | Linux ASan/UBSan (mirror) | 1184/1184 (the two release path-hygiene rows do not run) |
 
 **P5 exit is met (2026-12-02).** One command, one summary and one exit code per
@@ -900,12 +900,12 @@ place.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1186/1186 |
-| Windows Release | 1186/1186 |
-| Linux gcc Debug (mirror) | 1186/1186 |
-| Linux gcc Release (mirror) | 1186/1186 |
-| Linux clang Debug (mirror) | 1186/1186 |
-| Linux ASan/UBSan (mirror) | 1184/1184 |
+| Windows Debug | 1190/1190 |
+| Windows Release | 1190/1190 |
+| Linux gcc Debug (mirror) | 1190/1190 |
+| Linux gcc Release (mirror) | 1190/1190 |
+| Linux clang Debug (mirror) | 1190/1190 |
+| Linux ASan/UBSan (mirror) | 1188/1188 |
 | Frozen parity corpus | 216/216 byte-identical |
 | Release archive (build twice, compare, unpack, run) | PASS on Windows and Linux |
 

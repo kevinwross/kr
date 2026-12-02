@@ -127,3 +127,24 @@ not the process status of a debug session.
   Measured: debugger rows **23/23** (`krdbg_*`; the 24th is the platform-boundary
   row) and the demo frame hash `61A0150C361E3C13` still matches its goldens;
   Windows Debug and WSL Debug gates **1186/1186** each with the row table asserted.
+
+- **D3 complete (2026-12-02).** Surface 2 has the `dbg` command and its nine session
+  options, with the schema golden re-recorded and the contract updated (command table,
+  4.8 option table, debugger exit policy). Each adapter moved to its VM
+  (`vm/krN/src/adapter/`), and each VM executable builds a VM-local `krN_embed` from
+  the shared entry and links it through its app library, so the `dbg` command runs the
+  debugger in process: `kr32 dbg <image>`, `kr216 dbg <image>`, `kr232 dbg <image>`,
+  `kr32 dbg os`, and `--load <source> --toolchain <prefix>` all work, headless or
+  windowed. Four smoke rows drive the same host as the window:
+  `kr32_dbg_headless_image`, `kr32_dbg_headless_os`, `kr216_dbg_headless`,
+  `kr232_dbg_headless`; the row table is now 1190 default / 1188 sanitizer.
+
+  Two issues the switch exposed: the adapters did not inherit their VM's
+  path-mapping flags, so the kr232 binary carried `kr232/src` in a dependency-scanner
+  command line (fixed by linking the VM warning interface and disabling C++20 module
+  scanning on the new targets); and the VM app libraries needed the embedded entry as
+  a PUBLIC link so the app tests link it too.
+
+  Measured: Windows Debug **1190/1190**, Linux Debug **1190/1190**, sanitizer
+  **1188/1188**, row tables asserted. `krdbg_demo` is a thin wrapper around the same
+  entry and remains the screenshot/headless harness; its goldens are unchanged.

@@ -1747,4 +1747,49 @@ int run(std::span<const std::string_view> arguments) {
     return 0;
 }
 
+std::vector<std::string> command_arguments(const DebugOptions& options,
+                                           std::string_view image_flag) {
+    std::vector<std::string> words;
+    if (options.embedded_os) {
+        words.emplace_back(std::string(image_flag) + "-os");
+    } else if (!options.image.empty()) {
+        words.emplace_back(image_flag);
+        words.push_back(options.image);
+    }
+    if (!options.load.empty()) {
+        words.emplace_back("--load");
+        words.push_back(options.load);
+    }
+    if (!options.toolchain.empty()) {
+        words.emplace_back("--toolchain");
+        words.push_back(options.toolchain);
+    }
+    if (options.source_root_set && !options.source_root.empty()) {
+        words.emplace_back("--source-root");
+        words.push_back(options.source_root);
+    }
+    if (options.break_line > 0) {
+        words.emplace_back("--break-line");
+        words.push_back(std::to_string(options.break_line));
+    }
+    if (options.instructions > 0) {
+        words.emplace_back("--run");
+        words.push_back(std::to_string(options.instructions));
+    }
+    if (options.frames > 0) {
+        words.emplace_back("--frames");
+        words.push_back(std::to_string(options.frames));
+    }
+    if (options.headless) {
+        words.emplace_back("--headless");
+    }
+    if (options.no_stop_at_main) {
+        words.emplace_back("--no-stop-at-main");
+    }
+    if (options.print_status) {
+        words.emplace_back("--print-status");
+    }
+    return words;
+}
+
 }  // namespace krdbg::embed

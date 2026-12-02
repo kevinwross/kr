@@ -75,8 +75,26 @@ enable_testing()
 add_subdirectory(src)
 add_subdirectory(tools)
 
+# The KDBG adapter belongs to the machine it debugs.
+add_subdirectory(src/adapter)
+
+if(KR_WITH_DEBUGGER)
+    add_library(kr216_embed STATIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/apps/demo/main.cpp")
+    target_include_directories(kr216_embed PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/include")
+    target_compile_definitions(kr216_embed PRIVATE KRDBG_HAVE_KR216=1)
+    target_link_libraries(kr216_embed PRIVATE
+        krdbg_kr216 krdbg_ui krdbg_host ${KRDBG_PLATFORM_TARGET}
+        krc::toolchain krdbg_warnings kr216_warnings)
+endif()
+
 add_executable(kr216 src/entry.cpp)
 target_link_libraries(kr216 PRIVATE krcm::app_entry kr216_app)
+
+if(KR_WITH_DEBUGGER)
+    target_link_libraries(kr216 PRIVATE kr216_embed)
+endif()
 install(TARGETS kr216 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 add_subdirectory(tests)

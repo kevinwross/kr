@@ -126,6 +126,12 @@ if(KR216_BUILD_GUEST_TESTS)
     # once and the later rows depend on it.
     set(hello_image "${CMAKE_CURRENT_BINARY_DIR}/kr216_guest_hello/program.kr216")
 
+# dbg hosts the krdbg surface inside the kr216 executable; headless drives it.
+add_test(NAME kr216_dbg_headless
+    COMMAND $<TARGET_FILE:kr216> dbg ${hello_image} --headless --frames 1)
+set_tests_properties(kr216_dbg_headless PROPERTIES
+    PASS_REGULAR_EXPRESSION "frame hash")
+
     add_test(NAME kr216_app COMMAND kr216_app_test "${hello_image}")
     set_tests_properties(kr216_app PROPERTIES DEPENDS kr216_guest_hello)
 

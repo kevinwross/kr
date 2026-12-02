@@ -75,14 +75,16 @@ constexpr OptionSpec value_enum(std::string_view name,
                       repeatable, values, {}, supports};
 }
 
-constexpr std::array<CommandSpec, 4> kCommands{{
+constexpr std::array<CommandSpec, 5> kCommands{{
     {"vm", kAll, "<image>", "run an image"},
     {"dis", kAll, "<image>", "disassemble an image, no execution"},
     {"size", kAll, "<image>", "section table: name, address, size, alignment, entry, base"},
     {"os", bit(VmId::Kr32), "[<kernel>]", "boot KR32OS (embedded or BIOS+kernel)"},
+    {"dbg", kAll, "[<image>|os]",
+     "debug an image (or, on kr32, the embedded OS) in the krdbg window"},
 }};
 
-constexpr std::array<OptionSpec, 38> kOptions{{
+constexpr std::array<OptionSpec, 47> kOptions{{
     // 4.1 Load.
     value("--base", ValueType::Address, "per-VM",
           vms(implemented(), not_applicable("kr216 images are self-addressed"),
@@ -180,6 +182,16 @@ constexpr std::array<OptionSpec, 38> kOptions{{
     flag("--help", "off", all_implemented()),
     flag("--version", "off", all_implemented()),
     flag("--dump-schema", "off", all_implemented()),
+    // 4.9 Debugger (command: dbg).
+    value("--load", ValueType::Path, "none", all_implemented()),
+    value("--toolchain", ValueType::Path, "none", all_implemented()),
+    value("--source-root", ValueType::Path, "cwd", all_implemented()),
+    value("--break-line", ValueType::Count, "0", all_implemented()),
+    value("--run", ValueType::Count, "0", all_implemented()),
+    value("--frames", ValueType::Count, "0", all_implemented()),
+    flag("--headless", "off", all_implemented()),
+    flag("--no-stop-at-main", "off", all_implemented()),
+    flag("--print-status", "off", all_implemented()),
 }};
 
 constexpr std::array<VmSpec, kVmCount> kVms{{

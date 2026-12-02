@@ -72,6 +72,7 @@ Toolchain properties (target, sysroot, optimisation) are `krc`'s, not the VM's.
 | `dis` | all three | `<image>` | disassemble, no execution | kr32 `dis`, `kr232-dis`, `kr216-dis` executables |
 | `size` | all three | `<image>` | section table: name, address, size, alignment, entry, base | kr32 `size`; new for the other two |
 | `os` | kr32 | optional kernel | boot KR32OS (embedded or BIOS+kernel); shares the machine path the old `--os` flag set | `kr32 os`, `kr32 vm --os` |
+| `dbg` | all three | `[<image>|os]` | open the debugger on an image, or on kr32's embedded OS; `--load <source>` builds and debugs a source | krdbg's separate demo binary as the only host |
 
 `dis` and `size` becoming commands deletes two shipped executables (`kr232-dis.exe`,
 `kr216-dis`). The compiler's round-trip rows run `kr232 dis`, so no separate
@@ -204,7 +205,27 @@ missing a host filesystem. kr232 has no block device at all (G-022); kr216 has n
 device and its SYS table stops at 5 (G-021). kr216's implementation carries an extra risk —
 a 64 KiB address space may not fit the stdio layer, so the file API may land before stdio.
 
-### 4.8 Process and introspection (every command)
+### 4.8 Debugger (command: `dbg`)
+
+| Option | Kind | Default | kr32 | kr216 | kr232 | Replaces |
+|---|---|---|---|---|---|---|
+| `--load <path>` | path | none | yes | yes | yes | krdbg `--load` |
+| `--toolchain <dir>` | path | none | yes | yes | yes | krdbg `--toolchain` |
+| `--source-root <dir>` | path | cwd | yes | yes | yes | krdbg `--source-root` |
+| `--break-line <n>` | count | none | yes | yes | yes | krdbg `--break-line` |
+| `--run <n>` | count | none | yes | yes | yes | krdbg `--run` |
+| `--frames <n>` | count | none | yes | yes | yes | krdbg `--frames` |
+| `--headless` | flag | off | yes | yes | yes | krdbg `--headless` |
+| `--no-stop-at-main` | flag | off | yes | yes | yes | krdbg `--no-stop-at-main` |
+| `--print-status` | flag | off | yes | yes | yes | krdbg `--print-status` |
+
+The debugger is **inside the VM executable**: the VM hosts the same krdbg surface and
+window the standalone demo used, with its own adapter linked. `dbg` is a session, so it
+also accepts the execution options where they describe the machine it debugs; the
+options above are the session controls. `--headless` renders and exits, which is how the
+automated rows drive the same host as the window.
+
+### 4.9 Process and introspection (every command)
 
 | Option | Kind | Notes |
 |---|---|---|
@@ -212,7 +233,7 @@ a 64 KiB address space may not fit the stdio layer, so the file API may land bef
 | `--version` | flag | `krvm surface 2 (schema 2)` + `<vm> <version>` |
 | `--dump-schema` | flag | the whole family document, byte-identical from any VM |
 
-### 4.9 Deleted names
+### 4.10 Deleted names
 
 | Deleted | Because |
 |---|---|
@@ -240,7 +261,9 @@ a 64 KiB address space may not fit the stdio layer, so the file API may land bef
 | unhandled trap | 126 |
 | host error: usage, unreadable image/symbols/screenshot path, failed load or init | 125 |
 
-One policy, no switch. The collision is documented: a guest that exits 124, 125 or 126 is
+One policy, no switch. A `dbg` session adds its own mapping: the window closed by the
+user or `--frames` reached exits 0; an unreadable image, failed build or failed load
+exits 125; the guest's own status is not the debug session's status. The collision is documented: a guest that exits 124, 125 or 126 is
 indistinguishable from the corresponding host stop.
 
 Output: results and observations on stdout; diagnostics on stderr. `--stats` is printed by

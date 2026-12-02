@@ -187,8 +187,29 @@ target_include_directories(kr232_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(kr232_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(kr232_app PUBLIC kr232_core kr232_warnings krcm::app)
 
+# The KDBG adapter belongs to the machine it debugs.
+add_subdirectory(src/adapter)
+
+if(KR_WITH_DEBUGGER)
+    add_library(kr232_embed STATIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/apps/demo/main.cpp")
+    target_include_directories(kr232_embed PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/include")
+    target_compile_definitions(kr232_embed PRIVATE KRDBG_HAVE_KR232=1)
+    target_link_libraries(kr232_embed PRIVATE
+        krdbg_kr232 krdbg_ui krdbg_host ${KRDBG_PLATFORM_TARGET}
+        krc::toolchain krdbg_warnings kr232_warnings)
+endif()
+
 add_executable(kr232 src/entry.cpp)
 target_link_libraries(kr232 PRIVATE krcm::app_entry kr232_app)
+
+if(KR_WITH_DEBUGGER)
+    target_compile_definitions(kr232_app PRIVATE KR232_WITH_DEBUGGER=1)
+    target_include_directories(kr232_app PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../debugger/include")
+    target_link_libraries(kr232_app PUBLIC kr232_embed)
+endif()
 install(TARGETS kr232 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 # The display host is the only user of the presenter. The definition is always
 # present so `src/display.cpp` has one branch to compile: with the package, the
@@ -264,6 +285,13 @@ endif()
 # its source, so a clean tree has the inputs the tests below read.
 set(KR232_KERNEL_IMAGE "${PROJECT_BINARY_DIR}/kernel.kr232")
 set(KR232_FIXTURE_DIR "${PROJECT_BINARY_DIR}/fixtures")
+
+# dbg hosts the krdbg surface inside the kr232 executable; headless drives it.
+add_test(NAME kr232_dbg_headless
+    COMMAND $<TARGET_FILE:kr232> dbg ${KR232_FIXTURE_DIR}/display-stdio.kr232
+            --headless --frames 1)
+set_tests_properties(kr232_dbg_headless PROPERTIES
+    PASS_REGULAR_EXPRESSION "frame hash")
 
 # The `krvm surface 1` contract files live in the compiler checkout beside the
 # library. The schema document is what a --dump-schema document must satisfy, and

@@ -187,6 +187,17 @@ set_tests_properties(kr32_trap_scan_candidate PROPERTIES
 
 add_test(NAME kr32_run_cxx_demo
     COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_cxx.kr32)
+
+# The in-VM debugger: the VM executable hosts the krdbg surface itself. Headless
+# mode drives the same host the window uses, so the row is a real debug session.
+add_test(NAME kr32_dbg_headless_image
+    COMMAND $<TARGET_FILE:kr32> dbg ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --headless --frames 1)
+set_tests_properties(kr32_dbg_headless_image PROPERTIES
+    PASS_REGULAR_EXPRESSION "frame hash")
+add_test(NAME kr32_dbg_headless_os
+    COMMAND $<TARGET_FILE:kr32> dbg os --headless --frames 1)
+set_tests_properties(kr32_dbg_headless_os PROPERTIES
+    PASS_REGULAR_EXPRESSION "frame hash")
 set_tests_properties(kr32_run_cxx_demo PROPERTIES PASS_REGULAR_EXPRESSION "HALTED exit=42")
 
 add_test(NAME kr32_run_cxx_libc
