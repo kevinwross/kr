@@ -1,0 +1,94 @@
+#!/bin/bash
+# The merged tree's Linux gate: configure, build and test one or more presets.
+#
+# Usage: scripts/gate-linux.sh [--preset <name>]... [--skip-tests] [--sanitize]
+#                             [--in-place]
+#
+# Default: linux-gcc-debug (the batch-gate Linux row). A batch gate runs Windows
+# Debug and this row; a milestone gate adds linux-gcc-release and linux-sanitize.
+# A failing preset does not stop the others: the whole picture is more useful than
+# the first error, and the exit code says whether anything failed.
+#
+# Linux builds run from the ext4 mirror, never from /mnt/c: a mount build carries
+# mount paths in its debug data and has too-coarse timestamps for an incremental
+# build. Started from a /mnt path, this script refreshes ~/mirrors/kr and
+# re-executes itself there; --in-place opts out for the rare mount build.
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 1
+
+IN_PLACE=0
+for argument in "$@"; do
+    if [ "$argument" = "--in-place" ]; then IN_PLACE=1; fi
+done
+case "$ROOT" in
+    /mnt/*)
+        if [ "$IN_PLACE" = "1" ]; then
+            echo "gate-linux: building on $ROOT (--in-place): debug paths will carry the mount" >&2
+        else
+            MIRROR_TOOL="${KR_MIRROR_TOOL:-$ROOT/scripts/kr-mirror.sh}"
+            if [ ! -f "$MIRROR_TOOL" ]; then
+                echo "gate-linux: $ROOT is a /mnt path and no mirror tool was found at '$MIRROR_TOOL'; set KR_MIRROR_TOOL or pass --in-place" >&2
+                exit 2
+            fi
+            sh "$MIRROR_TOOL" --wait 600 >&2
+            MIRROR="$HOME/mirrors/kr"
+            echo "gate-linux: source was $ROOT; building from the mirror at $MIRROR" >&2
+            exec bash "$MIRROR/scripts/gate-linux.sh" "$@"
+        fi
+        ;;
+esac
+
+# GCC 15 in this WSL image intermittently segfaults while garbage-collecting, so
+# the x86_64 rows stay at eight jobs (migration.md §7.1a).
+CORES="$(nproc 2>/dev/null || echo 4)"
+if [ "$(uname -m 2>/dev/null || echo unknown)" = "x86_64" ]; then
+    JOBS=8
+else
+    JOBS="$CORES"
+fi
+[ "$JOBS" -lt 1 ] && JOBS=1
+
+PRESETS="linux-gcc-debug"
+SKIP_TESTS=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --preset) shift; PRESETS="${1:-}";;
+        --preset=*) PRESETS="${1#--preset=}";;
+        --skip-tests) SKIP_TESTS=1;;
+        --sanitize) PRESETS="$PRESETS linux-sanitize";;
+        --in-place) ;;
+        *) echo "gate-linux: unknown option '$1'" >&2; exit 2;;
+    esac
+    shift
+done
+
+FAILED=0
+for preset in $PRESETS; do
+    echo "== preset $preset"
+    if ! cmake --preset "$preset" >&2; then
+        echo "gate-linux: configure failed for $preset" >&2
+        FAILED=1
+        continue
+    fi
+    if ! cmake --build --preset "$preset" -- -j "$JOBS" 2>&1 | tail -5; then
+        echo "gate-linux: build failed for $preset" >&2
+        FAILED=1
+        continue
+    fi
+    if [ "$SKIP_TESTS" = "0" ]; then
+        if ! ctest --preset "$preset"; then
+            echo "gate-linux: tests failed for $preset" >&2
+            FAILED=1
+            continue
+        fi
+    fi
+    echo "gate-linux: $preset PASS"
+done
+
+if [ "$FAILED" -ne 0 ]; then
+    echo "gate-linux: FAILED" >&2
+    exit 1
+fi
+echo "gate-linux: PASS"

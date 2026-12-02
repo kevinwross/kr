@@ -630,8 +630,19 @@ notices index, `AGENTS.md`) builds both components, and their build files moved 
 Measured from the root configure: **Windows Debug 1011/1011** (1003 krc + 8 krcm) and
 **Windows Release 1011/1011**; `cmake --install` yields exactly two packages (`krc`,
 `krcm`), and a separate project calling `find_package(krc)` and `find_package(krcm)`
-builds and runs. Remaining in P1: the WSL gate from the mirror and the parity run against
-the frozen corpus.
+builds and runs.
+
+The Linux gate then ran from the ext4 mirror (`$HOME/mirrors/kr`, refreshed by
+`scripts/kr-mirror.sh`, re-executed by `scripts/gate-linux.sh`): **753/753 pass** in 15 s
+(745 compiler + 8 `krcm`; Linux registers fewer compiler rows than Windows because the
+Windows VM binaries do not run there). The compiler parity harness recorded and verified
+**216/216 byte-identical** cases against the frozen reference compiler
+(`p0/parity/`), covering assembly, KRO objects and IR dumps for the three runnable targets
+at `-O1` and `-O2`. Root gate entry points are `scripts/gate-windows.ps1` and
+`scripts/gate-linux.sh`.
+
+**P1 exit is met**, with the measured counts carried forward: Windows Debug 1011/1011,
+Windows Release 1011/1011, Linux Debug 753/753, two installable packages, parity green.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
