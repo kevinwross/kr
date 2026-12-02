@@ -1,4 +1,4 @@
-set(KRC_TEST_OUTPUT_DIR "${CMAKE_BINARY_DIR}/stage/tests")
+set(KRC_TEST_OUTPUT_DIR "${PROJECT_BINARY_DIR}/stage/tests")
 file(MAKE_DIRECTORY "${KRC_TEST_OUTPUT_DIR}")
 
 add_executable(krcm_tests
@@ -47,20 +47,20 @@ add_test(NAME krcm_presenter_screenshot_golden
 # and builds a separate project against find_package(krcm).
 add_test(NAME krcm_display_package_consumer
     COMMAND ${CMAKE_COMMAND}
-            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DBUILD_DIR=${PROJECT_BINARY_DIR}
             -DWORK=${KRC_TEST_OUTPUT_DIR}/krcm_display_package
             "-DCONFIG=$<CONFIG>"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayPackage.cmake)
 add_test(NAME krcm_presenter_package_consumer
     COMMAND ${CMAKE_COMMAND}
-            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DBUILD_DIR=${PROJECT_BINARY_DIR}
             -DWORK=${KRC_TEST_OUTPUT_DIR}/krcm_presenter_package
             "-DCONFIG=$<CONFIG>"
             -DEXPECT_BACKEND=${KRC_PRESENTER_BACKEND}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckPresenterPackage.cmake)
 add_test(NAME krcm_vmcli_package_consumer
     COMMAND ${CMAKE_COMMAND}
-            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DBUILD_DIR=${PROJECT_BINARY_DIR}
             -DWORK=${KRC_TEST_OUTPUT_DIR}/krcm_vmcli_package
             "-DCONFIG=$<CONFIG>"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckVmcliPackage.cmake)

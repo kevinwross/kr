@@ -1,0 +1,29 @@
+# The component registry (migration.md §3.2). The root configure adds exactly the
+# directories named here, in this order, and nothing else; a new component becomes
+# part of the tree by editing this file rather than the root CMakeLists.
+#
+# Every component also builds standalone: each directory has its own project() and
+# its own build entry point, so a component change is checked without the whole
+# tree. The root build is the integration configure, not the only configure.
+
+set(KR_COMPONENTS krcm krc)
+
+option(KR_WITH_KRCM "Build the krcm host layer (display, presenter, vmcli)" ON)
+option(KR_WITH_KRC "Build the compiler (krc, krld)" ON)
+
+if(NOT KR_WITH_KRCM)
+    list(REMOVE_ITEM KR_COMPONENTS krcm)
+endif()
+if(NOT KR_WITH_KRC)
+    list(REMOVE_ITEM KR_COMPONENTS krc)
+endif()
+
+# P2 adds `vm/kr232`, `vm/kr216`, `vm/kr32` and P3 adds `debugger` to KR_COMPONENTS
+# with matching KR_WITH_* switches. Until then they are not configured at all, so a
+# missing component directory is not an error.
+set(KR_FUTURE_COMPONENTS "vm/kr232" "vm/kr216" "vm/kr32" "debugger")
+
+# Guest roots are compiled by krc, never by the host compiler. They are registered
+# here so the host/guest guard (migration.md §7.5) can reject a host target that
+# names one; the list is empty until P2 imports the first VM.
+set(KR_GUEST_ROOTS "")

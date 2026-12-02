@@ -621,9 +621,17 @@ The override invocation, which points the three VMs at the old trees' copies:
 
 The `krcm` split landed as its own project (display, presenter, vmcli; one `krcm` package
 with three targets): krc is **1003/1003** (the 7 host-layer rows left with their code) and
-krcm is **8/8** on Windows Debug, including the three installed-package consumers. Remaining
-in P1: the top-level scaffold, the Release row, the WSL gate from the mirror, and the
-two-package install proved together at the top level.
+krcm is **8/8** on Windows Debug, including the three installed-package consumers.
+
+The top-level scaffold then landed: one root configure (`project(kr)`, a
+`cmake/KrLayout.cmake` component registry, root `CMakePresets.json`, one `LICENSE`, one
+notices index, `AGENTS.md`) builds both components, and their build files moved from
+`CMAKE_SOURCE_DIR`/`CMAKE_BINARY_DIR` to `PROJECT_*` so each still builds standalone.
+Measured from the root configure: **Windows Debug 1011/1011** (1003 krc + 8 krcm) and
+**Windows Release 1011/1011**; `cmake --install` yields exactly two packages (`krc`,
+`krcm`), and a separate project calling `find_package(krc)` and `find_package(krcm)`
+builds and runs. Remaining in P1: the WSL gate from the mirror and the parity run against
+the frozen corpus.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

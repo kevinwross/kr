@@ -47,9 +47,9 @@ add_executable(krc_tests
 )
 target_link_libraries(krc_tests PRIVATE
     krc::toolchain krc_fixture_extractor)
-target_include_directories(krc_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
-target_include_directories(krc_tests SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/doctest")
-target_compile_definitions(krc_tests PRIVATE KRC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_include_directories(krc_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_include_directories(krc_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/doctest")
+target_compile_definitions(krc_tests PRIVATE KRC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_compile_features(krc_tests PRIVATE cxx_std_20)
 krc_apply_warnings(krc_tests)
 
@@ -102,8 +102,8 @@ add_test(NAME krc_tests COMMAND krc_tests)
 # and the renderer is integer arithmetic.
 add_test(NAME krc_tree_boundary
     COMMAND ${CMAKE_COMMAND}
-            -DSOURCE=${CMAKE_SOURCE_DIR}
-            -P ${CMAKE_SOURCE_DIR}/cmake/CheckTreeBoundary.cmake)
+            -DSOURCE=${PROJECT_SOURCE_DIR}
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckTreeBoundary.cmake)
 
 if(TARGET krc)
     add_test(NAME krc_version COMMAND $<TARGET_FILE:krc> --version)
@@ -142,7 +142,7 @@ if(TARGET krc)
     # long_long_bits as zero.
     add_test(NAME krc_kr232_sysroot_widths
         COMMAND $<TARGET_FILE:krc> --target=kr232 -fsyntax-only
-                --sysroot ${CMAKE_SOURCE_DIR}/sysroot
+                --sysroot ${PROJECT_SOURCE_DIR}/sysroot
                 "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_stdint.c")
 
     # A frame-size check at the boundary: one int local is one 4-byte slot, so the
@@ -170,7 +170,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/empty_translation_unit.c
                     -DOUT=${KRC_TEST_OUTPUT_DIR}/empty_translation_unit.${no_function_target}.s
                     "-DEXPECT=target ${no_function_target}"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
         add_test(NAME krc_global_only_asm_${no_function_target}
             COMMAND ${CMAKE_COMMAND}
                     -DEXE=$<TARGET_FILE:krc>
@@ -178,7 +178,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_only.c
                     -DOUT=${KRC_TEST_OUTPUT_DIR}/global_only.${no_function_target}.s
                     "-DEXPECT=target ${no_function_target}"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
         add_test(NAME krc_empty_translation_unit_object_${no_function_target}
             COMMAND $<TARGET_FILE:krc> -c
                     "--target=${no_function_target}"
@@ -207,7 +207,7 @@ if(TARGET krc)
     # The two kr232 containers the dump and executed rows read are build output:
     # they are compiled and linked here from their sources, with the source root
     # named so the debug data carries a relative path.
-    set(KRC_KR232_IMAGE_DIR "${CMAKE_BINARY_DIR}/kr232-images")
+    set(KRC_KR232_IMAGE_DIR "${PROJECT_BINARY_DIR}/kr232-images")
     function(krc_build_kr232_test_image name entry)
         add_custom_command(
             OUTPUT "${KRC_KR232_IMAGE_DIR}/${name}.kr232"
@@ -218,8 +218,8 @@ if(TARGET krc)
             COMMAND $<TARGET_FILE:krld> "--entry=${entry}" --base=0x200
                     "${KRC_KR232_IMAGE_DIR}/${name}.o"
                     -o "${KRC_KR232_IMAGE_DIR}/${name}.kr232"
-            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-            DEPENDS "${CMAKE_SOURCE_DIR}/tests/fixtures/${name}.s" krc krld
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+            DEPENDS "${PROJECT_SOURCE_DIR}/tests/fixtures/${name}.s" krc krld
             COMMENT "Building the kr232 test image ${name}.kr232"
             VERBATIM)
     endfunction()
@@ -247,13 +247,13 @@ if(TARGET krc)
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_KR232_IMAGE_DIR}/kr232-fixture.kr232
                     -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         add_test(NAME krc_kr232_run_wrong_exit
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_KR232_IMAGE_DIR}/kr232-fixture.kr232
                     -DEXPECT_EXIT=7
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_kr232_run_wrong_exit PROPERTIES WILL_FAIL TRUE)
 
         # The drawing fixture: one pixel into the back surface, a flip, a clean
@@ -265,14 +265,14 @@ if(TARGET krc)
                     -DIMAGE=${KRC_KR232_IMAGE_DIR}/kr232-draw.kr232
                     -DEXPECT_EXIT=0
                     -DFRAME_HASH=e8bda242f061f369
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         add_test(NAME krc_kr232_wrong_frame
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_KR232_IMAGE_DIR}/kr232-draw.kr232
                     -DEXPECT_EXIT=0
                     -DFRAME_HASH=0000000000000000
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_kr232_wrong_frame PROPERTIES WILL_FAIL TRUE)
 
         # The first compiled programs: a byte stored to a frame slot and loaded
@@ -283,11 +283,11 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_charload.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_charload
                     -DEXPECT_EXIT=65
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         # The round trip and the frame rows read the image back, so a configured
         # emulator with no disassembler beside it is a configuration error rather
         # than a suite that quietly registers fewer rows (ADR 0062). KRC_KR232_DIS
@@ -304,11 +304,11 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_frame_objects.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_frame_layout
                     -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckKr232FrameLayout.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckKr232FrameLayout.cmake)
         # A frame whose objects sit deeper than a signed-byte displacement: the
         # address has to be formed in R8, and every object must still end below FP.
         add_test(NAME krc_kr232_deep_frame
@@ -316,13 +316,13 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_deep_frame.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_deep_frame
                     -DEXPECT_EXIT=3
                     -DEXPECT_PARAM=seed
                     -DMIN_DEPTH=128
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckKr232FrameLayout.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckKr232FrameLayout.cmake)
         # Windows reports a 32-bit process status, POSIX only the low eight bits.
         if(WIN32)
             set(KR232_EXIT300_PROCESS_ARG -DEXPECT_EXIT=300)
@@ -337,16 +337,16 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_runtime.c
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_runtime
                     -DEXPECT_CONSOLE=total=55 float=8
                     -DEXPECT_STATUS=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A program built against the installed packages: the header declares
         # cons_puts and the staged object defines it. Without the package objects
@@ -357,14 +357,14 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_console.c
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
                     -DPACKAGES=${KRC_STAGE_SYSROOT}/kr232/lib
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_packages
                     -DEXPECT_CONSOLE=packages
                     -DEXPECT_STATUS=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The shared display API end to end: examples/ttt.c drives the cursor,
         # colours and key queue through SYS 5. The scripted keys end the game and
@@ -374,8 +374,8 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/examples/ttt.c
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${PROJECT_SOURCE_DIR}/examples/ttt.c
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/include
                     -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_ttt
@@ -383,7 +383,7 @@ if(TARGET krc)
                     -DEXPECT_TRANSCRIPT=Score: you
                     -DEXPECT_STATUS=0
                     -DMAX_STEPS=5000000
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
 
         # The common cycle counter (krc/cycles.h): two readings around a loop
@@ -394,17 +394,17 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/tests/fixtures/c/cycles.c
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${PROJECT_SOURCE_DIR}/tests/fixtures/c/cycles.c
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/include
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DFAR_CALLS=1
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_cycles
                     -DMAX_STEPS=5000000
                     -DEXPECT_TRANSCRIPT=cycles elapsed
                     -DEXPECT_STATUS=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A status above 2^31: the machine keeps the whole word, and only the
         # printed status can carry it because a POSIX process status cannot.
@@ -413,61 +413,61 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/status-high.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_status_high
                     -DEXPECT_STATUS=2147483653
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         # An array global must not overlap the globals after it.
         add_test(NAME krc_kr232_globals
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_globals.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_globals
                     -DEXPECT_EXIT=12
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         add_test(NAME krc_kr232_three_functions
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_three_functions.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_three_functions
                     -DEXPECT_EXIT=131
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_kr232_run_varargs
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_varargs.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_varargs
                     -DEXPECT_EXIT=45
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
     add_test(NAME krc_kr232_varargs_function
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR232_VM}
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_varargs_fn.c
-                -DINCLUDE=${CMAKE_SOURCE_DIR}/sysroot/kr232/include
+                -DINCLUDE=${PROJECT_SOURCE_DIR}/sysroot/kr232/include
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_varargs_function
                 -DEXPECT_EXIT=0
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_kr232_encoding_roundtrip
                 COMMAND ${CMAKE_COMMAND}
                         -DKRC=$<TARGET_FILE:krc>
                         -DKRLD=$<TARGET_FILE:krld>
                         -DDIS=${KRC_KR232_DIS}
                         -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_encoding_roundtrip/roundtrip
-                        -P ${CMAKE_SOURCE_DIR}/cmake/CheckKr232EncodingRoundTrip.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/CheckKr232EncodingRoundTrip.cmake)
         # ADR 0062, executed: a base formed 128 bytes below a .data word, loaded
         # through [r3+128]. The fixture cannot assemble before the fix, so this row
         # shows the new form runs and not merely that it decodes.
@@ -476,52 +476,52 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kr232_offset_form.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_offset_form
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_kr232_run_exit300
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_exit300.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_exit300
                     -DEXPECT_STATUS=300
                     ${KR232_EXIT300_PROCESS_ARG}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_kr232_run_fp
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_fp.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_fp
                     -DEXPECT_EXIT=4
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_kr232_run_return42
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_return42.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_return42
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_kr232_run_add
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_add.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_add
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         # Both sides of one branch: the false path falls through to 42, the true
         # path takes the early return. A single test would not show the branch is
         # decided rather than always taken.
@@ -530,21 +530,21 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_branch.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_branch_false
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_kr232_run_branch_true
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_branch_true.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_branch_true
                     -DEXPECT_EXIT=1
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         # By-value parameters: a char and a short arrive in R2 and R3 and the sum
         # comes back in R2, so 65 + 0 proves the call and both narrow loads.
         add_test(NAME krc_kr232_run_params
@@ -552,11 +552,11 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_params.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_params
                     -DEXPECT_EXIT=65
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         # The runtime's console path: putchar_ writes the terminal page and the
         # transcript is what a reader would see.
         add_test(NAME krc_kr232_run_transcript
@@ -564,13 +564,13 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc.c
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc.c
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_hello.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_transcript
                     -DEXPECT_EXIT=0
                     -DEXPECT_TRANSCRIPT=Hi!
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The drawing packages: gfx_fill_rect into the back surface, then a flip.
         # The hash differs from a flip-only program's, which is what makes this
@@ -580,15 +580,15 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/gfx.c
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/gfx.c
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_draw.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_gfx_draw
-                    -DINCLUDE=${CMAKE_SOURCE_DIR}/sysroot/kr232/include
+                    -DINCLUDE=${PROJECT_SOURCE_DIR}/sysroot/kr232/include
                     -DEXPECT_EXIT=0
                     -DEXPECT_FRAME=438710e84aa0bd25
                     -DBLANK_IMAGE=${KRC_KR232_BLANK_IMAGE}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The console package writes the console page, and the emulator's
         # transcript prints those bytes, so the text a program wrote is readable.
@@ -597,14 +597,14 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/cons.c
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/cons.c
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cons.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_cons
-                    -DINCLUDE=${CMAKE_SOURCE_DIR}/sysroot/kr232/include
+                    -DINCLUDE=${PROJECT_SOURCE_DIR}/sysroot/kr232/include
                     -DEXPECT_EXIT=0
                     -DEXPECT_TRANSCRIPT=cons!
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The three-char record by value: the copy must be size-exact, so 1 + 2 + 3
         # is 6 only if each member landed at its own byte.
@@ -613,11 +613,11 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_struct.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_struct
                     -DEXPECT_EXIT=6
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A record returned by value: the callee copies into the destination the
         # caller names in R6, and 4 + 5 + 6 is 15 only if all three bytes arrived.
@@ -626,11 +626,11 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_sret.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_sret
                     -DEXPECT_EXIT=15
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A call whose result is a record argument: the inner call returns into a
         # temporary and the outer takes it as a memory-class parameter.
@@ -639,11 +639,11 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_nested.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_nested
                     -DEXPECT_EXIT=15
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A virtual call through a base pointer reaches the override: 2, not 4.
         # Now that kKr232.has_eh is true (ADR 0065), the destructor-bearing C++
@@ -657,12 +657,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_virtual.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_virtual
                     -DEXPECT_EXIT=2
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The reserved typeinfo word below the vptr must be present and zero: this
         # program reads it and returns it, so 0 is the assertion.
@@ -671,19 +671,19 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_typeinfo.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_typeinfo
                     -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The keyboard package has no way to be exercised without input injection,
         # so its check is that it compiles against the profile's headers.
         add_test(NAME krc_kr232_input_compiles
             COMMAND $<TARGET_FILE:krc> -c --target kr232
-                    -I ${CMAKE_SOURCE_DIR}/sysroot/kr232/include
-                    ${CMAKE_SOURCE_DIR}/targets/kr232/runtime/input.c
+                    -I ${PROJECT_SOURCE_DIR}/sysroot/kr232/include
+                    ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/input.c
                     -o "${KRC_TEST_OUTPUT_DIR}/kr232_input.o")
 
         # The KDBG invariants a debugger relies on, on a compiled image: target 5,
@@ -692,10 +692,10 @@ if(TARGET krc)
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_add.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_kdbg_invariants
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckKr232Kdbg.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckKr232Kdbg.cmake)
 
 
         # The gate's C++ program: a class with a virtual call, a record by value, a
@@ -705,12 +705,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cpp.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_cpp
                     -DEXPECT_EXIT=17
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # --- C++ exception handling, KR232 (ADR 0065; kr232-plan §15) --------
         # Every row in this group links libc_full, fileio_full and eh.s.
@@ -728,9 +728,9 @@ if(TARGET krc)
         # than rel16 reaches, so these rows do need wide calls: they pass eh.s
         # through EXTRA_NO_FAR, which BuildAndRunKr232.cmake assembles without
         # --far-calls. Any row that must turn FAR_CALLS on does the same.
-        set(KR232_EH_RUNTIME ${CMAKE_SOURCE_DIR}/targets/kr232/runtime/eh.s)
-        set(KR232_EH_FILEIO ${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s)
-        set(KR232_EH_LIBC ${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c)
+        set(KR232_EH_RUNTIME ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s)
+        set(KR232_EH_FILEIO ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s)
+        set(KR232_EH_LIBC ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c)
         set(KR232_EH_INCLUDE ${KRC_STAGE_SYSROOT}/kr232/include)
 
         # The plan's exceptions pair: the link row writes the image and the run
@@ -742,7 +742,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exceptions.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -751,13 +751,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_exceptions_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_exceptions_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_exceptions_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_exceptions_kr232 PROPERTIES
             DEPENDS krc_link_exceptions_kr232)
 
@@ -769,7 +769,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -778,13 +778,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_exception_cleanup_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_exception_cleanup_kr232 PROPERTIES
             DEPENDS krc_link_exception_cleanup_kr232)
 
@@ -796,7 +796,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup_base.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -805,13 +805,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_base_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_exception_cleanup_base_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_exception_cleanup_base_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_exception_cleanup_base_kr232 PROPERTIES
             DEPENDS krc_link_exception_cleanup_base_kr232)
 
@@ -822,7 +822,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_destructor_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -831,13 +831,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_destructor_terminate_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_noexcept_destructor_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_destructor_terminate_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_noexcept_destructor_terminate_kr232 PROPERTIES
             DEPENDS krc_link_noexcept_destructor_terminate_kr232)
         add_test(NAME krc_link_noexcept_copy_terminate_kr232
@@ -845,7 +845,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_copy_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -854,13 +854,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_copy_terminate_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_noexcept_copy_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_copy_terminate_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_noexcept_copy_terminate_kr232 PROPERTIES
             DEPENDS krc_link_noexcept_copy_terminate_kr232)
 
@@ -871,12 +871,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_constructor_only.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_copy_constructor_only_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # Copy-assignment selection on KR232: an in-class and an out-of-line
         # operator=, a base subobject, a member and array elements, self
@@ -886,12 +886,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_assignment_selection.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_copy_assignment_selection_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # Copy versus move assignment and element-wise array assignment on KR232:
         # 42 only if every selection and count holds.
@@ -900,12 +900,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/move_assignment.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_move_assignment_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # Same-name member overloads on KR232: argument count and argument type
         # select the overload, a const receiver reaches the const one, and a
@@ -916,12 +916,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_overloads.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_overloads_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # `std::string = "text"` on KR232: the declared operator=(const char*)
         # is reached and the literal is assigned. libc_full supplies malloc;
@@ -931,15 +931,15 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_assignment.cpp
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_string_assignment_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # An explicit member copy-initialiser copy-constructs the member through
         # the hidden-pointer boundary on KR232; 42 only if every count holds.
@@ -948,12 +948,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_copy_initializer.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_copy_initializer_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The same direct-construction principle on KR232: the elided member
         # initialiser runs one constructor and no copy.
@@ -962,12 +962,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_direct_initializer.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_direct_initializer_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A prvalue returned by a call is elided into the member on KR232 too:
         # one construction, zero copies.
@@ -976,12 +976,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_call_initializer.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_member_call_initializer_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A file-scope copy initialiser runs the copy constructor on KR232: one
         # copy construction, one default construction for the source.
@@ -990,12 +990,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_copy_initializer.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_copy_initializer_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A file-scope direct-initialisation with an argument calls the
         # constructor that matches it: `S by_value(5)` runs `S(int)`, and
@@ -1006,12 +1006,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_value_initializer.cpp
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_value_initializer_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # A floating-point global is data in the object, not a zero fill plus a
         # run-time store: the probe translation unit defines no `main`, so its
@@ -1023,12 +1023,12 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer.c
                     -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer_data.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_float_initializer_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The ADR 0068 dated amendment's indirect paths, now exercised on KR232
         # too: deleting through the vtable's destructor slot runs the derived
@@ -1040,7 +1040,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_destructor_delete.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1048,17 +1048,17 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_virtual_destructor_delete_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_lambda_function_pointer_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_function_pointer.cpp
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_lambda_function_pointer_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         # The terminate contract through the same two indirect paths: 134 is the
         # uncaught-exception status, not the handler's value.
         add_test(NAME krc_link_noexcept_virtual_destructor_terminate_kr232
@@ -1066,7 +1066,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_virtual_destructor_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1075,13 +1075,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_virtual_destructor_terminate_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_noexcept_virtual_destructor_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_virtual_destructor_terminate_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_noexcept_virtual_destructor_terminate_kr232 PROPERTIES
             DEPENDS krc_link_noexcept_virtual_destructor_terminate_kr232)
         add_test(NAME krc_link_noexcept_function_pointer_terminate_kr232
@@ -1089,7 +1089,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_function_pointer_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1098,13 +1098,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_function_pointer_terminate_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_noexcept_function_pointer_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_noexcept_function_pointer_terminate_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_noexcept_function_pointer_terminate_kr232 PROPERTIES
             DEPENDS krc_link_noexcept_function_pointer_terminate_kr232)
 
@@ -1115,7 +1115,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_noexcept_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1124,13 +1124,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_noexcept_terminate_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_function_pointer_noexcept_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_noexcept_terminate_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_function_pointer_noexcept_terminate_kr232 PROPERTIES
             DEPENDS krc_link_function_pointer_noexcept_terminate_kr232)
 
@@ -1141,7 +1141,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_global_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1150,13 +1150,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_global_terminate_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_function_pointer_global_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_global_terminate_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_function_pointer_global_terminate_kr232 PROPERTIES
             DEPENDS krc_link_function_pointer_global_terminate_kr232)
 
@@ -1167,7 +1167,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_not_enforced.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1176,13 +1176,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_not_enforced_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_function_pointer_not_enforced_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_not_enforced_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_function_pointer_not_enforced_kr232 PROPERTIES
             DEPENDS krc_link_function_pointer_not_enforced_kr232)
 
@@ -1193,7 +1193,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_noexcept_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1202,13 +1202,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_noexcept_terminate_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_function_pointer_type_noexcept_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_noexcept_terminate_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_function_pointer_type_noexcept_terminate_kr232 PROPERTIES
             DEPENDS krc_link_function_pointer_type_noexcept_terminate_kr232)
 
@@ -1219,7 +1219,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_not_enforced.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1228,13 +1228,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_not_enforced_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_function_pointer_type_not_enforced_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_function_pointer_type_not_enforced_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_function_pointer_type_not_enforced_kr232 PROPERTIES
             DEPENDS krc_link_function_pointer_type_not_enforced_kr232)
 
@@ -1245,7 +1245,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_cleanup.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1254,13 +1254,13 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_link_goto_cleanup_kr232
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
         add_test(NAME krc_run_goto_cleanup_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/krc_link_goto_cleanup_kr232/kr232_program.kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr232Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_run_goto_cleanup_kr232 PROPERTIES
             DEPENDS krc_link_goto_cleanup_kr232)
 
@@ -1271,7 +1271,7 @@ if(TARGET krc)
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_uncaught.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1280,7 +1280,7 @@ if(TARGET krc)
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_uncaught_kr232
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
 # A by-value handler parameter whose copy constructor throws while entering the
 # handler must terminate: the old code caught that new exception in the
@@ -1290,7 +1290,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
             -DKRC=$<TARGET_FILE:krc>
             -DKRLD=$<TARGET_FILE:krld>
             -DVM=${KRC_KR232_VM}
-            -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+            -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_catch_copy_terminate.cpp
             -DLIBC=${KR232_EH_LIBC}
             -DEXTRA=${KR232_EH_FILEIO}
@@ -1299,7 +1299,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
             -DFAR_CALLS=ON
             -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_catch_copy_terminate_kr232
             -DEXPECT_EXIT=134
-            -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The positive half of the weak-stub split: both fileio_full.s and eh.s
         # are linked, the throw crosses a cleanup pad (so _Unwind_Resume runs),
@@ -1311,7 +1311,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_weak_override.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1320,7 +1320,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_weak_override_kr232
                     -DEXPECT_EXIT=97
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The pad-entry SP restore (ADR 0065 §Backend): a cleanup pad whose
         # destructor calls a function, and a handler that calls one. 26 is
@@ -1331,7 +1331,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_stack_restore.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1340,7 +1340,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_stack_restore_kr232
                     -DEXPECT_EXIT=26
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # An exception caught in a different translation unit: the throwing
         # function is a second source object, so the catch has to match a
@@ -1350,7 +1350,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cross_tu_main.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     "-DEXTRA=${KR232_EH_FILEIO};${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cross_tu_throw.cpp"
@@ -1359,7 +1359,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_cross_tu_kr232
                     -DEXPECT_EXIT=37
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # Catch selection by value, by reference and by const reference, the
         # three forms ADR 0065 §Capability names (ADR 0026 §Landing pads says
@@ -1370,7 +1370,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_catch_forms.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
@@ -1379,7 +1379,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_catch_forms_kr232
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The negative half of the weak-stub split: a throwing program linked
         # without eh.s must fail at link time with undefined symbol
@@ -1388,7 +1388,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_uncaught.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DIO=${KR232_EH_FILEIO}
@@ -1406,7 +1406,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/no_exceptions_clean.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DIO=${KR232_EH_FILEIO}
@@ -1421,10 +1421,10 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_add.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_determinism
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckKr232Determinism.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckKr232Determinism.cmake)
     endif()
 
 
@@ -1455,7 +1455,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DTARGET_ID=4
                 -DPOINTER_WIDTH=16
                 -DSECTION_COUNT=1
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckKroHeader.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckKroHeader.cmake)
     set_tests_properties(krc_kr216_object_header PROPERTIES
         DEPENDS krc_kr216_asm_object)
 
@@ -1471,7 +1471,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DENTRY=0x0200
                 -DENTRY_HEX=0002
                 -DSECTION_COUNT=2
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckK216Header.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckK216Header.cmake)
     set_tests_properties(krc_kr216_image_header PROPERTIES
         DEPENDS krc_kr216_link_image)
 
@@ -1503,12 +1503,12 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR216_VM}
-                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/floats.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_corpus_kr216_floats
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=float 2.5 squared = 6;double 3.25 squared = 10;2.5 + 3.25 = 5;3 + 2.5 + 1.25 = 6;global 4.5 squared = 20;comparisons: ok"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
         # A floating-point global carries its IEEE bit pattern in the object's
         # data: the probe translation unit defines no `main`, so nothing in it
@@ -1521,12 +1521,12 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR216_VM}
-                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer.c
                     -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_float_initializer_data.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_global_float_initializer
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
         # A padded record's field sits at the offset the record layout gives it,
         # not at the sum of the preceding fields' sizes: the initialiser stores
@@ -1539,11 +1539,11 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR216_VM}
-                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/padded_aggregate_kr216.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_padded_aggregate_field
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
         # A 32-bit field follows a `char`: the front end aligns it to four and
         # reports an eight-byte record, and the back end's field offset and
@@ -1554,11 +1554,11 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR216_VM}
-                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/padded_long_kr216.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_padded_long_field
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
         # The converted values come from a translation unit that never runs a
         # global initialiser, so only the data section can hold them: floating
@@ -1569,12 +1569,12 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR216_VM}
-                    -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_scalar_conversion.c
                     -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_scalar_conversion_data.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_global_scalar_conversion
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
     # <krc/display.h> and the SYS 5 runtime: a program that calls every wrapper and the stdio
@@ -1588,11 +1588,11 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
-                -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_display.c
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr216_display_link
                 "-DEXPECT_SYMBOLS=${kr216_display_symbols}"
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr216Display.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkKr216Display.cmake)
 
     # The installed package, proved from a separate CMake project: find_package resolves,
     # the imported target carries the headers and archive, and the consumer runs. The outer
@@ -1631,7 +1631,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/destructor_scopes_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_std_array
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1640,7 +1640,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_logical_operators
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1649,7 +1649,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/logical_operators_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_non_type_templates
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1658,7 +1658,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/non_type_templates_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A literal that does not fit its type is diagnosed instead of narrowed:
     # on the KR16 profile `long` is sixteen bits, so this constant has no type
@@ -1673,7 +1673,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reference_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_reference_cast_value
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1682,7 +1682,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reference_cast_value_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_unique_ptr
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1691,7 +1691,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/unique_ptr_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_copy_and_move_constructors
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1700,7 +1700,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_and_move_constructors_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_rvalue_reference_binding
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1709,7 +1709,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/rvalue_reference_binding_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_arrow_operator
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1718,7 +1718,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/arrow_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_side_effects_once
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1727,7 +1727,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/side_effects_once_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_record_comparison
         COMMAND ${CMAKE_COMMAND}
@@ -1735,14 +1735,14 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/record_comparison.cpp
                 -DEXPECT=no matching 'operator==' for operands of record type 'Item'
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/record_comparison.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
     add_test(NAME krc_cxx_return_record_no_conversion
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/return_record_no_conversion.cpp
                 -DEXPECT=the returned record has no conversion to the return type
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/return_record_no_conversion.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
     add_test(NAME krc_link_return_call_once
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1751,7 +1751,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_call_once_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     # Corpus fixtures extracted from ../kr32/examples. hello, mainentry and
     # binarytree link and run: they need the C library, so LIBCRT is passed.
     # strings.c links and runs on both targets too — libcrt does provide memmove —
@@ -1773,7 +1773,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
             set(corpus_flags -fsyntax-only)
             add_test(NAME krc_corpus_${corpus_target}_${corpus_name}
                 COMMAND $<TARGET_FILE:krc> ${corpus_flags}
-                        -I ${CMAKE_SOURCE_DIR}/sysroot/include
+                        -I ${PROJECT_SOURCE_DIR}/sysroot/include
                         --sysroot ${KRC_STAGE_SYSROOT}
                         ${CMAKE_CURRENT_SOURCE_DIR}/${corpus_source})
         endforeach()
@@ -1787,7 +1787,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         string(REPLACE ".c" "" corpus_name "${corpus_name}")
         add_test(NAME krc_corpus_kr32_${corpus_name}
             COMMAND $<TARGET_FILE:krc> -fsyntax-only
-                    -I ${CMAKE_SOURCE_DIR}/sysroot/include
+                    -I ${PROJECT_SOURCE_DIR}/sysroot/include
                     --sysroot ${KRC_STAGE_SYSROOT}
                     ${CMAKE_CURRENT_SOURCE_DIR}/${corpus_source})
     endforeach()
@@ -1808,7 +1808,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         string(REPLACE ".cpp" "" corpus_name "${corpus_name}")
         add_test(NAME krc_corpus_kr32_${corpus_name}
             COMMAND $<TARGET_FILE:krc> -fsyntax-only
-                    -I ${CMAKE_SOURCE_DIR}/sysroot/include
+                    -I ${PROJECT_SOURCE_DIR}/sysroot/include
                     --sysroot ${KRC_STAGE_SYSROOT}
                     ${CMAKE_CURRENT_SOURCE_DIR}/${corpus_source})
     endforeach()
@@ -1826,7 +1826,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/dereference_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_paren_initializer
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1835,7 +1835,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/paren_initializer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_this_subscript
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1844,7 +1844,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/this_subscript_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_injected_class_name
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1853,7 +1853,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/injected_class_name_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_class_templates
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1862,7 +1862,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/class_templates_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_template_functions
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1871,7 +1871,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/template_functions_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_thread_local_storage
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1880,7 +1880,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/thread_local_storage_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_debug_names
         COMMAND ${CMAKE_COMMAND}
@@ -1888,12 +1888,12 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DKRLD=$<TARGET_FILE:krld>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_names.cpp
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-                -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
-                -DEH=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/eh.s
+                -DIO=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+                -DEH=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/eh.s
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_names.kr32
                 "-DEXPECT=function Widget::Widget;function Widget::~Widget;function Widget::size;function Widget::doubled;function Counter::bump;function Counter::value;function helper"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDebugNames.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDebugNames.cmake)
 
     add_test(NAME krc_link_debug_names
         COMMAND ${CMAKE_COMMAND}
@@ -1903,7 +1903,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_names_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_div_and_vsprintf
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -1912,7 +1912,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/div_and_vsprintf_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     # The runtime built at -O1 used to miscompile lldiv: the allocator kept the
     # result address in a register across the __krc_sdivdi3 helper call. This row
     # links the same program against an -O1 runtime and must still exit 42.
@@ -1921,11 +1921,11 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/div_and_vsprintf.cpp
-                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/libc.c
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/libc.c
                 -DLIBC_LEVEL=-O1
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/div_and_vsprintf_o1_runtime.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
 
 
@@ -1943,7 +1943,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bitfields_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_matrix
         COMMAND ${CMAKE_COMMAND}
@@ -1953,7 +1953,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/matrix_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # The fixture only declares the kr32::matrix functions; it links solely
     # because each call lowers to a tile intrinsic.
@@ -1965,7 +1965,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/matrix_intrinsics_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # RTTI: typeid and dynamic_cast read the vtable/typeinfo layout.
     add_test(NAME krc_link_rtti
@@ -1976,7 +1976,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/rtti_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # type_info members: before(), raw_name(), and comparison through a reference.
     add_test(NAME krc_link_typeinfo_members
@@ -1987,7 +1987,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/typeinfo_members_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     # Exceptions: the descriptor table, the unwinder, and catch matching.
     add_test(NAME krc_link_exceptions
         COMMAND ${CMAKE_COMMAND}
@@ -1997,7 +1997,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/exceptions_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_exception_cleanup
         COMMAND ${CMAKE_COMMAND}
@@ -2007,7 +2007,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
 add_test(NAME krc_link_catch_copy_terminate
     COMMAND ${CMAKE_COMMAND}
@@ -2017,7 +2017,7 @@ add_test(NAME krc_link_catch_copy_terminate
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/catch_copy_terminate_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # The ADR 0027 cleanup-pad base: an outer object stays alive through the
     # handler and a by-value handler parameter survives a nested try.
@@ -2029,7 +2029,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_base_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # Minimal implicit noexcept (ADR 0068): an exception escaping a destructor
     # during unwinding and one escaping a by-value parameter's copy constructor
@@ -2043,7 +2043,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_destructor_terminate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_noexcept_copy_terminate
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -2052,7 +2052,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_copy_terminate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # Copy-assignment selection: an in-class and an out-of-line operator=, a
     # base subobject, a member and array elements, self assignment and a
@@ -2065,7 +2065,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_assignment_selection_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # Copy versus move assignment: the rvalue selects the out-of-line move
     # assignment, the lvalue the copy assignment, and an array member assigns
@@ -2078,7 +2078,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/move_assignment_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # Same-name member overloads: different arities, same-arity pairs selected by
     # argument type, a const receiver's const overload, an out-of-line definition
@@ -2091,7 +2091,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_overloads_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A class-template instance's same-arity member overloads keep their own
     # signatures, so both are emitted and each call reaches the one it names.
@@ -2103,7 +2103,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/class_template_member_overloads_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # Overloaded binary and unary member operators resolve by argument
     # conversion; `a + b`, `a == b` and `-a` reach the overload they name.
@@ -2115,7 +2115,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/overloaded_operator_members_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # An explicit member copy-initialiser calls the member's copy constructor
     # through the hidden-pointer record boundary.
@@ -2127,7 +2127,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_copy_initializer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A member-initialiser's prvalue constructs the member in place (C++17
     # mandatory elision): one construction, no copy, no temporary to destroy.
@@ -2139,7 +2139,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_direct_initializer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # The same elision for a prvalue a function call returns: one construction
     # into the member, no copy of the returned record.
@@ -2151,7 +2151,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_call_initializer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A file-scope `S copy(source);` copy-constructs `copy`: one copy
     # construction, one default construction for `source`.
@@ -2163,7 +2163,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_copy_initializer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A file-scope direct-initialisation with an argument calls the constructor
     # that matches it: `S by_value(5)` runs `S(int)`, `S braced{7}` the same, and
@@ -2176,7 +2176,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_value_initializer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A floating-point global carries its IEEE bit pattern in the object's data
     # section. The probe translation unit defines no `main`, so nothing in it
@@ -2191,7 +2191,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_float_initializer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A scalar object initialised with a constant of a different arithmetic type
     # holds the converted value in the object's data: C defines `int x = 1.5;` as
@@ -2207,7 +2207,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_scalar_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # ADR 0068 dated amendment: a destructor reached through its virtual slot
     # and a copy construction inside a lambda body reached through its function
@@ -2220,7 +2220,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_virtual_destructor_terminate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_noexcept_function_pointer_terminate
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -2229,7 +2229,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_function_pointer_terminate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # ADR 0068's dated amendment: an indirect call whose pointer value is
     # statically known carries the target's own exception specification. The
@@ -2243,7 +2243,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_noexcept_terminate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     # A file-scope function pointer with a constant function-address initialiser
     # is static data, so its load names the `noexcept` target and terminates.
     add_test(NAME krc_link_function_pointer_global_terminate
@@ -2254,7 +2254,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_global_terminate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_function_pointer_not_enforced
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -2263,7 +2263,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_not_enforced_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A pointer whose declared type carries a non-throwing contract is enforced
     # without proving the value: the reassigned `noexcept` pointer's call
@@ -2277,7 +2277,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_noexcept_terminate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_function_pointer_type_not_enforced
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -2286,7 +2286,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_not_enforced_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # The two indirect paths the noexcept amendment routes through, without an
     # exception: deleting through the vtable's destructor slot runs the derived
@@ -2300,7 +2300,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_destructor_delete_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     add_test(NAME krc_link_lambda_function_pointer
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -2309,7 +2309,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_function_pointer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A record whose only special member is an in-class copy constructor is
     # non-trivial for a call (ADR 0066): the caller copies the parameter object
@@ -2323,7 +2323,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_constructor_only_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # -fno-exceptions: a throw is a front-end diagnostic that names the flag, and
     # a program that never throws still compiles. The first row's regex is the
@@ -2396,7 +2396,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/aggregate_arguments_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_aggregate_values
         COMMAND ${CMAKE_COMMAND}
@@ -2406,7 +2406,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/aggregate_values_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_typedef_tags
         COMMAND ${CMAKE_COMMAND}
@@ -2416,7 +2416,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/typedef_tags_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_dynamic_cast_reference
         COMMAND ${CMAKE_COMMAND}
@@ -2426,7 +2426,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/dynamic_cast_reference_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_unknown_option COMMAND $<TARGET_FILE:krc> --no-such-option)
     set_tests_properties(krc_unknown_option PROPERTIES WILL_FAIL TRUE)
@@ -2459,7 +2459,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/goto_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A goto that leaves a destructor scope or a catch handler runs those
     # cleanups, and a backward jump does not destroy an object still in scope.
@@ -2471,7 +2471,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/goto_cleanup_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A class-type declaration as the first statement after a label parses and
     # runs; `case:` reaches the same statement parser.
@@ -2483,7 +2483,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/label_declaration_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_switch
         COMMAND ${CMAKE_COMMAND}
@@ -2493,7 +2493,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/switch_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_volatile_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -2542,7 +2542,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/volatile_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_c_syntax_stdint
         COMMAND $<TARGET_FILE:krc> -fsyntax-only
@@ -2578,7 +2578,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DKRC=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c
                 -DKRC_ARGS=-Os
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckIrDumpNames.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckIrDumpNames.cmake)
 
     add_test(NAME krc_c_emit_hello_asm
         COMMAND ${CMAKE_COMMAND} "-DKRC=$<TARGET_FILE:krc>"
@@ -2604,7 +2604,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c
                 -DOUT=${KRC_TEST_OUTPUT_DIR}/hello_emit.s
                 "-DEXPECT=CALL putchar"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
 
 
     add_test(NAME krc_c_object
@@ -2619,7 +2619,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/hello_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_puts
         COMMAND ${CMAKE_COMMAND}
@@ -2629,7 +2629,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/puts_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_lengths
         COMMAND ${CMAKE_COMMAND}
@@ -2639,7 +2639,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_lengths_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_long_long
         COMMAND ${CMAKE_COMMAND}
@@ -2649,7 +2649,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_long_long_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_longlong_arith
         COMMAND ${CMAKE_COMMAND}
@@ -2659,7 +2659,7 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/longlong_arith_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # P1-0: the rebuilt kr32os kernel walked a table index past its bound at -O1
     # and faulted. This is the smallest program with that shape -- a static array of
@@ -2684,14 +2684,14 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                     -DLEVEL=${spawn_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/table_spawn_${spawn_level}_linked.kr32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
         if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
             add_test(NAME krc_run_table_spawn_${spawn_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
                         -DIMAGE=${KRC_TEST_OUTPUT_DIR}/table_spawn_${spawn_level}_linked.kr32
                         -DEXPECT_EXIT=0
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
             set_tests_properties(krc_run_table_spawn_${spawn_level} PROPERTIES
                 DEPENDS krc_link_table_spawn_${spawn_level})
         endif()
@@ -2712,14 +2712,14 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                     -DLEVEL=${table_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/table_bound_${table_level}_linked.kr32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
         if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
             add_test(NAME krc_run_table_bound_${table_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
                         -DIMAGE=${KRC_TEST_OUTPUT_DIR}/table_bound_${table_level}_linked.kr32
                         -DEXPECT_EXIT=0
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
             set_tests_properties(krc_run_table_bound_${table_level} PROPERTIES
                 DEPENDS krc_link_table_bound_${table_level})
         endif()
@@ -2735,7 +2735,7 @@ add_test(NAME krc_link_catch_copy_terminate
                         -DVM=${KRC_KR32_VM}
                         -DIMAGE=${KRC_TEST_OUTPUT_DIR}/${run_fixture}_linked.kr32
                         -DEXPECT_EXIT=0
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
             set_tests_properties(krc_run_${run_fixture} PROPERTIES
                 DEPENDS krc_link_${run_fixture})
         endforeach()
@@ -2748,7 +2748,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/printf_long_long_linked.kr32
                     -DEXPECT_EXIT=0
                     "-DEXPECT_OUTPUT=-123 456 1c8"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_printf_long_long PROPERTIES
             DEPENDS krc_link_printf_long_long)
 
@@ -2757,7 +2757,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/const_member_read_linked.kr32
                     -DEXPECT_EXIT=7
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_const_member_read PROPERTIES
             DEPENDS krc_link_const_member_read)
 
@@ -2766,7 +2766,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/const_mutable_member_linked.kr32
                     -DEXPECT_EXIT=5
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_const_mutable_member PROPERTIES
             DEPENDS krc_link_const_mutable_member)
 
@@ -2775,7 +2775,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/inherit_member_arith_linked.kr32
                     -DEXPECT_EXIT=9
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_inherit_member_arith PROPERTIES
             DEPENDS krc_link_inherit_member_arith)
 
@@ -2785,7 +2785,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/heap_above_code_linked.kr32
                     -DEXPECT_EXIT=7
                     -DMAX_STEPS=80000000
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_heap_above_code PROPERTIES
             DEPENDS krc_link_heap_above_code)
 
@@ -2794,7 +2794,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/logical_not_pointer_linked.kr32
                     -DEXPECT_EXIT=1
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_logical_not_pointer PROPERTIES
             DEPENDS krc_link_logical_not_pointer)
 
@@ -2805,7 +2805,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/matrix_intrinsics_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_matrix_intrinsics PROPERTIES
             DEPENDS krc_link_matrix_intrinsics)
 
@@ -2814,7 +2814,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/rtti_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_rtti PROPERTIES
             DEPENDS krc_link_rtti)
 
@@ -2823,7 +2823,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/typeinfo_members_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_typeinfo_members PROPERTIES
             DEPENDS krc_link_typeinfo_members)
         add_test(NAME krc_run_exceptions
@@ -2831,7 +2831,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/exceptions_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_exceptions PROPERTIES
             DEPENDS krc_link_exceptions)
 
@@ -2840,7 +2840,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_exception_cleanup PROPERTIES
             DEPENDS krc_link_exception_cleanup)
 
@@ -2849,7 +2849,7 @@ add_test(NAME krc_run_catch_copy_terminate
             -DVM=${KRC_KR32_VM}
             -DIMAGE=${KRC_TEST_OUTPUT_DIR}/catch_copy_terminate_linked.kr32
             -DEXPECT_EXIT=134
-            -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
 set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
     DEPENDS krc_link_catch_copy_terminate)
 
@@ -2861,7 +2861,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/exception_cleanup_base_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_exception_cleanup_base PROPERTIES
             DEPENDS krc_link_exception_cleanup_base)
 
@@ -2872,7 +2872,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_destructor_terminate_linked.kr32
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_noexcept_destructor_terminate PROPERTIES
             DEPENDS krc_link_noexcept_destructor_terminate)
         add_test(NAME krc_run_noexcept_copy_terminate
@@ -2880,7 +2880,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_copy_terminate_linked.kr32
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_noexcept_copy_terminate PROPERTIES
             DEPENDS krc_link_noexcept_copy_terminate)
 
@@ -2891,7 +2891,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_virtual_destructor_terminate_linked.kr32
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_noexcept_virtual_destructor_terminate PROPERTIES
             DEPENDS krc_link_noexcept_virtual_destructor_terminate)
         add_test(NAME krc_run_noexcept_function_pointer_terminate
@@ -2899,7 +2899,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/noexcept_function_pointer_terminate_linked.kr32
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_noexcept_function_pointer_terminate PROPERTIES
             DEPENDS krc_link_noexcept_function_pointer_terminate)
 
@@ -2910,7 +2910,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_noexcept_terminate_linked.kr32
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_function_pointer_noexcept_terminate PROPERTIES
             DEPENDS krc_link_function_pointer_noexcept_terminate)
         # A constant file-scope function pointer is a statically known target:
@@ -2920,7 +2920,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_global_terminate_linked.kr32
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_function_pointer_global_terminate PROPERTIES
             DEPENDS krc_link_function_pointer_global_terminate)
         add_test(NAME krc_run_function_pointer_not_enforced
@@ -2928,7 +2928,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_not_enforced_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_function_pointer_not_enforced PROPERTIES
             DEPENDS krc_link_function_pointer_not_enforced)
 
@@ -2939,7 +2939,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_noexcept_terminate_linked.kr32
                     -DEXPECT_EXIT=134
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_function_pointer_type_noexcept_terminate PROPERTIES
             DEPENDS krc_link_function_pointer_type_noexcept_terminate)
         add_test(NAME krc_run_function_pointer_type_not_enforced
@@ -2947,7 +2947,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/function_pointer_type_not_enforced_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_function_pointer_type_not_enforced PROPERTIES
             DEPENDS krc_link_function_pointer_type_not_enforced)
 
@@ -2959,7 +2959,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/virtual_destructor_delete_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_virtual_destructor_delete PROPERTIES
             DEPENDS krc_link_virtual_destructor_delete)
         add_test(NAME krc_run_lambda_function_pointer
@@ -2967,7 +2967,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/lambda_function_pointer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_lambda_function_pointer PROPERTIES
             DEPENDS krc_link_lambda_function_pointer)
 
@@ -2978,7 +2978,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/copy_assignment_selection_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_copy_assignment_selection PROPERTIES
             DEPENDS krc_link_copy_assignment_selection)
 
@@ -2988,7 +2988,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/move_assignment_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_move_assignment PROPERTIES
             DEPENDS krc_link_move_assignment)
 
@@ -2999,7 +2999,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_overloads_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_member_overloads PROPERTIES
             DEPENDS krc_link_member_overloads)
 
@@ -3011,7 +3011,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/class_template_member_overloads_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_class_template_member_overloads PROPERTIES
             DEPENDS krc_link_class_template_member_overloads)
 
@@ -3022,7 +3022,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/overloaded_operator_members_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_overloaded_operator_members PROPERTIES
             DEPENDS krc_link_overloaded_operator_members)
 
@@ -3034,7 +3034,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/virtual_overloaded_members_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_virtual_overloaded_members PROPERTIES
             DEPENDS krc_link_virtual_overloaded_members)
         add_test(NAME krc_run_virtual_member_hiding
@@ -3042,7 +3042,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/virtual_member_hiding_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_virtual_member_hiding PROPERTIES
             DEPENDS krc_link_virtual_member_hiding)
 
@@ -3053,7 +3053,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/string_assignment_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_string_assignment PROPERTIES
             DEPENDS krc_link_string_assignment)
 
@@ -3063,7 +3063,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_copy_initializer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_member_copy_initializer PROPERTIES
             DEPENDS krc_link_member_copy_initializer)
 
@@ -3073,7 +3073,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_direct_initializer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_member_direct_initializer PROPERTIES
             DEPENDS krc_link_member_direct_initializer)
 
@@ -3084,7 +3084,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_call_initializer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_member_call_initializer PROPERTIES
             DEPENDS krc_link_member_call_initializer)
 
@@ -3095,7 +3095,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_copy_initializer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_global_copy_initializer PROPERTIES
             DEPENDS krc_link_global_copy_initializer)
 
@@ -3106,7 +3106,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_value_initializer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_global_value_initializer PROPERTIES
             DEPENDS krc_link_global_value_initializer)
 
@@ -3118,7 +3118,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_float_initializer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_global_float_initializer PROPERTIES
             DEPENDS krc_link_global_float_initializer)
 
@@ -3131,7 +3131,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_scalar_conversion_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_global_scalar_conversion PROPERTIES
             DEPENDS krc_link_global_scalar_conversion)
 
@@ -3142,7 +3142,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/copy_constructor_only_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_copy_constructor_only PROPERTIES
             DEPENDS krc_link_copy_constructor_only)
 
@@ -3153,7 +3153,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/goto_cleanup_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_goto_cleanup PROPERTIES
             DEPENDS krc_link_goto_cleanup)
 
@@ -3163,7 +3163,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/label_declaration_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_label_declaration PROPERTIES
             DEPENDS krc_link_label_declaration)
 
@@ -3172,7 +3172,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/dynamic_cast_reference_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_dynamic_cast_reference PROPERTIES
             DEPENDS krc_link_dynamic_cast_reference)
 
@@ -3181,7 +3181,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/aggregate_arguments_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_aggregate_arguments PROPERTIES
             DEPENDS krc_link_aggregate_arguments)
 
@@ -3190,7 +3190,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/aggregate_values_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_aggregate_values PROPERTIES
             DEPENDS krc_link_aggregate_values)
 
@@ -3199,7 +3199,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/destructor_scopes_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_destructor_scopes PROPERTIES
             DEPENDS krc_link_destructor_scopes)
         add_test(NAME krc_run_std_array
@@ -3207,7 +3207,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/std_array_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_std_array PROPERTIES
             DEPENDS krc_link_std_array)
         add_test(NAME krc_run_logical_operators
@@ -3215,7 +3215,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/logical_operators_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_logical_operators PROPERTIES
             DEPENDS krc_link_logical_operators)
         add_test(NAME krc_run_non_type_templates
@@ -3223,7 +3223,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/non_type_templates_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_non_type_templates PROPERTIES
             DEPENDS krc_link_non_type_templates)
         add_test(NAME krc_run_dereference_operator
@@ -3231,7 +3231,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/dereference_operator_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_dereference_operator PROPERTIES
             DEPENDS krc_link_dereference_operator)
         add_test(NAME krc_run_paren_initializer
@@ -3239,7 +3239,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/paren_initializer_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_paren_initializer PROPERTIES
             DEPENDS krc_link_paren_initializer)
         add_test(NAME krc_run_this_subscript
@@ -3247,7 +3247,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/this_subscript_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_this_subscript PROPERTIES
             DEPENDS krc_link_this_subscript)
         add_test(NAME krc_run_injected_class_name
@@ -3255,7 +3255,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/injected_class_name_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_injected_class_name PROPERTIES
             DEPENDS krc_link_injected_class_name)
         add_test(NAME krc_run_class_templates
@@ -3263,7 +3263,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/class_templates_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_class_templates PROPERTIES
             DEPENDS krc_link_class_templates)
         add_test(NAME krc_run_template_functions
@@ -3271,7 +3271,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/template_functions_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_template_functions PROPERTIES
             DEPENDS krc_link_template_functions)
         foreach(global_init_level IN ITEMS o2 os)
@@ -3280,7 +3280,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                         -DVM=${KRC_KR32_VM}
                         -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_initializer_reference_${global_init_level}_linked.kr32
                         -DEXPECT_EXIT=0
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
             set_tests_properties(krc_run_global_initializer_reference_${global_init_level}
                 PROPERTIES
                     DEPENDS krc_link_global_initializer_reference_${global_init_level})
@@ -3290,7 +3290,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/thread_local_storage_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_thread_local_storage PROPERTIES
             DEPENDS krc_link_thread_local_storage)
 
@@ -3299,7 +3299,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/debug_names_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_debug_names PROPERTIES
             DEPENDS krc_link_debug_names)
         krc_configure_fs_root(div_and_vsprintf)
@@ -3309,7 +3309,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/div_and_vsprintf_linked.kr32
                     -DFS_ROOT=${KRC_FS_ROOT}
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_div_and_vsprintf PROPERTIES
             DEPENDS krc_link_div_and_vsprintf)
         krc_configure_fs_root(div_and_vsprintf_o1_runtime)
@@ -3319,7 +3319,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/div_and_vsprintf_o1_runtime.kr32
                     -DFS_ROOT=${KRC_FS_ROOT}
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_div_and_vsprintf_o1_runtime PROPERTIES
             DEPENDS krc_link_div_and_vsprintf_o1_runtime)
         add_test(NAME krc_run_unique_ptr
@@ -3327,7 +3327,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/unique_ptr_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_unique_ptr PROPERTIES
             DEPENDS krc_link_unique_ptr)
         add_test(NAME krc_run_copy_and_move_constructors
@@ -3335,7 +3335,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/copy_and_move_constructors_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_copy_and_move_constructors PROPERTIES
             DEPENDS krc_link_copy_and_move_constructors)
         add_test(NAME krc_run_rvalue_reference_binding
@@ -3343,7 +3343,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/rvalue_reference_binding_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_rvalue_reference_binding PROPERTIES
             DEPENDS krc_link_rvalue_reference_binding)
         add_test(NAME krc_run_arrow_operator
@@ -3351,7 +3351,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/arrow_operator_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_arrow_operator PROPERTIES
             DEPENDS krc_link_arrow_operator)
         add_test(NAME krc_run_side_effects_once
@@ -3359,7 +3359,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/side_effects_once_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_side_effects_once PROPERTIES
             DEPENDS krc_link_side_effects_once)
         add_test(NAME krc_run_return_call_once
@@ -3367,7 +3367,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/return_call_once_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_return_call_once PROPERTIES
             DEPENDS krc_link_return_call_once)
         add_test(NAME krc_run_typedef_tags
@@ -3375,7 +3375,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/typedef_tags_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_typedef_tags PROPERTIES
             DEPENDS krc_link_typedef_tags)
     endif()
@@ -3388,7 +3388,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_width_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_string_width
         COMMAND ${CMAKE_COMMAND}
@@ -3398,7 +3398,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_string_width_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_integer_precision
         COMMAND ${CMAKE_COMMAND}
@@ -3408,7 +3408,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_integer_precision_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_star
         COMMAND ${CMAKE_COMMAND}
@@ -3418,7 +3418,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_star_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_strings
         COMMAND ${CMAKE_COMMAND}
@@ -3428,7 +3428,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_strings_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_logical_truth
         COMMAND ${CMAKE_COMMAND}
@@ -3437,7 +3437,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/logical_truth.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/logical_truth_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_sort
         COMMAND ${CMAKE_COMMAND}
@@ -3447,7 +3447,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_sort_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_args5
         COMMAND ${CMAKE_COMMAND}
@@ -3457,7 +3457,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/args5_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_sprintf
         COMMAND ${CMAKE_COMMAND}
@@ -3467,7 +3467,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_sprintf_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_snprintf
         COMMAND ${CMAKE_COMMAND}
@@ -3477,7 +3477,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_snprintf_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_convert
         COMMAND ${CMAKE_COMMAND}
@@ -3487,7 +3487,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_convert_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -3497,7 +3497,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_func_name
         COMMAND ${CMAKE_COMMAND}
@@ -3506,7 +3506,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/func_name.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/func_name_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_func_name_method
         COMMAND ${CMAKE_COMMAND}
@@ -3516,7 +3516,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/func_name_method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_string_concat
         COMMAND ${CMAKE_COMMAND}
@@ -3526,7 +3526,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/string_concat_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_default_member
         COMMAND ${CMAKE_COMMAND}
@@ -3535,7 +3535,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/default_member.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/default_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_default_member_plain
         COMMAND ${CMAKE_COMMAND}
@@ -3544,7 +3544,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/default_member_plain.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/default_member_plain_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_default_member_polymorphic
         COMMAND ${CMAKE_COMMAND}
@@ -3554,7 +3554,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/default_member_polymorphic_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_tokenize
         COMMAND ${CMAKE_COMMAND}
@@ -3564,7 +3564,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_tokenize_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_fileio
         COMMAND ${CMAKE_COMMAND}
@@ -3572,10 +3572,10 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DKRLD=$<TARGET_FILE:krld>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/libc_fileio.c
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-                -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+                -DIO=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/fileio.s
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_fileio_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_strerror
         COMMAND ${CMAKE_COMMAND}
@@ -3585,7 +3585,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_strerror_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_strerror_r
         COMMAND ${CMAKE_COMMAND}
@@ -3595,7 +3595,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_strerror_r_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_locale
         COMMAND ${CMAKE_COMMAND}
@@ -3605,7 +3605,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_locale_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_stdio
         COMMAND ${CMAKE_COMMAND}
@@ -3615,7 +3615,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_stdio_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_string_extra
         COMMAND ${CMAKE_COMMAND}
@@ -3625,7 +3625,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_string_extra_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_memmem
         COMMAND ${CMAKE_COMMAND}
@@ -3635,7 +3635,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_memmem_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_pointer_compare
         COMMAND ${CMAKE_COMMAND}
@@ -3645,7 +3645,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/pointer_compare_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_strings_case
         COMMAND ${CMAKE_COMMAND}
@@ -3655,7 +3655,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_strings_case_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_strsep
         COMMAND ${CMAKE_COMMAND}
@@ -3665,7 +3665,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_strsep_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_sscanf
         COMMAND ${CMAKE_COMMAND}
@@ -3675,7 +3675,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_sscanf_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_dprintf
         COMMAND ${CMAKE_COMMAND}
@@ -3685,7 +3685,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_dprintf_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_getdelim
         COMMAND ${CMAKE_COMMAND}
@@ -3695,7 +3695,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_getdelim_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_fdopen
         COMMAND ${CMAKE_COMMAND}
@@ -3705,7 +3705,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_fdopen_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_fscanf
         COMMAND ${CMAKE_COMMAND}
@@ -3715,7 +3715,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_fscanf_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_fputs
         COMMAND ${CMAKE_COMMAND}
@@ -3725,7 +3725,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_fputs_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_fpos
         COMMAND ${CMAKE_COMMAND}
@@ -3735,7 +3735,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_fpos_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_tmpfile
         COMMAND ${CMAKE_COMMAND}
@@ -3745,7 +3745,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_tmpfile_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_unistd
         COMMAND ${CMAKE_COMMAND}
@@ -3755,7 +3755,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_unistd_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_unistd_io
         COMMAND ${CMAKE_COMMAND}
@@ -3765,7 +3765,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_unistd_io_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_unistd_dup
         COMMAND ${CMAKE_COMMAND}
@@ -3775,7 +3775,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_unistd_dup_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_assert
         COMMAND ${CMAKE_COMMAND}
@@ -3785,7 +3785,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_assert_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_time
         COMMAND ${CMAKE_COMMAND}
@@ -3795,7 +3795,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_time_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_time_format
         COMMAND ${CMAKE_COMMAND}
@@ -3805,7 +3805,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_time_format_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_time_alias
         COMMAND ${CMAKE_COMMAND}
@@ -3815,7 +3815,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_time_alias_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_time_zone
         COMMAND ${CMAKE_COMMAND}
@@ -3825,7 +3825,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_time_zone_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_time_extra
         COMMAND ${CMAKE_COMMAND}
@@ -3835,7 +3835,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_time_extra_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_stdlib_extra
         COMMAND ${CMAKE_COMMAND}
@@ -3845,7 +3845,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_stdlib_extra_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_ctype
         COMMAND ${CMAKE_COMMAND}
@@ -3855,7 +3855,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_ctype_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_math_minmax
         COMMAND ${CMAKE_COMMAND}
@@ -3865,7 +3865,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_math_minmax_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_character_escapes
         COMMAND ${CMAKE_COMMAND}
@@ -3875,7 +3875,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/character_escapes_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_character_hex_escape
         COMMAND ${CMAKE_COMMAND}
@@ -3885,7 +3885,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/character_hex_escape_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_extern_shared
         COMMAND ${CMAKE_COMMAND}
@@ -3894,10 +3894,10 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE1=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/extern_shared_use.c
                 -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/extern_shared_def.c
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-                -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+                -DIO=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/fileio.s
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/extern_shared_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntimeTwo.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntimeTwo.cmake)
 
     add_test(NAME krc_link_static_global
         COMMAND ${CMAKE_COMMAND}
@@ -3906,10 +3906,10 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE1=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_global_one.c
                 -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_global_two.c
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-                -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+                -DIO=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/fileio.s
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_global_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntimeTwo.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntimeTwo.cmake)
 
     add_test(NAME krc_link_extern_redeclare
         COMMAND ${CMAKE_COMMAND}
@@ -3919,7 +3919,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/extern_redeclare_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_string_array_init
         COMMAND ${CMAKE_COMMAND}
@@ -3929,7 +3929,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/string_array_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_string_array
         COMMAND ${CMAKE_COMMAND}
@@ -3939,7 +3939,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_string_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_struct_init
         COMMAND ${CMAKE_COMMAND}
@@ -3948,7 +3948,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_struct_init.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_struct_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_array_init
         COMMAND ${CMAKE_COMMAND}
@@ -3957,7 +3957,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_array_init.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_array_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_pointer_init
         COMMAND ${CMAKE_COMMAND}
@@ -3967,7 +3967,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_pointer_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_aggregate_init
         COMMAND ${CMAKE_COMMAND}
@@ -3976,7 +3976,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_aggregate_init.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_aggregate_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_compound_literal
         COMMAND ${CMAKE_COMMAND}
@@ -3985,7 +3985,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/compound_literal.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/compound_literal_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_math
         COMMAND ${CMAKE_COMMAND}
@@ -3995,7 +3995,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_math_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_conditional_types
         COMMAND ${CMAKE_COMMAND}
@@ -4005,7 +4005,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/conditional_types_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_memory
         COMMAND ${CMAKE_COMMAND}
@@ -4015,7 +4015,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_memory_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_template_call
         COMMAND ${CMAKE_COMMAND}
@@ -4024,7 +4024,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/template_call.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/template_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_default_member
         COMMAND ${CMAKE_COMMAND}
@@ -4034,7 +4034,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_default_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_default_member
         COMMAND ${CMAKE_COMMAND}
@@ -4044,7 +4044,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_default_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_with_args
         COMMAND ${CMAKE_COMMAND}
@@ -4054,7 +4054,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_with_args_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_member_default_ctor
         COMMAND ${CMAKE_COMMAND}
@@ -4063,7 +4063,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_default_ctor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_default_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_member_default_ctor
         COMMAND ${CMAKE_COMMAND}
@@ -4073,7 +4073,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_member_default_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_member_default_ctor
         COMMAND ${CMAKE_COMMAND}
@@ -4082,7 +4082,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_member_default_ctor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_member_default_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_member_dtor
         COMMAND ${CMAKE_COMMAND}
@@ -4092,7 +4092,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_member_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_global_member_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4108,7 +4108,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/local_member_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_local_member_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4124,7 +4124,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_member_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_delete_member_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4140,7 +4140,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_array_member_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_delete_array_member_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4156,7 +4156,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_strtod_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_libc_atof
         COMMAND ${CMAKE_COMMAND}
@@ -4166,7 +4166,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/libc_atof_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_ctor_member_default
         COMMAND ${CMAKE_COMMAND}
@@ -4175,7 +4175,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/ctor_member_default.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/ctor_member_default_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_ctor_member_default_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4190,7 +4190,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/ctor_base_default.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/ctor_base_default_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_ctor_base_default_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4206,7 +4206,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/derived_dtor_base_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_derived_dtor_base_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4228,7 +4228,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_derived_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_global_derived_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4244,7 +4244,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/local_derived_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_local_derived_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4263,7 +4263,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_derived_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_delete_derived_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4279,7 +4279,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_array_derived_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_delete_array_derived_dtor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4294,7 +4294,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_derived_ctor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_derived_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_global_derived_ctor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4309,7 +4309,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/local_derived_ctor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/local_derived_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_local_derived_ctor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4325,7 +4325,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_derived_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_new_derived_ctor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4340,7 +4340,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_derived_member.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_derived_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_global_derived_member_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4355,7 +4355,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/generic_selection.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/generic_selection_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_generic_cast
         COMMAND ${CMAKE_COMMAND}
@@ -4364,7 +4364,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/generic_cast.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/generic_cast_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_decltype_expression
         COMMAND ${CMAKE_COMMAND}
@@ -4373,7 +4373,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/decltype_expression.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/decltype_expression_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_float_width
         COMMAND ${CMAKE_COMMAND}
@@ -4383,7 +4383,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_float_width_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_dump_symbols
         COMMAND $<TARGET_FILE:krc> --dump-symbols
@@ -4399,7 +4399,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/struct_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_struct_param
         COMMAND ${CMAKE_COMMAND}
@@ -4408,7 +4408,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct_param.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/struct_param_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_struct_return
         COMMAND ${CMAKE_COMMAND}
@@ -4417,7 +4417,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct_return.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/struct_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_local
         COMMAND ${CMAKE_COMMAND}
@@ -4429,7 +4429,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 # remove and rewrite one file, so whichever link finished last
                 # decided what the other row had produced (audited 2026-11-30).
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_local_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_init
         COMMAND ${CMAKE_COMMAND}
@@ -4438,7 +4438,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_init.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_object
         COMMAND ${CMAKE_COMMAND}
@@ -4447,7 +4447,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_object.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_object_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_object_arg
         COMMAND ${CMAKE_COMMAND}
@@ -4456,7 +4456,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_object_arg.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_object_arg_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_object
         COMMAND ${CMAKE_COMMAND}
@@ -4465,7 +4465,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_object.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_object_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -4474,7 +4474,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_destructor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_global_destructor_ir
         COMMAND $<TARGET_FILE:krc> --dump-ir
@@ -4489,7 +4489,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_init.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_varargs
         COMMAND ${CMAKE_COMMAND}
@@ -4499,7 +4499,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/varargs_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_mainentry
         COMMAND ${CMAKE_COMMAND}
@@ -4509,7 +4509,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/mainentry_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_functionptr
         COMMAND ${CMAKE_COMMAND}
@@ -4518,7 +4518,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/functionptr.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/functionptr_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_aggregate
         COMMAND ${CMAKE_COMMAND}
@@ -4527,7 +4527,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/aggregate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_floats
         COMMAND ${CMAKE_COMMAND}
@@ -4536,7 +4536,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/floats.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/floats_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_debug_struct
         COMMAND ${CMAKE_COMMAND}
@@ -4545,7 +4545,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_struct.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_struct_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_bitfield
         COMMAND ${CMAKE_COMMAND}
@@ -4554,7 +4554,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfield.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bitfield_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_class
         COMMAND ${CMAKE_COMMAND}
@@ -4563,7 +4563,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/class.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/class_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_method
         COMMAND ${CMAKE_COMMAND}
@@ -4572,7 +4572,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/method.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -4581,7 +4581,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constructor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_newdelete
         COMMAND ${CMAKE_COMMAND}
@@ -4591,7 +4591,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/newdelete_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_recursive_method
         COMMAND ${CMAKE_COMMAND}
@@ -4600,7 +4600,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/recursive_method.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/recursive_method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constructor_args
         COMMAND ${CMAKE_COMMAND}
@@ -4609,7 +4609,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constructor_args.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constructor_args_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_balanced_tree
         COMMAND ${CMAKE_COMMAND}
@@ -4619,7 +4619,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/balanced_tree_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_hello_cpp
         COMMAND ${CMAKE_COMMAND}
@@ -4628,7 +4628,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello_cpp.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/hello_cpp_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -4638,7 +4638,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -4648,7 +4648,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array
         COMMAND ${CMAKE_COMMAND}
@@ -4658,7 +4658,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_copy
         COMMAND ${CMAKE_COMMAND}
@@ -4667,7 +4667,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_auto_nullptr
         COMMAND ${CMAKE_COMMAND}
@@ -4676,7 +4676,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/auto_nullptr.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/auto_nullptr_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_range_for
         COMMAND ${CMAKE_COMMAND}
@@ -4685,7 +4685,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/range_for.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/range_for_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr
         COMMAND ${CMAKE_COMMAND}
@@ -4694,7 +4694,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constexpr.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_enum_class
         COMMAND ${CMAKE_COMMAND}
@@ -4703,7 +4703,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/enum_class.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/enum_class_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_decltype
         COMMAND ${CMAKE_COMMAND}
@@ -4712,7 +4712,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/decltype.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/decltype_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_designated
         COMMAND ${CMAKE_COMMAND}
@@ -4721,7 +4721,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/designated.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/designated_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_designated
         COMMAND ${CMAKE_COMMAND}
@@ -4730,7 +4730,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/nested_designated.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_designated_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_namespace
         COMMAND ${CMAKE_COMMAND}
@@ -4739,7 +4739,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/namespace.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/namespace_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_qualified_namespace
         COMMAND ${CMAKE_COMMAND}
@@ -4748,7 +4748,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/qualified_namespace.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/qualified_namespace_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_namespace
         COMMAND ${CMAKE_COMMAND}
@@ -4757,7 +4757,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/nested_namespace.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_namespace_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_default_args
         COMMAND ${CMAKE_COMMAND}
@@ -4766,7 +4766,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/default_args.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/default_args_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_method_default
         COMMAND ${CMAKE_COMMAND}
@@ -4775,7 +4775,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/method_default.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/method_default_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_explicit
         COMMAND ${CMAKE_COMMAND}
@@ -4784,7 +4784,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/explicit.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/explicit_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_reference
         COMMAND ${CMAKE_COMMAND}
@@ -4793,7 +4793,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/reference.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reference_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_reference_param
         COMMAND ${CMAKE_COMMAND}
@@ -4802,7 +4802,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/reference_param.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reference_param_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_method_reference
         COMMAND ${CMAKE_COMMAND}
@@ -4811,7 +4811,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/method_reference.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/method_reference_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_reference_member
         COMMAND ${CMAKE_COMMAND}
@@ -4820,7 +4820,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/reference_member.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reference_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_operator_plus
         COMMAND ${CMAKE_COMMAND}
@@ -4829,7 +4829,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/operator_plus.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/operator_plus_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_free_operator
         COMMAND ${CMAKE_COMMAND}
@@ -4838,7 +4838,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/free_operator.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/free_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lambda
         COMMAND ${CMAKE_COMMAND}
@@ -4847,7 +4847,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_structured
         COMMAND ${CMAKE_COMMAND}
@@ -4856,7 +4856,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/structured.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/structured_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_if_constexpr
         COMMAND ${CMAKE_COMMAND}
@@ -4865,7 +4865,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/if_constexpr.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/if_constexpr_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_template
         COMMAND ${CMAKE_COMMAND}
@@ -4874,7 +4874,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/template.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/template_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_enum_alignas
         COMMAND ${CMAKE_COMMAND}
@@ -4883,7 +4883,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/enum_alignas.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/enum_alignas_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_inline_two_tu
         COMMAND ${CMAKE_COMMAND}
@@ -4893,7 +4893,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/inline_b.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inline_two_tu_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkTwo.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkTwo.cmake)
 
     add_test(NAME krc_link_inline_class_two_tu
         COMMAND ${CMAKE_COMMAND}
@@ -4903,7 +4903,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/inline_class_b.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inline_class_two_tu_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkTwo.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkTwo.cmake)
 
     # A virtual method whose only reference is a global initializer must survive
     # the inliner (priority 17). The vtable's initializer is the one place its
@@ -4926,7 +4926,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                     -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                     -DLEVEL=${global_init_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_initializer_reference_${global_init_level}_linked.kr32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     endforeach()
 
     add_test(NAME krc_link_if_constexpr_discard
@@ -4936,7 +4936,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/if_constexpr_discard.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/if_constexpr_discard_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_ctor_overloads
         COMMAND ${CMAKE_COMMAND}
@@ -4945,7 +4945,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/ctor_overloads.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/ctor_overloads_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_copy_ctor
         COMMAND ${CMAKE_COMMAND}
@@ -4954,7 +4954,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_ctor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_copy_assign
         COMMAND ${CMAKE_COMMAND}
@@ -4963,7 +4963,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_assign.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_assign_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_array
         COMMAND ${CMAKE_COMMAND}
@@ -4972,7 +4972,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constexpr_array.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_call
         COMMAND ${CMAKE_COMMAND}
@@ -4981,7 +4981,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constexpr_call.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_array_objects
         COMMAND ${CMAKE_COMMAND}
@@ -4991,7 +4991,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/array_objects_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_move_ctor
         COMMAND ${CMAKE_COMMAND}
@@ -5000,7 +5000,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/move_ctor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/move_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_move
         COMMAND ${CMAKE_COMMAND}
@@ -5009,7 +5009,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/std_move.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_move_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_move_assign
         COMMAND ${CMAKE_COMMAND}
@@ -5018,7 +5018,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/move_assign.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/move_assign_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_placement_new
         COMMAND ${CMAKE_COMMAND}
@@ -5027,7 +5027,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/placement_new.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/placement_new_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_brace_init
         COMMAND ${CMAKE_COMMAND}
@@ -5036,7 +5036,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/brace_init.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/brace_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_brace_aggregate
         COMMAND ${CMAKE_COMMAND}
@@ -5045,7 +5045,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/brace_aggregate.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/brace_aggregate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_range_init
         COMMAND ${CMAKE_COMMAND}
@@ -5054,7 +5054,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/range_init.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/range_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_structured_array
         COMMAND ${CMAKE_COMMAND}
@@ -5063,7 +5063,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/structured_array.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/structured_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_subscript_operator
         COMMAND ${CMAKE_COMMAND}
@@ -5072,7 +5072,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/subscript_operator.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/subscript_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_subscript_ref
         COMMAND ${CMAKE_COMMAND}
@@ -5081,7 +5081,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/subscript_ref.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/subscript_ref_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_inherited_subscript
         COMMAND ${CMAKE_COMMAND}
@@ -5090,7 +5090,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/inherited_subscript.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inherited_subscript_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_inherited_call
         COMMAND ${CMAKE_COMMAND}
@@ -5099,7 +5099,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/inherited_call.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inherited_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_named_cast
         COMMAND ${CMAKE_COMMAND}
@@ -5108,7 +5108,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/named_cast.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/named_cast_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_call_operator
         COMMAND ${CMAKE_COMMAND}
@@ -5117,7 +5117,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/call_operator.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/call_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_compound_assign
         COMMAND ${CMAKE_COMMAND}
@@ -5126,7 +5126,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/compound_assign.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/compound_assign_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_member_init
         COMMAND ${CMAKE_COMMAND}
@@ -5135,7 +5135,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_init.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_delegating_ctor
         COMMAND ${CMAKE_COMMAND}
@@ -5144,7 +5144,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/delegating_ctor.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delegating_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_assert
         COMMAND ${CMAKE_COMMAND}
@@ -5153,7 +5153,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/static_assert.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_assert_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_auto_return
         COMMAND ${CMAKE_COMMAND}
@@ -5162,7 +5162,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/auto_return.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/auto_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_unary_operator
         COMMAND ${CMAKE_COMMAND}
@@ -5171,7 +5171,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_operator.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/unary_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_incdec_operator
         COMMAND ${CMAKE_COMMAND}
@@ -5180,7 +5180,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/incdec_operator.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/incdec_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_branch
         COMMAND ${CMAKE_COMMAND}
@@ -5189,7 +5189,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constexpr_branch.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_branch_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_loop
         COMMAND ${CMAKE_COMMAND}
@@ -5198,7 +5198,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constexpr_loop.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_loop_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_while
         COMMAND ${CMAKE_COMMAND}
@@ -5207,7 +5207,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constexpr_while.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_while_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_recursion
         COMMAND ${CMAKE_COMMAND}
@@ -5216,7 +5216,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/constexpr_recursion.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_recursion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_dispatch
         COMMAND ${CMAKE_COMMAND}
@@ -5226,7 +5226,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_dispatch_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A vtable slot is keyed by name and signature: two virtual overloads of one
     # name are two slots, and dispatch through a base pointer reaches each.
@@ -5238,7 +5238,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_overloaded_members_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A derived same-name function with a different signature hides the base
     # virtual without overriding it: the inherited slot keeps the base body.
@@ -5250,7 +5250,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_member_hiding_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_dtor
         COMMAND ${CMAKE_COMMAND}
@@ -5260,7 +5260,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_array_dtor
         COMMAND ${CMAKE_COMMAND}
@@ -5270,7 +5270,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_array_dtor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_reference
         COMMAND ${CMAKE_COMMAND}
@@ -5280,7 +5280,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_reference_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_self
         COMMAND ${CMAKE_COMMAND}
@@ -5290,7 +5290,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_self_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -5300,7 +5300,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_destructor_dispatch
         COMMAND ${CMAKE_COMMAND}
@@ -5310,7 +5310,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_destructor_dispatch_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_constructor_dispatch
         COMMAND ${CMAKE_COMMAND}
@@ -5320,7 +5320,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_constructor_dispatch_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_virtual_destructor_other
         COMMAND ${CMAKE_COMMAND}
@@ -5330,7 +5330,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_destructor_other_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constructor_once
         COMMAND ${CMAKE_COMMAND}
@@ -5340,7 +5340,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constructor_once_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_member_brace_init
         COMMAND ${CMAKE_COMMAND}
@@ -5350,7 +5350,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_brace_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_value_initialization
         COMMAND ${CMAKE_COMMAND}
@@ -5360,7 +5360,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/value_initialization_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_auto_struct
         COMMAND ${CMAKE_COMMAND}
@@ -5370,7 +5370,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/auto_struct_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_friend_access
         COMMAND ${CMAKE_COMMAND}
@@ -5380,7 +5380,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/friend_access_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_member
         COMMAND ${CMAKE_COMMAND}
@@ -5390,7 +5390,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_method
         COMMAND ${CMAKE_COMMAND}
@@ -5400,7 +5400,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_method_data
         COMMAND ${CMAKE_COMMAND}
@@ -5410,7 +5410,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_method_data_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_const_member
         COMMAND ${CMAKE_COMMAND}
@@ -5420,7 +5420,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_const_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_constexpr
         COMMAND ${CMAKE_COMMAND}
@@ -5430,7 +5430,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_constexpr_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_decltype_copy
         COMMAND ${CMAKE_COMMAND}
@@ -5440,7 +5440,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/decltype_copy_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_using_alias
         COMMAND ${CMAKE_COMMAND}
@@ -5450,7 +5450,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/using_alias_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_mutable_member
         COMMAND ${CMAKE_COMMAND}
@@ -5460,7 +5460,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/mutable_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_class
         COMMAND ${CMAKE_COMMAND}
@@ -5470,7 +5470,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_class_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5480,7 +5480,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_method
         COMMAND ${CMAKE_COMMAND}
@@ -5490,7 +5490,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_method_args
         COMMAND ${CMAKE_COMMAND}
@@ -5500,7 +5500,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_method_args_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5510,7 +5510,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -5520,7 +5520,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_virtual
         COMMAND ${CMAKE_COMMAND}
@@ -5530,7 +5530,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_virtual_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_member_array
         COMMAND ${CMAKE_COMMAND}
@@ -5540,7 +5540,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_member_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_static_member
         COMMAND ${CMAKE_COMMAND}
@@ -5550,7 +5550,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_static_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_out_of_line_method
         COMMAND ${CMAKE_COMMAND}
@@ -5560,7 +5560,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_out_of_line_method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_static_method
         COMMAND ${CMAKE_COMMAND}
@@ -5570,7 +5570,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_static_method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_delegating_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5580,7 +5580,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delegating_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_static_method_args
         COMMAND ${CMAKE_COMMAND}
@@ -5590,7 +5590,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_static_method_args_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_member_access
         COMMAND ${CMAKE_COMMAND}
@@ -5600,7 +5600,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_member_access_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_operator
         COMMAND ${CMAKE_COMMAND}
@@ -5610,7 +5610,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_operator_assign
         COMMAND ${CMAKE_COMMAND}
@@ -5620,7 +5620,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_operator_assign_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_subscript
         COMMAND ${CMAKE_COMMAND}
@@ -5630,7 +5630,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_subscript_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_call_operator
         COMMAND ${CMAKE_COMMAND}
@@ -5640,7 +5640,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_call_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_increment
         COMMAND ${CMAKE_COMMAND}
@@ -5650,7 +5650,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_increment_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_decrement
         COMMAND ${CMAKE_COMMAND}
@@ -5660,7 +5660,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_decrement_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_less
         COMMAND ${CMAKE_COMMAND}
@@ -5670,7 +5670,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_less_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_bool_type
         COMMAND ${CMAKE_COMMAND}
@@ -5680,7 +5680,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bool_type_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_bool_operators
         COMMAND ${CMAKE_COMMAND}
@@ -5690,7 +5690,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bool_operators_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_conversion_operator
         COMMAND ${CMAKE_COMMAND}
@@ -5700,7 +5700,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/conversion_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_explicit_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5710,7 +5710,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/explicit_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_conversion_while
         COMMAND ${CMAKE_COMMAND}
@@ -5720,7 +5720,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/conversion_while_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_cast_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5730,7 +5730,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_cast_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_cast_int
         COMMAND ${CMAKE_COMMAND}
@@ -5740,7 +5740,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_cast_int_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_implicit_int_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5750,7 +5750,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/implicit_int_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_return_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5760,7 +5760,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_argument_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5770,7 +5770,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/argument_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_int_conversion_condition
         COMMAND ${CMAKE_COMMAND}
@@ -5780,7 +5780,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/int_conversion_condition_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_int_conversion_not
         COMMAND ${CMAKE_COMMAND}
@@ -5790,7 +5790,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/int_conversion_not_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_double_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5800,7 +5800,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/double_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_implicit_double_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5810,7 +5810,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/implicit_double_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_argument_double_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5820,7 +5820,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/argument_double_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_return_double_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5830,7 +5830,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_double_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_float_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -5840,7 +5840,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/float_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_converting_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5850,7 +5850,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/converting_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_argument_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5860,7 +5860,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/argument_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_return_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5870,7 +5870,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_converting_string
         COMMAND ${CMAKE_COMMAND}
@@ -5880,7 +5880,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/converting_string_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_argument_string_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5890,7 +5890,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/argument_string_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_return_string_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5900,7 +5900,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_string_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # `<string>` assignment from a literal: the declared operator=(const char*)
     # is reached through argument-conversion ranking and assigns the text.
@@ -5912,7 +5912,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/string_assignment_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_converting_bool
         COMMAND ${CMAKE_COMMAND}
@@ -5922,7 +5922,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/converting_bool_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_converting_nullptr
         COMMAND ${CMAKE_COMMAND}
@@ -5932,7 +5932,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/converting_nullptr_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_converting_braced
         COMMAND ${CMAKE_COMMAND}
@@ -5942,7 +5942,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/converting_braced_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5952,7 +5952,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_delete_array_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -5962,7 +5962,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_array_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_unqualified_static_member
         COMMAND ${CMAKE_COMMAND}
@@ -5972,7 +5972,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/unqualified_static_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_float_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5982,7 +5982,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/float_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_double_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -5992,7 +5992,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/double_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_converting_float
         COMMAND ${CMAKE_COMMAND}
@@ -6002,7 +6002,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/converting_float_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_float_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6012,7 +6012,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_float_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_mixed_float_arguments
         COMMAND ${CMAKE_COMMAND}
@@ -6022,7 +6022,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/mixed_float_arguments_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_mixed_float_return
         COMMAND ${CMAKE_COMMAND}
@@ -6032,7 +6032,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/mixed_float_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_mixed_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6042,7 +6042,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/mixed_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_return_functional
         COMMAND ${CMAKE_COMMAND}
@@ -6052,7 +6052,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_functional_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_init_functional
         COMMAND ${CMAKE_COMMAND}
@@ -6062,7 +6062,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/init_functional_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_local_array_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6072,7 +6072,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/local_array_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_local_array_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -6082,7 +6082,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/local_array_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_early_return_array
         COMMAND ${CMAKE_COMMAND}
@@ -6092,7 +6092,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/early_return_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_member_array_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -6102,7 +6102,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_array_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_member_array_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6112,7 +6112,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_array_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_global_array_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6122,7 +6122,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_array_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_delete_member_array
         COMMAND ${CMAKE_COMMAND}
@@ -6132,7 +6132,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_member_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_member_array
         COMMAND ${CMAKE_COMMAND}
@@ -6142,7 +6142,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_member_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_local_object
         COMMAND ${CMAKE_COMMAND}
@@ -6152,7 +6152,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_local_object_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_local_once
         COMMAND ${CMAKE_COMMAND}
@@ -6162,7 +6162,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_local_once_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_local_array
         COMMAND ${CMAKE_COMMAND}
@@ -6172,7 +6172,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_local_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_delete_array_member
         COMMAND ${CMAKE_COMMAND}
@@ -6182,7 +6182,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_array_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_array_once
         COMMAND ${CMAKE_COMMAND}
@@ -6192,7 +6192,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_array_once_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_member
         COMMAND ${CMAKE_COMMAND}
@@ -6202,7 +6202,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_using_base
         COMMAND ${CMAKE_COMMAND}
@@ -6212,7 +6212,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/using_base_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_inherited_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6222,7 +6222,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inherited_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6232,7 +6232,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_function
         COMMAND ${CMAKE_COMMAND}
@@ -6242,7 +6242,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_function_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_if_constexpr_call
         COMMAND ${CMAKE_COMMAND}
@@ -6252,7 +6252,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/if_constexpr_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_final_class
         COMMAND ${CMAKE_COMMAND}
@@ -6262,7 +6262,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/final_class_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_defaulted_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6272,7 +6272,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/defaulted_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_constexpr_static
         COMMAND ${CMAKE_COMMAND}
@@ -6282,7 +6282,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constexpr_static_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_noexcept_function
         COMMAND ${CMAKE_COMMAND}
@@ -6292,7 +6292,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/noexcept_function_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_namespace_alias
         COMMAND ${CMAKE_COMMAND}
@@ -6302,7 +6302,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/namespace_alias_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_nested_namespace_call
         COMMAND ${CMAKE_COMMAND}
@@ -6312,7 +6312,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_namespace_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_inline_namespace
         COMMAND ${CMAKE_COMMAND}
@@ -6322,7 +6322,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inline_namespace_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_using_namespace
         COMMAND ${CMAKE_COMMAND}
@@ -6332,7 +6332,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/using_namespace_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_trailing_return
         COMMAND ${CMAKE_COMMAND}
@@ -6342,7 +6342,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/trailing_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_copy_member_array
         COMMAND ${CMAKE_COMMAND}
@@ -6352,7 +6352,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_member_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_assign_member_array
         COMMAND ${CMAKE_COMMAND}
@@ -6362,7 +6362,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/assign_member_array_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_alignof
         COMMAND ${CMAKE_COMMAND}
@@ -6372,7 +6372,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/alignof_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_postincrement
         COMMAND ${CMAKE_COMMAND}
@@ -6382,7 +6382,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_postincrement_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_out_of_line_postdecrement
         COMMAND ${CMAKE_COMMAND}
@@ -6392,7 +6392,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_postdecrement_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_decltype_variable
         COMMAND ${CMAKE_COMMAND}
@@ -6402,7 +6402,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/decltype_variable_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_range_for_records
         COMMAND ${CMAKE_COMMAND}
@@ -6412,7 +6412,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/range_for_records_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_range_for_auto
         COMMAND ${CMAKE_COMMAND}
@@ -6422,7 +6422,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/range_for_auto_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_range_for_auto_ref
         COMMAND ${CMAKE_COMMAND}
@@ -6432,7 +6432,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/range_for_auto_ref_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_friend_function
         COMMAND ${CMAKE_COMMAND}
@@ -6442,7 +6442,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/friend_function_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_mutable_counter
         COMMAND ${CMAKE_COMMAND}
@@ -6452,7 +6452,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/mutable_counter_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_friend_class
         COMMAND ${CMAKE_COMMAND}
@@ -6462,7 +6462,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/friend_class_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_reinterpret_cast
         COMMAND ${CMAKE_COMMAND}
@@ -6472,7 +6472,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reinterpret_cast_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_enum_class_switch
         COMMAND ${CMAKE_COMMAND}
@@ -6482,7 +6482,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/enum_class_switch_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_if_constexpr_false
         COMMAND ${CMAKE_COMMAND}
@@ -6492,7 +6492,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/if_constexpr_false_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_move_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -6502,7 +6502,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/move_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_move_assignment_operator
         COMMAND ${CMAKE_COMMAND}
@@ -6512,7 +6512,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/move_assignment_operator_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_extern_c
         COMMAND ${CMAKE_COMMAND}
@@ -6522,7 +6522,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/extern_c_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_extern_c_block
         COMMAND ${CMAKE_COMMAND}
@@ -6532,7 +6532,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/extern_c_block_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_abstract_override
         COMMAND ${CMAKE_COMMAND}
@@ -6542,7 +6542,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/abstract_override_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_abstract_pointer
         COMMAND ${CMAKE_COMMAND}
@@ -6552,7 +6552,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/abstract_pointer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_pure_virtual_destructor
         COMMAND ${CMAKE_COMMAND}
@@ -6562,7 +6562,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/pure_virtual_destructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_const_cast
         COMMAND ${CMAKE_COMMAND}
@@ -6572,7 +6572,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/const_cast_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_static_cast_ref
         COMMAND ${CMAKE_COMMAND}
@@ -6582,7 +6582,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/static_cast_ref_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_sizeof_record
         COMMAND ${CMAKE_COMMAND}
@@ -6592,7 +6592,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/sizeof_record_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_record_logical_and
         COMMAND ${CMAKE_COMMAND}
@@ -6602,7 +6602,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/record_logical_and_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_record_logical_or
         COMMAND ${CMAKE_COMMAND}
@@ -6612,7 +6612,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/record_logical_or_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_float_precision
         COMMAND ${CMAKE_COMMAND}
@@ -6622,7 +6622,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_float_precision_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_float_forms
         COMMAND ${CMAKE_COMMAND}
@@ -6632,7 +6632,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/printf_float_forms_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_environment
         COMMAND ${CMAKE_COMMAND}
@@ -6642,7 +6642,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/environment_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_atexit
         COMMAND ${CMAKE_COMMAND}
@@ -6652,7 +6652,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/atexit_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_quick_exit
         COMMAND ${CMAKE_COMMAND}
@@ -6662,7 +6662,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/quick_exit_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_quick_exit_handlers
         COMMAND ${CMAKE_COMMAND}
@@ -6672,7 +6672,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/quick_exit_handlers_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_const_global
         COMMAND ${CMAKE_COMMAND}
@@ -6682,7 +6682,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/const_global_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_return_braced
         COMMAND ${CMAKE_COMMAND}
@@ -6692,7 +6692,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_braced_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_functional_braced
         COMMAND ${CMAKE_COMMAND}
@@ -6702,7 +6702,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/functional_braced_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_member
         COMMAND ${CMAKE_COMMAND}
@@ -6712,7 +6712,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_method
         COMMAND ${CMAKE_COMMAND}
@@ -6722,7 +6722,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_method_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_braced
         COMMAND ${CMAKE_COMMAND}
@@ -6732,7 +6732,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_braced_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -6742,7 +6742,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_condition
         COMMAND ${CMAKE_COMMAND}
@@ -6752,7 +6752,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_condition_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_logical
         COMMAND ${CMAKE_COMMAND}
@@ -6762,7 +6762,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_logical_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_implicit
         COMMAND ${CMAKE_COMMAND}
@@ -6772,7 +6772,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_implicit_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_return
         COMMAND ${CMAKE_COMMAND}
@@ -6782,7 +6782,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_argument
         COMMAND ${CMAKE_COMMAND}
@@ -6792,7 +6792,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_argument_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_assignment
         COMMAND ${CMAKE_COMMAND}
@@ -6802,7 +6802,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_assignment_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_comparison
         COMMAND ${CMAKE_COMMAND}
@@ -6812,7 +6812,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_comparison_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_float_comparison
         COMMAND ${CMAKE_COMMAND}
@@ -6822,7 +6822,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_float_comparison_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_double_conversion
         COMMAND ${CMAKE_COMMAND}
@@ -6832,7 +6832,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_double_conversion_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_arithmetic
         COMMAND ${CMAKE_COMMAND}
@@ -6842,7 +6842,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_arithmetic_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_auto_temporary
         COMMAND ${CMAKE_COMMAND}
@@ -6852,7 +6852,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/auto_temporary_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_not
         COMMAND ${CMAKE_COMMAND}
@@ -6862,7 +6862,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_not_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_negate
         COMMAND ${CMAKE_COMMAND}
@@ -6872,7 +6872,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_negate_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lifetime_reference
         COMMAND ${CMAKE_COMMAND}
@@ -6882,7 +6882,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lifetime_reference_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_reference_argument
         COMMAND ${CMAKE_COMMAND}
@@ -6892,7 +6892,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_reference_argument_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_switch
         COMMAND ${CMAKE_COMMAND}
@@ -6902,7 +6902,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_switch_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_temporary_while
         COMMAND ${CMAKE_COMMAND}
@@ -6912,7 +6912,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/temporary_while_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_return_braced_two
         COMMAND ${CMAKE_COMMAND}
@@ -6922,7 +6922,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_braced_two_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_aggregate_return
         COMMAND ${CMAKE_COMMAND}
@@ -6932,7 +6932,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/aggregate_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_init
         COMMAND ${CMAKE_COMMAND}
@@ -6942,7 +6942,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_records
         COMMAND ${CMAKE_COMMAND}
@@ -6952,7 +6952,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_records_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_deduced
         COMMAND ${CMAKE_COMMAND}
@@ -6962,7 +6962,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_deduced_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_deduced_records
         COMMAND ${CMAKE_COMMAND}
@@ -6972,7 +6972,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_deduced_records_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_scalar_init
         COMMAND ${CMAKE_COMMAND}
@@ -6982,7 +6982,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_scalar_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_scalar_value
         COMMAND ${CMAKE_COMMAND}
@@ -6992,7 +6992,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_scalar_value_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_empty
         COMMAND ${CMAKE_COMMAND}
@@ -7002,7 +7002,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_empty_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_partial
         COMMAND ${CMAKE_COMMAND}
@@ -7012,7 +7012,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_partial_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_move_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -7022,7 +7022,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_move_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_move_assignment
         COMMAND ${CMAKE_COMMAND}
@@ -7032,7 +7032,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_move_assignment_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_forward
         COMMAND ${CMAKE_COMMAND}
@@ -7042,7 +7042,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_forward_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_swap
         COMMAND ${CMAKE_COMMAND}
@@ -7052,7 +7052,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_swap_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_swap_record
         COMMAND ${CMAKE_COMMAND}
@@ -7062,7 +7062,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_swap_record_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_minmax
         COMMAND ${CMAKE_COMMAND}
@@ -7072,7 +7072,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_minmax_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_std_minmax_float
         COMMAND ${CMAKE_COMMAND}
@@ -7082,7 +7082,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_minmax_float_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_new_array_default_ctor
         COMMAND ${CMAKE_COMMAND}
@@ -7092,7 +7092,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/new_array_default_ctor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_placement_constructor
         COMMAND ${CMAKE_COMMAND}
@@ -7102,7 +7102,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/placement_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_single_initializer_call
         COMMAND ${CMAKE_COMMAND}
@@ -7112,7 +7112,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/single_initializer_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_qualified_type
         COMMAND ${CMAKE_COMMAND}
@@ -7122,7 +7122,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/qualified_type_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_thread_local
         COMMAND ${CMAKE_COMMAND}
@@ -7132,7 +7132,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/thread_local_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_thread_local_local
         COMMAND ${CMAKE_COMMAND}
@@ -7142,7 +7142,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/thread_local_local_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     # A pointer element in a pack is still rejected: make_tuple(p, 1) infers int* as int and the
 # IR verifier refuses the store. Kept as a rejection test so that fixing it breaks this test
@@ -7181,7 +7181,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_function_call.cpp
                 "-DEXPECT=use of deleted function"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # `a = b` selects the class's deleted copy assignment operator, so it is
     # ill-formed exactly as a call to a deleted copy constructor is. Code
@@ -7192,7 +7192,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_copy_assignment.cpp
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/deleted_copy_assignment.kro
                 "-DEXPECT=call to deleted assignment operator"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # A user-declared move constructor deletes the implicit copy assignment
     # operator, so `first = second` is rejected by code generation.
@@ -7202,7 +7202,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/implicit_deleted_copy_assignment.cpp
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/implicit_deleted_copy_assignment.kro
                 "-DEXPECT=call to implicitly deleted assignment operator 'MoveOnly::operator='"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # A copy assignment explicitly defaulted on its first declaration is defined
     # as deleted beside a move constructor ([class.copy.assign]); it must not be
@@ -7213,7 +7213,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defaulted_deleted_copy_assignment.cpp
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/defaulted_deleted_copy_assignment.kro
                 "-DEXPECT=call to implicitly deleted assignment operator 'DefaultedMove::operator='"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # A user-declared move assignment deletes the implicit copy assignment
     # ([class.copy.assign]), the move-assignment half of the rule.
@@ -7223,7 +7223,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/implicit_deleted_copy_assignment_move_assign.cpp
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/implicit_deleted_copy_assignment_move_assign.kro
                 "-DEXPECT=call to implicitly deleted assignment operator 'MoveAssignOnly::operator='"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # A copy assignment defaulted on its first declaration is deleted beside a
     # user-declared move assignment too, not only beside a move constructor.
@@ -7233,7 +7233,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defaulted_deleted_copy_assignment_move_assign.cpp
                 -DOBJECT=${KRC_TEST_OUTPUT_DIR}/defaulted_deleted_copy_assignment_move_assign.kro
                 "-DEXPECT=call to implicitly deleted assignment operator 'DefaultedCopyMoveAssign::operator='"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # Two same-arity overloads equally good for the argument are ambiguous, so the
     # call is rejected rather than silently resolving to the first declaration.
@@ -7242,7 +7242,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/ambiguous_member_overload.cpp
                 "-DEXPECT=call to member function 'Pick::choose' is ambiguous"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     # A `goto` that enters a scope it does not execute, or a catch handler it
     # never begins, is rejected; the diagnostic names the label and the skipped
@@ -7252,35 +7252,35 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_into_scope.cpp
                 "-DEXPECT=goto to label 'inside' enters the scope of 'guard' that the jump does not execute"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_goto_into_catch_handler
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_into_catch_handler.cpp
                 "-DEXPECT=goto to label 'handler' jumps into a catch handler"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_private_member_access
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/private_member_access.cpp
                 "-DEXPECT='S::value' is private"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_protected_member_access
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/protected_member_access.cpp
                 "-DEXPECT='Base::shared' is protected"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_out_of_line_private_access
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/out_of_line_private_access.cpp
                 "-DEXPECT='Secret::value' is private"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_out_of_line_protected_access
         COMMAND ${CMAKE_COMMAND}
@@ -7290,7 +7290,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/out_of_line_protected_access_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_friend_class_access
         COMMAND ${CMAKE_COMMAND}
@@ -7300,14 +7300,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/friend_class_access_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_in_class_private_access
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/in_class_private_access.cpp
                 "-DEXPECT='Secret::value' is private"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
 
 
@@ -7319,7 +7319,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/longlong_conditional_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_const_member_read
         COMMAND ${CMAKE_COMMAND}
@@ -7329,7 +7329,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/const_member_read_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_const_mutable_member
         COMMAND ${CMAKE_COMMAND}
@@ -7339,14 +7339,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/const_mutable_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_const_method_ref_denied
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/const_method_ref_denied.cpp
                 "-DEXPECT=call to non-const member function"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_heap_above_code
         COMMAND ${CMAKE_COMMAND}
@@ -7356,7 +7356,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/heap_above_code_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_struct_return_assignment
         COMMAND ${CMAKE_COMMAND}
@@ -7366,14 +7366,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/struct_return_assignment.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_explicit_constructor_copy_list
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/explicit_constructor_copy_list.cpp
                 "-DEXPECT=is explicit; use direct initialisation"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_explicit_constructor_direct_list
         COMMAND ${CMAKE_COMMAND}
@@ -7383,14 +7383,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/explicit_direct_list_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_explicit_constructor_copy_init
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/explicit_constructor_copy_init.cpp
                 "-DEXPECT=is explicit; use direct initialisation"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_explicit_constructor_direct
         COMMAND ${CMAKE_COMMAND}
@@ -7400,35 +7400,35 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/explicit_constructor_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_deleted_constructor_copy_variable
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_constructor_copy_variable.cpp
                 "-DEXPECT=call to deleted constructor"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_deleted_constructor_copy_init
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_constructor_copy_init.cpp
                 "-DEXPECT=call to deleted constructor"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_deleted_constructor_call
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_constructor_call.cpp
                 "-DEXPECT=call to deleted constructor"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_deleted_default_constructor
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/deleted_default_constructor.cpp
                 "-DEXPECT=call to deleted constructor"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_constructor_definition
         COMMAND ${CMAKE_COMMAND}
@@ -7438,14 +7438,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/constructor_definition_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_abstract_instantiation
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/abstract_instantiation.cpp
                 "-DEXPECT=cannot instantiate abstract class"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_logical_not_pointer
         COMMAND ${CMAKE_COMMAND}
@@ -7455,7 +7455,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/logical_not_pointer_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_inherit_member_arith
         COMMAND ${CMAKE_COMMAND}
@@ -7465,7 +7465,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/inherit_member_arith_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_abstract_derived
         COMMAND ${CMAKE_COMMAND}
@@ -7475,28 +7475,28 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/abstract_derived_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_final_class_derivation
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/final_class_derivation.cpp
                 "-DEXPECT=cannot derive from final class"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_final_member_override
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/final_member_override.cpp
                 "-DEXPECT=overrides a final member"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_override_missing_base
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/override_missing_base.cpp
                 "-DEXPECT=is marked override but overrides no base member"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_override_member
         COMMAND ${CMAKE_COMMAND}
@@ -7506,28 +7506,28 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/override_member_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_const_method_denied
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/const_method_call_denied.cpp
                 "-DEXPECT=call to non-const member function"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_typeid_without_typeinfo
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/typeid_without_typeinfo.cpp
                 "-DEXPECT=typeid requires <typeinfo>"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_throw_scalar
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/throw_scalar.cpp
                 "-DEXPECT=throw requires a class type"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_const_method_call
         COMMAND ${CMAKE_COMMAND}
@@ -7537,21 +7537,21 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/const_method_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_cxx_const_member_assign
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/const_member_assign.cpp
                 "-DEXPECT=assignment to a member of a const object"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_cxx_const_pointer_member_assign
         COMMAND ${CMAKE_COMMAND}
                 -DEXE=$<TARGET_FILE:krc>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/const_pointer_member_assign.cpp
                 "-DEXPECT=assignment to a member of a const object"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_delete_null
         COMMAND ${CMAKE_COMMAND}
@@ -7561,7 +7561,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/delete_null_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_struct_ctor_init
         COMMAND ${CMAKE_COMMAND}
@@ -7571,7 +7571,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/struct_ctor_init_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_pure_virtual_call
         COMMAND ${CMAKE_COMMAND}
@@ -7581,7 +7581,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/pure_virtual_call_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lambda_return
         COMMAND ${CMAKE_COMMAND}
@@ -7590,7 +7590,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_return.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_return_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lambda_capture
         COMMAND ${CMAKE_COMMAND}
@@ -7599,7 +7599,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_capture.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_capture_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lambda_ref_capture
         COMMAND ${CMAKE_COMMAND}
@@ -7608,7 +7608,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_ref_capture.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_ref_capture_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lambda_init_capture
         COMMAND ${CMAKE_COMMAND}
@@ -7617,7 +7617,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_init_capture.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_init_capture_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lambda_copy_all
         COMMAND ${CMAKE_COMMAND}
@@ -7626,7 +7626,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_copy_all.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_copy_all_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_lambda_ref_all
         COMMAND ${CMAKE_COMMAND}
@@ -7635,7 +7635,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/lambda_ref_all.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/lambda_ref_all_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_c_preprocess
         COMMAND $<TARGET_FILE:krc> -E
@@ -7646,7 +7646,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
         NAME krc_missing_file
         COMMAND ${CMAKE_COMMAND}
             -DEXE=$<TARGET_FILE:krc>
-            -P "${CMAKE_SOURCE_DIR}/cmake/CheckMissingFile.cmake"
+            -P "${PROJECT_SOURCE_DIR}/cmake/CheckMissingFile.cmake"
     )
 
     add_test(NAME krc_optimization_levels
@@ -7661,7 +7661,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DOUT_O2_AGAIN=${KRC_TEST_OUTPUT_DIR}/level_o2b.s
                 -DOUT_OS=${KRC_TEST_OUTPUT_DIR}/level_os.s
                 -DOUT_OS_AGAIN=${KRC_TEST_OUTPUT_DIR}/level_osb.s
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckLevelIdentity.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckLevelIdentity.cmake)
 
     # `-Os` is a size tier, not another name for `-O2`: its `.text` must not be
     # larger than `-O2`'s, and on a fixture built to exercise the policy it must
@@ -7675,7 +7675,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLEVEL_BASELINE=-O2
                 -DLEVEL_CANDIDATE=-Os
                 -DEXPECT_SMALLER=ON
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
 
     add_test(NAME krc_os_size_cpp
         COMMAND ${CMAKE_COMMAND}
@@ -7685,7 +7685,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DLEVEL_BASELINE=-O2
                 -DLEVEL_CANDIDATE=-Os
                 -DEXPECT_SMALLER=ON
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
 
     # The size policy on kr216 and kr232 is proven by the rows above; this row
     # pins the determinism of the `-Os` object those rows measure.
@@ -7697,7 +7697,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DKRC_ARGS=-Os
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_os1.kro
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_os2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     # The size rows above prove the text shrank; these prove the program the
     # smaller text expresses still runs. Every level is linked and executed for
@@ -7722,14 +7722,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                     -DLEVEL=${os_size_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_level}_linked.kr32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
         if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
             add_test(NAME krc_run_os_size_${os_size_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
                         -DIMAGE=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_level}_linked.kr32
                         -DEXPECT_EXIT=0
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
             set_tests_properties(krc_run_os_size_${os_size_level} PROPERTIES
                 DEPENDS krc_link_os_size_${os_size_level})
         endif()
@@ -7750,14 +7750,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                     -DLEVEL=${os_size_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/os_size_cpp_${os_size_level}_linked.kr32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
         if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
             add_test(NAME krc_run_os_size_cpp_${os_size_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
                         -DIMAGE=${KRC_TEST_OUTPUT_DIR}/os_size_cpp_${os_size_level}_linked.kr32
                         -DEXPECT_EXIT=0
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
             set_tests_properties(krc_run_os_size_cpp_${os_size_level} PROPERTIES
                 DEPENDS krc_link_os_size_cpp_${os_size_level})
         endif()
@@ -7780,7 +7780,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_target}
                     -DLEVEL_BASELINE=-O2
                     -DLEVEL_CANDIDATE=-Os
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
         add_test(NAME krc_os_size_${os_size_target}_frames
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -7790,7 +7790,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DLEVEL_BASELINE=-O2
                     -DLEVEL_CANDIDATE=-Os
                     -DEXPECT_SMALLER=ON
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
     endforeach()
 
     add_test(NAME krc_determinism_object
@@ -7799,7 +7799,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism1.kro
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     add_test(NAME krc_determinism_longlong
         COMMAND ${CMAKE_COMMAND}
@@ -7807,7 +7807,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/longlong_arith.c
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_longlong1.kro
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_longlong2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
 
 
@@ -7830,7 +7830,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 # row's object (2026-11-30).
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree_o1_1.kro
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_balanced_tree_o1_2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     add_test(NAME krc_determinism_virtual_o0
         COMMAND ${CMAKE_COMMAND}
@@ -7839,7 +7839,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DKRC_ARGS=-O0
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_virtual1.kro
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_virtual2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     add_test(NAME krc_determinism_class_template_signature
         COMMAND ${CMAKE_COMMAND}
@@ -7847,7 +7847,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/class_template_signature.cpp
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_class_template_signature1.kro
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_class_template_signature2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     add_test(NAME krc_determinism_std_array
         COMMAND ${CMAKE_COMMAND}
@@ -7855,7 +7855,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/std_array.cpp
                 -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_std_array1.kro
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_std_array2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
     # Fixtures the hunt over the whole C/C++ fixture set found to vary as well:
     # every one of them names a class with a base and therefore built its
@@ -7873,7 +7873,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DKRC_ARGS=-O1
                     -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_${determinism_stem}1.kro
                     -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_${determinism_stem}2.kro
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
     endforeach()
 
     add_test(NAME krc_debug_paths_relative
@@ -7882,12 +7882,12 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DKRLD=$<TARGET_FILE:krld>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-                -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+                -DIO=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/fileio.s
                 -DCRT0=${KRC_STAGE_RUNTIME}/crt0.s
-                -DROOT=${CMAKE_SOURCE_DIR}
+                -DROOT=${PROJECT_SOURCE_DIR}
                 "-DREMAP_ARGS=${KRC_TEST_REMAP_ARGS}"
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_paths.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDebugPaths.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDebugPaths.cmake)
 
     # ADR 0020's compile-time build-root remap. The same source copied under two
     # different absolute roots compiles to byte-identical objects: the recorded
@@ -7903,7 +7903,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/build_root_remap_${remap_target}
                     -DMODE=object
                     -DKRC_TARGET=${remap_target}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
     endforeach()
 
     # The image row links each remapped object with the same root passed to the
@@ -7915,7 +7915,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/build_root_remap_image
                 -DMODE=image
                 -DKRC_TARGET=kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
 
     # An already-portable relative build is unchanged by the option.
     add_test(NAME krc_build_root_remap_relative
@@ -7924,10 +7924,10 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/struct.c
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/build_root_remap_relative
                 -DMODE=relative
-                -DROOT=${CMAKE_SOURCE_DIR}
-                -DWORKING_DIRECTORY=${CMAKE_SOURCE_DIR}
+                -DROOT=${PROJECT_SOURCE_DIR}
+                -DWORKING_DIRECTORY=${PROJECT_SOURCE_DIR}
                 -DRELATIVE_SOURCE=tests/fixtures/c/struct.c
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckBuildRootRemap.cmake)
 
     # The option refuses nonsense: a root that is not absolute, and a root that
     # does not name the input it was given.
@@ -7957,10 +7957,10 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_header_${sysroot_target}
                     -DMODE=header-object
                     -DKRC_TARGET=${sysroot_target}
-                    -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                    -DSOURCE_ROOT=${PROJECT_SOURCE_DIR}
                     -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
                     -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
     endforeach()
 
     # Both spellings of the map option -- `--root-map=FROM=TO` and the
@@ -7972,10 +7972,10 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_forms
                 -DMODE=option-forms
                 -DKRC_TARGET=kr32
-                -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                -DSOURCE_ROOT=${PROJECT_SOURCE_DIR}
                 -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
                 -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
 
     # The staged runtime object is a shipped artifact: the same runtime source,
     # compiled as the build compiles it under two host-like setups, must be one
@@ -7987,10 +7987,10 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_runtime
                 -DMODE=runtime-object
                 -DKRC_TARGET=kr32
-                -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                -DSOURCE_ROOT=${PROJECT_SOURCE_DIR}
                 -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
-                -DRUNTIME_SOURCE=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/libc.c
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+                -DRUNTIME_SOURCE=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/libc.c
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
 
     # The linked image half: each setup compiles the same fixture with its own
     # absolute root (so the plain objects differ on purpose) and links with the
@@ -8002,14 +8002,14 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/sysroot_remap_image
                 -DMODE=image
                 -DKRC_TARGET=kr32
-                -DSOURCE_ROOT=${CMAKE_SOURCE_DIR}
+                -DSOURCE_ROOT=${PROJECT_SOURCE_DIR}
                 -DSYSROOT_ROOT=${KRC_STAGE_SYSROOT}
                 -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DCRT0=${KRC_STAGE_RUNTIME}/crt0.s
-                -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
-                -DEH=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/eh.s
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
+                -DIO=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+                -DEH=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/eh.s
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckSysrootRemap.cmake)
 
     # The option refuses nonsense: a token that is not a portable relative prefix,
     # and an absolute input no map covers.
@@ -8038,7 +8038,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DMODE=identity
                     -DKRC_TARGET=${external_header_target}
                     -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
-                    -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
     endforeach()
     add_test(NAME krc_external_header_remap_unmapped
         COMMAND ${CMAKE_COMMAND}
@@ -8047,7 +8047,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DMODE=unmapped
                 -DKRC_TARGET=kr32
                 -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
     add_test(NAME krc_external_header_remap_opt_out
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -8055,7 +8055,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DMODE=opt-out
                 -DKRC_TARGET=kr32
                 -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
     add_test(NAME krc_external_header_remap_relative
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -8063,7 +8063,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DMODE=relative
                 -DKRC_TARGET=kr32
                 -DFIXTURE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/external_header_user.c
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckExternalHeaderRemap.cmake)
 
     krc_add_cli_determinism_test(krc)
 endif()
@@ -8090,14 +8090,14 @@ foreach(record_fixture
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/${record_fixture}_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         add_test(NAME krc_run_${record_fixture}
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/${record_fixture}_linked.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_${record_fixture} PROPERTIES
             DEPENDS krc_link_${record_fixture})
     endif()
@@ -8113,14 +8113,14 @@ add_test(NAME krc_link_tuple_header
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tuple_header_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_tuple_header
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tuple_header_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_tuple_header PROPERTIES
         DEPENDS krc_link_tuple_header)
 endif()
@@ -8136,14 +8136,14 @@ add_test(NAME krc_link_tuple_element_constructor
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tuple_element_constructor_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_tuple_element_constructor
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tuple_element_constructor_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_tuple_element_constructor PROPERTIES
         DEPENDS krc_link_tuple_element_constructor)
 endif()
@@ -8159,14 +8159,14 @@ add_test(NAME krc_link_reference_return_argument
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reference_return_argument_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_reference_return_argument
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/reference_return_argument_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_reference_return_argument PROPERTIES
         DEPENDS krc_link_reference_return_argument)
 endif()
@@ -8191,7 +8191,7 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier0_${tier0_source}_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         add_test(NAME krc_run_tier0_${tier0_source}
             COMMAND ${CMAKE_COMMAND}
@@ -8199,7 +8199,7 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tier0_${tier0_source}_linked.kr32
                     -DEXPECT_EXIT=0
                     -DEXPECT_OUTPUT=${tier0_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_tier0_${tier0_source} PROPERTIES
             DEPENDS krc_link_tier0_${tier0_source})
     endif()
@@ -8227,7 +8227,7 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier0_${tier0_source}_o1_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         add_test(NAME krc_run_tier0_${tier0_source}_o1
             COMMAND ${CMAKE_COMMAND}
@@ -8235,7 +8235,7 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tier0_${tier0_source}_o1_linked.kr32
                     -DEXPECT_EXIT=0
                     -DEXPECT_OUTPUT=${tier0_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_tier0_${tier0_source}_o1 PROPERTIES
             DEPENDS krc_link_tier0_${tier0_source}_o1)
     endif()
@@ -8266,7 +8266,7 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier1_${tier1_source}_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         add_test(NAME krc_run_tier1_${tier1_source}
             COMMAND ${CMAKE_COMMAND}
@@ -8274,7 +8274,7 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tier1_${tier1_source}_linked.kr32
                     -DEXPECT_EXIT=0
                     -DEXPECT_OUTPUT=${tier1_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_tier1_${tier1_source} PROPERTIES
             DEPENDS krc_link_tier1_${tier1_source})
     endif()
@@ -8306,7 +8306,7 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier1_${tier1_source}_o1_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         add_test(NAME krc_run_tier1_${tier1_source}_o1
             COMMAND ${CMAKE_COMMAND}
@@ -8314,7 +8314,7 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tier1_${tier1_source}_o1_linked.kr32
                     -DEXPECT_EXIT=0
                     -DEXPECT_OUTPUT=${tier1_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_tier1_${tier1_source}_o1 PROPERTIES
             DEPENDS krc_link_tier1_${tier1_source}_o1)
     endif()
@@ -8333,14 +8333,14 @@ foreach(tier2_source IN ITEMS classes inheritance virtual new_delete templates l
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier2_${tier2_source}_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         add_test(NAME krc_run_tier2_${tier2_source}
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tier2_${tier2_source}_linked.kr32
                     -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_tier2_${tier2_source} PROPERTIES
             DEPENDS krc_link_tier2_${tier2_source})
     endif()
@@ -8361,14 +8361,14 @@ foreach(tier2_source IN ITEMS classes inheritance virtual new_delete templates l
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier2_${tier2_source}_o1_linked.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         add_test(NAME krc_run_tier2_${tier2_source}_o1
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tier2_${tier2_source}_o1_linked.kr32
                     -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_tier2_${tier2_source}_o1 PROPERTIES
             DEPENDS krc_link_tier2_${tier2_source}_o1)
     endif()
@@ -8385,14 +8385,14 @@ add_test(NAME krc_link_member_call_on_temporary
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_call_on_temporary_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_member_call_on_temporary
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/member_call_on_temporary_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_member_call_on_temporary PROPERTIES
         DEPENDS krc_link_member_call_on_temporary)
 endif()
@@ -8407,7 +8407,7 @@ add_test(NAME krc_link_debug_cxx_class
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_cxx_class.cpp
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_cxx_class_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 add_test(NAME krc_debug_cxx_class
     COMMAND $<TARGET_FILE:krc> --dump-symbols
             ${KRC_TEST_OUTPUT_DIR}/debug_cxx_class_linked.kr32)
@@ -8455,7 +8455,7 @@ add_test(NAME krc_link_FileOpen
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/FileOpen_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
 # The C half of "the debugger works for C and C++". krc_link_debug_struct only linked,
 # so nothing had ever asserted that a C struct's fields and a C local reach KDBG.
@@ -8487,7 +8487,7 @@ add_test(NAME krc_link_debug_dap
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_dap_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_debug_dap_session
         COMMAND ${CMAKE_COMMAND}
@@ -8498,7 +8498,7 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
                 -DEXPECT_SOURCE=tests/fixtures/c/debug_dap.c
                 -DEXPECT_VARIABLE=total
                 -DEXPECT_VALUE=0x0000002A
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDapSession.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDapSession.cmake)
     set_tests_properties(krc_debug_dap_session PROPERTIES
         DEPENDS krc_link_debug_dap)
 endif()
@@ -8518,7 +8518,7 @@ add_test(NAME krc_link_debug_folded_lines_o0
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_folded_lines_o0_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 add_test(NAME krc_link_debug_folded_lines_o1
     COMMAND ${CMAKE_COMMAND}
             -DKRC=$<TARGET_FILE:krc>
@@ -8528,14 +8528,14 @@ add_test(NAME krc_link_debug_folded_lines_o1
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_folded_lines_o1_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 add_test(NAME krc_debug_o0_jump_only_lines
     COMMAND ${CMAKE_COMMAND}
             -DKRC=$<TARGET_FILE:krc>
             -DIMAGE=${KRC_TEST_OUTPUT_DIR}/debug_folded_lines_o0_linked.kr32
             -DSOURCE=debug_folded_lines.c
             -DPRESENT_LINES=17,19,25,27
-            -P ${CMAKE_SOURCE_DIR}/cmake/CheckLineRecords.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckLineRecords.cmake)
 set_tests_properties(krc_debug_o0_jump_only_lines PROPERTIES
     DEPENDS krc_link_debug_folded_lines_o0)
 add_test(NAME krc_debug_o1_jump_only_lines
@@ -8545,7 +8545,7 @@ add_test(NAME krc_debug_o1_jump_only_lines
             -DSOURCE=debug_folded_lines.c
             -DABSENT_LINES=17,25
             -DPRESENT_LINES=19,27
-            -P ${CMAKE_SOURCE_DIR}/cmake/CheckLineRecords.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckLineRecords.cmake)
 set_tests_properties(krc_debug_o1_jump_only_lines PROPERTIES
     DEPENDS krc_link_debug_folded_lines_o1)
 
@@ -8566,7 +8566,7 @@ add_test(NAME krc_link_debug_cxx_class_o1
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_cxx_class.cpp
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_cxx_class_o1_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 add_test(NAME krc_debug_cxx_class_o1
     COMMAND $<TARGET_FILE:krc> --dump-symbols
             ${KRC_TEST_OUTPUT_DIR}/debug_cxx_class_o1_linked.kr32)
@@ -8599,7 +8599,7 @@ add_test(NAME krc_link_debug_struct_o1
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_struct.c
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_struct_o1_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 add_test(NAME krc_debug_c_struct_o1
     COMMAND $<TARGET_FILE:krc> --dump-symbols
             ${KRC_TEST_OUTPUT_DIR}/debug_struct_o1_linked.kr32)
@@ -8619,12 +8619,12 @@ add_test(NAME krc_debug_names_o1
             -DLEVEL=-O1
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_names.cpp
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-            -DIO=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/fileio.s
-            -DEH=${CMAKE_SOURCE_DIR}/targets/kr32/runtime/eh.s
+            -DIO=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/fileio.s
+            -DEH=${PROJECT_SOURCE_DIR}/targets/kr32/runtime/eh.s
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_names_o1.kr32
             "-DEXPECT=function Widget::Widget;function Widget::~Widget;function Widget::size;function Widget::doubled;function Counter::bump;function Counter::value;function helper"
-            -P ${CMAKE_SOURCE_DIR}/cmake/CheckDebugNames.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDebugNames.cmake)
 
 # The two invariants a debugger's answer depends on (W3b), over a corpus image at -O1:
 # every line address inside some function, and every variable inside the frame its
@@ -8635,7 +8635,7 @@ add_test(NAME krc_debug_invariants_o1
     COMMAND ${CMAKE_COMMAND}
             -DKRC=$<TARGET_FILE:krc>
             -DIMAGE=${KRC_TEST_OUTPUT_DIR}/tier1_printf_o1_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/CheckDebugInvariants.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDebugInvariants.cmake)
 set_tests_properties(krc_debug_invariants_o1 PROPERTIES
     DEPENDS krc_link_tier1_printf_o1)
 
@@ -8653,7 +8653,7 @@ add_test(NAME krc_link_debug_dap_o1
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_dap_o1_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_debug_dap_session_o1
         COMMAND ${CMAKE_COMMAND}
@@ -8664,7 +8664,7 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
                 -DEXPECT_SOURCE=tests/fixtures/c/debug_dap.c
                 -DEXPECT_VARIABLE=total
                 -DEXPECT_VALUE=0x0000002A
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDapSession.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDapSession.cmake)
     set_tests_properties(krc_debug_dap_session_o1 PROPERTIES
         DEPENDS krc_link_debug_dap_o1)
 endif()
@@ -8681,14 +8681,14 @@ add_test(NAME krc_link_copy_with_destructor
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_with_destructor_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_copy_with_destructor
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/copy_with_destructor_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_copy_with_destructor PROPERTIES
         DEPENDS krc_link_copy_with_destructor)
 endif()
@@ -8706,14 +8706,14 @@ add_test(NAME krc_link_empty_tuple_local
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/empty_tuple_local_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_empty_tuple_local
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/empty_tuple_local_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_empty_tuple_local PROPERTIES
         DEPENDS krc_link_empty_tuple_local)
 endif()
@@ -8741,14 +8741,14 @@ add_test(NAME krc_link_nontype_deduction_shapes
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nontype_deduction_shapes_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_nontype_deduction_shapes
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/nontype_deduction_shapes_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_nontype_deduction_shapes PROPERTIES
         DEPENDS krc_link_nontype_deduction_shapes)
 endif()
@@ -8762,14 +8762,14 @@ add_test(NAME krc_link_nontype_deduction
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nontype_deduction_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_nontype_deduction
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/nontype_deduction_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_nontype_deduction PROPERTIES
         DEPENDS krc_link_nontype_deduction)
 endif()
@@ -8783,14 +8783,14 @@ add_test(NAME krc_link_make_tuple_widths
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/make_tuple_widths_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_make_tuple_widths
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/make_tuple_widths_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_make_tuple_widths PROPERTIES
         DEPENDS krc_link_make_tuple_widths)
 endif()
@@ -8804,14 +8804,14 @@ add_test(NAME krc_link_char_literal_type
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/char_literal_type_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_char_literal_type
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/char_literal_type_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_char_literal_type PROPERTIES
         DEPENDS krc_link_char_literal_type)
 endif()
@@ -8825,14 +8825,14 @@ add_test(NAME krc_link_char_literal_type_c
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/char_literal_type_c_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_char_literal_type_c
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/char_literal_type_c_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_char_literal_type_c PROPERTIES
         DEPENDS krc_link_char_literal_type_c)
 endif()
@@ -8850,14 +8850,14 @@ add_test(NAME krc_link_make_tuple
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/make_tuple_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_make_tuple
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/make_tuple_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_make_tuple PROPERTIES
         DEPENDS krc_link_make_tuple)
 endif()
@@ -8876,14 +8876,14 @@ add_test(NAME krc_link_vector_insert_erase
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_insert_erase_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_vector_insert_erase
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/vector_insert_erase_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_vector_insert_erase PROPERTIES
         DEPENDS krc_link_vector_insert_erase)
 endif()
@@ -8896,14 +8896,14 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR232_VM}
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_insert_erase.cpp
-                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_insert_erase_kr232
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
 
 # The growth slice of <vector>: `at` checked access, `resize` (value- and
@@ -8921,14 +8921,14 @@ add_test(NAME krc_link_vector_resize_emplace_insert
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_resize_emplace_insert_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_vector_resize_emplace_insert
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/vector_resize_emplace_insert_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_vector_resize_emplace_insert PROPERTIES
         DEPENDS krc_link_vector_resize_emplace_insert)
 endif()
@@ -8938,15 +8938,15 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR232_VM}
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_resize_emplace_insert.cpp
-                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
-                -DEXTRA_NO_FAR=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DEXTRA_NO_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_resize_emplace_insert_kr232
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
 
 # The bound-checked accessor's error path: `at` throws `std::out_of_range` on a
@@ -8962,14 +8962,14 @@ add_test(NAME krc_link_vector_at_out_of_range
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_at_out_of_range_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_vector_at_out_of_range
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/vector_at_out_of_range_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_vector_at_out_of_range PROPERTIES
         DEPENDS krc_link_vector_at_out_of_range)
 endif()
@@ -8979,15 +8979,15 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR232_VM}
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_at_out_of_range.cpp
-                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
-                -DEXTRA_NO_FAR=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DEXTRA_NO_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_at_out_of_range_kr232
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
 
 # The <string> mutation and search slice: `push_back`, `pop_back`, the three
@@ -9002,14 +9002,14 @@ add_test(NAME krc_link_string_mutation_search
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/string_mutation_search_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_string_mutation_search
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/string_mutation_search_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_string_mutation_search PROPERTIES
         DEPENDS krc_link_string_mutation_search)
 endif()
@@ -9019,14 +9019,14 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR232_VM}
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_mutation_search.cpp
-                -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_string_mutation_search_kr232
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
 
 # The target macro names the target being compiled for. It was once recorded here as
@@ -9041,14 +9041,14 @@ add_test(NAME krc_link_target_macro
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/target_macro_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_target_macro
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/target_macro_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_target_macro PROPERTIES
         DEPENDS krc_link_target_macro)
 endif()
@@ -9065,14 +9065,14 @@ add_test(NAME krc_link_nested_macro
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_macro_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_nested_macro
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/nested_macro_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_nested_macro PROPERTIES
         DEPENDS krc_link_nested_macro)
 endif()
@@ -9089,14 +9089,14 @@ add_test(NAME krc_link_explicit_specialization
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/explicit_specialization_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_explicit_specialization
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/explicit_specialization_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_explicit_specialization PROPERTIES
         DEPENDS krc_link_explicit_specialization)
 endif()
@@ -9113,14 +9113,14 @@ add_test(NAME krc_link_variadic_temporary
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/variadic_temporary_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_variadic_temporary
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/variadic_temporary_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_variadic_temporary PROPERTIES
         DEPENDS krc_link_variadic_temporary)
 endif()
@@ -9168,7 +9168,7 @@ endif()
             COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
                 -DTARGET=${listing_target}
-                -DSOURCE=${CMAKE_SOURCE_DIR}/targets/${listing_target}/runtime/crt0.s
+                -DSOURCE=${PROJECT_SOURCE_DIR}/targets/${listing_target}/runtime/crt0.s
                 -DEXPECT=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/listing/${listing_target}-crt0.lst
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/listing-${listing_target}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckListingDrift.cmake)
@@ -9238,7 +9238,7 @@ endif()
             set(test_compiler_program_flag "-O0")
         endif()
         if(test_compiler_runtime STREQUAL "o1")
-            set(test_compiler_libc ${CMAKE_SOURCE_DIR}/targets/kr32/runtime/libc.c)
+            set(test_compiler_libc ${PROJECT_SOURCE_DIR}/targets/kr32/runtime/libc.c)
             set(test_compiler_libc_level "-O1")
         else()
             set(test_compiler_libc ${KRC_STAGE_RUNTIME}/libkrcrt.kro)
@@ -9256,13 +9256,13 @@ endif()
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/examples/krc-test-compiler.c
+                    -DSOURCE=${PROJECT_SOURCE_DIR}/examples/krc-test-compiler.c
                     -DLIBC=${test_compiler_libc_${test_compiler_suffix}}
                     -DLIBC_LEVEL=${test_compiler_libc_level_${test_compiler_suffix}}
                     -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                     -DLEVEL=${test_compiler_program_flag_${test_compiler_suffix}}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/test_compiler_${test_compiler_suffix}_linked.kr32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     endforeach()
 
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
@@ -9282,7 +9282,7 @@ endif()
                         "-DEXPECT_OUTPUT=wrote compiled[.]s"
                         -DEXPECT_FILE=${KRC_FS_ROOT}/compiled.s
                         "-DEXPECT_FILE_TEXT=[.]global fact"
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                        -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
             set_tests_properties(krc_run_test_compiler_${test_compiler_suffix} PROPERTIES
                 DEPENDS krc_link_test_compiler_${test_compiler_suffix})
         endforeach()
@@ -9311,11 +9311,11 @@ endif()
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/examples/${game}.cpp
+                    -DSOURCE=${PROJECT_SOURCE_DIR}/examples/${game}.cpp
                     -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                     -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/game_${game}.kr32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     endforeach()
 
     if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
@@ -9326,7 +9326,7 @@ endif()
                     -DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/games/tictactoe.txt
                     -DEXPECT_EXIT=0
                     "-DEXPECT_OUTPUT=The computer wins[.].*Thanks for playing[.]"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_tictactoe PROPERTIES DEPENDS krc_link_tictactoe)
 
         add_test(NAME krc_run_blackjack
@@ -9336,7 +9336,7 @@ endif()
                     -DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/games/blackjack.txt
                     -DEXPECT_EXIT=0
                     "-DEXPECT_OUTPUT=Bet doubled to .20[.]00.*Dealer busts[.] You win[.]"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_blackjack PROPERTIES DEPENDS krc_link_blackjack)
 
         add_test(NAME krc_run_startrek
@@ -9347,7 +9347,7 @@ endif()
                     -DMAX_STEPS=50000000
                     -DEXPECT_EXIT=0
                     "-DEXPECT_OUTPUT=Klingons remaining 20.*Status report.*Shields now at 100.*You have resigned"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_startrek PROPERTIES DEPENDS krc_link_startrek)
     endif()
 
@@ -9361,33 +9361,33 @@ endif()
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/examples/krc-test-compiler.c
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${PROJECT_SOURCE_DIR}/examples/krc-test-compiler.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DFAR_CALLS=1
                     "-DINPUT=int f(){}"
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_test_compiler_kr232
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=global f"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         add_test(NAME krc_run_startrek_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
-                    -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DSOURCE=${CMAKE_SOURCE_DIR}/examples/startrek.kr232.c
-                    -DLIBC=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
-                    -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${PROJECT_SOURCE_DIR}/examples/startrek.kr232.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DFAR_CALLS=1
                     -DMAX_STEPS=5000000
                     "-DINPUT=xxx"
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/startrek_kr232
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=Super Star Trek"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
     endif()
 
     # A class declared in a header with its members defined in another
@@ -9402,14 +9402,14 @@ endif()
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cross_tu_member.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM)
         add_test(NAME krc_run_cross_tu_member_declaration
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cross_tu_member.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_cross_tu_member_declaration PROPERTIES
             DEPENDS krc_link_cross_tu_member_declaration)
     endif()
@@ -9425,14 +9425,14 @@ endif()
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cross_tu_virtual.kr32
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     if(KRC_KR32_VM)
         add_test(NAME krc_run_cross_tu_virtual_dispatch
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
                     -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cross_tu_virtual.kr32
                     -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_cross_tu_virtual_dispatch PROPERTIES
             DEPENDS krc_link_cross_tu_virtual_dispatch)
     endif()
@@ -9445,13 +9445,13 @@ endif()
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM_TARGET=kr32
                 -DRUN_MAIN=main_script.cpp
-                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/examples/startrekng
+                -DSOURCE_DIR=${PROJECT_SOURCE_DIR}/examples/startrekng
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/startrekng_kr32
                 -DKRC_STAGE_RUNTIME=${KRC_STAGE_RUNTIME}
                 -DVM=${KRC_KR32_VM}
                 -DMAX_STEPS=50000000
                 "-DEXPECT=Mission ended"
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
     if(KRC_KR232_VM)
         add_test(NAME krc_run_startrekng_kr232_script
             COMMAND ${CMAKE_COMMAND}
@@ -9459,12 +9459,12 @@ endif()
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM_TARGET=kr232
                     -DRUN_MAIN=main_script.cpp
-                    -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/examples/startrekng
+                    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}/examples/startrekng
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/startrekng_kr232
                     -DVM=${KRC_KR232_VM}
                     -DMAX_STEPS=200000000
                     "-DEXPECT=Mission ended"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
     endif()
 
     add_test(NAME krc_run_startrekng_kr32_o2_script
@@ -9474,13 +9474,13 @@ endif()
                 -DVM_TARGET=kr32
                 -DLEVEL=-O2
                 -DRUN_MAIN=main_script.cpp
-                -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/examples/startrekng
+                -DSOURCE_DIR=${PROJECT_SOURCE_DIR}/examples/startrekng
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/startrekng_kr32_o2
                 -DKRC_STAGE_RUNTIME=${KRC_STAGE_RUNTIME}
                 -DVM=${KRC_KR32_VM}
                 -DMAX_STEPS=50000000
                 "-DEXPECT=Mission ended"
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
     if(KRC_KR232_VM)
         add_test(NAME krc_run_startrekng_kr232_o2_script
             COMMAND ${CMAKE_COMMAND}
@@ -9489,12 +9489,12 @@ endif()
                     -DVM_TARGET=kr232
                     -DLEVEL=-O2
                     -DRUN_MAIN=main_script.cpp
-                    -DSOURCE_DIR=${CMAKE_SOURCE_DIR}/examples/startrekng
+                    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}/examples/startrekng
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/startrekng_kr232_o2
                     -DVM=${KRC_KR232_VM}
                     -DMAX_STEPS=200000000
                     "-DEXPECT=Mission ended"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunStartrekng.cmake)
     endif()
 
 # By-value aggregate argument ownership (ADR 0066): the caller copy-constructs the
@@ -9510,14 +9510,14 @@ add_test(NAME krc_link_aggregate_argument_ownership
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/aggregate_argument_ownership_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_aggregate_argument_ownership
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/aggregate_argument_ownership_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_aggregate_argument_ownership PROPERTIES
         DEPENDS krc_link_aggregate_argument_ownership)
 endif()
@@ -9529,12 +9529,12 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR232_VM}
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_argument_ownership.cpp
-                -DEXTRA=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_aggregate_argument_ownership_kr232
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
 
 if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
@@ -9543,11 +9543,11 @@ if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR216_VM}
-                -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_argument_ownership.cpp
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_aggregate_argument_ownership_kr216
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 endif()
 
 # A global's address must be its type's alignment: a `double` after a `char`
@@ -9563,14 +9563,14 @@ add_test(NAME krc_link_global_alignment
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_alignment_linked.kr32
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     add_test(NAME krc_run_global_alignment
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
                 -DIMAGE=${KRC_TEST_OUTPUT_DIR}/global_alignment_linked.kr32
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_global_alignment PROPERTIES
         DEPENDS krc_link_global_alignment)
 endif()
@@ -9580,11 +9580,11 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR232_VM}
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_alignment.c
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_alignment_kr232
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
 if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
     add_test(NAME krc_run_global_alignment_kr216
@@ -9592,9 +9592,9 @@ if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
                 -DKRC=$<TARGET_FILE:krc>
                 -DKRLD=$<TARGET_FILE:krld>
                 -DVM=${KRC_KR216_VM}
-                -DRUNTIME=${CMAKE_SOURCE_DIR}/targets/kr216/runtime
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_alignment.c
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_global_alignment_kr216
                 -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 endif()

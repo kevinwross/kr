@@ -2,7 +2,7 @@
   "version": 6,
   "cmakeMinimumRequired": {
     "major": 3,
-    "minor": 25,
+    "minor": 28,
     "patch": 0
   },
   "configurePresets": [
@@ -14,6 +14,8 @@
       "binaryDir": "${sourceDir}/build/windows-msvc-debug",
       "cacheVariables": {
         "KRC_BUILD_TESTS": "ON",
+        "KR_WITH_KRCM": "ON",
+        "KR_WITH_KRC": "ON",
         "KRC_BUILD_TOOLS": "ON"
       }
     },
@@ -25,6 +27,8 @@
       "binaryDir": "${sourceDir}/build/windows-msvc-release",
       "cacheVariables": {
         "KRC_BUILD_TESTS": "ON",
+        "KR_WITH_KRCM": "ON",
+        "KR_WITH_KRC": "ON",
         "KRC_BUILD_TOOLS": "ON"
       }
     },
@@ -37,6 +41,8 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_COMPILER": "g++",
         "KRC_BUILD_TESTS": "ON",
+        "KR_WITH_KRCM": "ON",
+        "KR_WITH_KRC": "ON",
         "KRC_BUILD_TOOLS": "ON"
       }
     },
@@ -49,6 +55,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_COMPILER": "g++",
         "KRC_BUILD_TESTS": "ON",
+        "KR_WITH_KRCM": "ON",
+        "KR_WITH_KRC": "ON",
         "KRC_BUILD_TOOLS": "ON"
       }
     },
@@ -61,6 +69,8 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_COMPILER": "clang++",
         "KRC_BUILD_TESTS": "ON",
+        "KR_WITH_KRCM": "ON",
+        "KR_WITH_KRC": "ON",
         "KRC_BUILD_TOOLS": "ON"
       }
     },
@@ -74,6 +84,8 @@
         "CMAKE_CXX_COMPILER": "clang++",
         "KRC_SANITIZE": "ON",
         "KRC_BUILD_TESTS": "ON",
+        "KR_WITH_KRCM": "ON",
+        "KR_WITH_KRC": "ON",
         "KRC_BUILD_TOOLS": "ON"
       }
     }

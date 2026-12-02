@@ -25,7 +25,8 @@ The plan is approved (2026-11-09). [implementation.md](implementation.md) is the
 
 ## Build
 
-### Windows (MSVC)
+The presets live at the repository root, where one configure builds the compiler and the
+sibling `krcm` host layer:
 
 ```powershell
 cmake --preset windows-msvc-debug
@@ -33,24 +34,38 @@ cmake --build --preset windows-msvc-debug
 ctest --preset windows-msvc-debug
 ```
 
-### Linux (WSL, GCC)
+For compiler-only work, configure this directory standalone (the same project, without
+`krcm`):
 
-```sh
-cmake --preset linux-gcc-debug
-cmake --build --preset linux-gcc-debug
-ctest --preset linux-gcc-debug
+```powershell
+cmake -S . -B build/windows-msvc-debug -G "Visual Studio 18 2026" -A x64 -DKRC_BUILD_TESTS=ON
 ```
 
-Other presets: `windows-msvc-release`, `linux-gcc-release`, `linux-clang-debug`, and `linux-sanitize`. The Linux presets use Ninja and run inside WSL when the host is Windows. [docs/kr-build-instructions.md](docs/kr-build-instructions.md) is the family build and gate guide: presets, gate flags, install prefixes, the generated test images, and the clean-build procedure.
+### Linux (WSL, GCC)
+
+Run the root presets in WSL from the tree (or its ext4 mirror). For compiler-only work
+standalone:
+
+```sh
+cmake -S . -B build/linux-gcc-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DKRC_BUILD_TESTS=ON
+```
+
+Other root presets: `windows-msvc-release`, `linux-gcc-release`, `linux-clang-debug`, and
+`linux-sanitize`. The Linux presets use Ninja and run inside WSL when the host is Windows.
+[docs/kr-build-instructions.md](docs/kr-build-instructions.md) is the family build and gate
+guide: presets, gate flags, install prefixes, the generated test images, and the clean-build
+procedure.
 
 ## Build outputs
 
-Host binaries are written to `build/<preset>/host/bin/<config>/`. Target-facing files are staged under
-`build/<preset>/stage/`: `stage/sysroot/` mirrors the installed sysroot,
-`stage/sysroot/<target>/lib/` holds each staged runtime, and `stage/tests/` holds linked test
-images. `build/<preset>/kr232-images/` holds the KR232 images that the KR232 test rows read.
-Target source lives under `targets/`; the host compiler never builds it directly.
-See [docs/tree.md](docs/tree.md).
+Under the root configure, host binaries are written to
+`build/<preset>/krc/host/bin/<config>/`, and target-facing files are staged under
+`build/<preset>/krc/stage/`: `stage/sysroot/` mirrors the installed sysroot,
+`stage/sysroot/<target>/lib/` holds each staged runtime, and `stage/tests/` holds linked
+test images. `build/<preset>/krc/kr232-images/` holds the KR232 images that the KR232 test
+rows read. A standalone configure writes the same tree under this directory's
+`build/<preset>/`. Target source lives under `targets/`; the host compiler never builds it
+directly. See [docs/tree.md](docs/tree.md).
 
 ## What the tools do today
 
