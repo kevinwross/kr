@@ -53,7 +53,7 @@ if(DEFINED EXPECT_FILE AND NOT EXPECT_FILE STREQUAL "")
     file(REMOVE "${EXPECT_FILE}")
 endif()
 execute_process(
-    COMMAND "${VM}" vm "${IMAGE}" --max-steps ${MAX_STEPS} ${vm_args}
+    COMMAND "${VM}" vm "${IMAGE}" --display null --max-steps ${MAX_STEPS} ${vm_args}
             ${guest_args_terminator} ${guest_args}
     OUTPUT_VARIABLE output
     ERROR_VARIABLE error

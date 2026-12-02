@@ -152,15 +152,18 @@ The line format stays per-VM (existing rows assert it); the driver guarantees th
 | Option | Kind | kr32 | kr216 | kr232 | Device |
 |---|---|---|---|---|---|
 | `--console` | flag | ✓ | ✓ | ✓ | stdin/stdout become the console; stop at EOF |
-| `--console-input <text>` | text | ✓ | ✓ | — (G-008) | console bytes |
-| `--console-inputfile <path>` | path | ✓ | ✓ | — (G-008) | console bytes from a file |
-| `--serial-input <text>` | text | ✓ | — | — | serial tty (a **different device** from the console on kr32) |
-| `--serial-inputfile <path>` | path | ✓ | — | — | as above |
-| `--display-input <text>` | text | — | ✓ | ✓ | display line editor |
-| `--display-inputfile <path>` | path | — | ✓ | ✓ | as above |
-| `--keyboard-input <text>` | text | — (G-020) | — | — (G-008) | keyboard events |
-| `--keyboard-inputfile <path>` | path | — (G-020) | — | — (G-008) | as above |
+| `--console-input <text>` | text | ✓ | ✓ | ✓ | console bytes |
+| `--console-inputfile <path>` | path | ✓ | ✓ | ✓ | console bytes from a file |
+| `--serial-input <text>` | text | ✓ | n/a | n/a | serial tty (a **different device** from the console on kr32) |
+| `--serial-inputfile <path>` | path | ✓ | n/a | n/a | as above |
+| `--display-input <text>` | text | ✓ | ✓ | ✓ | display line editor (kr32: keyboard events) |
+| `--display-inputfile <path>` | path | ✓ | ✓ | ✓ | as above |
+| `--keyboard-input <text>` | text | ✓ | n/a | ✓ | keyboard events |
+| `--keyboard-inputfile <path>` | path | ✓ | n/a | ✓ | as above |
 
+On kr32 the terminal paints the framebuffer, so `--display-input` text is delivered to the keyboard
+device as events (the same text-to-event convention as `--keyboard-input`); there is no separate
+line editor. The other two machines drive their line editor.
 `--serial-input` is not merged into the console: kr32 has `ConsoleDevice` and `SerialDevice`
 as separate devices (`include/kr32/core/devices.h:122,138`). kr216's line editor is the
 display device; it declares no keyboard device.
@@ -169,20 +172,26 @@ display device; it declares no keyboard device.
 
 | Option | Kind | Default | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
-| `--display [auto\|window\|null]` | enum | `window` | — (G-002) | ✓ | ✓ | `--display` |
-| `--display-source [auto\|framebuffer\|text]` | enum | `auto` | — | — | ✓ | `--display-source` |
-| `--screenshot <path>` | path | none | — (G-002) | ✓ | ✓ | `--screenshot` |
+| `--display [auto\|window\|null]` | enum | `window` | ✓ | ✓ | ✓ | `--display` |
+| `--display-source [auto\|framebuffer\|text]` | enum | `auto` | ✓ (`auto`, `framebuffer`) | n/a (text only) | ✓ | `--display-source` |
+| `--screenshot <path>` | path | none | ✓ | ✓ | ✓ | `--screenshot` |
 
-kr32 gets presentation when its debugger GUI is gone and `krcm::presenter` is wired in; until
-then the group is a gap, not an unknown option. kr216 presents text only, so it declares no
-`--display-source`; that is n/a, not a missing feature.
+All three machines present through `krcm::presenter`. A `--screenshot` taken before the first FLIP
+is the family host error (125); kr32OS paints text into its framebuffer and has no standalone terminal
+snapshot, so `--display-source text` is a named kr32 difference.
+All three machines present through `krcm::presenter`. kr32OS draws text into its framebuffer and
+has no standalone terminal snapshot yet, so kr32 accepts `--display-source auto|framebuffer` and
+rejects `text` as a named difference; kr216 presents text only and declares no `--display-source`.
 
 ### 4.6 Observation (command: `vm`, `os`, `dis`)
 
 | Option | Kind | Values | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
-| `--dump <kind>` (repeatable) | enum | `display`, `disassembly`, `frame-hash` | ✓ (`disassembly`) | ✓ (`display`, `disassembly`) | ✓ (`display`, `disassembly`, `frame-hash`) | `--display-dump`, `--dump-disassembly`, `--transcript`, `--frame-hash` |
+| `--dump <kind>` (repeatable) | enum | `display`, `disassembly`, `frame-hash` | ✓ (`display`, `disassembly`, `frame-hash`) | ✓ (`display`, `disassembly`) | ✓ (`display`, `disassembly`, `frame-hash`) | `--display-dump`, `--dump-disassembly`, `--transcript`, `--frame-hash` |
 
+`--dump display` prints the terminal grid as a `transcript:`; kr32OS paints into the framebuffer, so
+its transcript is the terminal's text grid. `--dump frame-hash` prints `frame <16 hex>` on every stop
+path, the same FNV-1a field as kr232.
 One concept — "print something observable at the end" — was four names, and two of them
 (`--display-dump` on kr216, `--transcript` on kr232) were the **same** thing on different
 VMs. They become `--dump display`. Values a VM does not implement are rejected like any
@@ -393,6 +402,8 @@ Intended machine differences (recorded, not accidental):
 | `--serial-input` | kr32 only | kr32 has a separate serial device |
 | text-only display: no `--display-source` | kr216 | output device |
 | line-editor input: no `--keyboard-input` | kr216 | input device |
+| `--display-input` delivered as keyboard events, not a line editor | kr32 | its terminal paints the framebuffer |
+| `--display-source text` rejected (framebuffer only) | kr32 | no standalone terminal snapshot |
 | register width and machine report values | per ISA | machine |
 
 Anything else that differs is a bug or a numbered gap, not a convention.

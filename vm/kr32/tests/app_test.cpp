@@ -52,7 +52,10 @@ void check_coverage() {
                "--console-input", "hello", "--console-inputfile", KR32_DOC_PATH,
                "--serial-input", "serial", "--serial-inputfile", KR32_DOC_PATH,
                "--fs-root", ".", "--fs-quota", "1M", "--fs-read-only",
-               "--dump", "disassembly"}));
+               "--display", "null", "--display-source", "framebuffer",
+               "--screenshot", "out.ppm", "--keyboard-input", "hi",
+               "--keyboard-inputfile", KR32_DOC_PATH,
+               "--dump", "disassembly", "--dump", "display", "--dump", "frame-hash"}));
     check(parsed.ok, "the conformance line parses");
     if (!parsed.ok) {
         std::fprintf(stderr, "parse error: %s\n", parsed.error.c_str());
@@ -79,10 +82,10 @@ int main(int argc, char** argv) {
         const std::string image(argv[1]);
         check(run_line({"kr32", "dis", image}) == 0, "dis exits 0");
         check(run_line({"kr32", "size", image}) == 0, "size exits 0");
-        check(run_line({"kr32", "vm", "--max-steps", "1000000", "--fs-root", ".",
+        check(run_line({"kr32", "vm", "--display", "null", "--max-steps", "1000000", "--fs-root", ".",
                         image}) == 0,
               "vm runs the hello image to its guest exit");
-        check(run_line({"kr32", "vm", "--dump", "disassembly", "--max-steps", "10",
+        check(run_line({"kr32", "vm", "--display", "null", "--dump", "disassembly", "--max-steps", "10",
                         image}) == 0,
               "vm --dump disassembly exits 0");
     }

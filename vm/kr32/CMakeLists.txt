@@ -25,6 +25,7 @@ endif()
 # guest OS with krc and links the containers, and tools/embed_os turns them into
 # generated/os/embedded_os.cpp.
 option(KR32_CHECK_OS_IMAGES "Rebuild the OS images and require reproducible bytes" ON)
+option(KR32_WITH_PRESENTER "Build the host display on krcm::presenter" ON)
 set(KRG_KRC "" CACHE FILEPATH "krc executable used to build the OS images")
 set(KRG_KRLD "" CACHE FILEPATH "krld executable (resolved with krc)")
 set(KRG_TOOLCHAIN "krc" CACHE STRING "Program build path: krc (this tree has one path)")
@@ -251,6 +252,8 @@ endif()
 add_library(kr32_app STATIC
     src/app.cpp
     src/commands.cpp
+    src/display.cpp
+    src/input_encoding.cpp
     src/vm_run.cpp
 )
 target_include_directories(kr32_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -263,7 +266,14 @@ target_link_libraries(kr32_app PUBLIC
     kr32_vm
     kr32_os_images
     kr32_warnings
-    krcm::app)
+    krcm::app
+    krcm::presenter)
+
+if(KR32_WITH_PRESENTER)
+    target_compile_definitions(kr32_app PRIVATE KR32_HAS_PRESENTER=1)
+else()
+    target_compile_definitions(kr32_app PRIVATE KR32_HAS_PRESENTER=0)
+endif()
 
 add_executable(kr32 src/entry.cpp)
 target_link_libraries(kr32 PRIVATE krcm::app_entry kr32_app)

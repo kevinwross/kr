@@ -22,7 +22,7 @@ if(DEFINED ARGS AND NOT ARGS STREQUAL "")
 endif()
 
 execute_process(
-    COMMAND "${VM}" vm "${IMAGE}" ${guest_args} --max-steps ${MAX_STEPS}
+    COMMAND "${VM}" vm "${IMAGE}" --display null ${guest_args} --max-steps ${MAX_STEPS}
     RESULT_VARIABLE result
     OUTPUT_VARIABLE stdout
     ERROR_VARIABLE stderr)

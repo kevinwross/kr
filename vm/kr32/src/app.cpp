@@ -159,6 +159,19 @@ private:
         if (serial.set) {
             options_.input.serial_input = std::string(serial.value);
         }
+        const auto keyboard = reader.text("--keyboard-input");
+        if (keyboard.set) {
+            options_.input.keyboard_input = std::string(keyboard.value);
+        }
+        const auto keyboard_file = reader.text("--keyboard-inputfile");
+        if (keyboard_file.set) {
+            std::string error;
+            if (!read_input_file(std::string(keyboard_file.value), options_.input.keyboard_input,
+                                 error)) {
+                return {false, error};
+            }
+        }
+
         const auto serial_file = reader.text("--serial-inputfile");
         if (serial_file.set) {
             std::string error;
@@ -168,10 +181,45 @@ private:
             }
         }
 
+        const auto display = reader.text("--display");
+        options_.presentation.display_given = display.set;
+        if (display.set) {
+            if (display.value == "null") {
+                options_.presentation.display.backend = kr32::DisplayBackend::Headless;
+            } else if (display.value == "auto") {
+                options_.presentation.display.backend = kr32::DisplayBackend::Auto;
+            } else {
+                options_.presentation.display.backend = kr32::DisplayBackend::Window;
+            }
+        }
+        const auto source = reader.text("--display-source");
+        if (source.set && source.value == "framebuffer") {
+            options_.presentation.display.source = kr32::DisplaySource::Framebuffer;
+        }
+        const auto screenshot = reader.text("--screenshot");
+        options_.presentation.display.screenshot = std::string(screenshot.value);
+
+        const auto display_input = reader.text("--display-input");
+        if (display_input.set) {
+            options_.input.display_input = std::string(display_input.value);
+        }
+        const auto display_input_file = reader.text("--display-inputfile");
+        if (display_input_file.set) {
+            std::string error;
+            if (!read_input_file(std::string(display_input_file.value),
+                                 options_.input.display_input, error)) {
+                return {false, error};
+            }
+        }
+
         options_.observation.stats = reader.flag("--stats");
         for (const auto dump : reader.texts("--dump")) {
             if (dump == "disassembly") {
                 options_.observation.disassembly = true;
+            } else if (dump == "display") {
+                options_.observation.transcript = true;
+            } else if (dump == "frame-hash") {
+                options_.observation.frame_hash = true;
             }
         }
         return {};

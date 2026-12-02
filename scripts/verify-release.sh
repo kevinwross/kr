@@ -94,7 +94,7 @@ image="$work/hello.kr32"
 "$bin/krc" image --target=kr32 --entry=_start $objects -o "$image"
 
 status=0
-"$bin/kr32" vm "$image" --max-steps 100000 >/dev/null 2>&1 || status=$?
+"$bin/kr32" vm "$image" --display null --max-steps 100000 >/dev/null 2>&1 || status=$?
 if [ "$status" != "42" ]; then
     echo "verify-release: the packaged kr32 ran the guest with status $status" >&2
     exit 1

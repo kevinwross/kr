@@ -17,6 +17,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# ADR 0020: debug paths recorded by the build are relative to the checkout root,
+# so the images do not depend on where the tree was cloned (gaps G-108).
+$repoRoot = (Resolve-Path (Join-Path $here '..\..\..')).Path
+$remapArgs = @("--source-root=$repoRoot")
 
 if (-not $Out) { $Out = Join-Path $here 'build\windows' }
 $build = $Out
@@ -67,7 +71,7 @@ function Invoke-Krc {
 }
 
 function Compile-Guest([string]$Source, [string]$Output) {
-    $arguments = @('-c', '--target=kr32', $Opt)
+    $arguments = @('-c', '--target=kr32', $Opt) + $remapArgs
     foreach ($include in $includes) { $arguments += @('-I', $include) }
     $arguments += @($Source, '-o', $Output)
     Invoke-Krc -Arguments $arguments
@@ -75,7 +79,7 @@ function Compile-Guest([string]$Source, [string]$Output) {
 
 function New-Image([string]$Output, [string]$Base, [string[]]$Inputs, [switch]$Flat,
                    [string]$Map = '', [string]$Sym = '', [string]$Entry = '') {
-    $arguments = @('image', '--target=kr32', "--base=$Base")
+    $arguments = @('image', '--target=kr32', "--base=$Base") + $remapArgs
     if ($Entry) { $arguments += "--entry=$Entry" }
     if ($Flat) { $arguments += '--flat' }
     if ($Map) { $arguments += "--map=$Map" }

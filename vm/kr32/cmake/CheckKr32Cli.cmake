@@ -1,9 +1,10 @@
-# Runs the surface-2 kr32 executable with a `|`-separated argument list and checks
-# the process result and one substring of its streams.
-#
-#   cmake -DVM=<exe> "-DARGS=vm|image.kr32|--bogus" -DEXPECT_EXIT=125
-#         "-DSTDERR_CONTAINS=kr32: unknown option '--bogus'" -P CheckKr32Cli.cmake
+# Renders the committed surface checks for the display rows (gaps G-002).
+# Extends CheckKr32Cli.cmake with a screenshot file assertion and a stdout regex.
 
+# Runs the surface-2 kr32 executable with a `|`-separated argument list.
+#   cmake -DVM=<exe> "-DARGS=..." -DEXPECT_EXIT=0
+#         [-DSTDOUT_CONTAINS=text] [-DSTDERR_CONTAINS=text]
+#         [-DSTDOUT_REGEX=regex] [-DSCREENSHOT=path] -P CheckKr32Cli.cmake
 foreach(required VM ARGS EXPECT_EXIT)
     if(NOT DEFINED ${required})
         message(FATAL_ERROR "${required} is required")
@@ -32,5 +33,28 @@ if(DEFINED STDOUT_CONTAINS AND NOT STDOUT_CONTAINS STREQUAL "")
     if(at EQUAL -1)
         message(FATAL_ERROR
             "stdout does not contain '${STDOUT_CONTAINS}':\n${output}")
+    endif()
+endif()
+if(DEFINED STDOUT_REGEX AND NOT STDOUT_REGEX STREQUAL "")
+    if(NOT output MATCHES "${STDOUT_REGEX}")
+        message(FATAL_ERROR
+            "stdout does not match '${STDOUT_REGEX}':\n${output}")
+    endif()
+endif()
+
+# A screenshot is a binary P6 PPM of the presented surface. An empty or missing
+# file, or one that does not start with the P6 magic, is a failed observation.
+if(DEFINED SCREENSHOT AND NOT SCREENSHOT STREQUAL "")
+    if(NOT EXISTS "${SCREENSHOT}")
+        message(FATAL_ERROR "the screenshot was not written: ${SCREENSHOT}")
+    endif()
+    file(SIZE "${SCREENSHOT}" screenshot_size)
+    if(screenshot_size LESS 16)
+        message(FATAL_ERROR "the screenshot is empty: ${SCREENSHOT}")
+    endif()
+    file(READ "${SCREENSHOT}" screenshot_magic LIMIT 2 HEX)
+    string(TOLOWER "${screenshot_magic}" screenshot_magic)
+    if(NOT screenshot_magic STREQUAL "5036")
+        message(FATAL_ERROR "the screenshot is not a P6 PPM: ${SCREENSHOT}")
     endif()
 endif()

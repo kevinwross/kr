@@ -10,6 +10,8 @@
 #include "kr32/os/defaults.h"
 #include "krcm/app/app.h"
 
+#include "input_encoding.h"
+
 #include "vm_run.h"
 #include "kr32/version.h"
 #include "kr32/vm/host.h"
@@ -217,6 +219,11 @@ krcm::app::Stop run_machine(core::Machine& machine,
                            bool setup_arguments,
                            core::DeviceBus* devices,
                            bool console,
+                           const kr32::DisplayOptions& display_options,
+                           bool display_given,
+                           bool want_transcript,
+                           bool want_frame_hash,
+                           const std::string& window_title,
                            krcm::app::Stats& stats_out) {
     if (setup_arguments) {
         std::string argument_error;
@@ -228,6 +235,64 @@ krcm::app::Stop run_machine(core::Machine& machine,
     }
     vm::Host host(host_options);
     host.install(machine);
+
+    // ADR 0074/family shape: presentation is on by default; headless automation
+    // asks for --display null, and --screenshot without --display implies it.
+    std::unique_ptr<DisplayHost> display;
+    if (devices != nullptr) {
+        kr32::DisplayOptions resolved = display_options;
+        if (!display_given) {
+            resolved.backend = resolved.screenshot.empty() ? DisplayBackend::Window
+                                                           : DisplayBackend::Headless;
+        }
+        try {
+            display = std::make_unique<DisplayHost>(resolved, *devices, window_title);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "kr32: display: %s\n", error.what());
+            stats_out.steps = 0;
+            return {krcm::app::StopKind::HostError, 0};
+        }
+    }
+
+    const auto print_transcript = [&devices]() {
+        if (devices == nullptr) {
+            return;
+        }
+        const core::TerminalDevice& terminal = devices->terminal();
+        std::printf("transcript:\n");
+        for (int y = 0; y < terminal.rows(); ++y) {
+            std::string row;
+            row.reserve(static_cast<std::size_t>(terminal.columns()));
+            for (int x = 0; x < terminal.columns(); ++x) {
+                const char code = terminal.cell(x, y);
+                row.push_back(code >= 0x20 && code <= 0x7E ? code : ' ');
+            }
+            while (!row.empty() && row.back() == ' ') {
+                row.pop_back();
+            }
+            std::printf("%s\n", row.c_str());
+        }
+    };
+    const auto finish_observation = [&]() -> bool {
+        if (want_frame_hash && devices != nullptr) {
+            std::printf("frame %s\n", frame_hash_text(frame_hash(*devices)).c_str());
+        }
+        if (want_transcript) {
+            print_transcript();
+        }
+        if (display != nullptr) {
+            std::string error;
+            if (!display->finish(*devices, error)) {
+                std::fprintf(stderr, "kr32: %s\n", error.c_str());
+                return false;
+            }
+            const std::string line = display->summary();
+            if (!line.empty()) {
+                std::printf("%s\n", line.c_str());
+            }
+        }
+        return true;
+    };
 
     // A zero budget is the "run until the machine stops" request. The step
     // counter is only a loop bound, so it does not need to be capped here.
@@ -267,6 +332,10 @@ krcm::app::Stop run_machine(core::Machine& machine,
                 std::printf("  [sp+%2d] = 0x%08X\n", 4 * word, value);
             }
             if (++g_debug.break_hits >= g_debug.break_limit) {
+                if (!finish_observation()) {
+                    stats_out.steps = steps_taken;
+                    return {krcm::app::StopKind::HostError, 0};
+                }
                 stats_out.steps = steps_taken;
                 return {krcm::app::StopKind::Clean, 0};
             }
@@ -297,6 +366,16 @@ krcm::app::Stop run_machine(core::Machine& machine,
         }
         const std::uint32_t debug_sp_before = machine.sp();
         const core::StepResult result = machine.step();
+        if (display != nullptr && !display->tick(*devices, steps_taken + 1)) {
+            std::printf("display closed after %llu steps\n",
+                        static_cast<unsigned long long>(steps_taken + 1));
+            if (!finish_observation()) {
+                stats_out.steps = steps_taken + 1;
+                return {krcm::app::StopKind::HostError, 0};
+            }
+            stats_out.steps = steps_taken + 1;
+            return {krcm::app::StopKind::Clean, 0};
+        }
         // An interrupt uses the same delivery path and reports itself as a
         // SoftwareInterrupt with the interrupted PC as its address; printing those
         // as faults made a healthy boot look like a fault storm.
@@ -384,6 +463,11 @@ krcm::app::Stop run_machine(core::Machine& machine,
         std::FILE* const fault_out = report_stream();
         print_fault_report(machine, result.fault, debug_pc, debug_sp_before, fault_out);
         print_machine(machine, fault_out);
+        if (!finish_observation()) {
+            stats_out.steps = steps_taken;
+            stats_out.traps = 1;
+            return {krcm::app::StopKind::HostError, 0};
+        }
         stats_out.steps = steps_taken;
         stats_out.traps = 1;
         return {krcm::app::StopKind::Trap, 0};
@@ -394,6 +478,10 @@ krcm::app::Stop run_machine(core::Machine& machine,
         std::fprintf(out, "LIMIT after %llu steps\n",
                      static_cast<unsigned long long>(max_steps));
         print_machine(machine, out);
+        if (!finish_observation()) {
+            stats_out.steps = steps_taken;
+            return {krcm::app::StopKind::HostError, 0};
+        }
         stats_out.steps = steps_taken;
         return {krcm::app::StopKind::Budget, 0};
     }
@@ -411,6 +499,10 @@ krcm::app::Stop run_machine(core::Machine& machine,
         }
     }
     std::fprintf(out, "HALTED exit=%d\n", exit_code);
+    if (!finish_observation()) {
+        stats_out.steps = steps_taken;
+        return {krcm::app::StopKind::HostError, 0};
+    }
     if (stats) {
         std::printf("ticks=%llu\n", static_cast<unsigned long long>(machine.ticks()));
     }
@@ -613,6 +705,12 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         devices.attach_machine(machine);
         machine.attach_devices(&devices);
         devices.serial().push_input(options.input.serial_input);
+        for (const std::uint32_t event : encode_keyboard_text(options.input.keyboard_input)) {
+            (void)devices.keyboard().push_event(event);
+        }
+        for (const std::uint32_t event : encode_keyboard_text(options.input.display_input)) {
+            (void)devices.keyboard().push_event(event);
+        }
         if (paths.embedded) {
             std::printf("os: embedded kernel (%.*s)\nbios: embedded (%.*s)\n",
                         static_cast<int>(os::embedded_os().build_id.size()),
@@ -622,8 +720,13 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         } else {
             std::printf("os: %s\nbios: %s\n", paths.kernel.c_str(), paths.bios.c_str());
         }
+        const std::string title = paths.embedded ? "kr32: embedded KR32OS"
+                                                 : "kr32: " + paths.kernel;
         return run_machine(machine, max_steps, trace, stats_flag, host_options, true,
-                           &devices, options.input.console, stats);
+                           &devices, options.input.console, options.presentation.display,
+                           options.presentation.display_given,
+                           options.observation.transcript, options.observation.frame_hash,
+                           title, stats);
     }
 
     if (options.load.program.empty()) {
@@ -692,7 +795,20 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         machine.reset();
     }
 
+    core::DeviceBus devices;
+    devices.attach_machine(machine);
+    machine.attach_devices(&devices);
+    devices.serial().push_input(options.input.serial_input);
+    for (const std::uint32_t event : encode_keyboard_text(options.input.keyboard_input)) {
+        (void)devices.keyboard().push_event(event);
+    }
+    for (const std::uint32_t event : encode_keyboard_text(options.input.display_input)) {
+        (void)devices.keyboard().push_event(event);
+    }
     return run_machine(machine, max_steps, trace, stats_flag, host_options,
-                       options.load.bios.empty(), nullptr, options.input.console, stats);
+                       options.load.bios.empty(), &devices, options.input.console,
+                       options.presentation.display, options.presentation.display_given,
+                       options.observation.transcript, options.observation.frame_hash,
+                       "kr32: " + options.load.program, stats);
 }
 }  // namespace kr32

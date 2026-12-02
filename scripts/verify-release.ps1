@@ -114,7 +114,7 @@ $image = Join-Path $work 'hello.kr32'
 & (Join-Path $bin 'krc.exe') image --target=kr32 --entry=_start @objects -o $image
 if ($LASTEXITCODE -ne 0) { throw 'verify-release: packaged krc failed to link the guest' }
 
-$run = & (Join-Path $bin 'kr32.exe') vm $image --max-steps 100000 2>&1 | Out-String
+$run = & (Join-Path $bin 'kr32.exe') vm $image --display null --max-steps 100000 2>&1 | Out-String
 if ($LASTEXITCODE -ne 42) {
     throw "verify-release: the packaged kr32 ran the guest with status $LASTEXITCODE`: $run"
 }

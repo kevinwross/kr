@@ -22,6 +22,11 @@ set(KR32_TEST_SOURCES
 
 add_executable(kr32_tests ${KR32_TEST_SOURCES})
 
+# The keyboard input convention (gaps.md G-020) is a family contract; the row names
+# it rather than hiding it inside the one whole-unit row.
+add_test(NAME kr32_keyboard_encoding
+    COMMAND kr32_tests "-tc=kr32: keyboard*")
+
 target_link_libraries(kr32_tests PRIVATE
     kr32_core
     kr32_dis
@@ -96,9 +101,58 @@ target_compile_definitions(kr32_app_test PRIVATE
     "KR32_DOC_PATH=\"${PROJECT_SOURCE_DIR}/docs/isa-v1.md\"")
 
 add_test(NAME kr32_run_c_hello
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --display null)
 set_tests_properties(kr32_run_c_hello PROPERTIES
     PASS_REGULAR_EXPRESSION "Hello, KR32!")
+
+
+# G-002 presentation rows. The embedded KR32OS kernel sets up the device mapping,
+# so its committed 800x600 surface is the display the presenter renders; the null
+# backend keeps these rows headless and deterministic. The OS is stopped by the
+# step budget (124). A screenshot needs a presented frame, so it requests enough
+# steps for the first FLIP.
+set(KR32_DISPLAY_WORK "${CMAKE_CURRENT_BINARY_DIR}/display")
+file(MAKE_DIRECTORY "${KR32_DISPLAY_WORK}")
+file(REMOVE "${KR32_DISPLAY_WORK}/frame.ppm")
+add_test(NAME kr32_display_screenshot
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=os|--display|null|--max-steps|200000|--screenshot|${KR32_DISPLAY_WORK}/frame.ppm"
+        -DEXPECT_EXIT=124
+        "-DSTDOUT_CONTAINS=display: framebuffer 800x600"
+        "-DSCREENSHOT=${KR32_DISPLAY_WORK}/frame.ppm"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+add_test(NAME kr32_dump_frame_hash
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=os|--display|null|--max-steps|200000|--dump|frame-hash"
+        -DEXPECT_EXIT=124
+        "-DSTDOUT_REGEX=frame [0-9a-f]+"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+add_test(NAME kr32_display_window_smoke
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=os|--display|null|--max-steps|200000"
+        -DEXPECT_EXIT=124
+        "-DSTDOUT_CONTAINS=display: framebuffer 800x600 hash "
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+
+# G-020: the uniform text->event convention is unit-tested in
+# unit/test_input_encoding.cpp; these rows prove the two CLI spellings are accepted
+# and reach the engine without an error. The guest-level delivery row needs a
+# kernel-mode fixture (user-mode MMIO faults by design) and is reported open.
+add_test(NAME kr32_keyboard_input
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=os|--display|null|--max-steps|5000|--keyboard-input|A"
+        -DEXPECT_EXIT=124
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+add_test(NAME kr32_keyboard_input_file
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=os|--display|null|--max-steps|5000|--keyboard-inputfile|${CMAKE_CURRENT_SOURCE_DIR}/../docs/isa-v1.md"
+        -DEXPECT_EXIT=124
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 set(KR32_CHECK_CLI "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake")
 add_test(NAME kr32_unknown_option
@@ -107,28 +161,23 @@ add_test(NAME kr32_unknown_option
             "-DARGS=vm|image.kr32|--bogus"
             -DEXPECT_EXIT=125
             "-DSTDERR_CONTAINS=kr32: unknown option '--bogus'"
-            -P ${KR32_CHECK_CLI})
-add_test(NAME kr32_gap_option
-    COMMAND ${CMAKE_COMMAND}
-            -DVM=$<TARGET_FILE:kr32>
-            "-DARGS=vm|image.kr32|--display|null"
-            -DEXPECT_EXIT=125
-            "-DSTDERR_CONTAINS=kr32: '--display' is not implemented on this machine (G-002)"
-            -P ${KR32_CHECK_CLI})
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+# G-002 landed: --display is implemented, so the old gap row is gone; the
+# presentation rows below are its replacement.
 add_test(NAME kr32_na_option
     COMMAND ${CMAKE_COMMAND}
             -DVM=$<TARGET_FILE:kr32>
             "-DARGS=vm|image.kr32|--user|user.kr32"
             -DEXPECT_EXIT=125
             "-DSTDERR_CONTAINS=kr32: '--user' is not applicable; kr32 has no user image"
-            -P ${KR32_CHECK_CLI})
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 add_test(NAME kr32_missing_image
     COMMAND ${CMAKE_COMMAND}
             -DVM=$<TARGET_FILE:kr32>
             "-DARGS=vm"
             -DEXPECT_EXIT=125
             "-DSTDERR_CONTAINS=kr32: 'vm' needs an image"
-            -P ${KR32_CHECK_CLI})
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 set(hello_image "${KR32_TEST_IMAGE_DIR}/hello_c.kr32")
 add_test(NAME kr32_app COMMAND kr32_app_test "${hello_image}")
@@ -138,55 +187,55 @@ add_test(NAME kr32_dis_command
             "-DARGS=dis|${hello_image}"
             -DEXPECT_EXIT=0
             "-DSTDOUT_CONTAINS=0x0001"
-            -P ${KR32_CHECK_CLI})
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 add_test(NAME kr32_size_command
     COMMAND ${CMAKE_COMMAND}
             -DVM=$<TARGET_FILE:kr32>
             "-DARGS=size|${hello_image}"
             -DEXPECT_EXIT=0
             "-DSTDOUT_CONTAINS=entry=0x"
-            -P ${KR32_CHECK_CLI})
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 add_test(NAME kr32_vm_disassembly
     COMMAND ${CMAKE_COMMAND}
             -DVM=$<TARGET_FILE:kr32>
             "-DARGS=vm|--dump|disassembly|--max-steps|10|${hello_image}"
             -DEXPECT_EXIT=0
             "-DSTDOUT_CONTAINS=0x0001"
-            -P ${KR32_CHECK_CLI})
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 add_test(NAME kr32_run_c_hello_zero_budget
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --max-steps 0)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --max-steps 0 --display null)
 set_tests_properties(kr32_run_c_hello_zero_budget PROPERTIES
     PASS_REGULAR_EXPRESSION "HALTED exit=0")
 
 # The fault report: the access shape, the faulting instruction named from the
 # container's own debug info, and the caller chain.
 add_test(NAME kr32_trap_address
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32 --display null)
 set_tests_properties(kr32_trap_address PROPERTIES
     PASS_REGULAR_EXPRESSION "FAULT general-protection vector=5 PC=0x[0-9A-F]+ address=0x00000000 code=0x0 \\(reading 4 bytes\\)")
 
 add_test(NAME kr32_trap_label
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32 --display null)
 set_tests_properties(kr32_trap_label PROPERTIES PASS_REGULAR_EXPRESSION "boom\\+0x")
 
 add_test(NAME kr32_trap_stack
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32 --display null)
 set_tests_properties(kr32_trap_stack PROPERTIES
     PASS_REGULAR_EXPRESSION "#1 0x[0-9A-F]+  main\\+0x")
 
 add_test(NAME kr32_trap_scan
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_frameless.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_frameless.kr32 --display null)
 set_tests_properties(kr32_trap_scan PROPERTIES
     PASS_REGULAR_EXPRESSION "scan from sp=0x[0-9A-F]+")
 
 add_test(NAME kr32_trap_scan_candidate
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_frameless.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_frameless.kr32 --display null)
 set_tests_properties(kr32_trap_scan_candidate PROPERTIES
     PASS_REGULAR_EXPRESSION "main\\+0x[0-9A-F]+  \\(candidate\\)")
 
 add_test(NAME kr32_run_cxx_demo
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_cxx.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_cxx.kr32 --display null)
 
 # The in-VM debugger: the VM executable hosts the krdbg surface itself. Headless
 # mode drives the same host the window uses, so the row is a real debug session.
@@ -201,54 +250,54 @@ set_tests_properties(kr32_dbg_headless_os PROPERTIES
 set_tests_properties(kr32_run_cxx_demo PROPERTIES PASS_REGULAR_EXPRESSION "HALTED exit=42")
 
 add_test(NAME kr32_run_cxx_libc
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/cxx_libc.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/cxx_libc.kr32 --display null)
 set_tests_properties(kr32_run_cxx_libc PROPERTIES
     PASS_REGULAR_EXPRESSION "C\\+\\+ via C libc: shared libc")
 
 add_test(NAME kr32_run_cxx_matrix
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/matrix_cxx.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/matrix_cxx.kr32 --display null)
 set_tests_properties(kr32_run_cxx_matrix PROPERTIES
     PASS_REGULAR_EXPRESSION "HALTED exit=42")
 
 add_test(NAME kr32_run_cxx_balanced_tree
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/balanced_tree_cxx.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/balanced_tree_cxx.kr32 --display null)
 set_tests_properties(kr32_run_cxx_balanced_tree PROPERTIES
     PASS_REGULAR_EXPRESSION "Engineers in sorted order \\(30\\)")
 
 add_test(NAME kr32_run_cxx_tls
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/cxx_tls.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/cxx_tls.kr32 --display null)
 set_tests_properties(kr32_run_cxx_tls PROPERTIES PASS_REGULAR_EXPRESSION "HALTED exit=42")
 
 add_test(NAME kr32_build_c_hello
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --display null)
 set_tests_properties(kr32_build_c_hello PROPERTIES PASS_REGULAR_EXPRESSION "Hello, KR32!")
 
 add_test(NAME kr32_build_c_types
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/types_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/types_c.kr32 --display null)
 set_tests_properties(kr32_build_c_types PROPERTIES
     PASS_REGULAR_EXPRESSION "unsigned int 10 squared = 100")
 
 add_test(NAME kr32_run_c_floats_variadic
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/floats_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/floats_c.kr32 --display null)
 set_tests_properties(kr32_run_c_floats_variadic PROPERTIES
     PASS_REGULAR_EXPRESSION "fpCrazyTown result = -20.142857")
 
 add_test(NAME kr32_build_c_varargs
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/varargs_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/varargs_c.kr32 --display null)
 set_tests_properties(kr32_build_c_varargs PROPERTIES
     PASS_REGULAR_EXPRESSION "mixed varargs 4 \\+ 2.5 \\+ 1.25 = 7")
 
 add_test(NAME kr32_build_c_libc
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/libc_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/libc_c.kr32 --display null)
 set_tests_properties(kr32_build_c_libc PROPERTIES PASS_REGULAR_EXPRESSION "heap walk=0")
 
 add_test(NAME kr32_build_c_strings
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/strings_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/strings_c.kr32 --display null)
 set_tests_properties(kr32_build_c_strings PROPERTIES
     PASS_REGULAR_EXPRESSION "memmove: ababcd")
 
 add_test(NAME kr32_build_c_binarytree
-    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/binarytree_c.kr32)
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/binarytree_c.kr32 --display null)
 set_tests_properties(kr32_build_c_binarytree PROPERTIES
     PASS_REGULAR_EXPRESSION "AVL tree of engineers \\(height 6, 30 names\\)")
 
@@ -269,7 +318,7 @@ endif()
 
 add_test(NAME kr32_run_os_fixture
     COMMAND $<TARGET_FILE:kr32> os
-            "${KR32_OS_IMAGE_DIR}/kernel.kr32"
+            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null
             --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
             --max-steps 12000000 --serial-input "exit 0\n")
 set_tests_properties(kr32_run_os_fixture PROPERTIES
@@ -287,4 +336,12 @@ if(KR32_CHECK_OS_IMAGES AND KR32_EMBED_OS)
             -DSCRATCH=${PROJECT_BINARY_DIR}/os-repro
             -DOS_DIR=${KR32_OS_IMAGE_DIR}
             -P ${PROJECT_SOURCE_DIR}/cmake/CheckOsImages.cmake)
+
+    # G-108: the builders pass --source-root, so the images are identical under
+    # any checkout path; this row refuses the absolute checkout path in them.
+    add_test(NAME kr32_os_images_no_build_paths
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/../..
+            "-DBINARIES=${KR32_OS_IMAGE_DIR}/bios.kr32;${KR32_OS_IMAGE_DIR}/kernel.kr32"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckOsPathHygiene.cmake)
 endif()

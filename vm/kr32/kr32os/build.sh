@@ -13,6 +13,9 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# ADR 0020: recorded debug paths are relative to the checkout root (gaps G-108).
+repo_root="$(cd "$here/../../.." && pwd)"
+remap=(--source-root="$repo_root")
 build="${KR32OS_BUILD_DIR:-$here/build/linux}"
 opt="${KR32OS_OPT:--O1}"
 bios_base=0xFFFF0000
@@ -41,14 +44,14 @@ mkdir -p "$build"
 includes=(-I "$here/../include" -I "$here/include" -I "$here/kernel" -I "$here/libc" -I "$here/user")
 
 compile() {
-    "$KRC" -c --target=kr32 "$opt" "${includes[@]}" "$1" -o "$2"
+    "$KRC" -c --target=kr32 "$opt" "${remap[@]}" "${includes[@]}" "$1" -o "$2"
 }
 
 image() {
     # image <output> <base> <inputs...>
     local output="$1" base="$2"
     shift 2
-    "$KRC" image --target=kr32 "--base=$base" "$@" -o "$output"
+    "$KRC" image --target=kr32 "--base=$base" "${remap[@]}" "$@" -o "$output"
 }
 
 # --- kernel C sources -------------------------------------------------------

@@ -32,7 +32,8 @@ constexpr std::array<std::string_view, 3> kDisplaySourceValues{"auto", "framebuf
                                                               "text"};
 constexpr std::array<std::string_view, 3> kDumpValues{"display", "disassembly",
                                                       "frame-hash"};
-constexpr std::array<std::string_view, 1> kDumpKr32{"disassembly"};
+constexpr std::array<std::string_view, 2> kDisplaySourceKr32{"auto", "framebuffer"};
+constexpr std::array<std::string_view, 3> kDumpKr32{"display", "disassembly", "frame-hash"};
 constexpr std::array<std::string_view, 2> kDumpKr216{"display", "disassembly"};
 constexpr std::array<std::string_view, 3> kDumpKr232{"display", "frame-hash", "disassembly"};
 
@@ -137,26 +138,33 @@ constexpr std::array<OptionSpec, 47> kOptions{{
           vms(implemented(), not_applicable("kr216 has no serial device"),
               not_applicable("kr232 has no serial device"))),
     value("--display-input", ValueType::Text, "none",
-          vms(not_applicable("kr32 presents through its own front end"), implemented(),
+          vms(implemented(), implemented(),
               implemented())),
     value("--display-inputfile", ValueType::Path, "none",
-          vms(not_applicable("kr32 presents through its own front end"), implemented(),
+          vms(implemented(), implemented(),
               implemented())),
     value("--keyboard-input", ValueType::Text, "none",
-          vms(gap(kGapKeyboardNote), not_applicable("kr216 has no keyboard device"),
+          vms(implemented(), not_applicable("kr216 has no keyboard device"),
               implemented())),
     value("--keyboard-inputfile", ValueType::Path, "none",
-          vms(gap(kGapKeyboardNote), not_applicable("kr216 has no keyboard device"),
+          vms(implemented(), not_applicable("kr216 has no keyboard device"),
               implemented())),
     // 4.5 Presentation.
     value_enum("--display", std::span<const std::string_view>(kDisplayValues), "window",
-               vms(gap(kGapDisplayNote), implemented(), implemented())),
-    value_enum("--display-source",
-               std::span<const std::string_view>(kDisplaySourceValues), "auto",
-               vms(not_applicable("kr32 has no display device"),
-                   not_applicable("kr216 presents text only"), implemented())),
+               vms(implemented(), implemented(), implemented())),
+    [] {
+        OptionSpec option = value_enum(
+            "--display-source",
+            std::span<const std::string_view>(kDisplaySourceValues), "auto",
+            vms(implemented(), not_applicable("kr216 presents text only"),
+                implemented()));
+        // kr32OS draws text into its framebuffer; the standalone terminal device
+        // has no presenter snapshot, so `text` stays a kr32 difference for now.
+        option.vm_values[0] = std::span<const std::string_view>(kDisplaySourceKr32);
+        return option;
+    }(),
     value("--screenshot", ValueType::Path, "none",
-          vms(gap(kGapDisplayNote), implemented(), implemented())),
+          vms(implemented(), implemented(), implemented())),
     // 4.6 Observation.
     [] {
         OptionSpec option = value_enum(

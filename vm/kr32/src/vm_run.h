@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <string>
 
+#include "display.h"
+
 #include "krcm/app/app.h"
 
 namespace kr32 {
@@ -51,11 +53,23 @@ struct InputOptions {
     bool console = false;
     std::string console_input;
     std::string serial_input;
+    std::string keyboard_input;
+    // --display-input/--display-inputfile: text typed into the display, delivered
+    // as keyboard events on kr32 (the terminal paints the framebuffer; there is no
+    // separate line editor).
+    std::string display_input;
 };
 
 struct ObservationOptions {
     bool stats = false;
     bool disassembly = false;  // --dump disassembly: print the loaded image's listing
+    bool transcript = false;   // --dump display: print the terminal grid
+    bool frame_hash = false;   // --dump frame-hash: print the committed frame hash
+};
+
+struct PresentationOptions {
+    DisplayOptions display;
+    bool display_given = false;
 };
 
 struct RunOptions {
@@ -64,6 +78,7 @@ struct RunOptions {
     DebugOptions debug;
     FsOptions fs;
     InputOptions input;
+    PresentationOptions presentation;
     ObservationOptions observation;
 };
 

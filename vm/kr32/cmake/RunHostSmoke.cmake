@@ -11,7 +11,7 @@ if(NOT EXISTS "${image}")
 endif()
 
 execute_process(
-    COMMAND "${KR32}" vm "${image}" --fs-root "${sandbox}"
+    COMMAND "${KR32}" vm "${image}" --display null --fs-root "${sandbox}"
     RESULT_VARIABLE run_result
     OUTPUT_VARIABLE run_output
     ERROR_VARIABLE run_error)
