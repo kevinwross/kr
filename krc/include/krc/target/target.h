@@ -9,7 +9,6 @@ namespace krc::target {
 
 enum class TargetId : std::uint8_t {
     Kr32,
-    Kr16,
     Kr64,
     Kr216,
     Kr232,

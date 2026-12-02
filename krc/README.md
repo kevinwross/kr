@@ -7,17 +7,16 @@ KRCompiler is a retargetable C/C++ compiler for the KR-family virtual machines. 
 The plan is approved (2026-11-09). [implementation.md](implementation.md) is the live tracker: milestone status, test counts, gate evidence, and the running log live there and are not repeated here.
 
 - **Complete locally:** M0 foundation, M1 C front end and sysroot, and M4 C core and debug format. M8 v1.0 hardening has all of its evidence and waits only on the `v1.0` tag.
-- **In progress:** M2 and M3 backend and linker hardening, M5 C++ core, M6 C++11/14/17, M7 KR16 runtime, and M9/M10 v1.1 runtime and language completion.
+- **In progress:** M2 and M3 backend and linker hardening, M5 C++ core, M6 C++11/14/17, and M9/M10 v1.1 runtime and language completion.
 - **Remote CI is not configured.** The GitHub Actions workflow was removed on 2026-11-23 (`e3bed04`); every gate on record is a local run on the hosts named in [AGENTS.local.md](AGENTS.local.md).
 
 ## Targets
 
-`krc --target=NAME` selects one of five profiles. Each document owns its target's data model and ABI rules.
+`krc --target=NAME` selects one of four profiles. Each document owns its target's data model and ABI rules.
 
 | Target | Data model | Document |
 |---|---|---|
 | `kr32` | ILP32, 32-bit pointers | [docs/abi.md](docs/abi.md) |
-| `kr16` | IP16, 16-bit pointers and `long`, no floating point or 64-bit integer | [docs/abi-kr16.md](docs/abi-kr16.md) |
 | `kr216` | IP16 with a 32-bit `long` | [docs/abi-kr216.md](docs/abi-kr216.md) |
 | `kr232` | ILP32 with no 64-bit integer | [docs/abi-kr232.md](docs/abi-kr232.md) |
 | `kr64` | LP64 | [docs/targets/kr64.md](docs/targets/kr64.md) — profile only; `krc` has no kr64 code generator |
@@ -59,8 +58,8 @@ See [docs/tree.md](docs/tree.md).
 - **C++ front end:** classes with single inheritance, virtual dispatch, RTTI, exceptions where the target supports them, function and class templates including partial specialisation, variadic packs and fold expressions, `constexpr` including `if constexpr`, lambdas with captures, structured bindings, `enum class`, range-for, and `auto`/`decltype`.
 - **IR:** typed SSA with a verifier, a deterministic textual dump, and per-function statistics (`--dump-ir`, `--dump-stats`), plus mem2reg, inlining, and the optimisation pipeline.
 - **Optimisation:** `-O0`, `-O1`/`-O` (the default), `-O2`, and `-Os`.
-- **Backends:** KR32, KR16, KR216, and KR232 emit assembly (`-S`), KRO objects, and runnable images.
-- **Linking:** `krld` links KRO objects and archives into `.kr32`, `.kr16`, `.kr216`, and `.kr232` images with a deterministic map, section sizes, layout scripts, weak symbols, and section garbage collection. `krc image` exposes the same link from the driver.
+- **Backends:** KR32, KR216, and KR232 emit assembly (`-S`), KRO objects, and runnable images.
+- **Linking:** `krld` links KRO objects and archives into `.kr32`, `.kr216`, and `.kr232` images with a deterministic map, section sizes, layout scripts, weak symbols, and section garbage collection. `krc image` exposes the same link from the driver.
 - **Debug information:** KDBG v1 plus the v1.1 scope records; `krc --dump-symbols` prints text or JSON.
 - **Runtime:** per-target `crt0`, the C string and memory library, `printf`, `malloc`, and host and file services where the target provides them.
 - **Determinism:** the same inputs built twice must be byte-identical; the suite compares objects, images, and CLI output.
@@ -68,7 +67,7 @@ See [docs/tree.md](docs/tree.md).
 
 ```sh
 krc -fsyntax-only path/to/file.c
-krc --target=kr16 -fsyntax-only path/to/file.c
+krc --target=kr216 -fsyntax-only path/to/file.c
 krc -E path/to/file.c
 krc --dump-ast path/to/file.c
 krc --dump-ir path/to/file.c

@@ -4971,13 +4971,8 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             } else if (!symbol && member_method) {
                 callee_type = member_method;
             } else if (!symbol) {
-                if (profile_.id == target::TargetId::Kr16) {
-                    warning(callee->location,
-                            "implicit declaration of function '" + callee->text + "'");
-                } else {
-                    error(callee->location,
-                          "implicit declaration of function '" + callee->text + "'");
-                }
+                error(callee->location,
+                      "implicit declaration of function '" + callee->text + "'");
                 auto function_type = function_of(int_type_, {}, false, false);
                 scopes_.front().ordinary.emplace(
                     callee->text,

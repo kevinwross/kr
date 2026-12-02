@@ -11,7 +11,6 @@
 # Required: KRC, SOURCE, WORK, LEVEL_BASELINE, LEVEL_CANDIDATE
 # Optional: KRC_TARGET (kr32 is the default)
 #           EXPECT_SMALLER (the candidate must be strictly smaller, not equal)
-#           EMIT_OBJECT (pass --emit-object; required for a KR16 object)
 
 if(NOT DEFINED KRC OR NOT DEFINED SOURCE OR NOT DEFINED WORK OR
    NOT DEFINED LEVEL_BASELINE OR NOT DEFINED LEVEL_CANDIDATE)
@@ -24,14 +23,10 @@ set(target_args)
 if(DEFINED KRC_TARGET AND NOT KRC_TARGET STREQUAL "")
     list(APPEND target_args "--target=${KRC_TARGET}")
 endif()
-set(emit_args)
-if(DEFINED EMIT_OBJECT AND EMIT_OBJECT)
-    list(APPEND emit_args --emit-object)
-endif()
 
 function(compile_level level output)
     execute_process(
-        COMMAND "${KRC}" -c ${target_args} ${emit_args} "${level}" "${SOURCE}"
+        COMMAND "${KRC}" -c ${target_args} "${level}" "${SOURCE}"
                 -o "${output}"
         RESULT_VARIABLE result
         OUTPUT_VARIABLE stdout

@@ -15,11 +15,6 @@ add_executable(krc_tests
     unit/test_mem2reg.cpp
     unit/test_inline.cpp
     unit/test_kr32_encoder.cpp
-    unit/test_kr16_encoder.cpp
-    unit/test_kr16_assembler.cpp
-    unit/test_kr16_image.cpp
-    unit/test_kr16_object.cpp
-    unit/test_kr16_sections.cpp
     unit/test_assembler.cpp
     unit/test_register_allocator.cpp
     unit/test_kro_object.cpp
@@ -46,7 +41,6 @@ add_executable(krc_tests
     unit/test_kr216_object.cpp
     unit/test_kr216_image.cpp
     unit/test_kr216_debug.cpp
-    unit/test_kr16_backend.cpp
     unit/test_kr216_backend.cpp
     unit/test_display_text.cpp
     unit/test_display_surface.cpp
@@ -141,14 +135,6 @@ if(TARGET krc)
     set_tests_properties(krc_version PROPERTIES PASS_REGULAR_EXPRESSION
     "krc 0\\.2\\.0\nbuild (Debug|Release|RelWithDebInfo|MinSizeRel|unspecified|multi-config [^,]*), revision ")
 
-    # 4.10: a krc-built `.kr16` decodes through the CLI with sources, lines,
-    # functions and a variable, and the payload records the image base.
-    add_test(NAME krc_kr16_kdbg_decode
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_sum.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_kdbg.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckKr16Kdbg.cmake)
 
     add_test(NAME krc_list_targets COMMAND $<TARGET_FILE:krc> --list-targets)
     set_tests_properties(krc_list_targets PROPERTIES PASS_REGULAR_EXPRESSION "kr32")
@@ -201,7 +187,7 @@ if(TARGET krc)
     # target: the -S rows assert the file exists and is non-empty, and a failed
     # object write makes krc exit non-zero, so the -c rows' exit status covers
     # the output as well.
-    foreach(no_function_target IN ITEMS kr32 kr16 kr216 kr232)
+    foreach(no_function_target IN ITEMS kr32  kr216 kr232)
         add_test(NAME krc_empty_translation_unit_asm_${no_function_target}
             COMMAND ${CMAKE_COMMAND}
                     -DEXE=$<TARGET_FILE:krc>
@@ -219,12 +205,12 @@ if(TARGET krc)
                     "-DEXPECT=target ${no_function_target}"
                     -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
         add_test(NAME krc_empty_translation_unit_object_${no_function_target}
-            COMMAND $<TARGET_FILE:krc> -c --emit-object
+            COMMAND $<TARGET_FILE:krc> -c
                     "--target=${no_function_target}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/empty_translation_unit.c"
                     -o "${KRC_TEST_OUTPUT_DIR}/empty_translation_unit.${no_function_target}.kro")
         add_test(NAME krc_global_only_object_${no_function_target}
-            COMMAND $<TARGET_FILE:krc> -c --emit-object
+            COMMAND $<TARGET_FILE:krc> -c
                     "--target=${no_function_target}"
                     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_only.c"
                     -o "${KRC_TEST_OUTPUT_DIR}/global_only.${no_function_target}.kro")
@@ -1466,93 +1452,23 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -P ${CMAKE_SOURCE_DIR}/cmake/CheckKr232Determinism.cmake)
     endif()
 
-    add_test(NAME krc_kr16_syntax
-        COMMAND $<TARGET_FILE:krc> --target=kr16 -std=c11 -fsyntax-only
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_sizes.c")
 
-    add_test(NAME krc_kr16_ir
-        COMMAND $<TARGET_FILE:krc> --target=kr16 --dump-ir
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_sizes.c")
-    set_tests_properties(krc_kr16_ir PROPERTIES PASS_REGULAR_EXPRESSION "; target: kr16")
 
-    add_test(NAME krc_kr16_assembly
-        COMMAND ${CMAKE_COMMAND} "-DKRC=$<TARGET_FILE:krc>"
-                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_sum.c"
-                -DTARGET=kr16 -P "${CMAKE_CURRENT_SOURCE_DIR}/emit_asm.cmake")
     # A call target is an address, not a sixteen-bit immediate: the assembler
     # cannot resolve a symbol to one, so the call materialises it with LEA.
-    set_tests_properties(krc_kr16_assembly PROPERTIES
-        PASS_REGULAR_EXPRESSION "LEA R0, .sum_to.")
 
-    add_test(NAME krc_kr16_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_sum.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_sum.kr16")
 
     # `.bss` reserves a zero-filled section with no file bytes. The image test
     # proves it assembles and links; the gated run proves the loader zero-fills it.
-    add_test(NAME krc_kr16_bss_image
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kr16/bss_zero.s
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_bss.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/AssembleKr16.cmake)
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_bss
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_bss.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_bss PROPERTIES
-            DEPENDS krc_kr16_bss_image)
-    endif()
 
-    add_test(NAME krc_kr16_hello_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_hello.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_hello.kr16")
 
-    add_test(NAME krc_kr16_data_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_data.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_data.kr16")
 
-    add_test(NAME krc_kr16_string_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_string.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_string.kr16")
 
-    add_test(NAME krc_kr16_index_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_index.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_index.kr16")
 
-    add_test(NAME krc_kr16_switch_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_switch.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_switch.kr16")
 
-    add_test(NAME krc_kr16_call_loop_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_call_loop.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_call_loop.kr16")
 
-    add_test(NAME krc_kr16_arith_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_arith.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_arith.kr16")
 
-    add_test(NAME krc_kr16_arith_object
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16 --emit-object
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_arith.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_arith.kro")
 
-    add_test(NAME krc_kr16_asm_object
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16 --emit-object
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kr16/entry.s"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_entry.kro")
 
     add_test(NAME krc_kr216_asm_object
         COMMAND $<TARGET_FILE:krc> -c --target=kr216
@@ -1755,48 +1671,10 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -P ${CMAKE_SOURCE_DIR}/cmake/CheckPresenterPackage.cmake)
     endif()
 
-    add_test(NAME krc_kr16_crt0_object
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16 --emit-object
-                "${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_crt0.kro")
 
-    add_test(NAME krc_kr16_link_objects
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_arith.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_linked.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
 
-    add_test(NAME krc_kr16_link_multi
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DSOURCE1=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_lib.c
-                -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_main.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_multi.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Multi.cmake)
 
-    add_test(NAME krc_kr16_link_extern
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DSOURCE1=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_extern_use.c
-                -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_extern_def.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_extern.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Multi.cmake)
 
-    add_test(NAME krc_kr16_link_struct_local
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_struct_local.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_struct_local.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
 
     # A padded record's field sits at the offset the record layout gives it, not
     # at the sum of the preceding fields' sizes: the initialiser stores through a
@@ -1804,585 +1682,18 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
     # layout names. The fields are read through a global, a run-time-loaded
     # pointer, a run-time array index and a local, and the program returns 42 only
     # when all of them hold the initialised value.
-    add_test(NAME krc_link_kr16_padded_aggregate_field
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/padded_aggregate_kr16.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_padded_aggregate_field.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_padded_aggregate_field
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_padded_aggregate_field.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_padded_aggregate_field PROPERTIES
-            DEPENDS krc_link_kr16_padded_aggregate_field)
-    endif()
 
-    add_test(NAME krc_kr16_link_runtime
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DRUNTIME=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_string_lib.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_runtime.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
 
     # A virtual call must reach the second vtable slot. The stride was the literal 4 while a KR16
     # pointer is two bytes, so slot 1 read the second entry and called whatever sat there; the
     # program raised an unhandled exception instead of returning a wrong value.
-    add_test(NAME krc_link_kr16_virtual_two_slots
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DRUNTIME=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_virtual_two_slots.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_virtual_two_slots.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
 
     # The executed KR16 tests report the program's exit status from the sibling
     # VM; a host without a runnable VM registers none of them, as for KR32.
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_pack_template_parameter
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_pack_template_parameter.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_pack_template_parameter PROPERTIES
-            DEPENDS krc_link_kr16_pack_template_parameter)
-        add_test(NAME krc_run_kr16_virtual_two_slots
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_virtual_two_slots.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_virtual_two_slots PROPERTIES
-            DEPENDS krc_link_kr16_virtual_two_slots)
-        add_test(NAME krc_run_kr16_recursive_variadic
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_recursive_variadic.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_recursive_variadic PROPERTIES
-            DEPENDS krc_link_kr16_recursive_variadic)
-        add_test(NAME krc_run_kr16_partial_specialization
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_partial_specialization.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_partial_specialization PROPERTIES
-            DEPENDS krc_link_kr16_partial_specialization)
-        add_test(NAME krc_run_kr16_variadic_class
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_variadic_class.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_variadic_class PROPERTIES
-            DEPENDS krc_link_kr16_variadic_class)
-        add_test(NAME krc_run_kr16_namespace_template
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_namespace_template.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_namespace_template PROPERTIES
-            DEPENDS krc_link_kr16_namespace_template)
-        add_test(NAME krc_run_kr16_new_pack_expansion
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_new_pack_expansion.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_new_pack_expansion PROPERTIES
-            DEPENDS krc_link_kr16_new_pack_expansion)
-        add_test(NAME krc_run_kr16_branch_promotion
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_branch_promotion.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_branch_promotion PROPERTIES
-            DEPENDS krc_link_kr16_branch_promotion)
-        add_test(NAME krc_run_kr16_gc_sections
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_gc_sections.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_gc_sections PROPERTIES
-            DEPENDS krc_link_kr16_gc_sections)
-        add_test(NAME krc_run_kr16_pack_expansion
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_pack_expansion.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_pack_expansion PROPERTIES
-            DEPENDS krc_link_kr16_pack_expansion)
-        krc_configure_fs_root(kr16_file_layer)
-        add_test(NAME krc_run_kr16_file_layer
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_file_layer.kr16
-                    -DFS_ROOT=${KRC_FS_ROOT}
-                    -DFS_QUOTA=1G
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_file_layer PROPERTIES
-            DEPENDS krc_link_kr16_file_layer)
-        add_test(NAME krc_run_kr16_functional
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_functional.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_functional PROPERTIES
-            DEPENDS krc_link_kr16_functional)
-        add_test(NAME krc_run_kr16_call_operator_reference
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_call_operator_reference.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_call_operator_reference PROPERTIES
-            DEPENDS krc_link_kr16_call_operator_reference)
-        add_test(NAME krc_run_kr16_template_shared
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_template_shared.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_template_shared PROPERTIES
-            DEPENDS krc_link_kr16_template_shared)
-        add_test(NAME krc_run_kr16_variadic_count
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_variadic_count.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_variadic_count PROPERTIES
-            DEPENDS krc_link_kr16_variadic_count)
-        add_test(NAME krc_run_kr16_record_copy
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_record_copy.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_record_copy PROPERTIES
-            DEPENDS krc_link_kr16_record_copy)
-        add_test(NAME krc_run_kr16_dynamic_cast_void
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_dynamic_cast_void.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_dynamic_cast_void PROPERTIES
-            DEPENDS krc_link_kr16_dynamic_cast_void)
-        add_test(NAME krc_run_kr16_moved_record
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_moved_record.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_moved_record PROPERTIES
-            DEPENDS krc_link_kr16_moved_record)
-        add_test(NAME krc_run_kr16_typeinfo_members
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_typeinfo_members.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_typeinfo_members PROPERTIES
-            DEPENDS krc_link_kr16_typeinfo_members)
-        add_test(NAME krc_run_kr16_member_pointer_type
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_member_pointer_type.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_member_pointer_type PROPERTIES
-            DEPENDS krc_link_kr16_member_pointer_type)
-        add_test(NAME krc_run_kr16_class_template_signature
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_class_template_signature.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_class_template_signature PROPERTIES
-            DEPENDS krc_link_kr16_class_template_signature)
-        add_test(NAME krc_run_kr16_record_array_lazy
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_record_array_lazy.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_record_array_lazy PROPERTIES
-            DEPENDS krc_link_kr16_record_array_lazy)
-        add_test(NAME krc_run_kr16_value_parameter
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_value_parameter.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_value_parameter PROPERTIES
-            DEPENDS krc_link_kr16_value_parameter)
-        add_test(NAME krc_run_kr16_const_overload
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_const_overload.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_const_overload PROPERTIES
-            DEPENDS krc_link_kr16_const_overload)
-        add_test(NAME krc_run_kr16_utility
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_utility.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_utility PROPERTIES
-            DEPENDS krc_link_kr16_utility)
-        add_test(NAME krc_run_kr16_gep_stride
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_gep_stride.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_gep_stride PROPERTIES
-            DEPENDS krc_link_kr16_gep_stride)
-        add_test(NAME krc_run_kr16_records_array
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_records_array.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_records_array PROPERTIES
-            DEPENDS krc_link_kr16_records_array)
-        add_test(NAME krc_run_kr16_std_array
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/std_array_kr16.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_std_array PROPERTIES
-            DEPENDS krc_link_kr16_std_array)
-        add_test(NAME krc_run_kr16_vector_resize_emplace_insert
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_vector_resize_emplace_insert.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_vector_resize_emplace_insert PROPERTIES
-            DEPENDS krc_link_kr16_vector_resize_emplace_insert)
-        add_test(NAME krc_run_kr16_string_mutation_search
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_string_mutation_search.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_string_mutation_search PROPERTIES
-            DEPENDS krc_link_kr16_string_mutation_search)
-        add_test(NAME krc_run_kr16_linked
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_linked.kr16
-                    -DEXPECT_EXIT=49
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_linked PROPERTIES
-            DEPENDS krc_kr16_link_objects)
 
-        add_test(NAME krc_run_kr16_multi
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_multi.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_multi PROPERTIES
-            DEPENDS krc_kr16_link_multi)
 
-        add_test(NAME krc_run_kr16_extern
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_extern.kr16
-                    -DEXPECT_EXIT=7
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_extern PROPERTIES
-            DEPENDS krc_kr16_link_extern)
 
-        add_test(NAME krc_run_kr16_struct_local
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_struct_local.kr16
-                    -DEXPECT_EXIT=81
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_struct_local PROPERTIES
-            DEPENDS krc_kr16_link_struct_local)
 
-        add_test(NAME krc_run_kr16_runtime
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_runtime.kr16
-                    -DEXPECT_EXIT=3
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_runtime PROPERTIES
-            DEPENDS krc_kr16_link_runtime)
-
-        # 4.13: the shipped kr16 runtime calls `__host_call(n, block)`, which the
-        # KR16 backend lowers to SYS #n. The sibling sources are read unmodified;
-        # the test is registered only when the checkout is present.
-        set(_krc_kr16_source "${CMAKE_SOURCE_DIR}/../kr16")
-        if(EXISTS "${_krc_kr16_source}/resources/fileio.c" AND
-           EXISTS "${_krc_kr16_source}/tests/kevin/fileio.c")
-            add_test(NAME krc_kr16_link_shipped_fileio
-                COMMAND ${CMAKE_COMMAND}
-                        -DKRC=$<TARGET_FILE:krc>
-                        -DKRLD=$<TARGET_FILE:krld>
-                        -DKR16_SOURCE=${_krc_kr16_source}
-                        -DCRT0=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/kr16/shipped_fileio_crt0.s
-                        -DSYSROOT=${KRC_STAGE_SYSROOT}
-                        -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_shipped_fileio.kr16
-                        -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16ShippedFileio.cmake)
-            krc_configure_fs_root(kr16_shipped_fileio)
-            add_test(NAME krc_run_kr16_shipped_fileio
-                COMMAND ${CMAKE_COMMAND}
-                        -DVM=${KRC_KR16_VM}
-                        -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_shipped_fileio.kr16
-                        -DEXPECT_EXIT=0
-                        -DFS_ROOT=${KRC_FS_ROOT}
-                        -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-            set_tests_properties(krc_run_kr16_shipped_fileio PROPERTIES
-                DEPENDS krc_kr16_link_shipped_fileio)
-        endif()
-
-        # The single-unit images cover codegen shapes the linked fixtures do
-        # not: globals with initializers, an index, a switch, a call in a loop,
-        # shifts, a pointer write, a function pointer, pointer difference,
-        # bit-fields, and a two-dimensional array.
-        add_test(NAME krc_run_kr16_hello
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_hello.kr16
-                    -DEXPECT_EXIT=0
-                    "-DEXPECT_OUTPUT=Hello, KR16!"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_hello PROPERTIES
-            DEPENDS krc_kr16_hello_image)
-
-        add_test(NAME krc_run_kr16_data
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_data.kr16
-                    -DEXPECT_EXIT=6
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_data PROPERTIES
-            DEPENDS krc_kr16_data_image)
-
-        add_test(NAME krc_run_kr16_string
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_string.kr16
-                    -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_string PROPERTIES
-            DEPENDS krc_kr16_string_image)
-
-        add_test(NAME krc_run_kr16_index
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_index.kr16
-                    -DEXPECT_EXIT=3
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_index PROPERTIES
-            DEPENDS krc_kr16_index_image)
-
-        add_test(NAME krc_run_kr16_switch
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_switch.kr16
-                    -DEXPECT_EXIT=15
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_switch PROPERTIES
-            DEPENDS krc_kr16_switch_image)
-
-        add_test(NAME krc_run_kr16_call_loop
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_call_loop.kr16
-                    -DEXPECT_EXIT=15
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_call_loop PROPERTIES
-            DEPENDS krc_kr16_call_loop_image)
-
-        add_test(NAME krc_run_kr16_shift
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_shift.kr16
-                    -DEXPECT_EXIT=32
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_shift PROPERTIES
-            DEPENDS krc_kr16_shift_image)
-
-        add_test(NAME krc_run_kr16_pointer
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_pointer.kr16
-                    -DEXPECT_EXIT=7
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_pointer PROPERTIES
-            DEPENDS krc_kr16_pointer_image)
-
-        add_test(NAME krc_run_kr16_matrix
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_matrix.kr16
-                    -DEXPECT_EXIT=3
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_matrix PROPERTIES
-            DEPENDS krc_kr16_matrix_image)
-
-        add_test(NAME krc_run_kr16_fnptr
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_fnptr.kr16
-                    -DEXPECT_EXIT=5
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_fnptr PROPERTIES
-            DEPENDS krc_kr16_fnptr_image)
-
-        add_test(NAME krc_run_kr16_ptrdiff
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_ptrdiff.kr16
-                    -DEXPECT_EXIT=3
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_ptrdiff PROPERTIES
-            DEPENDS krc_kr16_ptrdiff_image)
-
-        add_test(NAME krc_run_kr16_bits
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_bits.kr16
-                    -DEXPECT_EXIT=22
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_bits PROPERTIES
-            DEPENDS krc_kr16_bits_image)
-
-        add_test(NAME krc_run_kr16_bits_designated
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_bits_designated.kr16
-                    -DEXPECT_EXIT=22
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_bits_designated PROPERTIES
-            DEPENDS krc_kr16_bits_designated_image)
-
-        add_test(NAME krc_run_kr16_bits_nested
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_bits_nested.kr16
-                    -DEXPECT_EXIT=22
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_bits_nested PROPERTIES
-            DEPENDS krc_kr16_bits_nested_image)
-
-        add_test(NAME krc_run_kr16_arguments
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_arguments.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_arguments PROPERTIES
-            DEPENDS krc_kr16_arguments_image)
-
-        add_test(NAME krc_run_kr16_variadic
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_variadic.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_variadic PROPERTIES
-            DEPENDS krc_kr16_variadic_image)
-
-        add_test(NAME krc_run_kr16_printf
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_printf.kr16
-                    -DEXPECT_EXIT=42
-                    "-DEXPECT_OUTPUT=kr16 printf 7 ok -3"
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_printf PROPERTIES
-            DEPENDS krc_kr16_link_printf)
-
-        add_test(NAME krc_run_kr16_heap
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_heap.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_heap PROPERTIES
-            DEPENDS krc_kr16_link_heap)
-
-        add_test(NAME krc_run_kr16_vsprintf
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_vsprintf.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_vsprintf PROPERTIES
-            DEPENDS krc_kr16_link_vsprintf)
-        add_test(NAME krc_run_kr16_typedef_tags
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_typedef_tags.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_typedef_tags PROPERTIES
-            DEPENDS krc_kr16_typedef_tags_image)
-    endif()
-
-    add_test(NAME krc_kr16_arguments_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_arguments.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_arguments.kr16")
-
-    add_test(NAME krc_kr16_variadic_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_variadic.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_variadic.kr16")
-
-    add_test(NAME krc_kr16_link_vsprintf
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DRUNTIME=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_vsprintf.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_vsprintf.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
-    add_test(NAME krc_kr16_typedef_tags_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/typedef_tags.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_typedef_tags.kr16")
-
-    add_test(NAME krc_kr16_link_printf
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DRUNTIME=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_printf.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_printf.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
 
     add_test(NAME krc_link_destructor_scopes
         COMMAND ${CMAKE_COMMAND}
@@ -2420,27 +1731,10 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/non_type_templates_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    add_test(NAME krc_link_kr16_host_services
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_host_services.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_host_services.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
 
     # A literal that does not fit its type is diagnosed instead of narrowed:
     # on the KR16 profile `long` is sixteen bits, so this constant has no type
     # that can hold it.
-    add_test(NAME krc_cxx_kr16_integer_too_large
-        COMMAND ${CMAKE_COMMAND}
-                -DEXE=$<TARGET_FILE:krc>
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_integer_too_large.c
-                -DEXPECT=integer constant is too large for its type
-                -DTARGET=kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
     # A call in a return statement runs once. The forwarding wrapper in the
     # fixture is the shape that exposed a second, discarded call.
     add_test(NAME krc_link_reference_return
@@ -2547,11 +1841,8 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
             corpus/extracted/tier2/FileOpen.cpp)
         string(REPLACE "/" "_" corpus_name "${corpus_source}")
         string(REPLACE ".cpp" "" corpus_name "${corpus_name}")
-        foreach(corpus_target IN ITEMS kr32 kr16)
+        foreach(corpus_target IN ITEMS kr32)
             set(corpus_flags -fsyntax-only)
-            if(corpus_target STREQUAL "kr16")
-                set(corpus_flags -fsyntax-only --target=kr16)
-            endif()
             add_test(NAME krc_corpus_${corpus_target}_${corpus_name}
                 COMMAND $<TARGET_FILE:krc> ${corpus_flags}
                         -I ${CMAKE_SOURCE_DIR}/sysroot/include
@@ -2580,29 +1871,6 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         string(SUBSTRING "${corpus_case}" 0 ${separator} corpus_name)
         math(EXPR after "${separator} + 1")
         string(SUBSTRING "${corpus_case}" ${after} -1 corpus_source)
-        add_test(NAME krc_corpus_kr16_link_${corpus_name}
-            COMMAND ${CMAKE_COMMAND}
-                    -DKRC=$<TARGET_FILE:krc>
-                    -DKRLD=$<TARGET_FILE:krld>
-                    -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                    -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                    -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                    -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/${corpus_source}
-                    -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/corpus_${corpus_name}.kr16
-                    -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-        if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_corpus_kr16_run_${corpus_name}
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/corpus_${corpus_name}.kr16
-                    -DFS_ROOT=${KRC_TEST_OUTPUT_DIR}
-                    -DFS_QUOTA=1G
-                    -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_corpus_kr16_run_${corpus_name} PROPERTIES
-            DEPENDS krc_corpus_kr16_link_${corpus_name})
-        endif()
     endforeach()
 
     foreach(corpus_source IN ITEMS
@@ -2610,339 +1878,18 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         string(REPLACE "/" "_" corpus_name "${corpus_source}")
         string(REPLACE ".c" "" corpus_name "${corpus_name}")
         string(REPLACE ".cpp" "" corpus_name "${corpus_name}")
-        foreach(corpus_target IN ITEMS kr32 kr16)
-            if(corpus_target STREQUAL "kr16")
-                add_test(NAME krc_corpus_${corpus_target}_${corpus_name}
-                    COMMAND $<TARGET_FILE:krc> -fsyntax-only --target=kr16
-                            -I ${CMAKE_SOURCE_DIR}/sysroot/include
-                            --sysroot ${KRC_STAGE_SYSROOT}
-                            ${CMAKE_CURRENT_SOURCE_DIR}/${corpus_source})
-            else()
-                add_test(NAME krc_corpus_${corpus_target}_${corpus_name}
-                    COMMAND $<TARGET_FILE:krc> -fsyntax-only
-                            -I ${CMAKE_SOURCE_DIR}/sysroot/include
-                            --sysroot ${KRC_STAGE_SYSROOT}
-                            ${CMAKE_CURRENT_SOURCE_DIR}/${corpus_source})
-            endif()
-        endforeach()
+        add_test(NAME krc_corpus_kr32_${corpus_name}
+            COMMAND $<TARGET_FILE:krc> -fsyntax-only
+                    -I ${CMAKE_SOURCE_DIR}/sysroot/include
+                    --sysroot ${KRC_STAGE_SYSROOT}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/${corpus_source})
     endforeach()
 
-    add_test(NAME krc_link_kr16_pack_template_parameter
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/pack_template_parameter.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_pack_template_parameter.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_recursive_variadic
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/recursive_variadic.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_recursive_variadic.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_partial_specialization
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/partial_specialization.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_partial_specialization.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_variadic_class
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/variadic_class.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_variadic_class.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_namespace_template
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/namespace_template.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_namespace_template.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_new_pack_expansion
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/new_pack_expansion.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_new_pack_expansion.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_branch_promotion
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/branch_promotion.s
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_branch_promotion.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_gc_sections
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_main.cpp
-                -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_object.cpp
-                -DGC_SECTIONS=ON
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_gc_sections.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_pack_expansion
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/pack_expansion.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_pack_expansion.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_file_layer
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/file_layer.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_file_layer.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_functional
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/functional.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_functional.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_call_operator_reference
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/call_operator_reference.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_call_operator_reference.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_template_shared
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/template_shared_a.cpp
-                -DSOURCE2=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/template_shared_b.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_template_shared.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_variadic_count
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/variadic_count.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_variadic_count.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_record_copy
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/record_copy.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_record_copy.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_dynamic_cast_void
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/dynamic_cast_void.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_dynamic_cast_void.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_moved_record
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/moved_record.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_moved_record.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_typeinfo_members
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/typeinfo_members.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_typeinfo_members.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_member_pointer_type
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/member_pointer_type.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_member_pointer_type.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_class_template_signature
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/class_template_signature.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_class_template_signature.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_record_array_lazy
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/record_array_lazy.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_record_array_lazy.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_value_parameter
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/value_parameter.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_value_parameter.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_const_overload
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/const_overload.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_const_overload.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_utility
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/utility.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_utility.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_gep_stride
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_gep_stride.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_gep_stride.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_records_array
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_records_array.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_records_array.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_std_array
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/std_array_kr16.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/std_array_kr16.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
     # The <vector> growth slice on the sixteen-bit profile. It allocates, so
     # libcrt is linked for malloc/free. `at` is exercised on valid indices only:
     # this profile has no exceptions, so an out-of-range `at` calls abort().
-    add_test(NAME krc_link_kr16_vector_resize_emplace_insert
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_resize_emplace_insert.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_vector_resize_emplace_insert.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
     # The <string> mutation and search slice on the sixteen-bit profile; it
     # allocates, so libcrt is linked for malloc/free.
-    add_test(NAME krc_link_kr16_string_mutation_search
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/string_mutation_search.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_string_mutation_search.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    add_test(NAME krc_link_kr16_stdio
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_stdio.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_stdio.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
     add_test(NAME krc_link_dereference_operator
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -3007,15 +1954,6 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/thread_local_storage_linked.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
-    add_test(NAME krc_kr16_link_thread_local_storage
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DRUNTIME=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/thread_local_storage.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_thread_local.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
     add_test(NAME krc_debug_names
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -3060,55 +1998,14 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/div_and_vsprintf_o1_runtime.kr32
                 -P ${CMAKE_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    add_test(NAME krc_kr16_link_heap
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DRUNTIME=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_heap.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_heap.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Runtime.cmake)
 
-    add_test(NAME krc_kr16_shift_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_shift.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_shift.kr16")
 
-    add_test(NAME krc_kr16_pointer_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_pointer.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_pointer.kr16")
 
-    add_test(NAME krc_kr16_matrix_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/matrix2d.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_matrix.kr16")
 
-    add_test(NAME krc_kr16_fnptr_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_fnptr.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_fnptr.kr16")
 
-    add_test(NAME krc_kr16_ptrdiff_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_ptrdiff.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_ptrdiff.kr16")
 
-    add_test(NAME krc_kr16_bits_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfields_init.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_bits.kr16")
 
-    add_test(NAME krc_kr16_bits_designated_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfields_designated.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_bits_designated.kr16")
 
-    add_test(NAME krc_kr16_bits_nested_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfields_nested.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_bits_nested.kr16")
 
     add_test(NAME krc_link_bitfields
         COMMAND ${CMAKE_COMMAND}
@@ -3781,14 +2678,6 @@ add_test(NAME krc_link_catch_copy_terminate
                 "-DEXPECT=CALL putchar"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
 
-    add_test(NAME krc_kr16_emit_asm_file
-        COMMAND ${CMAKE_COMMAND}
-                -DEXE=$<TARGET_FILE:krc>
-                -DTARGET=kr16
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_sum.c
-                -DOUT=${KRC_TEST_OUTPUT_DIR}/kr16_emit.s
-                "-DEXPECT=JMP|CALL"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckAssemblyOutput.cmake)
 
     add_test(NAME krc_c_object
         COMMAND $<TARGET_FILE:krc> -c
@@ -4477,14 +3366,6 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
         set_tests_properties(krc_run_thread_local_storage PROPERTIES
             DEPENDS krc_link_thread_local_storage)
 
-        add_test(NAME krc_run_kr16_thread_local_storage
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_thread_local.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_thread_local_storage PROPERTIES
-            DEPENDS krc_kr16_link_thread_local_storage)
         add_test(NAME krc_run_debug_names
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8347,19 +7228,7 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
 # extracted corpus at all, and `tier1/varargs.c` neither uses `double` nor is rejected --
 # it compiles for KR16. The two tests below were derived by compiling every extracted source
 # for KR16 and keeping the ones the profile refused.
-add_test(NAME krc_cxx_kr16_rejects_double
-    COMMAND $<TARGET_FILE:krc> -c --target=kr16
-            "${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/floats.c"
-            -o ${KRC_TEST_OUTPUT_DIR}/kr16_rejects_double.kro)
-set_tests_properties(krc_cxx_kr16_rejects_double PROPERTIES
-    PASS_REGULAR_EXPRESSION "'double' is not supported by the kr16 profile")
 
-add_test(NAME krc_cxx_kr16_rejects_longlong
-    COMMAND $<TARGET_FILE:krc> -c --target=kr16
-            "${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier2/cxx_tls.cpp"
-            -o ${KRC_TEST_OUTPUT_DIR}/kr16_rejects_longlong.kro)
-set_tests_properties(krc_cxx_kr16_rejects_longlong PROPERTIES
-    PASS_REGULAR_EXPRESSION "'long long' is not supported by the kr16 profile")
 
 add_test(NAME krc_cxx_make_tuple_pointer_rejected
     COMMAND $<TARGET_FILE:krc> -c --target=kr32
@@ -8512,21 +7381,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 "-DEXPECT='Secret::value' is private"
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
-    add_test(NAME krc_kr16_long_long_rejected
-        COMMAND ${CMAKE_COMMAND}
-                -DEXE=$<TARGET_FILE:krc>
-                -DTARGET=kr16
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_long_long.c
-                "-DEXPECT='long long' is not supported by the kr16 profile"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
-    add_test(NAME krc_kr16_float_rejected
-        COMMAND ${CMAKE_COMMAND}
-                -DEXE=$<TARGET_FILE:krc>
-                -DTARGET=kr16
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_float.c
-                "-DEXPECT='double' is not supported by the kr16 profile"
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
     add_test(NAME krc_link_longlong_conditional
         COMMAND ${CMAKE_COMMAND}
@@ -8904,20 +7759,8 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DEXPECT_SMALLER=ON
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
 
-    # On the 64 KiB KR16 target `-Os` also removes a reload of a value its own
-    # store just wrote; the object is the measurement, so the check asks for
-    # --emit-object.
-    add_test(NAME krc_os_size_kr16
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c
-                -DKRC_TARGET=kr16
-                -DEMIT_OBJECT=ON
-                -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_kr16
-                -DLEVEL_BASELINE=-O2
-                -DLEVEL_CANDIDATE=-Os
-                -DEXPECT_SMALLER=ON
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckSizeDelta.cmake)
+    # The size policy on kr216 and kr232 is proven by the rows above; this row
+    # pins the determinism of the `-Os` object those rows measure.
 
     add_test(NAME krc_determinism_os_object
         COMMAND ${CMAKE_COMMAND}
@@ -8991,22 +7834,6 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 DEPENDS krc_link_os_size_cpp_${os_size_level})
         endif()
     endforeach()
-    # The same fixture as a single-unit KR16 image at `-Os`, so the 16-bit size
-    # pass is executed as well as measured.
-    add_test(NAME krc_kr16_os_size_image
-        COMMAND $<TARGET_FILE:krc> -c --target=kr16 -Os
-                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size.c"
-                -o "${KRC_TEST_OUTPUT_DIR}/kr16_os_size.kr16")
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_os_size
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_os_size.kr16
-                    -DEXPECT_EXIT=0
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_os_size PROPERTIES
-            DEPENDS krc_kr16_os_size_image)
-    endif()
 
     # The size policy is frame-aware on the two targets whose frame addressing
     # widens past a direct displacement. Its budget refuses a body whose growth
@@ -9022,7 +7849,6 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DKRC=$<TARGET_FILE:krc>
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_arguments.cpp
                     -DKRC_TARGET=${os_size_target}
-                    -DEMIT_OBJECT=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_target}
                     -DLEVEL_BASELINE=-O2
                     -DLEVEL_CANDIDATE=-Os
@@ -9032,7 +7858,6 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DKRC=$<TARGET_FILE:krc>
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/os_size_frame.c
                     -DKRC_TARGET=${os_size_target}
-                    -DEMIT_OBJECT=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_target}_frames
                     -DLEVEL_BASELINE=-O2
                     -DLEVEL_CANDIDATE=-Os
@@ -9056,38 +7881,8 @@ add_test(NAME krc_cxx_value_parameter_deduced
                 -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_longlong2.kro
                 -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
-    add_test(NAME krc_determinism_kr16_image
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRC_TARGET=kr16
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_sum.c
-                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism1.kr16
-                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism2.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
-    add_test(NAME krc_determinism_kr16_object
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRC_TARGET=kr16
-                -DKRC_ARGS=--emit-object
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_arith.c
-                # Not the KR32 row's determinism1.kro/2.kro: the two are
-                # serialised today, but a row that relies on its neighbour's
-                # serialisation is one RUN_SERIAL edit away from the race the
-                # balanced-tree pair had (audited 2026-11-30).
-                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism_kr16_object1.kro
-                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism_kr16_object2.kro
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckObjectDeterminism.cmake)
 
-    add_test(NAME krc_determinism_kr16_link
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${CMAKE_SOURCE_DIR}/targets/kr16/runtime/crt0.s
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_arith.c
-                -DOUT1=${KRC_TEST_OUTPUT_DIR}/determinism1_linked.kr16
-                -DOUT2=${KRC_TEST_OUTPUT_DIR}/determinism2_linked.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/CheckLinkDeterminism.cmake)
 
     # The repeat-compile defect (priority 15): inherited-method clones were created
     # in the iteration order of a pointer-keyed map, so two runs of the same binary
@@ -9141,7 +7936,6 @@ add_test(NAME krc_cxx_value_parameter_deduced
             "balanced_tree.cpp"
             "dynamic_cast_void.cpp"
             "record_array_lazy.cpp"
-            "std_array_kr16.cpp"
             "virtual_destructor_other.cpp")
         get_filename_component(determinism_stem "${determinism_extra}" NAME_WE)
         add_test(NAME krc_determinism_${determinism_stem}
@@ -9380,27 +8174,6 @@ foreach(record_fixture
             DEPENDS krc_link_${record_fixture})
     endif()
 
-    add_test(NAME krc_link_kr16_${record_fixture}
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/${record_fixture}.cpp
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_${record_fixture}.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_${record_fixture}
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_${record_fixture}.kr16
-                    -DEXPECT_EXIT=42
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_${record_fixture} PROPERTIES
-            DEPENDS krc_link_kr16_${record_fixture})
-    endif()
 endforeach()
 
 # <tuple>: the named API -- tuple_size, tuple_head, tuple_tail, and the members.
@@ -9424,27 +8197,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_tuple_header)
 endif()
 
-add_test(NAME krc_link_kr16_tuple_header
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/tuple_header.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_tuple_header.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_tuple_header
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_tuple_header.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_tuple_header PROPERTIES
-        DEPENDS krc_link_kr16_tuple_header)
-endif()
 
 # <tuple>: the element constructor. Its failure mode is silent -- the head is
 # initialised and the tail is not -- so it needs to run, not only link.
@@ -9468,27 +8220,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_tuple_element_constructor)
 endif()
 
-add_test(NAME krc_link_kr16_tuple_element_constructor
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/tuple_element_constructor.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_tuple_element_constructor.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_tuple_element_constructor
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_tuple_element_constructor.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_tuple_element_constructor PROPERTIES
-        DEPENDS krc_link_kr16_tuple_element_constructor)
-endif()
 
 # A call that returns a reference, passed as an argument to another call. The outer
 # call used to be dropped entirely, leaving a null operand the IR verifier rejects.
@@ -9512,27 +8243,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_reference_return_argument)
 endif()
 
-add_test(NAME krc_link_kr16_reference_return_argument
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/reference_return_argument.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_reference_return_argument.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_reference_return_argument
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_reference_return_argument.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_reference_return_argument PROPERTIES
-        DEPENDS krc_link_kr16_reference_return_argument)
-endif()
 
 # Tier 0 -- smoke: hello, arithmetic, functions. The tier definition in
 # plan.md 5.2 says these build **and run** on both targets, so each is linked and
@@ -9566,28 +8276,6 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
             DEPENDS krc_link_tier0_${tier0_source})
     endif()
 
-    add_test(NAME krc_link_kr16_tier0_${tier0_source}
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier0/${tier0_source}.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_tier0_${tier0_source}.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_tier0_${tier0_source}
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_tier0_${tier0_source}.kr16
-                    -DEXPECT_EXIT=0
-                    -DEXPECT_OUTPUT=${tier0_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_tier0_${tier0_source} PROPERTIES
-            DEPENDS krc_link_kr16_tier0_${tier0_source})
-    endif()
 endforeach()
 
 # The same three smoke programs built at -O1. ADR 0049 requires the suite to run
@@ -9624,29 +8312,6 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
             DEPENDS krc_link_tier0_${tier0_source}_o1)
     endif()
 
-    add_test(NAME krc_link_kr16_tier0_${tier0_source}_o1
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DLEVEL=-O1
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier0/${tier0_source}.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_tier0_${tier0_source}_o1.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_tier0_${tier0_source}_o1
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_tier0_${tier0_source}_o1.kr16
-                    -DEXPECT_EXIT=0
-                    -DEXPECT_OUTPUT=${tier0_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_tier0_${tier0_source}_o1 PROPERTIES
-            DEPENDS krc_link_kr16_tier0_${tier0_source}_o1)
-    endif()
 endforeach()
 
 # Tier 1 -- the C core: structs, pointers, arrays, control flow, preprocessor,
@@ -9686,28 +8351,6 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
             DEPENDS krc_link_tier1_${tier1_source})
     endif()
 
-    add_test(NAME krc_link_kr16_tier1_${tier1_source}
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/${tier1_source}.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_tier1_${tier1_source}.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_tier1_${tier1_source}
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_tier1_${tier1_source}.kr16
-                    -DEXPECT_EXIT=0
-                    -DEXPECT_OUTPUT=${tier1_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_tier1_${tier1_source} PROPERTIES
-            DEPENDS krc_link_kr16_tier1_${tier1_source})
-    endif()
 endforeach()
 
 # Tier 1 executed at -O1 as well. ADR 0049 requires the suite at both levels, and
@@ -9748,29 +8391,6 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
             DEPENDS krc_link_tier1_${tier1_source}_o1)
     endif()
 
-    add_test(NAME krc_link_kr16_tier1_${tier1_source}_o1
-        COMMAND ${CMAKE_COMMAND}
-                -DKRC=$<TARGET_FILE:krc>
-                -DKRLD=$<TARGET_FILE:krld>
-                -DLEVEL=-O1
-                -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-                -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-                -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-                -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/${tier1_source}.c
-                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_tier1_${tier1_source}_o1.kr16
-                -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-    if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-        add_test(NAME krc_run_kr16_tier1_${tier1_source}_o1
-            COMMAND ${CMAKE_COMMAND}
-                    -DVM=${KRC_KR16_VM}
-                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_tier1_${tier1_source}_o1.kr16
-                    -DEXPECT_EXIT=0
-                    -DEXPECT_OUTPUT=${tier1_expect_output}
-                    -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-        set_tests_properties(krc_run_kr16_tier1_${tier1_source}_o1 PROPERTIES
-            DEPENDS krc_link_kr16_tier1_${tier1_source}_o1)
-    endif()
 endforeach()
 
 # Tier 2 -- the C++ core: classes, single inheritance, virtual dispatch. KR32-only,
@@ -10145,27 +8765,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_copy_with_destructor)
 endif()
 
-add_test(NAME krc_link_kr16_copy_with_destructor
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/copy_with_destructor.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_copy_with_destructor.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_copy_with_destructor
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_copy_with_destructor.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_copy_with_destructor PROPERTIES
-        DEPENDS krc_link_kr16_copy_with_destructor)
-endif()
 
 # An empty tuple as a local. Its record is the empty primary, which declares no
 # constructor of its own; the call used to bind to the partial specialisation's pattern
@@ -10191,27 +8790,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_empty_tuple_local)
 endif()
 
-add_test(NAME krc_link_kr16_empty_tuple_local
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/empty_tuple_local.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_empty_tuple_local.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_empty_tuple_local
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_empty_tuple_local.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_empty_tuple_local PROPERTIES
-        DEPENDS krc_link_kr16_empty_tuple_local)
-endif()
 
 # A character literal has the type char in C++ and a character constant has the type int in
 # C. Both are asserted at compile time and checked at run time, because the typing change
@@ -10247,27 +8825,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_nontype_deduction_shapes)
 endif()
 
-add_test(NAME krc_link_kr16_nontype_deduction_shapes
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/nontype_deduction_shapes.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_nontype_deduction_shapes.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_nontype_deduction_shapes
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_nontype_deduction_shapes.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_nontype_deduction_shapes PROPERTIES
-        DEPENDS krc_link_kr16_nontype_deduction_shapes)
-endif()
 
 add_test(NAME krc_link_nontype_deduction
     COMMAND ${CMAKE_COMMAND}
@@ -10289,27 +8846,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_nontype_deduction)
 endif()
 
-add_test(NAME krc_link_kr16_nontype_deduction
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/nontype_deduction.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_nontype_deduction.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_nontype_deduction
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_nontype_deduction.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_nontype_deduction PROPERTIES
-        DEPENDS krc_link_kr16_nontype_deduction)
-endif()
 
 add_test(NAME krc_link_make_tuple_widths
     COMMAND ${CMAKE_COMMAND}
@@ -10331,27 +8867,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_make_tuple_widths)
 endif()
 
-add_test(NAME krc_link_kr16_make_tuple_widths
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/make_tuple_widths.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_make_tuple_widths.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_make_tuple_widths
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_make_tuple_widths.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_make_tuple_widths PROPERTIES
-        DEPENDS krc_link_kr16_make_tuple_widths)
-endif()
 
 add_test(NAME krc_link_char_literal_type
     COMMAND ${CMAKE_COMMAND}
@@ -10373,27 +8888,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_char_literal_type)
 endif()
 
-add_test(NAME krc_link_kr16_char_literal_type
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/char_literal_type.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_char_literal_type.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_char_literal_type
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_char_literal_type.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_char_literal_type PROPERTIES
-        DEPENDS krc_link_kr16_char_literal_type)
-endif()
 
 add_test(NAME krc_link_char_literal_type_c
     COMMAND ${CMAKE_COMMAND}
@@ -10415,27 +8909,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_char_literal_type_c)
 endif()
 
-add_test(NAME krc_link_kr16_char_literal_type_c
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/char_literal_type_c.c
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_char_literal_type_c.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_char_literal_type_c
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_char_literal_type_c.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_char_literal_type_c PROPERTIES
-        DEPENDS krc_link_kr16_char_literal_type_c)
-endif()
 
 # `make_tuple` returns a tuple by value from a function template whose signature carries
 # the class template's pack. It works because the parser no longer emits a space before
@@ -10461,27 +8934,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_make_tuple)
 endif()
 
-add_test(NAME krc_link_kr16_make_tuple
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/make_tuple.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_make_tuple.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_make_tuple
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_make_tuple.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_make_tuple PROPERTIES
-        DEPENDS krc_link_kr16_make_tuple)
-endif()
 # <vector>: element insertion and removal. `insert` shifts the elements at and
 # after the position by assignment and grows with reserve; `erase` shifts the
 # survivors down and destroys each removed element exactly once. The fixture
@@ -10673,27 +9125,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_target_macro)
 endif()
 
-add_test(NAME krc_link_kr16_target_macro
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/target_macro.c
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_target_macro.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_target_macro
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_target_macro.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_target_macro PROPERTIES
-        DEPENDS krc_link_kr16_target_macro)
-endif()
 
 # A nested function-like macro invocation expands its argument before substitution, so
 # DOUBLE(DOUBLE(10)) is 40. Stringize and paste keep the raw argument, which is the part
@@ -10718,27 +9149,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_nested_macro)
 endif()
 
-add_test(NAME krc_link_kr16_nested_macro
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/nested_macro.c
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_nested_macro.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_nested_macro
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_nested_macro.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_nested_macro PROPERTIES
-        DEPENDS krc_link_kr16_nested_macro)
-endif()
 
 # An explicit specialization is instantiated for the type it specialises, and a type
 # without one still gets the primary. Three guards each rejected specializations before
@@ -10763,27 +9173,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_explicit_specialization)
 endif()
 
-add_test(NAME krc_link_kr16_explicit_specialization
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/explicit_specialization.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_explicit_specialization.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_explicit_specialization
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_explicit_specialization.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_explicit_specialization PROPERTIES
-        DEPENDS krc_link_kr16_explicit_specialization)
-endif()
 
 # A member call on a temporary of a variadic class template. The constructor style names
 # its class with an identifier carrying template-id labels; ignoring them returned the
@@ -10808,94 +9197,14 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_variadic_temporary)
 endif()
 
-add_test(NAME krc_link_kr16_variadic_temporary
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/variadic_temporary.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_variadic_temporary.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_variadic_temporary
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_variadic_temporary.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_variadic_temporary PROPERTIES
-        DEPENDS krc_link_kr16_variadic_temporary)
-endif()
 
 # The determinism tests compile the same input twice and compare the bytes, so they
 # cannot run alongside another test that is also invoking the compiler.
-set_tests_properties(
-    krc_determinism_object
-    krc_determinism_longlong
-    krc_determinism_kr16_image
-    krc_determinism_kr16_object
-    krc_determinism_kr16_link
-    krc_build_root_remap_kr32_object
-    krc_build_root_remap_kr216_object
-    krc_build_root_remap_kr232_object
-    krc_build_root_remap_image
-    krc_build_root_remap_relative
-    krc_sysroot_remap_header_object_kr32
-    krc_sysroot_remap_header_object_kr232
-    krc_sysroot_remap_option_forms
-    krc_sysroot_remap_runtime_object
-    krc_sysroot_remap_image
-    PROPERTIES RUN_SERIAL TRUE)
 
 # Aggregate returns on KR16 (ADR 0048). The destination travels as a hidden stack argument
 # because no general-purpose register is free there.
-add_test(NAME krc_link_kr16_aggregate_return
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_aggregate_return.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_aggregate_return.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_aggregate_return
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_aggregate_return.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_aggregate_return PROPERTIES
-        DEPENDS krc_link_kr16_aggregate_return)
-endif()
 
 # make_unique on KR16, which needed aggregate returns to work.
-add_test(NAME krc_link_kr16_make_unique
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr16_make_unique.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_make_unique.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_make_unique
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_make_unique.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_make_unique PROPERTIES
-        DEPENDS krc_link_kr16_make_unique)
-endif()
 
     # G10: `.global` is the spelling the back ends emit; `.globl` is accepted as
     # the alias every other assembler in the family already took.
@@ -10926,7 +9235,7 @@ endif()
     # source and compared byte for byte. Editing the committed listing by hand
     # fails here, which is what makes it a description of the machine rather than
     # a note somebody once wrote down.
-    foreach(listing_target IN ITEMS kr16 kr32 kr216 kr232)
+    foreach(listing_target IN ITEMS  kr32 kr216 kr232)
         add_test(NAME krc_listing_drift_${listing_target}
             COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -10982,11 +9291,6 @@ endif()
             -DEXPECT_FILE=${KRC_TEST_OUTPUT_DIR}/listing-output/prog.kr32.lst
             "-DEXPECT_TEXT=; target kr32"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckListing.cmake)
-    add_test(NAME krc_image_output_contradiction
-        COMMAND ${CMAKE_COMMAND} "-DEXE=$<TARGET_FILE:krc>"
-                "-DARGS=image;--target=kr32;--entry=entry;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/globl_alias.s;-o;${KRC_TEST_OUTPUT_DIR}/wrong.kr16"
-                "-DEXPECT=says kr16 but --target is kr32"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
 
     # krc-test-compiler: examples/krc-test-compiler.c is a krc-only example, so
     # every row compiles it with krc, never a host compiler. The program and the
@@ -11290,27 +9594,6 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
         DEPENDS krc_link_aggregate_argument_ownership)
 endif()
 
-add_test(NAME krc_link_kr16_aggregate_argument_ownership
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DCRT0=${KRC_STAGE_RUNTIME_KR16}/crt0.s
-            -DHOST=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro
-            -DFILEIO=${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro
-            -DLIBCRT=${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/aggregate_argument_ownership.cpp
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr16_aggregate_argument_ownership.kr16
-            -P ${CMAKE_SOURCE_DIR}/cmake/LinkKr16Host.cmake)
-if(KRC_KR16_VM AND EXISTS "${KRC_KR16_VM}")
-    add_test(NAME krc_run_kr16_aggregate_argument_ownership
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR16_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr16_aggregate_argument_ownership.kr16
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_SOURCE_DIR}/cmake/RunKr16Image.cmake)
-    set_tests_properties(krc_run_kr16_aggregate_argument_ownership PROPERTIES
-        DEPENDS krc_link_kr16_aggregate_argument_ownership)
-endif()
 
 if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
     add_test(NAME krc_run_aggregate_argument_ownership_kr232

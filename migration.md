@@ -530,7 +530,7 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 
 | Suite | Windows | Linux | Notes |
 |---|---|---|---|
-| `krc` | **1256** | **890** | the 366-row gap is VM-gated: no runnable Linux VM binaries. The kr16 target accounts for **245 rows**, so P1 leaves ≈1011 |
+| `krc` | **1256** | **890** | the 366-row gap is VM-gated: no runnable Linux VM binaries. The kr16 target accounted for 246 rows; P1 measured **1010** with the VM overrides (752 without) |
 | `krcm` | 7 | 7 | moves out of the compiler in P1 |
 | `vm/kr32` | **49** | **49** | the debugger drop removes ≈8 |
 | `vm/kr216` | **85** | **85** | matches the assertion; the 63/68/84 drift was prose |

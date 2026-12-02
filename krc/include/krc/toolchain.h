@@ -37,7 +37,6 @@ namespace krc::toolchain {
 // stage needs code generation or an assembler.
 enum class Target : std::uint8_t {
     Kr32,
-    Kr16,
     Kr64,
     Kr216,
     Kr232,

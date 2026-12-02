@@ -361,124 +361,9 @@ TEST_CASE("Diagnostics are data a host can render after the call") {
     CHECK(text.find("error:") != std::string::npos);
 }
 
-TEST_CASE("The facade compiles, assembles and links a debuggable KR16 image") {
-    krc::toolchain::Options options;
-    options.target = krc::toolchain::Target::Kr16;
-    const std::string_view text =
-        "int add(int a, int b) {\n"
-        "  int sum = a + b;\n"
-        "  return sum;\n"
-        "}\n"
-        "int main() { return add(20, 22); }\n";
-    const auto compiled = krc::toolchain::compile(source("kr16_debug.c", text), options);
-    REQUIRE_MESSAGE(compiled.ok, compiled.error);
-    CHECK_FALSE(compiled.assembly.empty());
-    CHECK_FALSE(compiled.debug_info.empty());
-
-    const auto assembled =
-        krc::toolchain::assemble(compiled.assembly, compiled.debug_info, options);
-    REQUIRE_MESSAGE(assembled.ok, assembled.error);
-    CHECK_FALSE(assembled.object.empty());
-
-    const auto built = krc::toolchain::build(
-        std::vector<krc::toolchain::Source>{source("kr16_debug.c", text)}, options);
-    REQUIRE_MESSAGE(built.ok, built.error);
-    REQUIRE(built.image.size() > 64);
-    CHECK_EQ(built.image[0], 'K');
-    CHECK_EQ(built.image[1], 'R');
-    CHECK_EQ(built.image[2], '1');
-    CHECK_EQ(built.image[3], '6');
-    CHECK_EQ(built.base, 0x100);
-    // The entry is `main`'s address, not the load base: the fixture's first
-    // function is `add`.
-    CHECK(built.entry > built.base);
-
-    // 4.10: a krc-built `.kr16` decodes with sources, lines, functions and a
-    // variable, and the payload records the base it was built for.
-    krc::debug::KdbgImage image;
-    std::string error;
-    REQUIRE_MESSAGE(krc::debug::decode_kdbg_image(built.image, image, error), error);
-    CHECK_EQ(image.target_id, 2);
-    CHECK_EQ(image.image_base, 0x100);
-    REQUIRE_EQ(image.sources.size(), 1);
-    CHECK_EQ(image.sources[0].path, "kr16_debug.c");
-    CHECK_FALSE(image.lines.empty());
-    CHECK_FALSE(image.functions.empty());
-
-    bool saw_add = false;
-    for (const auto& function : image.functions) {
-        saw_add = saw_add || function.name == "add";
-    }
-    CHECK(saw_add);
-
-    bool saw_variable = false;
-    for (const auto& variable : image.variables) {
-        saw_variable = saw_variable ||
-                       (variable.function == "add" && variable.name == "sum");
-    }
-    CHECK(saw_variable);
-
-    bool saw_line = false;
-    for (const auto& line : image.lines) {
-        saw_line = saw_line || line.line == 2;
-    }
-    CHECK(saw_line);
-
-    // The bridge and its maps are per-emission state; a second build of the same
-    // request must not observe the first one.
-    const auto again = krc::toolchain::build(
-        std::vector<krc::toolchain::Source>{source("kr16_debug.c", text)}, options);
-    REQUIRE_MESSAGE(again.ok, again.error);
-    CHECK(again.image == built.image);
-}
-
 // 4.15: a declaration is not a statement. The alloca for `int local;` used to
 // carry a line-2 label at the same address as the `local = 7;` store, so a
 // debugger stopping there reported line 2 for line 3.
-TEST_CASE("A KR16 declaration does not take the next statement's line") {
-    krc::toolchain::Options options;
-    options.target = krc::toolchain::Target::Kr16;
-    const std::string_view text =
-        "int main(void) {\n"
-        "    int local;\n"
-        "    local = 7;\n"
-        "    return local;\n"
-        "}\n";
-    const auto built = krc::toolchain::build(
-        std::vector<krc::toolchain::Source>{source("line3.c", text)}, options);
-    REQUIRE_MESSAGE(built.ok, built.error);
-
-    krc::debug::KdbgImage image;
-    std::string error;
-    REQUIRE_MESSAGE(krc::debug::decode_kdbg_image(built.image, image, error), error);
-    bool saw_line_2 = false;
-    bool saw_line_3 = false;
-    for (const auto& line : image.lines) {
-        saw_line_2 = saw_line_2 || line.line == 2;
-        saw_line_3 = saw_line_3 || line.line == 3;
-    }
-    CHECK_FALSE(saw_line_2);
-    CHECK(saw_line_3);
-    // The entry record names the definition's line (1). The declaration on line
-    // 2 still produces no record, so the first body record is line 3.
-    std::uint64_t first_line_address = 0;
-    std::uint32_t first_line = 0;
-    for (const auto& function : image.functions) {
-        if (function.name != "main") {
-            continue;
-        }
-        for (const auto& line : image.lines) {
-            if (line.address < function.start) {
-                continue;
-            }
-            if (first_line_address == 0 || line.address < first_line_address) {
-                first_line_address = line.address;
-                first_line = line.line;
-            }
-        }
-    }
-    CHECK_EQ(first_line, 1);
-}
 TEST_CASE("flatten places allocated sections at their linked addresses") {
     // A1 of the build cleanup plan: the flat image is what a boot loader reads,
     // so the bytes must land at the addresses the linker chose and everything
@@ -612,7 +497,6 @@ TEST_CASE("A function's definition line maps to its entry address") {
         "    return add(1, 2);\n"
         "}\n";
     for (const auto target : {krc::toolchain::Target::Kr32,
-                              krc::toolchain::Target::Kr16,
                               krc::toolchain::Target::Kr216}) {
         krc::toolchain::Options options;
         options.target = target;

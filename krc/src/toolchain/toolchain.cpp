@@ -12,9 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include "asm/kr16_assembler.h"
-#include "linker/kr232_image.h"
-#include "asm/kr16_object.h"
 #include "asm/kr216_encoder.h"
 #include "asm/kr232_assembler.h"
 #include "backend/kr232_backend.h"
@@ -22,7 +19,6 @@
 #include "asm/kr216_object.h"
 #include "asm/kr32_assembler.h"
 #include "asm/kro_writer.h"
-#include "backend/kr16_backend.h"
 #include "backend/kr216_backend.h"
 #include "backend/kr32_backend.h"
 #include "ir/ir.h"
@@ -34,7 +30,7 @@
 #include "krc/frontend/sema.h"
 #include "krc/frontend/source_manager.h"
 #include "krc/target/target.h"
-#include "linker/kr16_image.h"
+#include "linker/kr232_image.h"
 #include "linker/kr216_image.h"
 #include "linker/archive.h"
 #include "linker/kro_object.h"
@@ -45,8 +41,6 @@ namespace {
 
 target::TargetId to_target_id(Target target) {
     switch (target) {
-    case Target::Kr16:
-        return target::TargetId::Kr16;
     case Target::Kr64:
         return target::TargetId::Kr64;
     case Target::Kr216:
@@ -61,8 +55,6 @@ target::TargetId to_target_id(Target target) {
 
 std::string target_name(Target target) {
     switch (target) {
-    case Target::Kr16:
-        return "kr16";
     case Target::Kr64:
         return "kr64";
     case Target::Kr216:
@@ -140,9 +132,7 @@ std::string format_stats(const ir::Module& module, const target::TargetProfile& 
         total_instructions += instructions;
         total_blocks += function->blocks.size();
         std::uint32_t frame = 0;
-        if (profile.id == target::TargetId::Kr16) {
-            frame = backend::Kr16Backend(module, profile, level).frame_bytes(*function);
-        } else if (profile.id == target::TargetId::Kr216) {
+        if (profile.id == target::TargetId::Kr216) {
             frame = backend::Kr216Backend(module, profile, level).frame_bytes(*function);
         } else {
             frame = backend::Kr32Backend(module, profile, level).frame_bytes(*function);
@@ -312,19 +302,7 @@ AssembleResult assemble_impl(std::string_view assembly, std::string_view debug_i
     strip_target_directive(text);
     assembly = text;
 
-    if (id == target::TargetId::Kr16) {
-        asmkr16::AssemblyResult assembled;
-        if (!asmkr16::assemble(assembly, assembled, error)) {
-            result.error = "KR16 assembler: " + error;
-            return result;
-        }
-        if (!asmkr16::make_object(assembled, profile, object, error)) {
-            result.error = "KR16 object: " + error;
-            return result;
-        }
-        append_debug_info(object, debug_info);
-        result.listing = std::move(assembled.listing);
-    } else if (id == target::TargetId::Kr216) {
+    if (id == target::TargetId::Kr216) {
         asmkr216::AssembledProgram assembled;
         if (!asmkr216::assemble_text(assembly, assembled, error)) {
             result.error = "KR216 assembler: " + error;
@@ -464,44 +442,7 @@ LinkedOutput link_impl(std::span<const Object> objects, const Options& options) 
         return output;
     }
 
-    if (target_id == 2) {
-        const linker::LinkedSection* text = nullptr;
-        for (const auto& section : image.sections) {
-            if (section.type == linker::KroSectionType::Text) {
-                text = &section;
-                break;
-            }
-        }
-        if (text == nullptr) {
-            result.error = "KR16 image has no text section";
-            return output;
-        }
-        if (image.entry > 0xFFFF || image.base > 0xFFFF) {
-            result.error = "KR16 address exceeds 16 bits";
-            return output;
-        }
-        std::vector<linker::LinkedSection> extra;
-        for (const auto& section : image.sections) {
-            if (section.name == ".text") {
-                continue;
-            }
-            // `.debug_info` is the bridge `attach_kdbg` consumed, not a shipped
-            // section. The image carries the converted `.kdbg` and every
-            // allocated section; other debug data stays in the object files.
-            if (section.type == linker::KroSectionType::Debug &&
-                section.name != ".kdbg") {
-                continue;
-            }
-            extra.push_back(section);
-        }
-        if (!linker::write_kr16_image(text->data,
-                                      static_cast<std::uint16_t>(image.base),
-                                      static_cast<std::uint16_t>(image.entry), extra,
-                                      result.image, error)) {
-            result.error = error;
-            return output;
-        }
-    } else if (target_id == 4) {
+    if (target_id == 4) {
         linker::LinkedImage filtered = image;
         filtered.sections.clear();
         for (const auto& section : image.sections) {
@@ -808,10 +749,10 @@ CompileResult compile(const Source& source, const Options& options) {
         change.instructions_removed += dead_allocas.instructions_removed;
         // E6 before every other promotion pass: it creates the phis, so the
         // edges they write on are split first and the passes below then see SSA
-        // values where a slot round trip used to be. Only the KR32 and KR16
-        // backends lower phi nodes; KR216 and KR232 keep the alloca round trip
-        // until theirs do, and every pass below is independent of it.
-        if (id == target::TargetId::Kr32 || id == target::TargetId::Kr16) {
+        // values where a slot round trip used to be. Only the KR32 backend
+        // lowers phi nodes; KR216 and KR232 keep the alloca round trip until
+        // theirs do, and every pass below is independent of it.
+        if (id == target::TargetId::Kr32) {
             const auto edges = ir::split_critical_edges(*module);
             change.edges_split += edges.edges_split;
             const auto across =
@@ -829,7 +770,7 @@ CompileResult compile(const Source& source, const Options& options) {
         // until a reader honours register locations. kr232 and kr216 therefore
         // pass `false` at every level, including `-O2`
         // (docs/register-promoted-locals.md, Track A item 5;
-        // docs/symbols.md, variable policy). kr16 and kr32 keep the historical
+        // docs/symbols.md, variable policy). kr32 keeps the historical
         // level-only gate; their `-O2` loss is the same open gap, tracked in
         // docs/register-promoted-locals.md §1.2.
         const bool target_describes_promoted_locals =
@@ -848,7 +789,7 @@ CompileResult compile(const Source& source, const Options& options) {
             // body that only relocates can still grow the text. The size policy
             // gets the backend's own frame layout and slot sizing (see
             // `SizeInlineFrameModel`) and refuses a body whose growth could widen
-            // an access. KR32 and KR16 keep the instruction-only budget: their
+            // an access. KR32 keeps the instruction-only budget: its
             // frame accesses do not widen with the frame.
             const bool size_policy = level == backend::OptimizationLevel::Os;
             ir::SizeInlineFrameModel frame_model;
@@ -867,7 +808,7 @@ CompileResult compile(const Source& source, const Options& options) {
                 frame_model.direct_frame_limit =
                     backend::Kr216Backend::kDirectFrameLimit;
                 // ENTER, LEAVE and RET are the prologue/epilogue pair the inline
-                // removes; KR32 and KR16 emit six instructions for the same frame.
+                // removes; KR32 emits six instructions for the same frame.
                 frame_model.frame_instructions = 3;
             } else if (size_policy && id == target::TargetId::Kr232) {
                 kr232_frame_probe.emplace(*module, profile, level);
@@ -936,18 +877,6 @@ CompileResult compile(const Source& source, const Options& options) {
         auto assembly = backend.emit(backend_error);
         if (!assembly) {
             diagnostics.report(frontend::Severity::Error, "KR232 backend: " + backend_error);
-        } else {
-            result.assembly = std::move(*assembly);
-            if (options.debug) {
-                result.debug_info = backend.debug_info();
-            }
-        }
-    } else if (id == target::TargetId::Kr16) {
-        backend::Kr16Backend backend(*module, profile, level);
-        auto assembly = backend.emit(backend_error);
-        if (!assembly) {
-            diagnostics.report(frontend::Severity::Error,
-                               "KR16 backend: " + backend_error);
         } else {
             result.assembly = std::move(*assembly);
             if (options.debug) {

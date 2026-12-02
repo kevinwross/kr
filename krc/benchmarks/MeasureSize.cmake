@@ -66,7 +66,7 @@ foreach(source IN LISTS WORKLOADS)
         set(assembly "${WORK_DIR}/${stem}.${target}.s")
 
         execute_process(
-            COMMAND "${KRC}" -c "--target=${target}" --emit-object ${LEVEL_ARGS}
+            COMMAND "${KRC}" -c "--target=${target}" ${LEVEL_ARGS}
                     "${source}" -o "${object}"
             RESULT_VARIABLE compile_status
             OUTPUT_QUIET ERROR_QUIET)

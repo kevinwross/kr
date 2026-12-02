@@ -6,7 +6,6 @@
 #include <vector>
 
 #include "krc/debug/kdbg.h"
-#include "linker/kr16_image.h"
 #include "linker/linker.h"
 
 namespace {
@@ -54,22 +53,6 @@ krc::linker::LinkedImage debug_image(std::uint32_t target_id) {
     image.symbols.push_back(
         {"main", image.base, 0, 0, krc::linker::KroSymbolBinding::Global});
     return image;
-}
-
-std::vector<std::uint8_t> kr16_image_bytes(const krc::linker::LinkedImage& image,
-                                           std::string& error) {
-    const auto& text = image.sections.front();
-    std::vector<krc::linker::LinkedSection> extra;
-    for (const auto& section : image.sections) {
-        if (section.name != ".text") {
-            extra.push_back(section);
-        }
-    }
-    std::vector<std::uint8_t> bytes;
-    const auto ok = krc::linker::write_kr16_image(
-        text.data, static_cast<std::uint16_t>(image.base),
-        static_cast<std::uint16_t>(image.entry), extra, bytes, error);
-    return ok ? bytes : std::vector<std::uint8_t>{};
 }
 
 }  // namespace
@@ -148,58 +131,6 @@ TEST_CASE("KDBG stores the image base in the reserved header bytes") {
     std::string error;
     REQUIRE_MESSAGE(krc::debug::decode_kdbg(bytes, decoded, error), error);
     CHECK_EQ(decoded.image_base, image.image_base);
-}
-
-TEST_CASE("A KR16 image carries .kdbg with the base it was built for") {
-    auto linked = debug_image(2);
-    std::string error;
-    REQUIRE_MESSAGE(krc::linker::attach_kdbg(linked, error), error);
-    REQUIRE_EQ(linked.sections.back().name, ".kdbg");
-
-    const auto bytes = kr16_image_bytes(linked, error);
-    REQUIRE_MESSAGE(!bytes.empty(), error);
-
-    krc::debug::KdbgSection section;
-    REQUIRE_MESSAGE(krc::debug::find_kdbg_section(bytes, section, error), error);
-    CHECK_EQ(section.container, "kex");
-    CHECK_EQ(section.image_base, 0x100);
-
-    krc::debug::KdbgImage decoded;
-    REQUIRE_MESSAGE(krc::debug::decode_kdbg_image(bytes, decoded, error), error);
-    CHECK_EQ(decoded.image_base, 0x100);
-    CHECK_EQ(decoded.target_id, 2);
-    REQUIRE_EQ(decoded.sources.size(), 1);
-    CHECK_EQ(decoded.sources[0].path, "main.c");
-    REQUIRE_EQ(decoded.functions.size(), 1);
-    CHECK_EQ(decoded.functions[0].name, "main");
-    CHECK_EQ(decoded.functions[0].start, 0x100);
-    CHECK_EQ(decoded.functions[0].end, 0x110);
-    REQUIRE_EQ(decoded.lines.size(), 1);
-    CHECK_EQ(decoded.lines[0].line, 3);
-}
-
-TEST_CASE("A KR16 payload built for a different base is rejected") {
-    auto linked = debug_image(2);
-    std::string error;
-    REQUIRE_MESSAGE(krc::linker::attach_kdbg(linked, error), error);
-
-    krc::debug::KdbgImage other;
-    other.target_id = 2;
-    other.image_base = 0x200;
-    other.sources.push_back({0, "main.c"});
-    const auto payload = krc::debug::encode_kdbg(other);
-    for (auto& section : linked.sections) {
-        if (section.name == ".kdbg") {
-            section.data = payload;
-            section.size = payload.size();
-        }
-    }
-
-    const auto bytes = kr16_image_bytes(linked, error);
-    REQUIRE_MESSAGE(!bytes.empty(), error);
-    krc::debug::KdbgImage decoded;
-    CHECK_FALSE(krc::debug::decode_kdbg_image(bytes, decoded, error));
-    CHECK(error.find("does not match") != std::string::npos);
 }
 
 TEST_CASE("A KR32 image carries .kdbg with the base it was built for") {

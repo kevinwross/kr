@@ -132,8 +132,6 @@ std::uint32_t kROTargetId(target::TargetId target) {
     switch (target) {
     case target::TargetId::Kr32:
         return 1;
-    case target::TargetId::Kr16:
-        return 2;
     case target::TargetId::Kr64:
         return 3;
     case target::TargetId::Kr216:

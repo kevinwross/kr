@@ -9,7 +9,6 @@
 
 #include "asm/kr232_assembler.h"
 #include "asm/kr32_assembler.h"
-#include "backend/kr16_backend.h"
 #include "backend/kr232_backend.h"
 #include "backend/kr32_backend.h"
 #include "doctest.h"
@@ -670,12 +669,6 @@ TEST_CASE("-O1 removes a branch to the label that follows it") {
     CHECK(krc::backend::remove_redundant_jumps(conditional).find("JNZ") !=
           std::string::npos);
 
-    // KR16's unconditional branch is `BRA`, and its register form has no label.
-    const std::string kr16 =
-        "    BRA .Lkr16.ret\n"
-        ".Lkr16.ret:\n"
-        "    RET\n";
-    CHECK(krc::backend::remove_redundant_jumps(kr16).find("BRA") == std::string::npos);
     CHECK(krc::backend::remove_redundant_jumps("    JMP R3\n").find("JMP R3") !=
           std::string::npos);
 }
@@ -725,20 +718,15 @@ void build_phi_diamond(krc::ir::Module& module) {
 TEST_CASE("A phi's value is written on the incoming edges") {
     // A phi has no code of its own. Each predecessor must store its incoming
     // value before branching, and the join must read the slot the edges wrote.
-    for (const auto target : {krc::target::TargetId::Kr32, krc::target::TargetId::Kr16}) {
+    for (const auto target : {krc::target::TargetId::Kr32}) {
         krc::ir::Module module(target);
         build_phi_diamond(module);
         const auto& profile = krc::target::get_target(target);
 
         std::string assembly_error;
         std::optional<std::string> assembly;
-        if (target == krc::target::TargetId::Kr32) {
-            krc::backend::Kr32Backend backend(module, profile);
-            assembly = backend.emit(assembly_error);
-        } else {
-            krc::backend::Kr16Backend backend(module, profile);
-            assembly = backend.emit(assembly_error);
-        }
+        krc::backend::Kr32Backend backend(module, profile);
+        assembly = backend.emit(assembly_error);
         REQUIRE_MESSAGE(assembly, assembly_error);
         CHECK(assembly_error.empty());
         CHECK(assembly->find("phi on a critical edge") == std::string::npos);

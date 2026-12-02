@@ -3201,7 +3201,7 @@ std::string scalar_type_name(const frontend::Type& type) {
             name = "unknown";
             break;
     }
-    // The spelling is also the symbol suffix, so it carries no space: the KR16
+    // The spelling is also the symbol suffix, so it carries no space: the
     // assembler rejects a symbol it cannot lex.
     if (type.is_unsigned && name != "pointer" && name != "unknown") {
         name = "unsigned_" + name;
@@ -3403,7 +3403,7 @@ void CIRGen::emit_vtable_init(ir::Value* object, ir::TypePtr type) {
         "vtable");
     // The vptr points at the first virtual entry, which is one pointer past
     // the descriptor slot -- and a pointer is not always four bytes. A literal 4
-    // here put the vptr two words into a KR16 vtable, so every dynamic read
+    // here put the vptr two words into a 16-bit vtable, so every dynamic read
     // landed one slot off (ADR 0037).
     const auto descriptor_bytes = static_cast<std::int64_t>(
         target::get_target(module_->target()).pointer_bits / 8);

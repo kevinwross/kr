@@ -62,7 +62,7 @@ every gate log shows it building from `~/mirrors/<repo>`, and no `build/` tree w
 | kr216's 63/68/85 drift | **85** on Windows and Linux, matching its gate's assertion. |
 | kr32's 41/42/49 drift | **49** on both platforms with the full configure. |
 | krdbg's 5 vs 26 | **5** bare; **92** on the preset that builds adapters (Linux), so the adapter rows are real and gated on the build option. |
-| Rows that P1's kr16-target deletion will remove | **245** rows contain `kr16` in their `ctest -N` name — far more than the ~41 the survey estimated, because target-multiplied rows carry the target as a suffix (`…_asm_kr16`). Expected compiler suite after P1: **1256 − 245 = 1011**, to be confirmed by P1's own gate. |
+| Rows that P1's kr16-target deletion will remove | **245** rows contain `kr16` in their `ctest -N` name — far more than the ~41 the survey estimated, because target-multiplied rows carry the target as a suffix (`…_asm_kr16`). Measured after P1's removal: **1010 rows** with VM overrides, 752 without VM binaries. |
 
 ## Parity corpus
 

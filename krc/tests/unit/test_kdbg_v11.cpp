@@ -7,7 +7,6 @@
 
 #include "krc/debug/kdbg.h"
 #include "krc/toolchain.h"
-#include "linker/kr16_image.h"
 #include "linker/linker.h"
 
 namespace {
@@ -404,16 +403,6 @@ TEST_CASE("A compiled derived class carries its base and arrays carry elements")
     CHECK(array_ok);
     CHECK(pointer_ok);
 
-    krc::toolchain::Options kr16;
-    kr16.target = krc::toolchain::Target::Kr16;
-    const auto kex = krc::toolchain::build(
-        std::vector<krc::toolchain::Source>{{"t.c", "int main() { return 0; }"}},
-        kr16);
-    REQUIRE_MESSAGE(kex.ok, kex.error);
-    krc::debug::KdbgImage kex_image;
-    REQUIRE_MESSAGE(krc::debug::decode_kdbg_image(kex.image, kex_image, error),
-                    error);
-    CHECK_EQ(kex_image.target_id, 2);
 }
 
 TEST_CASE("KDBG v1.2 round-trips indirect variable records") {
@@ -529,7 +518,6 @@ TEST_CASE("Every target records a by-value aggregate parameter as an indirect va
         const char* name;
     } cases[] = {
         {krc::toolchain::Target::Kr32, "kr32"},
-        {krc::toolchain::Target::Kr16, "kr16"},
         {krc::toolchain::Target::Kr216, "kr216"},
     };
     for (const auto& test : cases) {

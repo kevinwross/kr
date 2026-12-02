@@ -407,9 +407,8 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
         output.size = section.size;
         // Debug data lives in the container, not in the load image. Advancing
         // the cursor past it would make every following address depend on how
-        // much debug information a translation unit happened to carry; on KR16
-        // the whole address space is 64 KiB and the merged `.debug_info` for a
-        // runtime exceeds it, which overflowed a relocation's 16-bit width.
+        // much debug information a translation unit happened to carry, and the
+        // merged `.debug_info` for a runtime can overflow a 16-bit relocation.
         // `__heap_start` must stay the byte after the loaded image as well.
         if ((section.flags & 0x0001u) == 0) {
             output.address = 0;
@@ -593,14 +592,11 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
         }
     }
     const bool narrow = objects.front().target_id ==
-                            kROTargetId(target::TargetId::Kr16) ||
-                        objects.front().target_id ==
-                            kROTargetId(target::TargetId::Kr216);
+                        kROTargetId(target::TargetId::Kr216);
     // The heap starts at the end of the loaded image, aligned to the target's
-    // allocation unit: 8 on KR32, and the 2-byte word on the IP16 targets, which
-    // is what kr16's own linker uses. A different alignment here moved the value
-    // libc's `.data` embeds, so a krc-built image differed from the reference by
-    // one word.
+    // allocation unit: 8 on KR32, and the 2-byte word on the IP16 targets. A
+    // different alignment here moved the value libc's `.data` embeds, so a
+    // krc-built image differed from the reference by one word.
     const auto heap_start = align_up(image_end, narrow ? 2 : (objects.front().target_id == 5 ? 4 : 8));
     // KR32 sits above a 64 KiB window at 0x08000000; IP16 has a 64 KiB address
     // space whose RAM ends below the memory-mapped I/O window.
@@ -800,9 +796,9 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
     // KDBG selects its 64-bit records from this byte width; a 16-bit target that
     // recorded 4 would have every address read as four bytes (audit A17c).
     kdbg.pointer_width =
-        (image.target_id == 2 || image.target_id == 4) ? std::uint8_t{2} : std::uint8_t{4};
-    // The payload's addresses are absolute in the image's load space, and a
-    // `.kr16` is mapped at its section addresses rather than relocated. Recording
+        (image.target_id == 4) ? std::uint8_t{2} : std::uint8_t{4};
+    // The payload's addresses are absolute in the image's load space, and an
+    // image is mapped at its section addresses rather than relocated. Recording
     // the base lets a reader reject a payload built for a different image
     // instead of placing breakpoints at addresses that mean nothing.
     //

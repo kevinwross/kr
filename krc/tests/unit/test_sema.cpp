@@ -194,13 +194,6 @@ TEST_CASE("Sema rejects implicit function declarations on KR32") {
     CHECK(result.had_errors);
 }
 
-TEST_CASE("Sema allows implicit functions on KR16 with a warning") {
-    const auto result = analyze("int main(void) { return puts(\"hello\"); }\n",
-                                krc::target::TargetId::Kr16);
-    CHECK_FALSE(result.had_errors);
-    CHECK(result.warnings == 1);
-}
-
 TEST_CASE("Sema rejects a goto that enters an unentered scope") {
     // In C++ a jump into the scope of a variable skips its initialisation (and,
     // for a class type, its construction), so the transfer is ill-formed and

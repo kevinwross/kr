@@ -53,7 +53,6 @@ endforeach()
 set(KRC_STAGE_DIR "${CMAKE_BINARY_DIR}/stage")
 set(KRC_STAGE_SYSROOT "${KRC_STAGE_DIR}/sysroot")
 set(KRC_STAGE_RUNTIME "${KRC_STAGE_SYSROOT}/kr32/lib")
-set(KRC_STAGE_RUNTIME_KR16 "${KRC_STAGE_SYSROOT}/kr16/lib")
 set(KRC_STAGE_RUNTIME_KR232 "${KRC_STAGE_SYSROOT}/kr232/lib")
 set(KRC_TEST_OUTPUT_DIR "${KRC_STAGE_DIR}/tests")
 file(MAKE_DIRECTORY "${KRC_TEST_OUTPUT_DIR}")
@@ -135,31 +134,6 @@ if(NOT KRC_KR32_VM)
     endif()
 endif()
 
-# The KR16 VM comes from the same place by the same rule. Its `vm` command takes
-# an image and reports the program's exit status, so one runner script covers both
-# targets.
-set(KRC_KR16_VM "" CACHE FILEPATH "Path to a kr16 VM binary for the executed tests")
-if(NOT KRC_KR16_VM)
-    foreach(_krc_vm_dir IN ITEMS
-            "${CMAKE_CURRENT_SOURCE_DIR}/vm"
-            "${CMAKE_CURRENT_SOURCE_DIR}/build/vm")
-        if(NOT KRC_KR16_VM AND EXISTS "${_krc_vm_dir}/krc_kr16${CMAKE_EXECUTABLE_SUFFIX}")
-            set(KRC_KR16_VM "${_krc_vm_dir}/krc_kr16${CMAKE_EXECUTABLE_SUFFIX}"
-                CACHE FILEPATH "Path to a kr16 VM binary for the executed tests" FORCE)
-        endif()
-    endforeach()
-    if(WIN32 AND NOT KRC_KR16_VM)
-        foreach(_krc_sibling_vm IN ITEMS
-                "${CMAKE_CURRENT_SOURCE_DIR}/../kr16/build/windows-ninja/kr16.exe"
-                "${CMAKE_CURRENT_SOURCE_DIR}/../kr16/build/shell-debug/kr16.exe")
-            if(NOT KRC_KR16_VM AND EXISTS "${_krc_sibling_vm}")
-                set(KRC_KR16_VM "${_krc_sibling_vm}" CACHE FILEPATH
-                    "Path to a kr16 VM binary for the executed tests" FORCE)
-            endif()
-        endforeach()
-    endif()
-endif()
-
 # The kr232 emulator is the sibling repository's `kr232`, by the same rule as
 # the other two: a copy kept in this tree is preferred, the sibling checkout is a
 # Windows-only fallback, and an empty result registers no run test so a host
@@ -233,13 +207,9 @@ add_library(krc_impl OBJECT
     src/asm/kro_writer.cpp
     src/asm/kr32_assembler.cpp
     src/asm/kr32_encoder.cpp
-    src/asm/kr16_encoder.cpp
     src/asm/kr216_encoder.cpp
-    src/asm/kr16_assembler.cpp
-    src/asm/kr16_object.cpp
     src/asm/kr216_object.cpp
     src/backend/kr32_backend.cpp
-    src/backend/kr16_backend.cpp
     src/backend/kr216_backend.cpp
     src/backend/machine_ir.cpp
     src/backend/machine_liveness.cpp
@@ -258,7 +228,6 @@ add_library(krc_impl OBJECT
     src/backend/register_allocator.cpp
     src/frontend/ast.cpp
     src/linker/kro_object.cpp
-    src/linker/kr16_image.cpp
     src/linker/kr216_image.cpp
     src/linker/archive.cpp
     src/linker/linker.cpp
@@ -462,9 +431,6 @@ if(KRC_BUILD_TOOLS)
                 "${CMAKE_CURRENT_SOURCE_DIR}/sysroot/kr32/include"
                 "${KRC_STAGE_SYSROOT}/kr32/include"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/sysroot/kr16/include"
-                "${KRC_STAGE_SYSROOT}/kr16/include"
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/sysroot/kr64/include"
                 "${KRC_STAGE_SYSROOT}/kr64/include"
         COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -515,36 +481,6 @@ target_include_directories(krc PRIVATE "${CMAKE_BINARY_DIR}/generated")
             COMMENT "Building the staged KR32 runtime"
             VERBATIM)
         add_dependencies(krc_target_runtime_kr32 krc krc_stage_sysroot)
-
-        add_custom_target(krc_target_runtime_kr16 ALL
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${KRC_STAGE_RUNTIME_KR16}"
-            COMMAND $<TARGET_FILE:krc> --target=kr16 -c --emit-object
-                    ${KRC_BUILD_PATH_REMAP_ARGS}
-                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/libc.c"
-                    -o "${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro.new"
-            COMMAND ${CMAKE_COMMAND} -E rename
-                    "${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro.new"
-                    "${KRC_STAGE_RUNTIME_KR16}/libkrcrt.kro"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/crt0.s"
-                    "${KRC_STAGE_RUNTIME_KR16}/crt0.s"
-            COMMAND $<TARGET_FILE:krc> --target=kr16 -c --emit-object
-                    ${KRC_BUILD_PATH_REMAP_ARGS}
-                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/host.s"
-                    -o "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro.new"
-            COMMAND ${CMAKE_COMMAND} -E rename
-                    "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro.new"
-                    "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_host.kro"
-            COMMAND $<TARGET_FILE:krc> --target=kr16 -c --emit-object
-                    ${KRC_BUILD_PATH_REMAP_ARGS}
-                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr16/runtime/fileio.c"
-                    -o "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro.new"
-            COMMAND ${CMAKE_COMMAND} -E rename
-                    "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro.new"
-                    "${KRC_STAGE_RUNTIME_KR16}/libkrcrt_fileio.kro"
-            COMMENT "Building the staged KR16 runtime"
-            VERBATIM)
-        add_dependencies(krc_target_runtime_kr16 krc krc_stage_sysroot)
 
         # The kr232 packages. A program that includes <kr232/cons.h>, gfx.h, fb.h
         # or input.h links these objects; without them the header declares a

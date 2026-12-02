@@ -37,17 +37,6 @@ enum class OptimizationLevel {
     return level == OptimizationLevel::O2 || level == OptimizationLevel::Os;
 }
 
-// Whether a level runs the KR16 store/load forwarding. `-Os` only: enabling it at
-// `-O2` was measured and rejected. The removal takes 114 bytes out of
-// `copy_constructor_only.cpp`'s `-O2` text and fewer out of the `-Os` form, where
-// the size policy has inlined the helper, so `-Os` ended four bytes larger than
-// `-O2` on that file and the tier's no-growth contract would have failed. `-O2`
-// therefore keeps its historical text.
-[[nodiscard]] constexpr bool runs_kr16_store_load_forwarding(
-    OptimizationLevel level) {
-    return level == OptimizationLevel::Os;
-}
-
 // Removes identity and zero-strength operations from backend assembly. The pass
 // is deliberately textual: it only rewrites exact three-operand/immediate forms
 // that the KR32 backend emits. This is lowering, so it runs at every level.
@@ -86,14 +75,6 @@ enum class OptimizationLevel {
 // a scratch that is live out of the block is not touched.
 [[nodiscard]] std::string coalesce_producer_moves(std::string_view assembly);
 
-// Runs at `-Os`: removes a KR16 `LD Rd,[SP+k]` (or `LDB`) that reads back the
-// value `ST [SP+k],Rd` (or `STB`) just wrote, when only `.Ldbg` line labels or
-// the IR-entry `.entry` label sit between them. No other instruction, label or
-// branch may intervene, so the load cannot be reached except by the store. A
-// different destination register is left alone: replacing the load with a `MOV`
-// would cost the same two bytes.
-[[nodiscard]] std::string forward_kr16_store_loads(std::string_view assembly);
-
 // Folds `MOV D,S` or `ADD D,S,#off`, followed only by constant moves that do
 // not touch S or D, into `LOAD/STORE ..., [S+off]`. The setup is removed only
 // when D is overwritten before it is read on the fallthrough path.
@@ -119,7 +100,7 @@ enum class OptimizationLevel {
 
 // Removes an unconditional branch whose target is the label that follows it: the
 // branch sets the program counter to where control already falls through to.
-// `JMP` (KR32) and `BRA` (KR16) are the forms; a conditional branch is never
+// `JMP` is the form; a conditional branch is never
 // removed, and no label is ever deleted, because a `.Ldbg` label carries a
 // line-table entry and any label may be a branch target.
 [[nodiscard]] std::string remove_redundant_jumps(std::string_view assembly);

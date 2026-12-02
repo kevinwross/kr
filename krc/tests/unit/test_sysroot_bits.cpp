@@ -55,5 +55,5 @@ TEST_CASE("generated target bits match the checked-in sysroot headers") {
         CHECK(krc::target::generate_bits_stdint(profile) ==
               read_file(directory / "stdint.h"));
     }
-    CHECK(checked == 5);
+    CHECK(checked == 4);
 }

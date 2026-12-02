@@ -9,7 +9,7 @@ virtual machine. It covers two host programs:
 - **`krld`** — the linker. It combines relocatable objects, assembly sources, and
   archives into the image a VM loads and runs.
 
-The tools are host programs; KR32, KR16, KR216, and KR232 are output targets.
+The tools are host programs; KR32, KR216, and KR232 are output targets.
 This manual describes the command line of `krc 0.2.0` and `krld 0.2.0`. Run
 `krc --version` and `krld --version` to see the version and build of the copy you
 are using.
@@ -21,7 +21,7 @@ Contents:
 3. [Hello, world for KR32](#3-hello-world-for-kr32)
 4. [Choosing a target](#4-choosing-a-target)
 5. [KR32](#5-kr32)
-6. [KR16](#6-kr16)
+6. [KR16 (removed)](#6-kr16-removed)
 7. [KR232](#7-kr232)
 8. [KR216](#8-kr216)
 9. [KR64](#9-kr64)
@@ -112,7 +112,7 @@ The sysroot supplies the target headers and the prebuilt runtime:
 |---|---|
 | `include/` | Target-independent C and C++ headers: `stdio.h`, `stdlib.h`, `string.h`, `<vector>`, `<string>`, and the rest of the shipped subset |
 | `<target>/include/` | Per-target headers, including the generated `bits/types.h`, `bits/stdint.h`, and `bits/float.h` |
-| `kr32/lib/`, `kr16/lib/`, `kr232/lib/` | Staged runtime objects and startup assembly |
+| `kr32/lib/`, `kr232/lib/` | Staged runtime objects and startup assembly |
 
 Include search order is: the directory of the including file (for `"..."` only),
 then each `-I` directory in command-line order, then the sysroot's `include/`,
@@ -124,13 +124,10 @@ with a wrong path, an `#include <stdio.h>` fails with `header not found`.
 No runtime is linked implicitly by `krld`, or by `krc -c` for KR32, KR216, and
 KR232. A program that calls `printf`, `malloc`, or a host service needs the
 matching objects on the link line or `krld` reports the symbol as undefined. The
-one exception is the KR16 image that `krc -c --target=kr16` produces, which
-carries a `puts` stub (section 6).
 
 | Target | Startup | C library | Host services | Exception runtime |
 |---|---|---|---|---|
 | KR32 | `targets/kr32/runtime/crt0.s` | `stage/sysroot/kr32/lib/libkrcrt.kro` | `targets/kr32/runtime/fileio.s` | `targets/kr32/runtime/eh.s` |
-| KR16 | `targets/kr16/runtime/crt0.s` | `stage/sysroot/kr16/lib/libkrcrt.kro` | `libkrcrt_host.kro` and `libkrcrt_fileio.kro` in the same directory | not applicable |
 | KR232 | `targets/kr232/runtime/crt0.s` | built from `targets/kr232/runtime/libc.c` or `libc_full.c` | `targets/kr232/runtime/fileio_full.s` for the full library | `targets/kr232/runtime/eh.s` |
 | KR216 | `targets/kr216/runtime/crt0.s` | built from `targets/kr216/runtime/libc.c` | `targets/kr216/runtime/syscalls.s` and `targets/kr216/runtime/display.c` (the SYS 5 text display) | `targets/kr216/runtime/eh.s` |
 
@@ -150,12 +147,11 @@ becomes the program's exit status on every target.
 ### The VM
 
 The VMs are separate programs, not part of this repository. The CTest suite
-finds them through `KRC_KR32_VM`, `KRC_KR16_VM`, `KRC_KR232_VM`, and
+finds them through `KRC_KR32_VM`, `KRC_KR232_VM`, and
 `KRC_KR216_VM`; a sibling checkout typically builds them at:
 
 ```
 ..\kr32\build\windows-msvc\Debug\kr32.exe
-..\kr16\build\windows-ninja\kr16.exe
 ..\kr232\build\gate-kernel\kr232.exe
 ..\kr216\build\windows-msvc-debug\tools\kr216-emu\Debug\kr216.exe
 ```
@@ -164,15 +160,13 @@ The command shape used by the test suite, and by this manual, is:
 
 ```powershell
 $vm32  = "..\kr32\build\windows-msvc\Debug\kr32.exe"
-$vm16  = "..\kr16\build\windows-ninja\kr16.exe"
 $vm232 = "..\kr232\build\gate-kernel\kr232.exe"
 
 & $vm32 vm program.kr32 --max-steps 20000000 --fs-root .
-& $vm16 vm program.kr16 --max-cycles 20000000 --fs-root .
 & $vm232 vm program.kr232 --max-steps 200000 --transcript
 ```
 
-The KR32 VM prints a register dump and `HALTED exit=N`; the KR16 VM returns the
+The KR32 VM prints a register dump and `HALTED exit=N` and returns the
 program's exit status and prints only the program's console output. The KR232
 emulator prints `halted status N` and, with `--transcript`, the console grid the
 program wrote. `--fs-root` roots the guest's file services at a host directory;
@@ -264,7 +258,6 @@ compiler what it accepts:
 
 ```
 kr32  register  pointer=32  data=ilp32  backend=yes
-kr16  register  pointer=16  data=ip16  backend=yes
 kr64  register  pointer=64  data=lp64  backend=no
 kr216  register  pointer=16  data=ip16-long32  backend=yes
 kr232  register  pointer=32  data=ilp32  backend=yes
@@ -273,21 +266,18 @@ kr232  register  pointer=32  data=ilp32  backend=yes
 | Target | Data model | `int` / `long` / pointer | 64-bit integer | `float`/`double` | Address space | Code generation |
 |---|---|---|---|---|---|---|
 | `kr32` | ILP32 | 32 / 32 / 32 | yes | 32 / 64 | 4 GiB | C and C++ |
-| `kr16` | IP16 | 16 / 16 / 16 | no | no | 64 KiB | C and C++ within the profile |
 | `kr232` | ILP32, no 64-bit type | 32 / 32 / 32 | no | 64 / 64 | 4 GiB | C and C++ |
 | `kr216` | Ip16Long32 | 16 / 32 / 16 | yes | 32 / 64 | 64 KiB | C and C++ |
 | `kr64` | LP64 (profile placeholder) | 32 / 64 / 64 | yes | 32 / 64 | — | none |
 
 Other widths follow the profile: `char` is signed and 8 bits on KR32, KR216, and
-KR232; it is unsigned and 8 bits on KR16. KR16's `short`, `int`, and `long` are
-all 16 bits, which is a deliberately non-conforming profile. The normative
-tables are [targets/kr32.md](targets/kr32.md), [targets/kr16.md](targets/kr16.md),
+tables are [targets/kr32.md](targets/kr32.md),
 [abi-kr216.md](abi-kr216.md), and [abi-kr232.md](abi-kr232.md).
 
 A target is chosen once per `krc` invocation; every input in that invocation is
 compiled for it. Compiling the same source for several targets is several
 invocations with different output paths. The default object name carries the
-target (`hello.kr32.kro`, `hello.kr16.kro`), so the outputs can share a directory.
+target (`hello.kr32.kro`, `hello.kr216.kro`), so the outputs can share a directory.
 
 ## 5. KR32
 
@@ -397,90 +387,19 @@ HALTED exit=0
 The same link line as C works because `libkrcrt.kro` contains the C++ ABI
 support. Exceptions additionally use `eh.s`, which is already on the line.
 
-## 6. KR16
+## 6. KR16 (removed)
 
-KR16 is a 16-bit embedded profile: 16-bit `int` and `long`, 16-bit pointers, a
-64 KiB address space, no `long long`, and no floating point. `char` is unsigned.
-A type the profile cannot represent is rejected where it is named:
-`'long long' is not supported by the kr16 profile`, and the same form for
-`float`, `double`, and `long double`. An aggregate return works through the
-hidden stack argument [ADR 0048](decisions/0048-kr16-aggregate-return-destination.md)
-defines; a variadic function that returns an aggregate is rejected.
-
-### The single-command image
-
-For a program whose only library call is `puts`, `krc -c` produces a complete
-image. It prepends a small `_start` stub and a `puts` that writes the console
-page at `0xF000`:
-
-```powershell
-& $krc -c --target=kr16 hello.c           # writes hello.kr16, an image
-& $vm16 vm hello.kr16 --max-cycles 20000000 --fs-root .
-```
-
-```
-Hello from krc
-```
-
-For KR16, `-c` writes an image; `--emit-object` writes a relocatable object
-instead:
-
-```powershell
-& $krc -c --target=kr16 --emit-object hello.c    # writes hello.kr16.kro
-```
-
-The stub defines only `_start` and `puts`. A call to `printf`, `malloc`, or any
-other runtime function needs the full link in the next section.
-
-### The full runtime
-
-The staged KR16 runtime is three objects: the C library, the host layer, and the
-file layer. Link them with the startup:
-
-```powershell
-$rt = "targets\kr16\runtime"
-& $krc -c --target=kr16 --emit-object hello.c -o hello.kr16.kro
-& $krld --target=kr16 "$rt\crt0.s" hello.kr16.kro `
-        "$stage\kr16\lib\libkrcrt.kro" `
-        "$stage\kr16\lib\libkrcrt_host.kro" `
-        "$stage\kr16\lib\libkrcrt_fileio.kro" -o hello-full.kr16
-& $vm16 vm hello-full.kr16 --max-cycles 20000000 --fs-root .
-```
-
-`--target=kr16` is needed on `krld` because `crt0.s` is an assembly input; the
-objects themselves carry their target. The link prints
-`krld: linked 5 object(s) ... (entry 256)`; `256` is `0x100`, the KR16 image base.
-
-The same program can pass `crt0.s` as an object instead; assembling it first with
-`krc -c --target=kr16 --emit-object` lets the link omit `--target`.
-
-### C++ on KR16
-
-The C++ front end compiles for KR16 within the profile: classes, inheritance,
-virtual dispatch, constructors and destructors, templates, and `new`/`delete`
-work; exceptions and RTTI do not exist on this target. The manual's C++ example
-links and runs on KR16 with the full runtime:
-
-```powershell
-& $krc -c --target=kr16 --emit-object hello.cpp -o hello-cpp.kr16.kro
-& $krld "$rt\crt0.s" hello-cpp.kr16.kro "$stage\kr16\lib\libkrcrt.kro" `
-        "$stage\kr16\lib\libkrcrt_host.kro" "$stage\kr16\lib\libkrcrt_fileio.kro" `
-        -o hello-cpp.kr16
-& $vm16 vm hello-cpp.kr16 --max-cycles 20000000 --fs-root .
-```
-
-```
-a shape has 3 sides
-```
-
-Whether C++ is a supported language on KR16, rather than one that compiles, is an
-open decision; the profile's limits are the binding constraint.
+The kr16 target is not part of this tree. [ADR 0076](decisions/0076-remove-kr16-target.md)
+removed its profile, backend, assembler, object writer, image writer, runtime,
+sysroot and fixtures, and `krc --target=kr16` now fails with a named
+diagnostic. Its historical profile and ABI documents remain under
+[targets/kr16.md](targets/kr16.md) and [abi-kr16.md](abi-kr16.md).
 
 ## 7. KR232
 
 KR232 is 32-bit ILP32 without any 64-bit integer type: `long long`, `__int64`,
 and anything that needs one are diagnosed. `float` and `double` share a binary64
-datapath. Unlike KR16, `krc -c` writes an object, and the startup and library are
+datapath. `krc -c` writes an object, and the startup and library are
 linked separately.
 
 ### Console output through the device page
@@ -641,8 +560,8 @@ error: target 'kr64' has no code generator yet
 ### The language subset
 
 The front end implements a C++17 subset: classes, single inheritance, virtual
-functions and dispatch, RTTI, exceptions within each target's ABI (KR16 has
-neither; a KR32 exception must be a class type), constructors, destructors with
+functions and dispatch, RTTI, exceptions within each target's ABI (a KR32
+exception must be a class type), constructors, destructors with
 block-scope cleanup, `new`/`delete` including
 arrays, default copy construction and assignment, references, `nullptr`, `auto`,
 `decltype`, range-`for`, scoped enums, `constexpr`, and function, class, and
@@ -673,7 +592,7 @@ signed or integer-converted literal, or a floating array element or record membe
 — is emitted as data bytes holding the target's IEEE bit pattern at the type's
 width, not as a zero fill plus a later store, so a translation unit that never
 runs a global initialiser still reads the value. `float` is binary32 on KR32 and
-KR216 and binary64 on KR232; KR16 has no floating-point type. A block-scope
+KR216 and binary64 on KR232. A block-scope
 static with a constant initialiser takes the same path. An initialiser that is
 not a constant expression keeps a run-time store in the `__krc_init_globals` of
 the translation unit that defines `main`, and a pointer initialised with a string
@@ -702,7 +621,6 @@ Known limits:
 - Member templates, callables as template parameters, and `<threads.h>` are
   absent. The VM is single-threaded; `thread_local` is static storage with a
   guarded initializer.
-- KR16 has no exceptions, RTTI, `long long`, or floating point.
 - KR232 has no 64-bit integer type.
 
 ### The standard library
@@ -732,8 +650,8 @@ zero for a scalar) and `resize(n, value)` appends copies of `value`, both
 destroying the trailing elements when the new size is smaller; `emplace_back()`
 constructs the new last element in place (the zero-argument form only, because a
 member function template is absent); and `at(index)` is the bounds-checked
-accessor, throwing `std::out_of_range` on KR32, KR216 and KR232 and calling
-`abort()` on KR16, while `operator[]` stays unchecked.
+accessor, throwing `std::out_of_range` on KR32, KR216 and KR232, while
+`operator[]` stays unchecked.
 
 A string owns a NUL-terminated byte sequence. `push_back(char)` and `pop_back()`
 grow and shrink it one byte at a time; `find` takes a character, a C string or
@@ -797,7 +715,7 @@ krc image [options] objects... -o image
 | `--version` | Print `krc <version>` and the build line |
 | `--help`, `-h` | Print usage |
 | `--list-targets` | Print each target's family, pointer width, data model, and whether a backend exists |
-| `--target=NAME`, `--target NAME` | Select `kr32` (default), `kr16`, `kr216`, `kr232`, or `kr64` |
+| `--target=NAME`, `--target NAME` | Select `kr32` (default), `kr216`, `kr232`, or `kr64` |
 | `-std=c11` | C11, the default |
 | `-std=c++11`, `-std=c++14`, `-std=c++17` | Compile as C++ |
 | `-fno-exceptions` | Reject `throw`, `try`, and `catch` with `exception handling is disabled by -fno-exceptions`, and suppress cleanup landing pads; exception handling is enabled when the flag is absent |
@@ -812,8 +730,8 @@ krc image [options] objects... -o image
 | `-O2` | Run the text pipeline to a second fixed point |
 | `-Os` | The size tier: the `-O2` passes with a no-growth inlining policy and the size-only text peepholes; its text is never larger than `-O2`'s and is smaller on the fixtures in `tests/fixtures/c/os_size.*` |
 | `-S` | Emit target assembly |
-| `-c` | Emit a relocatable object, or a complete image on KR16 |
-| `--emit-object` | With `-c`: write a `.kro` instead of a KR16 image |
+| `-c` | Emit a relocatable object |
+
 | `--far-calls` | KR232: emit calls in the wide form; needed for a large runtime |
 | `-o FILE` | Output path |
 | `-I DIR`, `-IDIR` | Add an include directory, before the sysroot |
@@ -822,7 +740,7 @@ krc image [options] objects... -o image
 | `--root-map FROM=TO`, repeated | Map an absolute external root (the staged sysroot in particular) to a stable relative prefix: an absolute path under `FROM` records `TO` plus its `/`-separated remainder. The first matching entry wins, and the maps are applied before `--source-root`. `FROM` must be absolute and `TO` non-empty relative without `.` or `..` components. Every absolute input must be under `--source-root` or one of the maps when the option is used, and a path the compiler records that no map covers is refused (see `--record-absolute-paths`) |
 | `--record-absolute-paths` | Opt out of the fail-closed recorded-path policy: in a build that passes `--source-root` or `--root-map`, an absolute recorded path no option covers is recorded unchanged instead of refusing the translation unit. It changes no rewrite and is a compile-stage option, not a link one. Use it for a debugging session that wants the physical external paths; a cross-host build wants the `--root-map` instead |
 | `-l [FILE]`, `--listing=FILE` | Write a listing; the default name derives from the output name or the source. A bare `-l` consumes the next argument only when it ends in `.lst`; use `--listing=FILE` for any other name |
-| `--dump-symbols FILE` | Decode KDBG from a `.kr32`, `.kr16`, `.kr216`, or `.kr232` image |
+| `--dump-symbols FILE` | Decode KDBG from a `.kr32`, `.kr216`, or `.kr232` image |
 | `--json` | JSON output for `--dump-symbols` |
 
 With several inputs, `krc` compiles each independently. Without `-o`, every
@@ -858,11 +776,11 @@ krc image [options] objects... -o image
 | `-o FILE` | Output image |
 
 Inputs may be KRO objects or `.s` assembly. With `-o` and no
-suffix, `krc image` appends `.kr32`, `.kr16`, `.kr216`, or `.kr232` (or `.flat`
+suffix, `krc image` appends `.kr32`, `.kr216`, or `.kr232` (or `.flat`
 under `--flat`). A suffix naming another target is refused:
 
 ```
-krc image: 'program.kr16' says kr16 but --target is kr32
+krc image: 'program.kr216' says kr216 but --target is kr32
 ```
 
 ### `krld`
@@ -877,7 +795,7 @@ krld [options] objects... -o image
 | `--help`, `-h` | Print usage |
 | `--target=NAME` | Target used to assemble `.s` inputs (default `kr32`); the linked objects determine the image target |
 | `--entry=NAME` | Entry symbol (default `_start`) |
-| `--base=ADDR` | Image base, decimal or `0x` hex; default is per target: `0x10000` KR32/KR64, `0x100` KR16, `0x200` KR216/KR232 |
+| `--base=ADDR` | Image base, decimal or `0x` hex; default is per target: `0x10000` KR32/KR64, `0x100` KR216, `0x200` KR232 |
 | `-o FILE` | Output image; the name is used exactly, with no suffix appended |
 | `--flat` | Write the raw image: allocated sections at their addresses, no header |
 | `--map=FILE`, `--map FILE` | Write the deterministic image map |
@@ -905,9 +823,9 @@ krld: objects have different target IDs
 | Extension | Produced by | Consumed by |
 |---|---|---|
 | `.c`, `.cpp`, `.cc`, `.cxx` | you | `krc` |
-| `.s` | `krc -S`, hand-written startup | `krc` (KR16/KR216/KR232 `-c`), `krld`, `krc image` |
+| `.s` | `krc -S`, hand-written startup | `krc` (KR216/KR232 `-c`), `krld`, `krc image` |
 | `.kro` | `krc -c`, `krc -c --emit-object` | `krld`, `krc image` |
-| `.kr32`, `.kr16`, `.kr216`, `.kr232` | `krld`, `krc image` | the matching VM |
+| `.kr32`, `.kr216`, `.kr232` | `krld`, `krc image` | the matching VM |
 | `.flat` | `krld --flat`, `krc image --flat` | a loader that reads a raw image |
 | `.lst` | `krc -l`, `krc image -l` | you |
 | `.map` | `krld --map`, `krc image --map` | you |
@@ -919,8 +837,8 @@ krld: objects have different target IDs
 |---|---|
 | `krc -S hello.c` | `hello.kr32.s` (the source's filename with the target inserted), in the current directory |
 | `krc -c hello.c` | `hello.kr32.kro` |
-| `krc -c --target=kr16 hello.c` | `hello.kr16` (a complete image) |
-| `krc -c --target=kr16 --emit-object hello.c` | `hello.kr16.kro` |
+
+
 | `krc -c --target=kr232 hello.c` | `hello.kr232.kro` |
 | `krc -c --target=kr216 hello.c` | `hello.kr216.kro` |
 | `krc image ... -o hello` | `hello.kr32` (the target extension is appended) |
@@ -942,7 +860,7 @@ of a program linked with `libkrcrt.kro` is dominated by `printf`, `malloc`, and
 the other runtime functions. The image's own functions appear with their source
 ranges and scopes.
 
-On KR32, KR16, and KR216, each function's first line record is its definition
+On KR32 and KR216, each function's first line record is its definition
 line, at the function symbol's address. A breakpoint on
 `int add(int a, int b) {` stops before the prologue, so the saved frame pointer,
 the stack adjustment, and the parameter stores are the instructions that follow.
@@ -1056,9 +974,9 @@ the line, and marks the column. Linker errors are one-line `krld:` messages.
 | `undefined symbol '__cxa_throw'` | `eh.s` is missing on a KR232 link of a throwing program | Add `targets/kr232/runtime/eh.s` |
 | `duplicate symbol 'main'` | The same object was listed twice, or two sources define the symbol | Link each object once |
 | `entry symbol '_start' is not defined` | No startup object, or a custom entry name | Add `crt0.s` or pass `--entry=NAME` |
-| `objects have different target IDs` | A KR32 object and a KR16 object in one link | Link one target at a time |
+| `objects have different target IDs` | A KR32 object and a KR216 object in one link | Link one target at a time |
 | `link relocation overflows its width ... needs --far-calls` | A KR232 call cannot reach its target | Recompile the program and runtime with `--far-calls` |
-| `KR16 branch displacement does not fit in 8 signed bits` | A conditional branch is too far; unconditional branches are promoted automatically | Restructure the code, or split the function |
+
 | `target 'kr32' does not accept assembly input for -c` | `krc -c` was given a `.s` file for KR32 | Pass the `.s` file to `krld` or `krc image` |
 | `-S and -c both write to -o; run them separately` | Both output-selecting flags with one `-o` | Run two invocations |
 | `recorded path '<path>' is absolute and covered by no --root-map` | A build that passed `--source-root` or `--root-map` included an absolute external root no option covers (an SDK's `-I` tree, for example) | Add `--root-map=<absolute directory>=<token>` for that root, or `--record-absolute-paths` to record the host path |
@@ -1086,9 +1004,7 @@ A missing file input is reported before compilation:
   tracking and rebuild decisions belong to the build system around it.
 - **No host C library.** The target sees only the sysroot headers and the
   runtime objects it links; the host's headers and libraries are not visible.
-- **No implicit runtime.** `krc -c` does not link for KR32, KR216, or KR232; the
-  only implicit link is the KR16 image built by `krc -c --target=kr16`, and it
-  carries only the `puts` stub.
+- **No implicit runtime.** `krc -c` does not link for KR32, KR216, or KR232.
 
 ## 15. Where the detail lives
 
@@ -1097,11 +1013,12 @@ A missing file input is reported before compilation:
 - [object.md](object.md) — the KRO object and image container.
 - [symbols.md](symbols.md) — KDBG symbol and debug data.
 - [abi.md](abi.md) — KR32 C/C++ ABI, calling convention, mangling.
-- [abi-kr16.md](abi-kr16.md), [abi-kr216.md](abi-kr216.md),
-  [abi-kr232.md](abi-kr232.md) — per-target ABI details.
-- [targets/kr32.md](targets/kr32.md), [targets/kr16.md](targets/kr16.md) —
-  target profiles.
-- [host-services.md](host-services.md) — KR32 and KR16 host service calls.
+- [abi-kr216.md](abi-kr216.md),
+  [abi-kr232.md](abi-kr232.md) — per-target ABI details. The removed kr16
+  target's profile and ABI remain as history: [abi-kr16.md](abi-kr16.md),
+  [targets/kr16.md](targets/kr16.md).
+- [targets/kr32.md](targets/kr32.md) — target profiles.
+- [host-services.md](host-services.md) — KR32 host service calls.
 - [optimize.md](optimize.md) — what `-O1` runs.
 - [cxx-front-end-gaps.md](cxx-front-end-gaps.md) — C++ constructs the compiler
   rejects, with reproducers.

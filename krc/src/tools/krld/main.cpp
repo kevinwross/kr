@@ -27,11 +27,11 @@ void print_usage(std::ostream& out) {
         << "Options:\n"
         << "  --version              Print the linker version\n"
         << "  --help, -h             Print this help\n"
-        << "  --target=NAME          Target for .s inputs: kr32, kr16, kr216, kr232,\n"
+        << "  --target=NAME          Target for .s inputs: kr32, kr216, kr232,\n"
         << "                         or kr64\n"
         << "  --entry=NAME           Entry symbol (default _start)\n"
         << "  --base=ADDR            Image base (default: 0x10000 for kr32/kr64, 0x100\n"
-        << "                         for kr16, 0x200 for kr216/kr232)\n"
+        << "                         for kr216, 0x200 for kr232)\n"
         << "  --flat                 Write the raw image instead of a container: allocated\n"
         << "                         sections at their addresses, no header\n"
         << "  -o FILE                Output image\n"
@@ -243,7 +243,6 @@ int main(int argc, char** argv) {
     if (options_target) {
         switch (*options_target) {
         case krc::target::TargetId::Kr32: options.target = toolchain::Target::Kr32; break;
-        case krc::target::TargetId::Kr16: options.target = toolchain::Target::Kr16; break;
         case krc::target::TargetId::Kr64: options.target = toolchain::Target::Kr64; break;
         case krc::target::TargetId::Kr216: options.target = toolchain::Target::Kr216; break;
         case krc::target::TargetId::Kr232: options.target = toolchain::Target::Kr232; break;

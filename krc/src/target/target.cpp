@@ -41,39 +41,6 @@ constexpr TargetProfile kKr32{
     AggregateRules::RegistersOrMemory,
 };
 
-constexpr TargetProfile kKr16{
-    TargetId::Kr16,
-    "kr16",
-    "__kr16__",
-    TargetFamily::Register,
-    16,
-    Endianness::Little,
-    DataModel::Ip16,
-    8,
-    true,
-    16,
-    16,
-    16,
-    0,
-    0,
-    0,
-    0,
-    16,
-    16,
-    16,
-    16,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    false,
-    true,  // has_cpp: the C++ subset runs on KR16
-    true,
-    AggregateRules::MemoryOnly,
-};
-
 constexpr TargetProfile kKr64{
     TargetId::Kr64,
     "kr64",
@@ -179,7 +146,7 @@ constexpr TargetProfile kKr232{
     AggregateRules::MemoryOnly,
 };
 
-constexpr std::array<TargetProfile, 5> kProfiles{kKr32, kKr16, kKr64, kKr216, kKr232};
+constexpr std::array<TargetProfile, 4> kProfiles{kKr32, kKr64, kKr216, kKr232};
 
 }  // namespace
 
@@ -187,8 +154,6 @@ std::string_view to_string(TargetId id) noexcept {
     switch (id) {
     case TargetId::Kr32:
         return "kr32";
-    case TargetId::Kr16:
-        return "kr16";
     case TargetId::Kr64:
         return "kr64";
     case TargetId::Kr216:
@@ -239,9 +204,6 @@ std::optional<TargetId> parse_target(std::string_view name) noexcept {
     if (name == "kr32") {
         return TargetId::Kr32;
     }
-    if (name == "kr16") {
-        return TargetId::Kr16;
-    }
     if (name == "kr64") {
         return TargetId::Kr64;
     }
@@ -270,9 +232,8 @@ struct ExtensionRow {
 
 // One row per runnable target. A target without a row is a target whose images
 // cannot be named, which the unit test treats as a defect rather than a default.
-constexpr std::array<ExtensionRow, 5> kExtensions{{
+constexpr std::array<ExtensionRow, 4> kExtensions{{
     {".kr32", TargetId::Kr32},
-    {".kr16", TargetId::Kr16},
     {".kr64", TargetId::Kr64},
     {".kr216", TargetId::Kr216},
     {".kr232", TargetId::Kr232},

@@ -32,7 +32,7 @@ void print_usage(std::ostream& out) {
         << "  --version              Print the compiler version\n"
         << "  --help, -h             Print this help\n"
         << "  --list-targets         List target profiles\n"
-        << "  --target=NAME          Select kr32, kr16, kr216, kr232, or kr64\n"
+        << "  --target=NAME          Select kr32, kr216, kr232, or kr64\n"
         << "  -std=c11               Compile as C11 (the default)\n"
         << "  -std=c++17             Compile as C++ (also c++11, c++14)\n"
         << "  -fno-exceptions        Reject throw, try, and catch; no exception metadata\n"
@@ -49,8 +49,7 @@ void print_usage(std::ostream& out) {
         << "  --dump-symbols FILE    Dump KDBG symbols from a target image\n"
         << "  --json                 Use JSON with --dump-symbols\n"
         << "  -S                     Emit assembly (FILE.<target>.s, or -o FILE)\n"
-        << "  -c                     Emit an object, or a KR16 image\n"
-        << "  --emit-object          With -c, write a .kro instead of a KR16 image\n"
+        << "  -c                     Emit an object (.kro)\n"
         << "  --far-calls            KR232: emit wide calls for a large runtime\n"
         << "  -l [FILE]              Write a listing (default: output or source + .lst)\n"
         << "  --listing=FILE         Name the listing file\n"
@@ -65,7 +64,6 @@ void print_usage(std::ostream& out) {
         << "\n"
         << "Targets:\n"
         << "  kr32                   ILP32; C and C++\n"
-        << "  kr16                   IP16; C and C++ within the profile\n"
         << "  kr216                  IP16 with 32-bit long; C and C++\n"
         << "  kr232                  ILP32 without a 64-bit integer; C and C++\n"
         << "  kr64                   LP64 profile only; no code generation\n"
@@ -150,8 +148,6 @@ bool write_binary_file(const std::filesystem::path& path,
 
 toolchain::Target to_target(krc::target::TargetId id) {
     switch (id) {
-    case krc::target::TargetId::Kr16:
-        return toolchain::Target::Kr16;
     case krc::target::TargetId::Kr64:
         return toolchain::Target::Kr64;
     case krc::target::TargetId::Kr216:
@@ -164,25 +160,21 @@ toolchain::Target to_target(krc::target::TargetId id) {
     return toolchain::Target::Kr32;
 }
 
-// The stub a bare `krc -c --target=kr16` prepends so the image has an entry and
-// a way to report output without a separate runtime link. It is part of the
-// CLI's convenience form, not of the facade.
-constexpr std::string_view kKr16EntryStub =
-    ".text\n.global _start\n_start:\n"
-    "    CALL main\n"
-    "    HLT\n"
-    ".global puts\nputs:\n"
-    "    MOV R2, #0xF000\n"
-    ".Lputs_loop:\n"
-    "    LDB R0, [R1]\n"
-    "    CMP R0, #0\n"
-    "    BEQ .Lputs_done\n"
-    "    STB [R2], R0\n"
-    "    ADD R1, #1\n"
-    "    BRA .Lputs_loop\n"
-    ".Lputs_done:\n"
-    "    MOV R0, #0\n"
-    "    RET\n";
+// The container and KDBG target ids are 1, 3, 4 and 5 for the surviving
+// targets: removing kr16 leaves a hole at 2 rather than renumbering formats.
+std::uint32_t image_target_id(krc::target::TargetId id) {
+    switch (id) {
+    case krc::target::TargetId::Kr32:
+        return 1;
+    case krc::target::TargetId::Kr64:
+        return 3;
+    case krc::target::TargetId::Kr216:
+        return 4;
+    case krc::target::TargetId::Kr232:
+        return 5;
+    }
+    return 0;
+}
 
 toolchain::Diagnostic error_diagnostic(std::string message) {
     toolchain::Diagnostic diagnostic;
@@ -267,7 +259,7 @@ int run_image(int argc, char** argv) {
         const std::string_view argument = argv[index];
         if (argument == "--help" || argument == "-h") {
             std::cout << "usage: krc image [options] objects... -o image\n"
-                         "  --target=NAME      kr32, kr16, kr216, kr232, or kr64 (default kr32)\n"
+                         "  --target=NAME      kr32, kr216, kr232, or kr64 (default kr32)\n"
                          "  --base=ADDR        Image base (default: the target's load address)\n"
                          "  --entry=NAME       Entry symbol (default _start)\n"
                          "  --flat             Write the raw image instead of a container\n"
@@ -491,10 +483,7 @@ int run_image(int argc, char** argv) {
         // not added.
         document.base = 0;
         document.image_base = linked.base;
-        document.word_bytes = (*parsed == krc::target::TargetId::Kr16 ||
-                               *parsed == krc::target::TargetId::Kr216)
-                                  ? 2
-                                  : 4;
+        document.word_bytes = (*parsed == krc::target::TargetId::Kr216) ? 2 : 4;
         const std::string path =
             listing_path.empty() ? output_path + ".lst" : listing_path;
         std::ofstream listing_out(path);
@@ -528,7 +517,6 @@ int main(int argc, char** argv) {
     bool want_listing = false;
     std::string listing_path;
     bool emit_object = false;
-    bool emit_object_container = false;
     bool far_calls = false;
     bool dump_symbols = false;
     bool json_output = false;
@@ -752,10 +740,6 @@ int main(int argc, char** argv) {
             far_calls = true;
             continue;
         }
-        if (argument == "--emit-object") {
-            emit_object_container = true;
-            continue;
-        }
         if (argument == "-o") {
             if (i + 1 >= argc) {
                 return fail("-o requires a file");
@@ -772,7 +756,7 @@ int main(int argc, char** argv) {
     const auto target_id = krc::target::parse_target(target_name);
     if (!target_id) {
         return fail("unknown target '" + target_name +
-                    "' (expected kr32, kr16, kr216, kr232, or kr64)");
+                    "' (expected kr32, kr216, kr232, or kr64)");
     }
     const auto& profile = krc::target::get_target(*target_id);
 
@@ -872,9 +856,7 @@ int main(int argc, char** argv) {
         // person being deliberate, not an error.
         const auto suffix = std::filesystem::path(inputs.front()).extension().string();
         if (const auto named = krc::target::target_for_extension(suffix)) {
-            // Container and KDBG target ids are 1-5 in the order KR32, KR16, KR64,
-            // KR216, KR232 (ADR 0057); the enum carries the same order.
-            const auto expected = static_cast<std::uint32_t>(*named) + 1;
+            const auto expected = image_target_id(*named);
             if (image.target_id != expected) {
                 return fail(std::string("the file name says ") + suffix +
                             " but the image carries target " +
@@ -899,9 +881,8 @@ int main(int argc, char** argv) {
     options.rtti = rtti;
     options.optimize = optimization;
     options.include_paths = include_paths;
-    // The same option values reach the linker for the KR16 image this verb links
-    // itself; the linker leaves the paths the compiler already made relative
-    // alone, so the two stages compose.
+    // The same option values reach the linker; it leaves the paths the compiler
+    // already made relative alone, so the two stages compose.
     options.source_root = source_root;
     options.root_maps = root_maps;
     options.record_absolute_paths = record_absolute_paths;
@@ -931,8 +912,7 @@ int main(int argc, char** argv) {
     }
 
     toolchain::Options link_options = options;
-    if (target_id == krc::target::TargetId::Kr16 ||
-        target_id == krc::target::TargetId::Kr216) {
+    if (target_id == krc::target::TargetId::Kr216) {
         link_options.base = 0x100;
         link_options.entry = "_start";
     } else if (target_id == krc::target::TargetId::Kr232) {
@@ -958,7 +938,6 @@ int main(int argc, char** argv) {
         document.linked = linked;
         document.base = base;
         switch (*target_id) {
-            case krc::target::TargetId::Kr16:
             case krc::target::TargetId::Kr216:
                 document.word_bytes = 2;
                 break;
@@ -985,7 +964,7 @@ int main(int argc, char** argv) {
         // `krc -l prog.s` lists an assembly file without producing an object: the
         // request is the listing, and writing a .kro nobody asked for would be a
         // side effect of asking to read.
-        if (want_listing && !emit_object && !emit_object_container && !emit_assembly &&
+        if (want_listing && !emit_object && !emit_assembly &&
             input_extension == ".s") {
             std::string text;
             std::string error;
@@ -1010,9 +989,8 @@ int main(int argc, char** argv) {
             }
             continue;
         }
-        if ((emit_object_container || emit_object) && input_extension == ".s") {
-            if (target_id != krc::target::TargetId::Kr16 &&
-                target_id != krc::target::TargetId::Kr216 &&
+        if (emit_object && input_extension == ".s") {
+            if (target_id != krc::target::TargetId::Kr216 &&
                 target_id != krc::target::TargetId::Kr232) {
                 diagnostics.push_back(error_diagnostic(
                     "target '" + std::string(profile.name) +
@@ -1142,11 +1120,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        // For KR16, `-c` owns the output: the old driver printed the assembly
-        // only in the branch that ran when no object was requested.
-        const bool suppress_assembly = target_id == krc::target::TargetId::Kr16 &&
-                                       emit_object;
-        if (emit_assembly && !suppress_assembly) {
+        if (emit_assembly) {
             if (output_path.empty()) {
                 // G8: generated assembly is a file named for its target, so
                 // prog.c produces prog.kr32.s rather than a stream a caller has
@@ -1169,52 +1143,7 @@ int main(int argc, char** argv) {
                 failed = true;
             }
         }
-
-        if (target_id == krc::target::TargetId::Kr16) {
-            if (emit_object_container) {
-                const auto assembled = toolchain::assemble(
-                    compiled.assembly, compiled.debug_info, options);
-                if (!assembled.ok) {
-                    diagnostics.push_back(error_diagnostic(assembled.error));
-                    failed = true;
-                    continue;
-                }
-                if (!write_binary_file(emit_path(".kro"), assembled.object, error)) {
-                    diagnostics.push_back(error_diagnostic(error));
-                    failed = true;
-                }
-                continue;
-            }
-            if (emit_object) {
-                std::string stub(kKr16EntryStub);
-                stub += compiled.assembly;
-                // The bridge names labels in the user assembly; the stub adds
-                // none, so passing it through is what makes the image decodable.
-                const auto image_object =
-                    toolchain::assemble(stub, compiled.debug_info, options);
-                if (!image_object.ok) {
-                    diagnostics.push_back(error_diagnostic(image_object.error));
-                    failed = true;
-                    continue;
-                }
-                std::vector<toolchain::Object> objects{
-                    toolchain::Object{input, image_object.object}};
-                const auto linked = toolchain::link(objects, link_options);
-                if (!linked.ok) {
-                    diagnostics.push_back(
-                        error_diagnostic("KR16 image: " + linked.error));
-                    failed = true;
-                    continue;
-                }
-                if (!write_binary_file(emit_path(".kr16"), linked.image, error)) {
-                    diagnostics.push_back(error_diagnostic(error));
-                    failed = true;
-                }
-            }
-            continue;
-        }
-
-        if ((emit_object || emit_object_container) &&
+        if (emit_object &&
             (target_id == krc::target::TargetId::Kr216 ||
              target_id == krc::target::TargetId::Kr232)) {
             const auto assembled =

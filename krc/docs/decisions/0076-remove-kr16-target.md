@@ -24,8 +24,8 @@ Two constraints make this a boundary change rather than a delete:
 1. **Delete the target**: `TargetId::Kr16`, its profile, `src/backend/kr16_*`,
    `src/asm/kr16_*`, `src/linker/kr16_image.*`, the kr16-only cmake helpers,
    `targets/kr16`, `sysroot/kr16`, the kr16 fixtures and unit tests, and the rows that
-   compile or run for kr16. The 245 `ctest` rows that name kr16 disappear with it
-   (1256 -> 1011 at the measured baseline).
+   compile or run for kr16. The kr16 rows disappear with it, and P1 measured the
+   result: **1010 rows with the VM overrides** (752 when no VM binaries are found).
 2. **Keep the serialized ids stable for the survivors.** KR32, KR64, KR216 and KR232 keep
    ids 1, 3, 4 and 5. The enum shrinks; the id mapping stays explicit. No surviving target's
    images, objects or KDBG records change a byte.
@@ -43,9 +43,9 @@ Two constraints make this a boundary change rather than a delete:
 
 ## Consequences
 
-- The compiler's suite drops 245 rows; the family gate's expected compiler count becomes
-  1011 on Windows and 645 on Linux (890 - 245), to be re-measured by the gate rather than
-  assumed.
+- The compiler's Windows Debug suite measured **1010 rows** after the removal (752 without
+  VM binaries), down from 1256; the Linux row count is re-measured by the gate rather than
+  assumed (the arithmetic estimate is ~644, since Linux registered 890 before).
 - No surviving target's ABI, object format, symbol format or image container changes, so the
   boundary matrix should show no byte difference outside kr16's own artifacts.
 - `krc --list-targets` names three runnable targets and kr64's profile-only status is

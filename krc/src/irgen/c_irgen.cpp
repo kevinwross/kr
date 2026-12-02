@@ -4685,21 +4685,6 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
                 return emit_implicit_member(expression.text);
             }
         }
-        if (!lookup_function(expression.text) &&
-            profile_.id == target::TargetId::Kr16 &&
-            expression.text == "puts") {
-            const auto ir_type = module_->types().function_type(
-                int_type(),
-                {module_->types().pointer_type(module_->types().int_type(8))},
-                false);
-            auto* declaration = module_->add_function(
-                "puts", ir_type, ir::Linkage::External, true);
-            declaration->declaration = true;
-            declaration->add_parameter(
-                module_->types().pointer_type(module_->types().int_type(8)),
-                "text");
-            functions_["puts"] = declaration;
-        }
         if (!lookup_function(expression.text)) {
             const auto symbol = sema_.global_symbol(expression.text);
             if (symbol && symbol->kind == frontend::Sema::GlobalSymbol::Kind::Function &&

@@ -1,5 +1,0 @@
-extern int shared_value;
-
-int main(void) {
-    return shared_value;
-}
