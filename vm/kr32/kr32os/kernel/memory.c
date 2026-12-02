@@ -1,3 +1,4 @@
+#include "fast.h"
 #include "memory.h"
 #include "memory_map.h"
 
@@ -42,10 +43,7 @@ static int page_is_used(unsigned int page) {
 void memory_init(void) {
     unsigned int index = 0;
     unsigned int stack_first = 0;
-    while (index < MEM_BITMAP_WORDS) {
-        mem_physical_bitmap[index] = 0;
-        ++index;
-    }
+    fast_WordFill(MEM_BITMAP_WORDS, mem_physical_bitmap, 0);
     mem_used_count = 0;
     mem_heap_phys_start = MEM_HEAP_START;
     mem_heap_phys_end = MEM_HEAP_END;

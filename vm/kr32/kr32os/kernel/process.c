@@ -1,6 +1,7 @@
 #include "process.h"
 #include "console.h"
 #include "errno.h"
+#include "fast.h"
 
 #define PROCESS_MAX 256
 #define PROCESS_NAME_SIZE 32
@@ -25,15 +26,7 @@ static int next_pid = 1;
 static int current_pid = 0;
 
 void process_init(void) {
-    int index = 0;
-    while (index < PROCESS_MAX) {
-        table[index].used = 0;
-        table[index].pid = 0;
-        table[index].state = PROCESS_STATE_FREE;
-        table[index].status = 0;
-        table[index].name[0] = '\0';
-        ++index;
-    }
+    fast_ByteFill(sizeof(table), table, 0);
     next_pid = 1;
 }
 

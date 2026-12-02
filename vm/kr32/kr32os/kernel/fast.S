@@ -3,8 +3,9 @@
 ; Leaf fill routines for paths where the instruction count matters.
 ;
 ; C ABI: the first three integer arguments arrive in R0, R1, and R2. These
-; routines never call out and only use R0-R4, so the frame pointer R7 and the
-; caller's stack are untouched.
+; routines never call out and only use R0-R5, so the frame pointer R7 and the
+; caller's stack are untouched. R3-R6 are caller-saved scratch; fast_ByteFill
+; uses R5 for its alignment head.
 
     .text
 

@@ -1,4 +1,5 @@
 #include "console.h"
+#include "fast.h"
 #include "initrd.h"
 #include "memory.h"
 #include "page.h"
@@ -42,10 +43,7 @@ static void setup_user_pages(void) {
         (unsigned int *)mem_phys_to_virt(USER_STACK_PAGE_TABLE_PHYS);
 
     unsigned int index = 0;
-    while (index < PAGE_TABLE_ENTRIES) {
-        code[index] = 0;
-        ++index;
-    }
+    fast_WordFill(PAGE_TABLE_ENTRIES, code, 0);
     directory[USER_CODE_PDE_INDEX] =
         USER_CODE_PAGE_TABLE_PHYS | PAGE_PRESENT | PAGE_USER;
 
