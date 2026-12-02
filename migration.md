@@ -1,0 +1,767 @@
+# Migration plan: five repositories into one `kr` tree
+
+**Status:** approved by the owner on 2026-12-01. P0 is executing; nothing in the plan has
+been implemented yet. `C:\Users\kevin\repos\kr` contains planning documents and P0 papers
+only. The existing repositories remain authoritative until the phase that replaces each one
+is green.
+
+**Scope, 2026-12-01:** the new tree covers **kr32, kr232 and kr216**. **kr16 is out of
+scope** — its instruction set is limited and has no room for a real stdlib, and kr216
+supersedes it; kr16 remains in its own repository in its current form and is not imported,
+not built here, and not part of the CLI contract.
+
+**Evidence basis:** read-only survey of the six trees on 2026-12-01 plus the contracts
+already committed in them. Gaps found while planning have IDs in [`gaps.md`](gaps.md); the
+CLI contract is [`cli-contract.md`](cli-contract.md); P0's execution plan is
+[`p0-checklist.md`](p0-checklist.md). Paths are cited as they exist today
+(`krcompiler/…`, `kr32/…`); target-tree equivalents are in §3.
+
+---
+
+## 0. The one-paragraph version
+
+The five repositories already form a family with a dependency direction
+(`krcm` + `krc` → VMs → debugger) and a working multi-prefix build. The migration is one
+file-layout merge plus the removal of the packaging indirection that existed because the
+components were separate repositories: `find_package` becomes in-tree targets, the two
+installed prefixes become one build tree, `../kr232` paths become `vm/kr232`, and the
+prebuilt `vm/*.exe` copies that stand in for siblings disappear. Because nothing needs
+backward compatibility, the four CLIs are also collapsed into one grammar and one option
+set (surface 2) in `krcm`, with `main()` owned by `krcm` rather than by each VM. The
+genuine engineering work left is the `krcm` extraction, the surface-2 redesign, the three
+front-end rewrites, and the kr32 debugger removal; everything else is mechanical but
+voluminous.
+
+---
+
+## 1. What exists today
+
+### 1.1 The five trees
+
+| Repo | Role today | Source (non-build) | Git HEAD seen | Own gate |
+|---|---|---|---|---|
+| `krcompiler` | `krc` compiler, `krld` assembler/linker/loader, host libraries (`krc::toolchain`, `krc::debug`, `krc::display`, `krc::vmcli`, `krc::presenter`), guest runtimes and sysroot | 9.1 MB / 1269 files | `33d0f35` | `scripts/gate-windows.ps1`, `gate-linux.sh`, `gate-clean.ps1` |
+| `kr32` | 32-bit teaching machine v0.3.0: ISA, emulator, `.kr32` container, loaders, debugger GUI, DAP, guest OS sources | 4.5 MB / 240 files | `5eb41a1` | `scripts/run-gate.ps1` |
+| `kr232` | 32-bit machine, family-native (display + presenter + vmcli) | 2.6 MB / 136 files | `77c2850` | `scripts/gate-windows.ps1`, `gate-linux.sh` |
+| `kr216` | 16-bit machine, family-native | 1.6 MB / 131 files | `b197400` | `scripts/gate-windows.ps1` |
+| `krdbg` | Source-level debugger; one adapter per VM; Win32/SDL2 UI; KDBG reader | 4.2 MB / 267 files | `c1b64d1` | `scripts/gate-windows.ps1`, `gate-linux.sh` |
+
+The rest of each repository's on-disk size is build output and is **not** imported: 8.3 GB
+of `krcompiler/build`, 78 MB of untracked `dist/`, 23 MB of untracked `vm/`, 2.8 GB of
+`krdbg/build`, ~200-800 MB in each VM, plus Visual-Studio in-source leftovers
+(`*.dir/`, `$w/`, `$work/`, `sandbox/`, loose `*.o`). `.gitignore` already excludes most.
+
+**Freeze confirmed 2026-12-01.** All five are clean, in sync with their remotes, and free of
+pending merges, rebases or background jobs; the HEADs above are the freeze points, and
+`kr16` (out of scope) sits at `0cbe46a`, untouched. P0 re-verifies this as its first action
+(`p0-checklist.md` §0.1).
+
+### 1.2 How the family builds today
+
+```
+krcompiler  →  cmake --install  →  <family>/build/family-prefix[-release]
+                                        │  (krc::toolchain|debug|display|vmcli|presenter)
+                                        ▼
+                     kr32   kr216   kr232   krdbg   (each its own CMake tree)
+```
+
+- The integration harness is `kr232/scripts/check-family.ps1`: compiler Debug built and
+  installed → consumers Debug in parallel → compiler Release installed into a **second**
+  prefix (`family-prefix-release`, because a Release consumer linking a Debug library fails
+  on `__imp__CrtDbgReport`) → consumers Release → Linux wave in WSL underneath. It asserts
+  per-suite row counts (`krcompiler` 1256/1256, `kr32` 49, `kr216` 85, `kr232` 42, `krdbg` 5).
+- `krdbg` consumes the VMs by `add_subdirectory` of each sibling behind
+  `KRDBG_<VM>_ADAPTER` (default OFF), forcing each VM's options into a debugger-friendly
+  shape (`KRDBG_KR32_ROOT=../KR32`, per-VM option overrides, CRT patching).
+- `krc`'s executed tests do not build a VM. They look for prebuilt binaries in
+  `KRC_KR32_VM`, `KRC_KR216_VM`, `KRC_KR232_VM` and `KRC_KR232_DIS`
+  (`krcompiler/CMakeLists.txt:107-227`), preferring `vm/*.exe`, then `build/vm/`, then
+  Windows-only sibling build outputs. **When a binary is missing the row is silently not
+  registered** — 1256 rows with the copies, 877 without. The kr16 rows are among them; they
+  disappear with the target in P1 (§5.1).
+- Linux builds are only valid from an ext4 mirror (`~/mirrors/<repo>`), never `/mnt/c`
+  (D9 of `krcompiler/docs/build-cleanup-plan.md`); each repo has its own copy of that
+  mirror logic or none.
+
+### 1.3 Contracts that survive the merge
+
+| Contract | Where | Consequence |
+|---|---|---|
+| `krvm surface 1` CLI | `krcompiler/docs/vm-cli.md`, ADR 0074 | Superseded by **surface 2** ([`cli-contract.md`](cli-contract.md)); the old document is the inventory of what existed, not the target. |
+| KDBG v1/v1.1/v1.2 debug payload | ADR 0009, `krc::debug` | One decoder in `krc`; krdbg's vendored copy dies. |
+| Host/target tree boundary | `krcompiler/docs/tree.md`, `cmake/CheckTreeBoundary.cmake` | `krc/` stays its own source root; guest sources never move outside it (ADR 0020, fail-closed). |
+| Build structure D1-D11 | `krcompiler/docs/build-cleanup-plan.md` | Same target graph without the packaging edges. D2's "kr16 builtin compiler stays supported" is moot: kr16 is out of scope. |
+| ISA, container and ABI freezes | `kr232-isa.md`, `kr216-isa.md`, ADRs 0017/0054/0058, `docs/abi-*.md` | Image bytes and ABIs do not move. |
+| Display ABI + presenter | `docs/display-abi.md`, `docs/presenter.md` | Shared presentation already exists for kr232/kr216; kr32 adopts it once its GUI goes. |
+
+### 1.4 Host versus guest
+
+| Tree | Host code | Guest code (never compiled by the host toolchain) |
+|---|---|---|
+| `krcompiler` | `src/`, `include/`, `tools/`, `tests/unit/` | `targets/**`, `sysroot/**`, `tests/fixtures/**`, `examples/**`, `benchmarks/**` |
+| `kr32` | `src/`, `include/`, `tests/unit/` | `kr32os/**` (BIOS, kernel, libc, user), `examples/**`, `tests/fixtures/**` |
+| `kr232` | `src/`, `include/` | `targets/kr232/**` (kernel, probe canary), `tests/fixtures/**.{s,c}`, `examples/**` |
+| `kr216` | `src/`, `tools/`, `tests/` | `src216/**`, `examples/**`, `benchmarks/**`, `tests/fixtures/**` |
+| `krdbg` | `src/`, `apps/`, `adapters/` | `tests/fixtures/**/src/**`, `goldens/` (data) |
+
+Two guards exist and are generalised in §7.5: `kr232_guard_host_sources()` (a host target
+may not name `targets/`) and kr216's `CheckBoundary.cmake`.
+
+### 1.5 Corrections to the premise (accepted 2026-12-01)
+
+- **kr32 no longer has a compiler, assembler or linker.** v0.3.0 deleted
+  `src/{cc,cxx,asm,link}` and the `as/ld/build/cc/cxx` commands (44 003 deletions;
+  `docs/adopt-krc-log.md:809-831`); `src/cli/cli.cpp:1173-1225` dispatches only
+  `version/help/gui/display/dis/vm|run/os/size/debug/shell/dap`. Guest images are built by
+  `krc` (`kr32os/build.{ps1,sh}`, `CMakeLists.txt:174-221`), including the embedded OS.
+  What remains is the **built-in debugger**: `src/debug/debug.cpp` (832), `src/dap/dap.cpp`
+  (966), `src/ui/debugger_ui.cpp` (4831), `src/ui/app.cpp`, plus `tools/krc_image` (158).
+  One nuance: the five `kr32_trap_*` rows get labels and unwinding from
+  `debug/fault_report.cpp` + `parse_info`, so `src/debug` is not one deletable unit.
+- **kr216's bundled toolchain is the only remaining alternative backend.** `krc` is
+  canonical; the old plan's D2 kept both kr16's builtin and kr216's bundled toolchain
+  "supported". With kr16 gone, only the kr216 bundled path remains to retire (§5.3).
+- **kr232 and kr216 have no compilers or debuggers of their own.** They are already the
+  target shape and are the cheap imports.
+
+---
+
+## 2. Goals, constraints, non-goals
+
+### 2.1 Decisions recorded for this plan
+
+| Decision | Answer |
+|---|---|
+| Scope | Three machines: **kr32, kr232, kr216**. kr16 stays in its repository and is not part of this tree, its gates, its CLI or its release. |
+| kr16 target | Also dropped from `krc`: backend, assembler, linker image writer, target descriptor, runtime, sysroot, stage/install entries, `KRC_KR16_VM`, `RunKr16Image.cmake` and its test rows are deleted. ADRs and `docs/abi-kr16.md` stay as history; the standalone repository keeps its own builtin toolchain. |
+| Executables | Three VM executables, each `<vm> <command> [options] [-- args]` driven by `krcm::app`. No unified multi-VM binary. |
+| CLI | Surface 2 ([`cli-contract.md`](cli-contract.md)): no aliases, no `--krNN.` prefixes, one exit policy, every VM accepts the whole family option table (gaps are numbered). |
+| Git history | Fresh repository, plain copies. The old repositories stay readable as the reference until phase 7. |
+| Compatibility | None. No deprecated spellings, no legacy exit tables, no `--quiet`, no `--exit-policy`. Only test rows are patched. |
+| Names | `krc/` (compiler), `krcm/` (vmcli, display, presenter, app). `krc::`/`krcm::` namespaces follow; wire strings do not. |
+| Entry point | `main()` in `krcm::app_entry`; a VM supplies an `App` and typed options, distributed once at the composition root. |
+| Assets carried | Docs + ADRs, tests/fixtures/goldens, guest sources, examples/benchmarks, screenshots. **Not** prebuilt binaries or build output. |
+| Install surface | Both export sets kept as two packages; decided in §4.2. |
+| Option coverage | Every VM accepts the entire family option table ([`cli-contract.md`](cli-contract.md) P9); a machine that cannot honour one says so by name, and the cell is a numbered gap. The remaining structurally inapplicable cells are named rejections (Q15). |
+| Owner decisions (Q1–Q15) | Recorded in §10: **all fifteen decided 2026-12-01**, including one configure with per-component development configures (Q2) and the post-parity guest-tree unification (Q5). |
+
+### 2.2 Constraints
+
+- Windows x64 (MSVC 18, Ninja and Visual Studio presets) and Linux x64 (WSL, ext4 mirror)
+  are first-class; Linux ARM64 is a final gate.
+- Nothing is committed without a green gate; each phase leaves the tree green.
+- Dependency direction: `krcm` and `krc` are independent of each other; the VMs depend on
+  both; the debugger depends on the VMs and on `krc`. The compiler never links a VM; the
+  debugger never compiles a VM's sources.
+- Guest bytes do not change as a side effect of the move. Where a path remap forces a
+  change, it is its own reviewed commit with regenerated goldens (§9, R4).
+- `krc/` keeps `src/ include/ targets/ sysroot/ tests/` as its own root
+  (`CheckTreeBoundary.cmake:20-23` hard-fails otherwise, ~40 test sites and 9 unit-test
+  sites concatenate `CMAKE_SOURCE_DIR` with those paths, and ADR 0020 is fail-closed).
+
+### 2.3 Non-goals
+
+- Rewriting any ISA, container format, ABI, KDBG version or guest runtime.
+- Merging the machines into one emulator, or sharing decoder/device code between them.
+- Implementing every gap in `gaps.md`; the register records them, the migration does not
+  commit to them.
+- Live process attach in the debugger (`krdbg/PLAN.md:130`).
+- Removing per-VM container extensions or their loaders.
+- Anything to do with kr16 beyond leaving it where it is.
+
+---
+
+## 3. Target tree
+
+```text
+kr/                                  ← the new repository (this folder)
+  README.md  AGENTS.md  AGENTS.local.md
+  CMakeLists.txt                     the only top-level project: policy, options, add_subdirectory
+  CMakePresets.json                  one preset vocabulary
+  cmake/                             family modules (KrLayout, KrWarnings, KrHostGuestGuard, KrGuest)
+  docs/                              family docs: architecture.md, gates.md, release.md, licensing.md, migration.md
+  scripts/                           gate-windows.ps1, gate-linux.sh, kr-mirror.sh, doctor.ps1|sh, package/, bootstrap
+  third_party/                       only genuinely shared third-party code
+
+  krcm/                              ← the family host layer, extracted from krcompiler
+    CMakeLists.txt  include/krcm/{vmcli,display,presenter,app}/  src/{display,presenter,app}/
+    tests/  cmake/  docs/            vm-cli.md, display-abi.md, presenter.md, vm-cli.schema.json
+
+  krc/                               ← krcompiler, copied as-is minus the three libraries that became krcm
+    CMakeLists.txt  src/  include/  tools/  tests/  cmake/  docs/  decisions/  targets/  sysroot/  examples/  benchmarks/  third_party/  scripts/
+
+  vm/
+    kr32/                            ← VM only: core, container, dis, cli, vm, tests
+      CMakeLists.txt  src/  include/  tests/  kr32os/ (guest)  examples/  scripts/  cmake/
+    kr216/                           ← as today, minus sibling-prefix machinery
+      CMakeLists.txt  src/  src216/ (guest)  tools/  tests/  examples/  benchmarks/  cmake/  scripts/
+    kr232/                           ← as today, minus sibling-prefix machinery
+      CMakeLists.txt  src/  include/  targets/ (guest)  tests/  examples/  tools/  cmake/  scripts/  docs/
+
+  debugger/                          ← krdbg, three adapters
+    CMakeLists.txt  src/  include/  apps/  adapters/{kr32,kr216,kr232}/  tests/  goldens/  third_party/  cmake/  docs/  PLAN.md
+
+  tests/                             cross-component rows (optional, §7.6)
+```
+
+**kr16 is not imported, and its target is removed from `krc`.** Backend, assembler, linker
+image writer, target descriptor, runtime, sysroot, install entries and its test rows go
+(§5.1); the ADRs that record the frozen kr16 decisions stay as history, and the standalone
+repository keeps its own builtin toolchain. The compiler that remains serves kr32, kr216 and
+kr232.
+
+### 3.1 Why this shape
+
+- **Component-first.** Each tree keeps its internal layout under one folder, so "copy as
+  much as we can" is true and the include paths and `--source-root` assumptions survive.
+- **`krc/` as its own source root** satisfies `tree.md`, the boundary check and the
+  fail-closed remap without moving a guest source.
+- **`krcm/` has no dependency on `krc/`**, and `krc/` has none on `krcm/`. That is the test
+  for what belongs there: no compiler source includes vmcli, display or presenter; `kdbg`
+  and `toolchain` are included by the compiler, so they stay in `krc/`.
+- **Guest material stays where each component puts it** (`krc/targets`, `vm/kr32/kr32os`,
+  `vm/kr232/targets`, `vm/kr216/src216`). Unifying into a top-level `guest/` tree changes the
+  recorded `--source-root`-relative paths of the images, so it is a **post-parity** change
+  (Q5): per-component now, unified with remapped goldens once the gate is green.
+
+### 3.2 The registry
+
+One file, `cmake/KrLayout.cmake`, declares what every component needs:
+
+| Key | Value example | Used by |
+|---|---|---|
+| `KR_KRCM_ROOT`, `KR_KRC_ROOT` | `${PROJECT_SOURCE_DIR}/krcm`, `/krc` | every component |
+| `KR_VM_ROOTS` | `kr32;kr216;kr232` → `vm/<id>` | gate, krdbg, krc test discovery |
+| `KR_GUEST_ROOTS` | `krc/targets;krc/sysroot;krc/tests/fixtures;krc/examples;vm/kr32/kr32os;vm/kr216/src216;vm/kr232/targets;…` | the host/guest guard (§7.5) |
+| `KR_EXECUTABLE_DIR` | `${CMAKE_BINARY_DIR}/bin` | everything that runs a tool |
+| `KR_TOOLCHAIN_EXES` | `krc`, `krld` | every guest build rule |
+
+---
+
+## 4. Build topology
+
+### 4.1 Recommendation: one configure, `add_subdirectory` in dependency order
+
+**Resolved 2026-12-01 (Q2).** The gate uses one configure; agents develop per component with
+their own build directory and a dual-mode configure (§4.4). A superbuild was rejected: its
+only real advantage is configure isolation, and it would bring back the install prefix,
+separate test roots and the cross-tree VM discovery that the merge exists to delete.
+
+```cmake
+project(kr VERSION 0.1.0 LANGUAGES CXX)
+add_subdirectory(krcm)              # krcm::vmcli, ::display, ::presenter, ::app
+add_subdirectory(krc)               # krc, krld, krc::toolchain, krc::debug
+add_subdirectory(vm/kr232)
+add_subdirectory(vm/kr216)
+add_subdirectory(vm/kr32)           # also krc::toolchain for the in-process guest build
+add_subdirectory(debugger)
+```
+
+What it buys:
+
+1. **The two installed prefixes disappear.** A Release consumer linking a Debug archive
+   cannot happen in one configuration; `family-prefix`/`family-prefix-release`, the install
+   step between waves, and the `*_DIR` pinning hacks in kr232/kr216 go away.
+2. **`find_package` becomes aliases.** `krcm::*` and `krc::*` are ordinary targets; two
+   packages instead of five configs over one export set, so the "export set loaded once"
+   trap disappears with the split.
+3. **krdbg stops building the VMs.** Three `add_subdirectory` blocks and the option forcing
+   (per-VM overrides, `EXCLUDE_FROM_ALL`, CRT patching) become three
+   `target_link_libraries(... krNN::core ...)` lines against targets built once.
+4. **krc's VM-gated rows become unconditional** for the three in-tree VMs; the kr16 target
+   and its rows are deleted in P1 (§5.1).
+5. **One gate:** `ctest` over one build tree with labels per component.
+
+Costs, explicitly:
+
+- **`CMAKE_SOURCE_DIR` → component root:** 1139 occurrences in the compiler (1137 in
+  `tests/CMakeLists.txt`), 73 in kr216, 29 in kr32, 4 in krdbg adapters. Mechanical,
+  scriptable, reviewable.
+- **Global policy moves up:** C++20, warnings-as-errors, output dirs, `/Brepro`,
+  `/pathmap:<component>=/src`, and the option table. kr232 already models the warning
+  interface; kr216 has no path map — unify on kr232's shape.
+- **Test names must be unique:** `vmcli_help`, `vmcli_version`, `boundary` appear in both
+  kr216 and kr232. A `kr_test()` wrapper prefixes the component; counts do not change.
+- **MSVC runtime:** with kr16 gone, everything can use the dynamic CRT like the compiler,
+  so the static-CRT exception disappears. One less decision.
+
+### 4.2 Install/export surface: keep both packages
+
+| | A. Keep `krcm` + `krc` export sets (recommended) | B. In-tree only |
+|---|---|---|
+| In-tree consumers | link targets/aliases directly | same |
+| `cmake --install` installs `bin/{krc,krld}`, `include/`, `lib/cmake/{krcm,krc}`, `share/krc/sysroot` | yes | no |
+| External embedding (`docs/toolchain-embedding.md`) keeps working | yes | no |
+| Work | keep the export blocks, now split into two packages | delete them + the consumer tests + the packager |
+
+**Recommendation: A.** The exports are already written, they are the documented external
+API, and `krc` as a distributable toolchain is a product. The family prefix dies, not the
+install target; and after the split a compiler build has no SDL2/display dependency at all.
+
+### 4.3 Shared application driver (`krcm::app`) — accepted
+
+One `main()`, one grammar, one diagnostics and exit path for the three VMs; each VM supplies
+its machine and typed options. The full contract is [`cli-contract.md`](cli-contract.md);
+the essentials:
+
+```cpp
+class App {
+public:
+    virtual ~App() = default;
+    virtual const cli::Spec& spec() const = 0;      // commands, options, version
+    virtual Result configure(cli::Reader&) = 0;     // typed conversion, once
+    virtual Stop run(const RunContext&) = 0;        // machine execution
+};
+struct Stop { StopKind kind; int guest_status; };
+```
+
+`main` lives in `krcm::app_entry` (a link-time object linked by executables only), because
+krdbg links the VM cores and must not gain an entry point. Options are converted once into a
+typed `Options` struct of per-subsystem sub-structs; no subsystem sees a string key. A
+`Reader` records what was consumed, so a test can assert every declared option is handled.
+
+### 4.4 Concurrency for a team of agents — Q2 resolved 2026-12-01
+
+The gate is one configure; development is per component. It is the same CMake project
+invoked two ways, so there is no second build system to keep in step.
+
+| Mechanism | Rule |
+|---|---|
+| Build directory | **One per agent** (`build/agent-<name>`) against the shared source tree. Ninja does not lock a build directory; sharing one is the single thing that must never happen. |
+| Component build | Each `CMakeLists.txt` is **dual-mode**: included by the top level it uses the in-tree targets; configured on its own it pulls its dependency closure with a guarded `add_subdirectory`. A VM agent builds its machine and its two dependencies, not the other VMs, and needs no install step. |
+| Configure coupling | Bounded, not removed: a broken `krcm`/`krc` CMake still blocks VM agents because they depend on it. While those two are being restructured, `cmake --install build/krc --prefix build/dev-prefix` gives a dev prefix the VM agents can configure against (`CMAKE_PREFIX_PATH`) — a per-agent escape hatch, never the gate's model. |
+| Tests | Scoped by label (`ctest -L component:vm.kr232`); an agent never runs the full gate. One owner runs the gate. |
+| Source scopes | Disjoint per agent. `krcm` and `krc` are shared: changed by a coordinating commit, and a `CMakeLists.txt` edit is announced because it forces everyone's reconfigure. |
+| Shared files | Single writer: top-level `CMakeLists.txt`, `CMakePresets.json`, the gate script and the row-count table. Agents propose their one-line registration; the lead applies it. |
+
+Dual-mode guard, at the head of each component's `CMakeLists.txt`:
+
+```cmake
+if(NOT TARGET krcm::vmcli)                 # standalone development configure
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../krcm" krcm)
+endif()
+if(NOT TARGET krc::toolchain)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../krc" krc)
+endif()
+```
+
+What that buys over a superbuild: the same per-component build isolation, without an install
+prefix between the compiler and the VMs, without separate ctest roots, and without losing the
+direct target links that make krc's executed rows unconditional.
+
+What parallelises, given §8:
+
+- **P0, P1 and P7 are serial** — decisions, foundation, retirement.
+- **P2.1, P2.2 and P2.3 are three disjoint VM folders** after P1: one agent per machine, so
+  that stage costs the longest phase rather than their sum. Their shared-file edits are the
+  one-line registrations above.
+- **P3** can start per adapter as each VM core lands, or run as one phase after P2.
+- **P4** needs the three executables; **P5 and P6** can overlap once P4 is green.
+
+---
+
+## 5. Component import plan
+
+Legend: **KEEP** unchanged, **EDIT** mechanical, **DROP** left behind.
+
+### 5.1 `krcm/` and `krc/` — the split
+
+| From `krcompiler` | Goes to | Notes |
+|---|---|---|
+| `src/display/` (3 files, 580), `include/krc/display/` | `krcm/` | host display device; PUBLIC-linked by kr216/kr232 cores |
+| `src/presenter/` (10 files, 3,183 + fonts/glyphs), `include/krc/presenter/` | `krcm/` | window/screenshot host; PUBLIC `krcm::display` |
+| `include/krc/vmcli/` (5 headers, 1,955 lines) | `krcm/` | model, parser, help, schema |
+| new `krcm::app` + `krcm::app_entry` | `krcm/` | driver and `main` (§4.3) |
+| `docs/{vm-cli.md, vm-cli.schema.json, display-abi.md, presenter.md}` | `krcm/docs/` | the guest header `sysroot/include/krc/display.h` stays in `krc` |
+| 7 test rows (3 library + 3 package-consumer + 1 display-consumer) | `krcm/tests/` | the split alone takes `krc` from 1256 to 1249; the kr16 rows then go with the target (count measured in P0); `krcm` gains 7 ([`gaps.md`](gaps.md) G-114) |
+| kr16 target support | DELETE | `src/backend/*kr16*`, `src/asm/*kr16*`, `src/linker/*kr16*`, target descriptor tables, `targets/kr16`, `sysroot/kr16`, stage/install entries, `KRC_KR16_VM`, `RunKr16Image.cmake`, kr16 fixtures and rows; ADRs and `docs/abi-kr16.md` stay as history |
+| everything else | `krc/` | copied as-is |
+
+`krc/` keeps the compiler's layout and its contract:
+
+| Item | Action | Notes |
+|---|---|---|
+| `CMakeLists.txt` (684 lines) | EDIT | `CMAKE_SOURCE_DIR` → `PROJECT_SOURCE_DIR`; output dirs move to the top level; keep the two-target export block; guard against in-tree `find_package(krc-*)` |
+| `docs/`, `decisions/` | KEEP | normative contracts stay with the component |
+| `vm/` (prebuilt binaries, untracked) | DROP | replaced by in-tree executables; `KRC_*_VM` stay as overrides |
+| `build/`, `dist/`, `*.dir/`, `$w/`, `$work/`, `sandbox/`, loose objects | DROP | build output |
+| `scripts/` | EDIT/MOVE | gate/release/mirror/doctor move to the top level |
+| `targets/`, `sysroot/` | KEEP in place | `krc --source-root` records paths relative to the compiler root (ADR 0020) |
+
+### 5.2 `vm/kr232` — the cheap import, first
+
+| Item | Action | Notes |
+|---|---|---|
+| `src/{decoder,devices,frame,loader,machine,memory,version}.cpp`, `include/kr232/`, `src/cli.h`, `src/main.cpp`, `src/display.cpp` | KEEP | family-native |
+| `CMakeLists.txt` (845 lines) | EDIT | delete the `KR232_KRC_PREFIX` block (25-81) and three `find_package`s; keep the `krcm::*` link lines; keep `kr232_guard_host_sources`; declare `KR232_BUILD_KERNEL`/`KR232_KRLD` |
+| `targets/kr232/**`, `tests/fixtures/**`, `examples/**` | KEEP | guest; paths via `KR_LAYOUT` |
+| console/keyboard options | EDIT | wire `--console-input*` and `--keyboard-input*` to the devices that exist (`gaps.md` G-008, required) |
+| host filesystem | BLOCKED on `gaps.md` G-022 | kr232 has no block device, so `--fs-*` cannot match kr32; the block device and sandboxed host FS are a machine project scheduled after the front end |
+| `cmake/KrGuest.cmake` | EDIT | sibling search becomes in-tree defaults; keep `-DKRG_KRC`/`KRG_KRLD`/`PATH` precedence |
+| `tools/{check-isa.mjs,check-vmcli-schema.mjs}` | KEEP | the schema validator moves to `krcm` (it is byte-identical in both VMs and absent from the compiler) |
+| `scripts/{gate-*,check-family,family-*,check-arm64,wsl-mirror}` | DROP/MOVE | orchestration is replaced by the top-level gate |
+| `docs/`, `shots/` | KEEP | per-component docs with a top-level index |
+
+### 5.3 `vm/kr216` — same shape, plus the bundled-toolchain retirement
+
+| Item | Action | Notes |
+|---|---|---|
+| `src/` core, `tools/{kr216-emu,kr216-dis,kr216-bench}` | KEEP | `kr216-dis` folds into the `dis` command (surface 2); the bench tool stays |
+| root `CMakeLists.txt` + `src/CMakeLists.txt` | EDIT | delete the prefix block (16-64); fix the exported config's missing `find_dependency(krc-display)`; declare `project(VERSION)` |
+| `src216/**`, `examples/**`, `benchmarks/**` | KEEP | guest |
+| `cmake/BuildGuestProgram.cmake` | EDIT | in-tree `krc`/`krld`/emulator paths |
+| `cmake/CheckDisassembly.cmake` | EDIT | dead today: arm or delete |
+| `scripts/package-release.*`, `build.cmd`, `release.cmd` | EDIT | re-point at the top-level presets |
+| host filesystem | REQUIRED, `gaps.md` G-021 | kr216 has no file device and its SYS table stops at 5; it must gain a host filesystem so `--fs-*` match kr32. Guest API may change, and the **stdio layer may not fit the 64 KiB address space** (R17). Scheduled after the P2.2 front end. |
+| bundled toolchain (`dist/external`) | DROP | `krc` is canonical; record the retirement in `gaps.md` |
+
+### 5.4 `vm/kr32` — drop the debugger, keep the machine
+
+| Item | Action | Notes |
+|---|---|---|
+| `src/core/` (machine 2299, devices 1464, encoding 83), `src/container/`, `src/dis/`, `src/vm/host.cpp`, `src/cli/cli.cpp`, `include/kr32/{core,isa,container,os}` + guest ABI headers | KEEP | the machine |
+| `src/debug/fault_report.cpp` + the `parse_info` half of `debug.cpp` | KEEP | five `kr32_trap_*` rows depend on it |
+| `src/debug/debug.cpp` session/stepping | DROP | krdbg owns debugging |
+| `src/dap/` (966) | DROP | no DAP endpoint in krdbg; the capability is dropped (Q4) |
+| `src/ui/` (debugger GUI), `src/resources/embedded_fonts.cpp`, `src/platform/sdl2/`, `include/kr32/{ui,platform,resources,file_dialog}`, stb/OFL | DROP | the GUI **is** the debugger and the only display host; `gui`/`display`/`--smoke-ui` go with it |
+| `src/cli/cli.cpp` | EDIT | delete the debugger verbs; keep `vm`, `run`, `os`, `size`, `dis`; surface 2 replaces the parser and drops `shell` (decided, [`cli-contract.md`](cli-contract.md) §8) |
+| `tools/krc_image` | DROP | stopgap; tests use in-tree `krc` |
+| `tools/embed_os` | KEEP | generates the embedded OS |
+| `tools/font8x16`, 11 unreferenced examples, 13 orphaned `cmake/Run*.cmake`, `src/vm/threads.cpp` | DROP | dead (G-106) |
+| `kr32os/**` (guest OS) | KEEP | built by `krc` into `build/<preset>/os-images`; no committed images |
+| `tests/` | EDIT | 49 rows today; the drop removes the UI rows, `unit_test_ui`, `debug_dump`, `dap_smoke` (≈41 left); the platform-boundary check re-points |
+| exported targets `kr32::core`, `kr32_container`, `kr32_dis`, `kr32_os_images` | KEEP | krdbg's adapter links four of them |
+| `CMakeLists.txt` | EDIT | keep `KRC_SYSROOT`/`KRC_KR32_RUNTIME_DIR` introspection; drop SDL2/PkgConfig, the DLL copy, CPack, `KR32_BUILD_UI` |
+
+### 5.5 `debugger/` — krdbg with three adapters
+
+| Item | Action | Notes |
+|---|---|---|
+| `src/core`, `src/ui`, `src/platform/{win32,sdl2,null}`, `src/host`, `src/kdbg`, `apps/demo`, `apps/settings_cli` | KEEP | the product |
+| `adapters/{kr32,kr216,kr232}` | EDIT | link the in-tree cores; `kr32::core` + siblings, `kr216::core`, `kr232::core` |
+| `adapters/kr16` | DROP | out of scope with kr16 |
+| `third_party/krc-debug` | DROP | link `krc::debug` |
+| the three `add_subdirectory` blocks and option forcing | DROP | replaced by link lines |
+| `goldens/` (23 `.hash`) | KEEP | expect re-record if path rendering changes (R5) |
+| per-adapter test binaries | KEEP | linking an adapter into `krdbg_tests` shifts surface hashes; load-bearing |
+| `scripts/`, `CMakePresets.json` | EDIT | one preset file; `--toolchain` only |
+
+### 5.6 Documentation, licences, versions
+
+- `krc/docs/decisions/` (75 ADRs) stays one series; new family decisions are numbered there
+  or in `docs/decisions/` at the top level, one index.
+- Normative documents stay with their component; `docs/` holds cross-component material
+  only. History (`handoff-*`, superseded plans, logs) is quarantined under `docs/history/`.
+- One `LICENSE`, reconciled from the two MIT texts, covering every component; one
+  `THIRD_PARTY_NOTICES.md`; `krc-debug` stops being third party; one SDL2 dependency
+  (`krcm::presenter` and krdbg) and no SDL3 at all, since SDL3 was kr16's UI; one font asset
+  tree owned by `krcm::presenter`; one provenance manifest.
+- Versions: `kr32 0.3.0`, `kr232 0.1.0` (hardcoded string), `kr216` none, `krc 0.2.0`,
+  `krdbg 0.2.0`. Add the two missing `project(VERSION)` declarations, keep per-component
+  versions, add one repo tag.
+- `AGENTS.md`: one root file with the only managed block; component files are
+  deviations-only; `.local.md` folds into its component file; one `.dev-template.json`.
+
+---
+
+## 6. The CLI
+
+Surface 2 is defined in [`cli-contract.md`](cli-contract.md). The migration-relevant points:
+
+- Grammar `<vm> <command> [options] [-- args]`; commands `vm`, `dis`, `size` on all three,
+  `os` on kr32, no `shell`. The separate `-dis` executables disappear.
+- One option table for all three VMs; a machine that cannot honour an option says so by
+  name and the cell is a numbered gap in [`gaps.md`](gaps.md) — never `unknown option`.
+- Deleted: the 33 deprecated aliases, the 30 `--krNN.*` names, `--quiet`,
+  `--exit-policy`, `--input`/`--inputfile`, `--arg`, `--ram-size`, `--display-dump`,
+  `--dump-disassembly`, `--transcript`, `--frame-hash` (the last four become `--dump`).
+- One exit policy: guest status verbatim, 124 budget, 125 host/usage, 126 trap.
+- `--dump-schema` publishes commands and options; no spelling map.
+
+Each VM adopts surface 2 **in the commit that imports it**: plain import green first, then
+the front-end swap, so an import bug and a CLI bug are never in one commit.
+
+---
+
+## 7. Tests and gates
+
+### 7.1 One gate
+
+`cmake --preset <host>-<config>` / `cmake --build` / `ctest --preset` at the top level; one
+preset vocabulary (`windows-msvc-debug|release`, `linux-gcc-debug|release`,
+`linux-arm64-release`, `linux-sanitize`); Ninja is the gate generator, VS presets stay for
+the IDE (D3). CTest labels `component:compiler|vm.kr32|vm.kr216|vm.kr232|debugger` plus
+`kind:unit|cli|guest|golden|drift|policy`; `kr_test()` prefixes generic names.
+
+### 7.1a Cadence (decided 2026-12-01)
+
+| Context | Presets | Build | Tests | Platform |
+|---|---|---|---|---|
+| **Inner loop**, per edit | `windows-msvc-debug` | the touched target only, `-j 30` | the touched rows, `ctest -R`, `-j 8` | Windows x64 |
+| **Batch gate**, per batch and before any merge | `windows-msvc-debug` + `linux-gcc-debug` | full, `-j 30` | full suites at the presets' `jobs: 8`, **Windows and WSL concurrently** | Windows + WSL, the Linux side **from `~/mirrors/<repo>`** |
+| **Milestone gate**, phase exit or release | debug and release, Windows and Linux, plus sanitize | full, `-j 30` | full, one suite at a time | Windows + WSL, the Linux side **from `~/mirrors/<repo>`** (+ ARM64 when unsuspended) |
+
+**Linux never builds on `/mnt/c`.** The mount is only the rsync *source*; the build runs in
+the native ext4 mirror, because a mount build carries `/mnt/c` paths in its debug data and
+has too-coarse timestamps for an incremental build. Every `gate-linux.sh` enforces this: a
+`/mnt` source refreshes `~/mirrors/<repo>` through `kr-mirror.sh` and `exec`s the gate from
+the mirror (`krcompiler/scripts/gate-linux.sh:34-47`), with `--in-place` as the explicit
+opt-out. In the merged tree this becomes one mirror, `~/mirrors/kr` (P5); until then the
+per-repository mirrors are used as they are.
+
+- **Release is a milestone row**, not a batch row: the batch gate runs Windows Debug and WSL
+  Debug only.
+- **Parallelism:** 32 logical processors. A single build uses `-j 30`; three VM agents use
+  `-j 10` each; one build directory per agent (Q2); never point two presets at one directory.
+- **Suite overlap is deliberate** (owner decision, 2026-12-01): the batch gate runs the
+  Windows and WSL suites concurrently even though the repositories forbid it. Mitigation is
+  isolation — separate build trees, a separate copy of the VM binaries per suite, distinct
+  stage and work directories — and R18 tracks the residual risk.
+- **Inner-loop test selection** is `ctest -R` over the rows the change touches; the full
+  Windows Debug suite is the gate's job, not the editor's.
+- Wall-clock expectation on this host: seconds for a single-file inner loop; a batch gate
+  dominated by the two full suites (the compiler alone is ~87 s at `jobs: 8` Windows and
+  ~17 s WSL) plus the builds.
+
+### 7.2 Baseline table to measure in P0
+
+| Suite | Rows (scripts' claims) | Notes |
+|---|---|---|
+| `krc` | 1256 | 379 VM-gated; the kr16 target and its rows disappear in P1, so the residual count is measured in P0, not carried |
+| `krcm` | 7 | moves out of the compiler in P1 |
+| `vm/kr32` | 49 | the debugger drop removes ≈8 |
+| `vm/kr216` | 85 asserted; 84 present — UNCERTAIN | guest rows need `krc`/`krld` |
+| `vm/kr232` | 42 with kernel | its own gate asserts 42 |
+| `debugger` | 5 bare; ~20 with three adapters | adapter tests are separate binaries |
+
+The gate prints the table and fails on a mismatch, as `family-worker.ps1` does today.
+
+### 7.3 The parity oracle
+
+Before anything is deleted, capture and compare after every phase: stdout, stderr, exit
+status, produced images (bytes or hash), `.sym`/`.map`/`.lst`, screenshots, frame hashes.
+Corpus: the committed fixtures and images of the five trees, the examples, and the CLI
+conformance cases. Frozen bytes are compared byte-for-byte (kr232 kernel/fixtures, kr216
+presenter PPM, the `.lst` goldens, `surface1.json` until surface 2 replaces it, the krdbg
+hashes); everything else is normalised text. The harness lives in `scripts/parity/`, needs
+the old repositories, and is deleted in phase 7.
+
+### 7.4 Compiler rows for the three in-tree VMs
+
+P4 points `KRC_KR32_VM`, `KRC_KR216_VM` and `KRC_KR232_VM` at `${KR_EXECUTABLE_DIR}`, deletes
+the sibling fallbacks and the `vm/` copies, and adds a configure check that all three exist.
+There is no fourth machine: the kr16 target and its rows were removed in P1, so the suite has
+no conditional runner left and the count is a property of the source tree, not of the
+configure environment.
+
+### 7.5 Host/guest guard
+
+One `cmake/KrHostGuestGuard.cmake` over `KR_GUEST_ROOTS`, applied to every host target: a
+host target naming a registered guest file fails the configure. kr216's include-boundary
+check becomes a row in the same module. This is the mechanical answer to implementation
+versus target-source confusion.
+
+### 7.6 Cross-component rows (optional)
+
+Debugger loads a compiler-built image and steps it; compiler debug-info fixtures run through
+the three VMs; `--dump-schema` compared to the golden from each VM. Labelled `integration`,
+outside the per-component counts.
+
+---
+
+## 8. Phases
+
+Each phase ends with a gate run in this tree and a parity run against the pinned old trees.
+Effort is a single-engineer estimate. With a team, wall-clock shrinks where phases are
+disjoint: after P1 the three VM phases run one agent per machine (§4.4), so that stage costs
+the longest of the three rather than their sum, and P5/P6 can overlap once P4 is green.
+
+### P0 — Baselines, licence and parity corpus (1-2 days)
+
+The checklist is [`p0-checklist.md`](p0-checklist.md): exact commands, the measurement
+tables, the licence reconciliation and the corpus inventory. P0 produces measurements only —
+no source change and no edits to the five old repositories.
+
+Freeze the five repositories at their commits; measure per-suite rows, platforms and
+timings (the prose already drifts: kr216 says 63/68/85 in different places — G-118). Count
+the kr16-target rows that P1 will delete. Build the parity-corpus manifest. Settle the
+licence text and the toolchain baseline. §1.5 and §10 are already decided; P0 records them.
+
+**Exit:** `baseline.md` with every `?` measured, `licensing.md`, `parity-corpus.tsv`,
+`doctor-baseline.md`; the plan's §7.2 table replaced with measured numbers; no file changed
+in the old repositories.
+
+### P1 — Skeleton, `krcm` split, `krc/` import, kr16 target removal (5-7 days)
+
+Create the tree of §3 with `krcm/` and `krc/`; top-level CMake, presets, `KrLayout`, gate,
+README, AGENTS, docs index, one `LICENSE`, one notices file, one `.gitattributes`, the
+provenance manifest. Extract `krcm` as a pure move (names `krcm::`, includes `<krcm/…>`,
+package `krcm`). Mechanical rewrites: `CMAKE_SOURCE_DIR`, output dirs, presets, `kr_test()`.
+Delete the kr16 target in its own commit (§5.1): one target out, its rows and fixtures gone,
+target-multiplied loops shrink, and the residual row count is measured rather than guessed.
+Keep `KRC_*_VM` pointed at the old trees' binaries for the three remaining VMs.
+**Exit:** `krc --list-targets` names three; krc at its measured post-removal count and krcm
+7/7, Debug and Release; WSL gate from the mirror; `cmake --install` yields two packages;
+parity green for compiler-only cases.
+
+### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
+
+Each is a commit series and a gate; no VM starts while the previous one is red. Within each:
+plain import green first, **then** the `krcm::app` front end and surface 2.
+
+- **P2.1 kr232 (4-5 days):** prefix machinery out, `krcm::*` aliases, options declared,
+  guest builds at `krc/`, test names prefixed; then the front end. Also wire the console and
+  keyboard options to the existing devices (`gaps.md` G-008); `--fs-*` stays a declared gap
+  until G-022's block device and host filesystem land. *Exit:* 42/42, no
+  `find_package(krc-*)`, kr232's surface-2 conformance rows green, the new input rows green.
+- **P2.2 kr216 (4-5 days):** same, plus `find_dependency` fix, `project(VERSION)`, the
+  `CheckDisassembly` decision, bundled-toolchain retirement; then the front end, `dis`/`size`
+  commands, `-dis` executable deleted. `--fs-*` stays a declared gap until G-021's file
+  device lands. *Exit:* 85/85 (or measured), presenter PPM identical, conformance rows
+  green.
+- **P2.3 kr32 (5-7 days):** debugger/DAP/UI removal (keeping `fault_report` for the trap
+  rows), OS-image rebuild row green, krdbg's adapter still links; then the front end,
+  surface 2, `os` command. *Exit:* ≈41 rows green, trap strings byte-identical, conformance
+  rows green.
+
+### P3 — Debugger import (3-5 days)
+
+Move krdbg to `debugger/`; delete the vendored decoder and the kr16 adapter; link three
+cores; delete the `add_subdirectory` blocks; normalise option forcing. *Exit:* 5 bare rows,
+~20 with adapters, per-adapter goldens recorded, cross-VM smokes load compiler-built images.
+
+### P4 — Compiler executed rows on in-tree VMs (2-3 days)
+
+As §7.4. **Exit:** the three in-tree VMs register their rows unconditionally and deleting one
+fails the configure; no conditional runner remains, so the row count is a property of the
+source tree.
+
+### P5 — One gate (3-5 days)
+
+Generalise the six copies into `scripts/{gate-windows.ps1,gate-linux.sh,kr-mirror.sh,doctor.*}`;
+one mirror at `~/mirrors/kr`; ARM64 adapted; sanitizer preset; row-count table asserted.
+Retire `check-family.ps1`, `family-worker.ps1`, `family-linux.ps1` and the per-repo gates.
+**Exit:** one command, one summary, one exit code, three platforms.
+
+### P6 — Release packaging (3-5 days)
+
+One `kr-<version>-<platform>` archive: three VMs, `krc`/`krld`, sysroot, runtime, docs;
+deterministic zip + `SHA256SUMS`; `verify-release` builds twice and compares. Keep the
+standalone `krc` toolchain package. **Archives are not committed** (Q13): the repository
+carries source and the byte-goldens, and a release is a tagged build. **Exit:** unpack and
+run all three VMs plus a compiled-and-run guest.
+
+### P7 — Cleanup and retirement (3-5 days)
+
+Docs index, history quarantine, archive the old repositories read-only, delete the parity
+harness and transitional overrides. **Exit:** the old trees are untouched but unused; this
+tree's gate is the only gate.
+
+Total: roughly 40-60 engineer-days, dominated by the three front-end rewrites and the kr32
+removal.
+
+### After the tree is green
+
+**Decided (Q5):** unify guest material into a top-level `guest/` tree with remapped goldens,
+as its own commit once parity is locked — per-component for the migration, unified after.
+
+**Optional:** normalise the three krdbg adapters' duplicated headers into one; one
+`third_party/` and one font tree; one `debug-instruments.md`; a DAP endpoint in krdbg if the
+workflow is still wanted.
+
+**Required, not optional:** two filesystem projects. kr232 (`gaps.md` G-022) needs a block
+device plus a sandboxed host filesystem so `--fs-*` match kr32; kr216 (`gaps.md` G-021)
+needs a file device and file SYS calls, and **may not fit its stdio layer in 64 KiB** (R17).
+Both are machine projects, not CLI ones, and should be scheduled immediately after their
+VM's front-end phase rather than carried as "nice to have". The rest of the capability work
+in `gaps.md` series G-0xx is optional until the owner pulls it in.
+
+---
+
+## 9. Risks
+
+| # | Risk | Evidence | Mitigation |
+|---|---|---|---|
+| R2 | **Compiler rows vanish silently.** 379 register only when VM binaries exist; 877 without. | `krc/CMakeLists.txt:107-227` | P4 makes the three in-tree rows unconditional and fails if an executable is missing; the kr16 target and its rows are deleted in P1. |
+| R3 | **The CMake rewrite breaks the compiler's tests.** 1137 `CMAKE_SOURCE_DIR` sites; boundary checks hard-fail. | `tests/CMakeLists.txt`, `CheckTreeBoundary.cmake:20-23` | Mechanical, reviewable replacement; full gate after P1 before any VM import. |
+| R4 | **Guest bytes move because a path moved.** kr32 builds its OS images with `krc` and no `--source-root`, so bytes vary by checkout location. | `kr32/CMakeLists.txt:174-221`, `kr32os/build.{ps1,sh}` | Guest builds that feed a golden pass `--source-root`; kr32's OS build gains it in its own commit; no golden compares a path-bearing artefact unnormalised (R5). |
+| R5 | **krdbg goldens drift.** Breakpoint/variables hashes render resolved source paths and already differ by platform. | `krdbg/CMakeLists.txt:478-484`, `goldens/*.hash` | Re-record in P3, in its own commit, old and new side by side; make rendering `sourceRoot`-relative. |
+| R6 | **One configure multiplies coupling.** A top-level option or warning change affects every component. | four private warning interfaces | One policy block, per-component options in `cmake/KrOptions.cmake`. The CRT question disappears with kr16. |
+| R7 | **Test-name collisions** (`vmcli_help`, `version`, `boundary` in two components). | kr216 + kr232 test lists | `kr_test()` prefix; counts unchanged; grep name-based scripts in the same commit. |
+| R8 | **Sibling-path assumptions survive.** krdbg 55 `../krcompiler` refs and 38 `KRG_PREFIX` hits; compiler 85 `../kr32`, 43 `../kr232`, 19 `../kr216`; `/mnt/c/...` three times in `family-linux.ps1`. | per-repo grep | P5 replaces them; add a grep row failing on them. |
+| R9 | **ARM64 and the mirror rot during the merge.** | `kr232/scripts/check-arm64.ps1`, family scripts | Bring mirror + ARM64 scripts over in P1, run them at every phase. |
+| R10 | **Docs and ADRs lose authority.** 75 ADRs + ~40 docs with overlapping plans. | `docs/decisions/`, per-repo plans | One index, one numbering scheme, history quarantined. |
+| R11 | **Host/guest confusion.** | two private guards | `KR_GUEST_ROOTS` + one guard module (§7.5). |
+| R12 | **krdbg's kr32 adapter is the canary** for every kr32 pruning decision: four targets, embedded OS, disassembler. | `krdbg/adapters/kr32/CMakeLists.txt` | Build the adapter in the kr32 phase with a temporary target. |
+| R13 | **AGENTS precedence inverts** if component files keep managed blocks ("subtree over root"). | DevTemplate precedence | Deviations-only component files; one managed block (§5.6). |
+| R14 | **Licence gap blocks a clean first commit.** kr232 and kr216 have no `LICENSE`; two MIT texts. | `LICENSE` hashes | P0 decides; P1 commits one licence and one notices file. |
+| R15 | **Version drift.** kr216 has no `project(VERSION)`, kr232 hardcodes its string. | root CMakeLists | P0 policy, P1 fixes the two gaps. |
+| R16 | **Deleting the kr16 target churns test loops and docs.** Target-multiplied rows, corpus tiers, target tables and install entries all shrink together, and stale references will survive in docs and scripts. | target loops in `tests/CMakeLists.txt`; `docs/targets/kr16.md`; `cmake/RunKr16Image.cmake` | One dedicated commit, then a grep row that fails on `kr16` in tracked code outside `docs/history/` and the ADRs. |
+| R17 | **kr216 may not fit a filesystem plus stdio in 64 KiB.** The address space is 64 KiB and wraps modulo 65536 (`kr216-isa.md:99`), `libc.c` is already 1,017 lines, and the SYS table stops at 5, so adding file calls and a stdio layer may exceed the space; the guest API may have to change, and stdio may have to follow the file API. | `kr216-isa.md` §13 and `:99`; `targets/kr216/runtime/{libc.c,syscalls.s}` | Ship the file API first, measure the image size, and add stdio only if it fits; record the deferral against `gaps.md` G-021 rather than forcing a cut-down stdio. |
+| R18 | **Concurrent Windows and WSL suites may flake.** The compiler's own rules forbid overlapping suites: rows launch the same VM binaries, and an overlap once produced one failed executed test in 889. | `krcompiler/AGENTS.local.md:166-167` (the `jobs: 4` and overlapping-row histories) | Owner decision to overlap (2026-12-01). Isolate per suite: separate build trees, a separate VM-binary copy, distinct stage/work dirs. On a flake, serialize, record it, and do not retry until the cause is named. |
+
+---
+
+## 10. Decisions
+
+All fifteen owner questions are decided as of 2026-12-01.
+
+| # | Decision | Consequence |
+|---|---|---|
+| Q1 | §1.5 accepted: kr32 has no compiler left (its debugger is the drop), and kr216's bundled toolchain retires in favour of `krc`. | P2.3 deletes kr32's debugger, DAP and UI; P2.2 drops the bundled path; `krc` is the only compiler. |
+| Q2 | **One configure** for the gate, plus per-component development configures (dual-mode `CMakeLists.txt`, per-agent build directories, optional dev prefix). A superbuild is rejected. | §4.4 is the agent protocol; §4.1, §5 and P1 stand as written; the install prefix, separate test roots and cross-tree VM discovery do not return. |
+| Q4 | kr32's `gui`, `display` and DAP are given up; presentation returns on `krcm::presenter`. | `--display`/`--screenshot` on kr32 stay a numbered gap (G-002) until the presenter is wired; no DAP endpoint is built. |
+| Q5 | Guest material stays **per component** for the migration; unification into a top-level `guest/` tree is a post-parity change with remapped goldens. | No recorded guest path moves before the gate is green; the post-parity step is scheduled, not optional-by-whim. |
+| Q6 | Benchmarks stay **per component**. | A benchmark measures one machine's timing model; no cross-machine comparison surface is created. |
+| Q9 | Normative documents stay **with their component**, indexed from the top-level `docs/`. | `krc` keeps the ADRs and `tree.md`; `krcm` keeps the CLI/display/presenter contracts; `docs/` holds cross-component material and the index. |
+| Q10 | The five old repositories are **archived in place, read-only**, after P7. | The commit references in this plan remain valid and the rollback path exists; nothing is deleted. |
+| Q11 | kr32's `src/vm/threads.cpp` is **deleted** in P2.3. | Dead code leaves with the debugger; history keeps the design. |
+| Q12 | One reconciled MIT licence at the root covering every component, with kr232/kr216 explicitly included. | P0 reconciles the two texts; P1 commits it with the notices file. |
+| Q13 | **Goldens only** are committed; release archives are build outputs with `SHA256SUMS` and the double-build verifier. | The repository stays small and reproducible; no prebuilt binaries in git. |
+| Q15 | The remaining structurally inapplicable cells stay **named rejections**; the capability work (configurable RAM, a BIOS concept, a pointer device) is recorded in `gaps.md`, not promised. | The `n/a` list in `gaps.md` §1 is final for the migration; filesystems are excluded from it because they are required work (G-021, G-022). |
+
+---
+
+## 11. Appendix A — import list
+
+Exclude everywhere: `build/`, `.git/`, `dist/`, `vm/`, `*.dir/`, `CMakeCache.txt`,
+`CMakeFiles/`, `Testing/`, `$w/`, `$work/`, `sandbox/`, `*.o/*.obj/*.exe/*.dll/*.pdb/*.lib`,
+`*.zip`, `.vs/`, root logs.
+
+| From | Import |
+|---|---|
+| `krcompiler` → `krcm` | `src/display/` `src/presenter/` `include/krc/{display,presenter,vmcli}/` `docs/{vm-cli.md,vm-cli.schema.json,display-abi.md,presenter.md}` `cmake/{CheckVmcli*,CheckDisplay*,CheckPresenter*}` plus the new `src/app/` |
+| `krcompiler` → `krc` | everything else: `CMakeLists.txt` `CMakePresets.json` `cmake/` `src/` (minus display/presenter) `include/krc/` (minus those three) `tools/` `tests/` `examples/` `benchmarks/` `sysroot/` `targets/` `third_party/` `docs/` `decisions/` `scripts/` `.gitattributes` `.gitignore` `LICENSE` `THIRD_PARTY_NOTICES.md` `README.md` `AGENTS*.md` `CLAUDE.md` `implementation.md` `plan.md` (the kr16 subtrees of `src/`, `targets/`, `sysroot/` and `docs/` are deleted in P1, §5.1) |
+| `kr32` | `CMakeLists.txt` `CMakePresets.json` `cmake/` `src/` (minus `dap/`, `ui/`, `resources/`, `platform/`, the session half of `debug/`) `include/` (minus `ui/`, `platform/`, `resources/`, `file_dialog`, `dap/`, `debug/debug.h`) `tests/` `kr32os/` `examples/` (minus 11 unreferenced) `tools/embed_os/` `third_party/` `docs/` `scripts/` `.gitattributes` `.gitignore` `LICENSE` `README.md` `AGENTS*.md` `CLAUDE.md` `implementation.md` `KR32-plan.md` |
+| `kr232` | `CMakeLists.txt` `CMakePresets.json` `cmake/` `src/` `include/` `targets/` `tests/` `examples/` `tools/` `docs/` `scripts/` `shots/` `.gitattributes` `.gitignore` `README.md` `AGENTS*.md` `CLAUDE.md` `kr232-{impl,isa,devices,plan}.md` `debug-instruments.md` |
+| `kr216` | `CMakeLists.txt` `CMakePresets.json` `cmake/` `src/` `include/` `src216/` `tools/` `tests/` `examples/` `benchmarks/` `scripts/` `.gitattributes` `.gitignore` `README.md` `AGENTS*.md` `CLAUDE.md` `kr216-{impl,isa,display,plan}.md` `debug-instruments.md` |
+| `krdbg` | `CMakeLists.txt` `CMakePresets.json` `cmake/` `src/` `include/` `apps/` `adapters/{kr32,kr216,kr232}/` `tests/` `goldens/` `third_party/` (minus `krc-debug`) `docs/` `scripts/` `shots/` `.gitattributes` `.gitignore` `LICENSE` `README.md` `AGENTS*.md` `CLAUDE.md` `PLAN.md` `implementation.md` `krdbg-newtarget.md` |
+
+## 12. Appendix B — mechanical rewrites
+
+| Pattern | Count (measured) | Where | Becomes |
+|---|---|---|---|
+| `${CMAKE_SOURCE_DIR}` → `${PROJECT_SOURCE_DIR}` | 1139 + 73 + 29 + 4 | compiler, kr216, kr32, krdbg adapters | component root |
+| `find_package(krc-… CONFIG REQUIRED)` | ~10 sites | vm/kr232, vm/kr216, vm/kr32, debugger | delete; aliases exist |
+| `../krcompiler/...` literals | 118 refs / ~50 files | krdbg 55/20, kr216 27/10, kr232 22/9, kr32 9/5, compiler 5/4 | `${KR_KRC_ROOT}/...` |
+| `../kr32`, `../kr216`, `../kr232` build-output fallbacks | compiler: 85/19/43 refs; krdbg 34 | `krc/CMakeLists.txt:130-207`, krdbg CMake/presets/scripts | `${KR_EXECUTABLE_DIR}` / `KR_VM_ROOTS` |
+| `family-prefix`, `family-prefix-release`, `KRG_PREFIX` fallbacks | 34 + 38 in krdbg (17 files); ~20 elsewhere | scripts + presets | gone (or `--toolchain` for krdbg's chain) |
+| `/mnt/c/Users/kevin/repos/...` | 12 (3 in `family-linux.ps1`) | gate/mirror scripts | repo-relative mirror source |
+| `add_test(NAME …)` | ~1400 | all components | `kr_test(NAME <component>.<name> …)` |
+| `CMAKE_RUNTIME_OUTPUT_DIRECTORY` | 3 definitions | compiler, kr232 | one top-level definition |
+| warnings interfaces | 3 private copies | compiler, kr232, krdbg | one `kr_warnings` interface |
+| `.gitattributes` | 5 incompatible files | every repo | one root file; `binary` for goldens |
+| `project(... VERSION ...)` | kr216 missing, kr232 literal | vm/kr216, vm/kr232 | declare and generate |
+| helpers to hoist | `KrGuest.cmake` ×3 byte-identical; `check-vmcli-schema.mjs` ×2 identical, absent from the compiler; `embedded_fonts.cpp` (kr32 3977, krdbg 2999); `krc-debug` ×2 | → `cmake/`, `krcm/tools/`, `krc::debug` | one copy each |
+| library relocation | display (580), presenter (3,183), vmcli (1,955), 4 docs, 7 rows, 3 configs | `krcompiler` → `krcm/` | `krcm::` targets, `<krcm/…>`, package `krcm` |
+| `main()` and the front end | three per-VM mains + parse/dispatch | `vm/*/src/main.cpp` | `krcm::app_entry` + one factory per VM |
+| kr16 removal | one VM tree, one krdbg adapter, one compiler target | `vm/kr16`, `adapters/kr16`, `src/backend/*kr16*`, `src/asm/*kr16*`, `src/linker/*kr16*`, `targets/kr16`, `sysroot/kr16`, `KRC_KR16_VM`, `RunKr16Image.cmake` | not imported; target support deleted in P1 |
+
+## 13. Appendix C — what makes this safe to review
+
+- Every statement points at a file, a line range, or a measured count; where a count is a
+  script's assertion rather than a measurement, it says so.
+- Deletions are the owner's explicit request and land with their row counts updated.
+- The import phases change no machine behaviour; surface 2 is the only contract change, it
+  is written down first, and it has no compatibility layer to carry.
+- The old repositories are never modified, so the rollback is "stop using the new tree".

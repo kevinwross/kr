@@ -1,0 +1,12 @@
+# Build output and scratch state — never committed.
+build/
+.tmp/
+
+# Logs are evidence produced by gates; the summary lives in the P0 papers instead.
+*.log
+
+# Editor and OS noise.
+.vs/
+*.swp
+
+# Generated corpus manifest is committed once reviewed; its raw log is not.

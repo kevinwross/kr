@@ -1,0 +1,16 @@
+# One line-ending policy for the whole tree. Goldens and binary assets are never
+# normalised; the compiler's byte-comparison rows depend on that.
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ppm binary
+*.png binary
+*.ttf binary
+*.otf binary
+*.zip binary
+*.kro binary
+*.kr32 binary
+*.kr16 binary
+*.kr216 binary
+*.kr232 binary
