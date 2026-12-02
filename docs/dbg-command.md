@@ -1,0 +1,104 @@
+# In-VM debugger: the `dbg` command
+
+**Status:** approved direction, owner decisions 2026-12-02. Implementation follows the
+milestones below; this document owns the design. The completion goal for the work is
+tracked in the session that created it.
+
+## Decisions
+
+- **`dbg` is a command**, not an optional word: `kr32 dbg <image>`,
+  `kr216 dbg <image>`, `kr232 dbg <image>`, `kr32 dbg os`,
+  and source debug via `--load <source> --toolchain <prefix>`. This keeps surface 2's
+  "verbs are commands" rule (cli-contract.md §2, P8) and avoids a second spelling for
+  the same execution.
+- **Ship it in every VM.** Each VM executable links the krdbg surface and its own
+  adapter, so the release archive's `bin/` executables host the debugger. `krdbg_demo`
+  is reduced to the headless/screenshot test harness; it stops being the debugger's
+  only host.
+
+## Current state (measured, not assumed)
+
+- `krdbg` is a library set: `krdbg_core`, `krdbg_kdbg`, `krdbg_host`, `krdbg_ui`, the
+  win32/SDL2/null platform layer, and three adapters (`krdbg_kr32`, `krdbg_kr216`,
+  `krdbg_kr232`) that link the VM cores.
+- The VM executables link only `krcm::app_entry` plus their own app/core; no VM links
+  any `krdbg_*` target today.
+- `krdbg_demo` is the only debugger host: it implements `krdbg::IHostServices` itself
+  (`debugger/apps/demo/main.cpp`, ~1,700 lines) with the settings, file picker,
+  compile/load, assembler and UI service objects.
+- `debugger` is configured **after** the VMs (`KR_COMPONENTS` order) and its adapters
+  depend on the VM cores, so a VM executable cannot link an adapter target as the
+  tree stands.
+- The `os` boot path, display and fault-report code live in the VM's engine; the
+  adapters load a container image into an `IDebugTarget`.
+
+## Target surface 2 shape
+
+```
+<vm> dbg <image> [execution options] [debugger options]
+<vm> dbg os [execution options]          # kr32 only, as `os` itself
+<vm> dbg --load <source> --toolchain <prefix> [--target ...] [debugger options]
+```
+
+Debugger options (new command row, existing model machinery): `--break-line <n>`,
+`--no-stop-at-main`, `--run <n>`, `--frames <n>`, `--screenshot <path>`,
+`--source-root <dir>`, `--toolchain <prefix>`, `--load <path>`. Execution options
+(`--display`, `--serial-input`, `--fs-root`, `--max-steps`, …) keep their current
+cells; the debugger page shows the ones it honours. Commands `dis`, `size`, `help`,
+`--version`, `--dump-schema` reject `dbg` with the one-line 125 diagnostic.
+
+Exit policy for the debugger path (add to cli-contract §5): window closed by the user
+or `--frames` reached → 0; unreadable image / failed build / failed load → 125; a
+debugger-internal failure names itself and returns 125; the guest's own status is
+not the process status of a debug session.
+
+## Architecture
+
+1. **Split the debugger component.** New `debugger/surface/` configured *before* the
+   VMs in `KR_COMPONENTS`, owning `krdbg_core`, `krdbg_kdbg`, `krdbg_host`,
+   `krdbg_ui`, the platform libraries and a new `krdbg_embed` library extracted from
+   the demo's host services. No VM dependency; it may depend on `krc` and `krcm`.
+2. **Adapters belong to their VM.** Move `debugger/adapters/krX/*` sources and
+   headers under `vm/krX/src/adapter/` and define `krX_debug_adapter` in the VM's
+   CMakeLists (links `krdbg_core`/`krdbg_kdbg` + `krX_core`). The VM executable then
+   links `krdbg_embed`, the platform layer and its own adapter; the debugger
+   component later keeps only the demo/settings/tests and links the adapter targets
+   that now exist.
+3. **Embedded host.** `krdbg_embed` takes an adapter's `LoadedProgram` and runs the
+   existing `krdbg::Host`/`IHostServices` loop with: the VM's adapter, the platform
+   window, the VM's settings document, and no compiler unless a toolchain prefix is
+   supplied (then `krc::toolchain`, already linked by `krdbg_host`, builds sources).
+   File-picker/demo states stay in the demo.
+4. **`os` debug (kr32).** The `dbg os` path builds the booted machine through the
+   same embedded-host entry with an adapter load function for the OS images,
+   symmetric to the non-debug `os` command. If the adapter cannot express the boot
+   path, this case is a declared gap in `gaps.md`, not a silent fallback.
+5. **Release.** The archive's three VM executables carry the debugger. On Windows the
+   platform is the win32 window; on Linux VMs need the SDL2 window layer and the
+   archive must either bundle the SDL2 runtime or document it (`ldd` measurement and
+   `verify-release` unpack check). Archive size and file count are re-measured into
+   `migration.md` §7.2 after D4.
+
+## Milestones
+
+| Milestone | Work | Exit |
+|---|---|---|
+| **D1 — surface split** | `debugger/surface` component before VMs; libraries move; demo still builds; CMake presets and gates unchanged | Full gates green with no behaviour change |
+| **D2 — embedded host** | extract the demo's host services into `krdbg_embed`; `krdbg_demo` keeps only its synthetic states/screenshots; debugger tests green | Debugger rows unchanged (24), demo goldens byte-identical |
+| **D3 — adapters and `dbg`** | adapters move under the VMs; each VM links surface+adapter; surface 2 `dbg` command (model/parse/help/schema/contract); per-VM `dbg --headless --frames 1` smoke rows; `os` debug row | `kr32 dbg`, `kr216 dbg`, `kr232 dbg` load and run headless; schema golden re-recorded; row counts updated in `scripts/row-counts.tsv` |
+| **D4 — release and docs** | VMs shipped with the debugger; release verifier proves `dbg --headless` from the unpacked archive; README/contract/migration §7.2 updated | Windows + Linux release archives rebuilt and verified; six gates green at the new row counts |
+
+## Risks
+
+- **Link cycle / ordering.** Adapters depend on VM cores and VMs depend on adapters;
+  the split in (1)/(2) is what avoids a cycle. Verified by a configure on each
+  platform before the `dbg` rows are added.
+- **Interactive testing.** The rows must drive the debugger headlessly
+  (`--headless --frames N --screenshot`), or CI cannot test the window; the window
+  itself stays a manual check.
+- **Release growth.** The debugger UI plus fonts and the compiler-facing host code
+  enter three executables; D4 measures the archive and records it rather than
+  assuming it is acceptable.
+- **Demo retirement scope.** The demo's synthetic states, settings UI and screenshot
+  goldens stay as the debugger's test harness; only its role as the only host
+  changes. Its kr16 option is already gone (P7).
