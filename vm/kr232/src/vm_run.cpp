@@ -6,6 +6,7 @@
 
 #include "krcm/app/app.h"
 
+#include "commands.h"
 #include "display.h"
 #include "input_encoding.h"
 #include "vm_run.h"
@@ -224,6 +225,14 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         std::fprintf(stderr, "kr232: cannot read '%s'\n", options.load.image_path.c_str());
         stats.steps = steps;
         return krcm::app::Stop{krcm::app::StopKind::HostError, 0};
+    }
+
+    if (options.observation.want_disassembly) {
+        // The family dump shape: list the image and stop before the machine runs,
+        // exactly as kr32's `--dump disassembly` does.
+        print_disassembly(image, base);
+        stats.steps = 0;
+        return krcm::app::Stop{krcm::app::StopKind::Clean, 0};
     }
 
     kr232::Machine machine;

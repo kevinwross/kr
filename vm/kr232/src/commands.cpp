@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <span>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -108,6 +109,34 @@ std::string section_name(const std::vector<std::uint8_t>& bytes, const Container
 }
 
 }  // namespace
+
+void print_disassembly(const std::vector<std::uint8_t>& bytes, std::uint32_t base) {
+    std::uint32_t offset = 0;
+    while (offset < bytes.size()) {
+        const std::uint32_t remaining = static_cast<std::uint32_t>(bytes.size()) - offset;
+        const std::uint8_t* at = bytes.data() + offset;
+        const auto span = std::span<const std::uint8_t>(at, remaining < 8 ? remaining : 8);
+        const Decoded decoded = decode(span);
+        if (!decoded.ok || decoded.length == 0 || decoded.length > remaining) {
+            char two[3] = {};
+            std::snprintf(two, sizeof two, "%02x", at[0]);
+            std::printf("%08x: %-17s  .byte 0x%02x\n", base + offset, two, at[0]);
+            ++offset;
+            continue;
+        }
+        std::string encoded;
+        char pair[3] = {};
+        for (unsigned byte = 0; byte < decoded.length; ++byte) {
+            std::snprintf(pair, sizeof pair, "%02x", at[byte]);
+            encoded += pair;
+        }
+        // The same fields as kr32's listing: address, one encoded field (left
+        // justified to the family's 17 columns), two spaces, rendered text.
+        std::printf("%08x: %-17s  %s\n", base + offset, encoded.c_str(),
+                    decoded.text.c_str());
+        offset += decoded.length;
+    }
+}
 
 krcm::app::Stop run_dis(const std::string& image_path) {
     std::vector<std::uint8_t> bytes;

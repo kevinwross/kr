@@ -181,7 +181,7 @@ then the group is a gap, not an unknown option. kr216 presents text only, so it 
 
 | Option | Kind | Values | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
-| `--dump <kind>` (repeatable) | enum | `display`, `disassembly`, `frame-hash` | ✓ (`disassembly`) | ✓ (`display`, `disassembly`) | ✓ (`display`, `frame-hash`) | `--display-dump`, `--dump-disassembly`, `--transcript`, `--frame-hash` |
+| `--dump <kind>` (repeatable) | enum | `display`, `disassembly`, `frame-hash` | ✓ (`disassembly`) | ✓ (`display`, `disassembly`) | ✓ (`display`, `disassembly`, `frame-hash`) | `--display-dump`, `--dump-disassembly`, `--transcript`, `--frame-hash` |
 
 One concept — "print something observable at the end" — was four names, and two of them
 (`--display-dump` on kr216, `--transcript` on kr232) were the **same** thing on different

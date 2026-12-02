@@ -14,9 +14,9 @@
 # user base, kernel-draw.bin at 0x104, which is where its code sat when it was a
 # hand-encoded file.
 #
-# Required: ROOT, KRC, KRLD, RUNTIME, OUT
+# Required: ROOT, KRC, RUNTIME, OUT
 
-foreach(required ROOT KRC KRLD RUNTIME OUT)
+foreach(required ROOT KRC RUNTIME OUT)
     if(NOT DEFINED ${required})
         message(FATAL_ERROR "${required} is required")
     endif()
@@ -35,8 +35,15 @@ function(compile out source)
     endif()
 endfunction()
 
+# One tool: `krc image` links the objects into the target's container, exactly as
+# the kernel target and every other image in the tree do. krld's link syntax is
+# the argument set krc image accepts (--base, --flat, --entry), so the calls below
+# did not change when the builder became a single mechanism.
 function(link image)
-    execute_process(COMMAND "${KRLD}" ${ARGN} -o "${OUT}/${image}"
+    execute_process(COMMAND "${KRC}" image --target=kr232
+                            --source-root="${ROOT}" ${ARGN}
+                            -o "${OUT}/${image}"
+                    WORKING_DIRECTORY "${ROOT}"
                     RESULT_VARIABLE state ERROR_VARIABLE error)
     if(NOT state EQUAL 0)
         message(FATAL_ERROR "linking ${image} failed:\n${error}")

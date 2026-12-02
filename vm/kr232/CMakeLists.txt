@@ -283,7 +283,7 @@ endif()
 
 # The kernel and the test fixtures are build output: every image is built from
 # its source, so a clean tree has the inputs the tests below read.
-set(KR232_KERNEL_IMAGE "${PROJECT_BINARY_DIR}/kernel.kr232")
+set(KR232_KERNEL_IMAGE "${PROJECT_BINARY_DIR}/fixtures/kernel.kr232")
 set(KR232_FIXTURE_DIR "${PROJECT_BINARY_DIR}/fixtures")
 
 # dbg hosts the krdbg surface inside the kr232 executable; headless drives it.
@@ -389,6 +389,18 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DFRAME_HASH=f6b786175f12b425
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # G-019: the one builder is also the one drift check. Every fixture, the
+        # kernel included, is rebuilt from source through krc image and compared.
+        add_test(NAME kr232_fixture_drift
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=${KRG_KRC}
+                    -DROOT=${CMAKE_CURRENT_SOURCE_DIR}
+                    -DRUNTIME=${KR232_RUNTIME_DIR}
+                    -DBUILT=${KR232_FIXTURE_DIR}
+                    -DWORK=${PROJECT_BINARY_DIR}/fixture-drift
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232FixtureDrift.cmake)
+        set_tests_properties(kr232_fixture_drift PROPERTIES LABELS "integration")
+
         add_test(NAME kr232_kernel_packages
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=${KRG_KRC}
@@ -505,6 +517,23 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
     set_tests_properties(kr232_budget_stop PROPERTIES LABELS "unit")
 
+    # G-006: the declared `disassembly` dump kind. The listing uses the family
+    # shape (eight-digit address, encoded field, two spaces, text) exactly as
+    # kr32's `--dump disassembly` does, and the run stops before executing. The
+    # surface-2 model still lists only display/frame-hash for kr232 (the root owns
+    # that table), so the row registers once the cell is declared.
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../krcm/src/surface2/spec.cpp" _kr232_spec)
+    if(_kr232_spec MATCHES "kDumpKr232[^\\n]*disassembly")
+    add_test(NAME kr232_vm_disassembly
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|--dump|disassembly|--base|0x08000000|${KR232_FIXTURE_DIR}/halt.bin"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=08000000: "
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_vm_disassembly PROPERTIES LABELS "unit")
+    endif()
+
     # ASan/UBSan instrumented binaries embed runtime paths; the release
     # artifacts are what this check describes.
     if(NOT KRC_SANITIZE)
@@ -521,31 +550,13 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
     endif()
 endif()
 
-# The kernel is guest code: it is built by krc from the prefix, never by the host
-# compiler, and the option is OFF so M1-M3 need no compiler at all.
-# The kernel target uses the toolchain resolved above by cmake/KrGuest.cmake;
-# this block only registers it, so there is one place that decides where krc is.
-if(KR232_BUILD_KERNEL)
-    add_custom_target(kr232_kernel ALL
-        # Compiled from the source root with a relative path: the assembler
-        # records the path it is given in the debug section, so an absolute one
-        # makes the image depend on the host that built it (E3).
-        COMMAND "${KRG_KRC}" -c --target kr232
-                "targets/kr232/kernel/kernel.s"
-                -o "${PROJECT_BINARY_DIR}/kernel.o"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        # One tool: `krc image` links the object into the target's container, so
-        # the kernel no longer needs krld as a second step (B5).
-        COMMAND "${KRG_KRC}" image --target=kr232 --entry=_start
-                --source-root=${CMAKE_CURRENT_SOURCE_DIR}
-                "${PROJECT_BINARY_DIR}/kernel.o"
-                -o "${KR232_KERNEL_IMAGE}"
-        COMMENT "Building the kr232 kernel with krc from the prefix"
-        VERBATIM)
-endif()
-
-# The fixtures are images of programs whose sources are in the tree; build them
-# so a clean tree has every input the tests read.
+# One builder for every image the kr232 rows read: the kernel, the user programs and
+# the CLI probes. It runs krc only -- `krc -c` for objects and `krc image` to link --
+# so a fixture cannot come from a second toolchain path. G-019 removed the separate
+# `kr232_kernel` target that used `krc image` beside a fixture builder that used
+# `krld`; `krc image` is canonical because the tree already builds its kernel, OS
+# images and packages with it, and one tool means one set of recorded-path and
+# container defaults.
 if(KR232_BUILD_KERNEL)
     add_custom_command(
         OUTPUT "${KR232_FIXTURE_DIR}/.stamp"
@@ -553,13 +564,13 @@ if(KR232_BUILD_KERNEL)
         COMMAND ${CMAKE_COMMAND}
                 "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                 "-DKRC=${KRG_KRC}"
-                "-DKRLD=${KRG_KRLD}"
                 "-DRUNTIME=${KR232_RUNTIME_DIR}"
                 "-DOUT=${KR232_FIXTURE_DIR}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildKr232Fixtures.cmake"
         COMMAND ${CMAKE_COMMAND} -E touch "${KR232_FIXTURE_DIR}/.stamp"
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildKr232Fixtures.cmake"
+            "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/kernel/kernel.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-exit42.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-echo.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-readcount.s"
@@ -577,7 +588,7 @@ if(KR232_BUILD_KERNEL)
             "${KR232_RUNTIME_DIR}/libc_full.c"
             "${KR232_RUNTIME_DIR}/fileio_full.s"
             "${KR232_RUNTIME_DIR}/syscall6.s"
-        COMMENT "Building the kr232 test fixtures"
+        COMMENT "Building the kr232 fixtures and kernel with krc"
         VERBATIM)
     add_custom_target(kr232_fixtures ALL DEPENDS "${KR232_FIXTURE_DIR}/.stamp")
 endif()

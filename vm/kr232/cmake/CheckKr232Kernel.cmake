@@ -1,11 +1,12 @@
 # Runs the checked-in kernel with a user program and checks what came back.
 #
-# The kernel is guest code that only krc can build, so the image is checked in;
-# when KRC and KRLD are given the kernel is also rebuilt from source and must
-# match the checked-in file byte for byte, which is how drift is caught.
+# The kernel is guest code built by the single canonical fixture builder; the
+# rebuild-and-compare check for it and every other fixture lives in
+# CheckKr232FixtureDrift.cmake, so the drift guard is one row rather than a branch
+# of this one.
 #
 # Required: VM, KERNEL, PROGRAM, EXPECT_EXIT
-# Optional: ROOT, KRC, KRLD, WORK -- rebuild the kernel and require it to match
+# Optional: FRAME_HASH, BLANK_IMAGE, INPUT, EXPECT_TRANSCRIPT, EXPECT_CONSOLE
 #           FRAME_HASH        -- the frame the program must commit
 #           BLANK_IMAGE       -- a program that commits without drawing; the
 #                                golden may not equal its frame
@@ -23,37 +24,6 @@ foreach(path IN ITEMS "${VM}" "${KERNEL}" "${PROGRAM}")
 endforeach()
 
 set(image "${KERNEL}")
-if(DEFINED KRC AND DEFINED KRLD)
-    if(NOT EXISTS "${KRC}" OR NOT EXISTS "${KRLD}")
-        message(FATAL_ERROR "KRC and KRLD must exist when they are given")
-    endif()
-    file(MAKE_DIRECTORY "${WORK}")
-    # Named relative to ROOT and compiled there: the source path is embedded in
-    # the object, so an absolute one made the image depend on the host that built
-    # it rather than on the source.
-    execute_process(COMMAND "${KRC}" -c --target kr232
-                            "targets/kr232/kernel/kernel.s"
-                            -o "${WORK}/kernel.o"
-                    WORKING_DIRECTORY "${ROOT}"
-                    RESULT_VARIABLE compiled ERROR_VARIABLE compile_error)
-    if(NOT compiled EQUAL 0)
-        message(FATAL_ERROR "building the kernel failed:\n${compile_error}")
-    endif()
-    execute_process(COMMAND "${KRLD}" --entry=_start
-                            "${WORK}/kernel.o" -o "${WORK}/kernel.kr232"
-                    RESULT_VARIABLE linked ERROR_VARIABLE link_error)
-    if(NOT linked EQUAL 0)
-        message(FATAL_ERROR "linking the kernel failed:\n${link_error}")
-    endif()
-    file(SHA256 "${KERNEL}" checked_in)
-    file(SHA256 "${WORK}/kernel.kr232" rebuilt)
-    if(NOT checked_in STREQUAL rebuilt)
-        message(FATAL_ERROR
-            "the kernel in the tree does not match the source: rebuild "
-            "tests/fixtures/kernel.kr232 with krc and commit it")
-    endif()
-    set(image "${WORK}/kernel.kr232")
-endif()
 
 set(optional_args)
 if(DEFINED FRAME_HASH AND NOT FRAME_HASH STREQUAL "")

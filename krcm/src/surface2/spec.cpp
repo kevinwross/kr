@@ -34,7 +34,7 @@ constexpr std::array<std::string_view, 3> kDumpValues{"display", "disassembly",
                                                       "frame-hash"};
 constexpr std::array<std::string_view, 1> kDumpKr32{"disassembly"};
 constexpr std::array<std::string_view, 2> kDumpKr216{"display", "disassembly"};
-constexpr std::array<std::string_view, 2> kDumpKr232{"display", "frame-hash"};
+constexpr std::array<std::string_view, 3> kDumpKr232{"display", "frame-hash", "disassembly"};
 
 constexpr std::string_view kGapTraceNote = "G-003";
 constexpr std::string_view kGapStatsNote = "G-004";

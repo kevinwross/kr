@@ -186,6 +186,8 @@ private:
                 options_.observation.want_transcript = true;
             } else if (dump == "frame-hash") {
                 options_.observation.frame_hash = true;
+            } else if (dump == "disassembly") {
+                options_.observation.want_disassembly = true;
             }
         }
         return {};
