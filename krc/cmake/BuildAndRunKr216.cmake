@@ -12,7 +12,7 @@
 #           INCLUDE (include directory added to the program compile),
 #           EXTRA (further sources compiled and linked),
 #           EXPECT_TRANSCRIPT (a list of substrings the guest's console/display
-#           output must contain; adds --display-dump),
+#           output must contain; adds --dump display),
 #           MAX_STEPS (default 10000000, the emulator's own default)
 
 foreach(required KRC KRLD VM SOURCE WORK EXPECT_EXIT RUNTIME)
@@ -77,16 +77,16 @@ if(DEFINED MAX_STEPS AND NOT MAX_STEPS STREQUAL "")
     set(step_limit "${MAX_STEPS}")
 endif()
 
-# The guest's console bytes reach the host only through --display-dump, so a row
+# The guest's console bytes reach the host only through --dump display, so a row
 # that asserts a transcript asks for it and one that does not leaves the run's
 # output unchanged.
 set(run_args)
 if(DEFINED EXPECT_TRANSCRIPT AND NOT EXPECT_TRANSCRIPT STREQUAL "")
-    list(APPEND run_args --display-dump)
+    list(APPEND run_args --dump display)
 endif()
 
 execute_process(
-    COMMAND "${VM}" "${image}" --display=null --max-instructions ${step_limit} ${run_args}
+    COMMAND "${VM}" vm "${image}" --display null --max-steps ${step_limit} ${run_args}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT result EQUAL EXPECT_EXIT)
     message(FATAL_ERROR

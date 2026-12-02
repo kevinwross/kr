@@ -7,8 +7,8 @@
 # Required: VM, IMAGE, EXPECT_EXIT
 # Optional: MAX_STEPS (default 20000000), FS_ROOT (the host filesystem sandbox
 #           root; without it the VM defaults to ./sandbox and an open fails),
-#           ARGS (a ;-separated list of guest arguments, each passed as --arg),
-#           INPUT_FILE (a text file whose contents become the VM's --input),
+#           ARGS (a ;-separated list of guest arguments, after the -- terminator),
+#           INPUT_FILE (a text file whose contents become the console input),
 #           EXPECT_OUTPUT (a regular expression matched against stdout),
 #           EXPECT_FILE (a host file the run must write, non-empty),
 #           EXPECT_FILE_TEXT (a regular expression the file must match)
@@ -30,10 +30,14 @@ set(vm_args)
 if(DEFINED FS_ROOT AND NOT FS_ROOT STREQUAL "")
     list(APPEND vm_args --fs-root "${FS_ROOT}")
 endif()
+set(guest_args)
 if(DEFINED ARGS AND NOT ARGS STREQUAL "")
-    foreach(argument IN LISTS ARGS)
-        list(APPEND vm_args --arg "${argument}")
-    endforeach()
+    # The surface-2 grammar puts the guest's own arguments after the terminator.
+    set(guest_args ${ARGS})
+endif()
+set(guest_args_terminator)
+if(NOT guest_args STREQUAL "")
+    set(guest_args_terminator --)
 endif()
 # The VM consumes --input as text, one byte per getchar. A file keeps a long
 # scripted session readable in the test source tree instead of in a command line.
@@ -41,8 +45,7 @@ if(DEFINED INPUT_FILE AND NOT INPUT_FILE STREQUAL "")
     if(NOT EXISTS "${INPUT_FILE}")
         message(FATAL_ERROR "input file not found: ${INPUT_FILE}")
     endif()
-    file(READ "${INPUT_FILE}" scripted_input)
-    list(APPEND vm_args --input "${scripted_input}")
+    list(APPEND vm_args --console-inputfile "${INPUT_FILE}")
 endif()
 # A run that fails to write its file would pass on a stale one from an earlier
 # invocation, so the expected path is removed before the program starts.
@@ -51,6 +54,7 @@ if(DEFINED EXPECT_FILE AND NOT EXPECT_FILE STREQUAL "")
 endif()
 execute_process(
     COMMAND "${VM}" vm "${IMAGE}" --max-steps ${MAX_STEPS} ${vm_args}
+            ${guest_args_terminator} ${guest_args}
     OUTPUT_VARIABLE output
     ERROR_VARIABLE error
     RESULT_VARIABLE result)

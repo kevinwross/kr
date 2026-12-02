@@ -532,7 +532,7 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 |---|---|---|---|
 | Suite | Windows | Linux | Notes |
 |---|---|---|---|
-| `krc` + `krld` | **1003** (1002 + 1) | **745** (744 + 1) | the compiler rows the VM overrides allow; the Linux gap is still VM-gated until P2.3 imports kr32 |
+| `krc` + `krld` | **999** (998 + 1) | **999** (998 + 1) | every executed row now runs an in-tree VM; the four DAP-server rows left with the removed server, and the Linux VM-gated gap is closed |
 | `krcm` | **10** | **10** | display, presenter, vmcli, surface2, app, assets, screenshot, three package consumers |
 | `vm/kr232` | **24** | **24** | surface 2; the P0 count of 42 included the surface-1 alias/exit-policy/diagnostic rows, replaced by the in-process conformance cases and the four named diagnostics |
 | `vm/kr32` | **48** | **48** | surface 2 with the `os` command; the plain-import set was 38 rows |
@@ -544,7 +544,10 @@ Debug from the ext4 mirror **779/779**. **P2.2 batch gate (2026-12-02):** Window
 **1118/1118** and, concurrently, Linux Debug from the mirror **860/860** (the kr216 rows
 are 81 on both, presenter PPM and presentation-hash rows included). **P2.3 batch gate
 (2026-12-02):** Windows Debug **1166/1166** and, concurrently, Linux Debug from the
-mirror **908/908**; kr32 is 48 rows on both. The Linux row set runs 258 fewer compiler rows
+mirror **908/908**; kr32 is 48 rows on both. **P4 batch gate (2026-12-02):**
+Windows Debug **1186/1186** and, concurrently, Linux Debug from the mirror
+**1186/1186** — the two platforms now carry the same rows, because no executed row
+is VM-gated any more. The Linux row set runs 258 fewer compiler rows
 because the VM overrides in this configure still point at the frozen binaries; that gap
 closes in P2.3. The gate found one real Linux-only failure: the kr232 executable passed
 `libkr232_app.a` before `libkrcm-app-entry.a`, so GNU ld left `make_app()` unresolved;
@@ -786,6 +789,27 @@ with all three adapters linked, the per-adapter fixtures are rebuilt byte-for-by
 from the in-tree compiler, the bar-relative cross-VM smokes load compiler-built
 images, and no `find_package(krc-*)` remains. Next: P4, the compiler executed rows
 on the in-tree VMs.
+
+**P4 progress (2026-12-02):** the compiler's executed rows run the in-tree VMs. The
+root sets `KRC_KR32_VM`/`KRC_KR216_VM`/`KRC_KR232_VM` to generator expressions for
+`kr32`/`kr216`/`kr232` before the compiler configures, and the suite treats a
+non-path entry as configured (`KRC_VMS_ARE_TARGETS`), so the rows are registered
+unconditionally; the sibling-checkout and `vm/`-directory fallbacks are deleted and
+`KRC_KR232_DIS` is gone (the round-trip row runs `kr232 dis`). A VM component that
+is in the tree but not built now fails the configure. The four DAP-server rows and
+their script left with the server. **Bugs the switch exposed and fixed:** the
+compiler's VM-driving scripts still spoke surface 1 (`--display=null`,
+`--display-dump`, `--frame-hash`, `--transcript`, `--input`, `--arg`);
+kr32's guest arguments now follow `--`; a scripted input file is text and is
+normalised CRLF→LF (the old rows passed contents through CMake's `file(READ)`,
+which normalises, so the fixture's CRLF broke the guest's line reader); and the
+kr32 `--console-inputfile` no longer implies `--console`. Measured: full suite
+**1186/1186** on Windows and **1186/1186** on Linux from the mirror, run
+concurrently.
+
+**P4 exit is met (2026-12-02).** All three in-tree VMs register their executed rows
+unconditionally, deleting one fails the configure, no conditional VM runner is
+left, and the row count is a property of the source tree. Next: P5, one gate.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

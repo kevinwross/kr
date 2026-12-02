@@ -439,7 +439,6 @@ void print_machine(const core::Machine& machine, std::FILE* out) {
 
 krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext& context,
                           krcm::app::Stats& stats) {
-    (void)context;
     // Per-run instruments: one process runs one command, and a test may call the
     // engine more than once in process.
     g_debug = DebugInstruments{};
@@ -473,6 +472,9 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     }
 
     vm::HostOptions host_options;
+    for (const std::string_view argument : context.guest_args) {
+        host_options.args.emplace_back(argument);
+    }
     host_options.fs_root = options.fs.root;
     host_options.read_only = options.fs.read_only;
     host_options.quota = options.fs.quota;

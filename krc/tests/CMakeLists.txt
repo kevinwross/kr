@@ -241,7 +241,7 @@ if(TARGET krc)
     # exit with R7 = 0 and the emulator returns that as its process status. The
     # second test asks for the wrong status on purpose, so the runner's message is
     # exercised rather than assumed.
-    if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
         add_test(NAME krc_kr232_run_fixture
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR232_VM}
@@ -288,16 +288,7 @@ if(TARGET krc)
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_run_charload
                     -DEXPECT_EXIT=65
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
-        # The round trip and the frame rows read the image back, so a configured
-        # emulator with no disassembler beside it is a configuration error rather
-        # than a suite that quietly registers fewer rows (ADR 0062). KRC_KR232_DIS
-        # defaults to `kr232-dis` beside the emulator and can be set explicitly.
-        if(NOT KRC_KR232_DIS OR NOT EXISTS "${KRC_KR232_DIS}")
-            message(FATAL_ERROR
-                "KRC_KR232_VM is '${KRC_KR232_VM}' but no kr232-dis was found; "
-                "set KRC_KR232_DIS or build kr232's disassembler.")
-        endif()
-            # Every frame object must end at or below FP: read the compiler's own
+                    # Every frame object must end at or below FP: read the compiler's own
         # frame record for a function holding an array, a double and a struct.
         add_test(NAME krc_kr232_frame_layout
             COMMAND ${CMAKE_COMMAND}
@@ -465,7 +456,7 @@ if(TARGET krc)
                 COMMAND ${CMAKE_COMMAND}
                         -DKRC=$<TARGET_FILE:krc>
                         -DKRLD=$<TARGET_FILE:krld>
-                        -DDIS=${KRC_KR232_DIS}
+                        -DDIS=${KRC_KR232_VM}
                         -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_encoding_roundtrip/roundtrip
                         -P ${PROJECT_SOURCE_DIR}/cmake/CheckKr232EncodingRoundTrip.cmake)
         # ADR 0062, executed: a base formed 128 bytes below a .data word, loaded
@@ -1489,7 +1480,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     "${CMAKE_CURRENT_SOURCE_DIR}/corpus/extracted/tier1/floats.c"
                     -o "${KRC_TEST_OUTPUT_DIR}/corpus_kr216_floats_${floats_suffix}.kro")
     endforeach()
-    if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
+    if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
         # The executed row is correctness evidence a compile row cannot be: the
         # asserted `%d` lines are the results of fpext/fptrunc/fptosi on values
         # the optimiser forwarded as constants, so a wrong conversion prints a
@@ -1752,7 +1743,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/return_call_once_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    # Corpus fixtures extracted from ../kr32/examples. hello, mainentry and
+    # Corpus fixtures extracted from vm/kr32/examples. hello, mainentry and
     # binarytree link and run: they need the C library, so LIBCRT is passed.
     # strings.c links and runs on both targets too — libcrt does provide memmove —
     # and the Tier 1 list below executes it. This note used to name three Tier 1 files
@@ -2685,7 +2676,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DLEVEL=${spawn_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/table_spawn_${spawn_level}_linked.kr32
                     -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-        if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+        if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
             add_test(NAME krc_run_table_spawn_${spawn_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
@@ -2713,7 +2704,7 @@ add_test(NAME krc_link_catch_copy_terminate
                     -DLEVEL=${table_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/table_bound_${table_level}_linked.kr32
                     -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-        if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+        if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
             add_test(NAME krc_run_table_bound_${table_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
@@ -2728,7 +2719,7 @@ add_test(NAME krc_link_catch_copy_terminate
     # machine. A link-only test cannot see a wrong result in generated code.
     # Every executed test must go inside this block, above its
     # endif: a run test registered outside it runs on a host with no VM.
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         foreach(run_fixture longlong_arith longlong_conditional)
             add_test(NAME krc_run_${run_fixture}
                 COMMAND ${CMAKE_COMMAND}
@@ -7723,7 +7714,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DLEVEL=${os_size_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/os_size_${os_size_level}_linked.kr32
                     -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-        if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+        if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
             add_test(NAME krc_run_os_size_${os_size_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
@@ -7751,7 +7742,7 @@ add_test(NAME krc_cxx_value_parameter_deduced
                     -DLEVEL=${os_size_flag}
                     -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/os_size_cpp_${os_size_level}_linked.kr32
                     -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-        if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+        if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
             add_test(NAME krc_run_os_size_cpp_${os_size_level}
                 COMMAND ${CMAKE_COMMAND}
                         -DVM=${KRC_KR32_VM}
@@ -8091,7 +8082,7 @@ foreach(record_fixture
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/${record_fixture}_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_${record_fixture}
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8114,7 +8105,7 @@ add_test(NAME krc_link_tuple_header
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tuple_header_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_tuple_header
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8137,7 +8128,7 @@ add_test(NAME krc_link_tuple_element_constructor
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tuple_element_constructor_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_tuple_element_constructor
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8160,7 +8151,7 @@ add_test(NAME krc_link_reference_return_argument
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/reference_return_argument_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_reference_return_argument
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8192,7 +8183,7 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier0_${tier0_source}_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_tier0_${tier0_source}
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8228,7 +8219,7 @@ foreach(tier0_source IN ITEMS hello arithmetic functions)
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier0_${tier0_source}_o1_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_tier0_${tier0_source}_o1
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8267,7 +8258,7 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier1_${tier1_source}_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_tier1_${tier1_source}
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8307,7 +8298,7 @@ foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varar
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier1_${tier1_source}_o1_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_tier1_${tier1_source}_o1
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8334,7 +8325,7 @@ foreach(tier2_source IN ITEMS classes inheritance virtual new_delete templates l
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier2_${tier2_source}_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_tier2_${tier2_source}
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8362,7 +8353,7 @@ foreach(tier2_source IN ITEMS classes inheritance virtual new_delete templates l
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/tier2_${tier2_source}_o1_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_tier2_${tier2_source}_o1
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -8386,7 +8377,7 @@ add_test(NAME krc_link_member_call_on_temporary
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/member_call_on_temporary_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_member_call_on_temporary
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8471,37 +8462,6 @@ add_test(NAME krc_debug_c_variable
 set_tests_properties(krc_debug_c_variable PROPERTIES
     PASS_REGULAR_EXPRESSION "variable main\\.pair offset=8 type=Pair"
     DEPENDS krc_link_debug_struct)
-
-# Everything above reads the debug data through `--dump-symbols`; none of it
-# drives the adapter a debugger actually talks to, so a DAP server that answered
-# no breakpoints would have passed the suite. This session runs the real thing:
-# break on `return total;`, and assert the breakpoint verifies, execution stops
-# there, the frame is `main` at that line, and `total` reads the 42 that
-# `compute(41)` returned. The image is built at the default level; the `-O1`
-# twin belongs to docs/plan-o1-debugger.md W3.
-add_test(NAME krc_link_debug_dap
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_dap.c
-            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_dap_linked.kr32
-            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
-    add_test(NAME krc_debug_dap_session
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR32_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/debug_dap_linked.kr32
-                -DBREAK_LINE=17
-                -DEXPECT_FUNCTION=main
-                -DEXPECT_SOURCE=tests/fixtures/c/debug_dap.c
-                -DEXPECT_VARIABLE=total
-                -DEXPECT_VALUE=0x0000002A
-                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDapSession.cmake)
-    set_tests_properties(krc_debug_dap_session PROPERTIES
-        DEPENDS krc_link_debug_dap)
-endif()
 
 # docs/symbols.md states that a `Line` record exists only while an instruction is at
 # the line, and that a line whose code a pass removed is absent rather than mapped
@@ -8639,36 +8599,6 @@ add_test(NAME krc_debug_invariants_o1
 set_tests_properties(krc_debug_invariants_o1 PROPERTIES
     DEPENDS krc_link_tier1_printf_o1)
 
-# The session from krc_debug_dap_session, on an -O1 image. This is the question the
-# plan exists to answer -- whether an optimised image is debuggable at all, not merely
-# loadable -- and it is the only test that drives a breakpoint into one. W3's record
-# assertions cannot stand in for it: they check what the image says about itself, and
-# this checks what the debugger gets back.
-add_test(NAME krc_link_debug_dap_o1
-    COMMAND ${CMAKE_COMMAND}
-            -DKRC=$<TARGET_FILE:krc>
-            -DKRLD=$<TARGET_FILE:krld>
-            -DLEVEL=-O1
-            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/debug_dap.c
-            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
-            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
-            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/debug_dap_o1_linked.kr32
-            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
-    add_test(NAME krc_debug_dap_session_o1
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=${KRC_KR32_VM}
-                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/debug_dap_o1_linked.kr32
-                -DBREAK_LINE=17
-                -DEXPECT_FUNCTION=main
-                -DEXPECT_SOURCE=tests/fixtures/c/debug_dap.c
-                -DEXPECT_VARIABLE=total
-                -DEXPECT_VALUE=0x0000002A
-                -P ${PROJECT_SOURCE_DIR}/cmake/CheckDapSession.cmake)
-    set_tests_properties(krc_debug_dap_session_o1 PROPERTIES
-        DEPENDS krc_link_debug_dap_o1)
-endif()
-
 # Copy construction of a class that declares a destructor and an explicit constructor.
 # This shape selected the wrong constructor (arity alone matched `explicit Counter(int)`),
 # and once the copy path was taken it skipped destructor registration, so two objects ran
@@ -8682,7 +8612,7 @@ add_test(NAME krc_link_copy_with_destructor
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/copy_with_destructor_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_copy_with_destructor
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8707,7 +8637,7 @@ add_test(NAME krc_link_empty_tuple_local
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/empty_tuple_local_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_empty_tuple_local
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8742,7 +8672,7 @@ add_test(NAME krc_link_nontype_deduction_shapes
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nontype_deduction_shapes_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_nontype_deduction_shapes
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8763,7 +8693,7 @@ add_test(NAME krc_link_nontype_deduction
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nontype_deduction_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_nontype_deduction
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8784,7 +8714,7 @@ add_test(NAME krc_link_make_tuple_widths
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/make_tuple_widths_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_make_tuple_widths
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8805,7 +8735,7 @@ add_test(NAME krc_link_char_literal_type
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/char_literal_type_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_char_literal_type
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8826,7 +8756,7 @@ add_test(NAME krc_link_char_literal_type_c
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/char_literal_type_c_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_char_literal_type_c
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8851,7 +8781,7 @@ add_test(NAME krc_link_make_tuple
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/make_tuple_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_make_tuple
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8877,7 +8807,7 @@ add_test(NAME krc_link_vector_insert_erase
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_insert_erase_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_vector_insert_erase
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8890,7 +8820,7 @@ endif()
 
 # The same fixture on KR232: libc_full supplies malloc/free, and the link is
 # larger than a 16-bit branch reaches, so every unit is built with --far-calls.
-if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
     add_test(NAME krc_run_vector_insert_erase_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -8922,7 +8852,7 @@ add_test(NAME krc_link_vector_resize_emplace_insert
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_resize_emplace_insert_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_vector_resize_emplace_insert
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8932,7 +8862,7 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     set_tests_properties(krc_run_vector_resize_emplace_insert PROPERTIES
         DEPENDS krc_link_vector_resize_emplace_insert)
 endif()
-if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
     add_test(NAME krc_run_vector_resize_emplace_insert_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -8963,7 +8893,7 @@ add_test(NAME krc_link_vector_at_out_of_range
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/vector_at_out_of_range_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_vector_at_out_of_range
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -8973,7 +8903,7 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     set_tests_properties(krc_run_vector_at_out_of_range PROPERTIES
         DEPENDS krc_link_vector_at_out_of_range)
 endif()
-if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
     add_test(NAME krc_run_vector_at_out_of_range_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -9003,7 +8933,7 @@ add_test(NAME krc_link_string_mutation_search
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/string_mutation_search_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_string_mutation_search
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -9013,7 +8943,7 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     set_tests_properties(krc_run_string_mutation_search PROPERTIES
         DEPENDS krc_link_string_mutation_search)
 endif()
-if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
     add_test(NAME krc_run_string_mutation_search_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -9042,7 +8972,7 @@ add_test(NAME krc_link_target_macro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/target_macro_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_target_macro
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -9066,7 +8996,7 @@ add_test(NAME krc_link_nested_macro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/nested_macro_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_nested_macro
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -9090,7 +9020,7 @@ add_test(NAME krc_link_explicit_specialization
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/explicit_specialization_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_explicit_specialization
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -9114,7 +9044,7 @@ add_test(NAME krc_link_variadic_temporary
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/variadic_temporary_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_variadic_temporary
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -9265,7 +9195,7 @@ endif()
                     -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     endforeach()
 
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         foreach(test_compiler_suffix IN LISTS test_compiler_suffixes)
             krc_configure_fs_root(test_compiler_${test_compiler_suffix})
             set(test_compiler_root_${test_compiler_suffix} "${KRC_FS_ROOT}")
@@ -9318,7 +9248,7 @@ endif()
                     -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
     endforeach()
 
-    if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         add_test(NAME krc_run_tictactoe
             COMMAND ${CMAKE_COMMAND}
                     -DVM=${KRC_KR32_VM}
@@ -9355,7 +9285,7 @@ endif()
     # line, so the example's console mode reads this source and prints the
     # assembly to the console. The emulator queues only 16 input bytes, which is
     # exactly the source below; KR16 and KR216 cannot link the compiler at all.
-    if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+    if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
         add_test(NAME krc_run_test_compiler_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -9511,7 +9441,7 @@ add_test(NAME krc_link_aggregate_argument_ownership
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/aggregate_argument_ownership_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_aggregate_argument_ownership
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -9523,7 +9453,7 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
 endif()
 
 
-if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
     add_test(NAME krc_run_aggregate_argument_ownership_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -9537,7 +9467,7 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
 
-if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
+if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
     add_test(NAME krc_run_aggregate_argument_ownership_kr216
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -9564,7 +9494,7 @@ add_test(NAME krc_link_global_alignment
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/global_alignment_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
-if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     add_test(NAME krc_run_global_alignment
         COMMAND ${CMAKE_COMMAND}
                 -DVM=${KRC_KR32_VM}
@@ -9574,7 +9504,7 @@ if(KRC_KR32_VM AND EXISTS "${KRC_KR32_VM}")
     set_tests_properties(krc_run_global_alignment PROPERTIES
         DEPENDS krc_link_global_alignment)
 endif()
-if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
     add_test(NAME krc_run_global_alignment_kr232
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -9586,7 +9516,7 @@ if(KRC_KR232_VM AND EXISTS "${KRC_KR232_VM}")
                 -DEXPECT_EXIT=42
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
-if(KRC_KR216_VM AND EXISTS "${KRC_KR216_VM}")
+if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
     add_test(NAME krc_run_global_alignment_kr216
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>

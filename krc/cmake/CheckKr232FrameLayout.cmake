@@ -109,7 +109,7 @@ execute_process(COMMAND "${KRLD}" --entry=_start "${WORK}/crt0.o" "${WORK}/frame
 if(NOT link_state EQUAL 0)
     message(FATAL_ERROR "linking the fixture failed:\n${link_error}")
 endif()
-execute_process(COMMAND "${VM}" vm "${WORK}/frame.kr232" --display=null
+execute_process(COMMAND "${VM}" vm "${WORK}/frame.kr232" --display null
                 OUTPUT_VARIABLE output ERROR_VARIABLE error
                 RESULT_VARIABLE result)
 if(NOT result EQUAL EXPECT_EXIT)

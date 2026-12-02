@@ -104,90 +104,17 @@ endif()
 # instead of leaving them unregistered. The sibling fallbacks are Windows builds
 # and are tried only there. An empty result still registers no run tests, which
 # keeps a host without a VM green.
-set(KRC_KR32_VM "" CACHE FILEPATH "Path to a kr32 VM binary for the executed tests")
-if(NOT KRC_KR32_VM)
-    foreach(_krc_vm_dir IN ITEMS
-            "${CMAKE_CURRENT_SOURCE_DIR}/vm"
-            "${CMAKE_CURRENT_SOURCE_DIR}/build/vm")
-        if(NOT KRC_KR32_VM AND EXISTS "${_krc_vm_dir}/krc_kr32${CMAKE_EXECUTABLE_SUFFIX}")
-            set(KRC_KR32_VM "${_krc_vm_dir}/krc_kr32${CMAKE_EXECUTABLE_SUFFIX}"
-                CACHE FILEPATH "Path to a kr32 VM binary for the executed tests" FORCE)
-        endif()
-    endforeach()
-    if(WIN32 AND NOT KRC_KR32_VM)
-        set(_krc_sibling_vm "${CMAKE_CURRENT_SOURCE_DIR}/../kr32/build/windows-msvc/Debug/kr32.exe")
-        if(EXISTS "${_krc_sibling_vm}")
-            set(KRC_KR32_VM "${_krc_sibling_vm}" CACHE FILEPATH
-                "Path to a kr32 VM binary for the executed tests" FORCE)
-        endif()
-    endif()
-endif()
-
-# The kr232 emulator is the sibling repository's `kr232`, by the same rule as
-# the other two: a copy kept in this tree is preferred, the sibling checkout is a
-# Windows-only fallback, and an empty result registers no run test so a host
-# without the emulator stays green.
-set(KRC_KR232_VM "" CACHE FILEPATH "Path to a kr232 VM binary for the executed tests")
-set(KRC_KR232_BLANK_IMAGE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../kr232/tests/fixtures/blank-flip.kr232"
-    CACHE FILEPATH "A program that commits the surface without drawing: no drawing golden may equal its frame")
-if(NOT KRC_KR232_VM)
-    foreach(_krc_vm_dir IN ITEMS
-            "${CMAKE_CURRENT_SOURCE_DIR}/vm"
-            "${CMAKE_CURRENT_SOURCE_DIR}/build/vm")
-        if(NOT KRC_KR232_VM AND EXISTS "${_krc_vm_dir}/kr232${CMAKE_EXECUTABLE_SUFFIX}")
-            set(KRC_KR232_VM "${_krc_vm_dir}/kr232${CMAKE_EXECUTABLE_SUFFIX}"
-                CACHE FILEPATH "Path to a kr232 VM binary for the executed tests" FORCE)
-        endif()
-    endforeach()
-    if(WIN32 AND NOT KRC_KR232_VM)
-        set(_krc_sibling_vm
-            "${CMAKE_CURRENT_SOURCE_DIR}/../kr232/build/windows-msvc/kr232.exe")
-        if(EXISTS "${_krc_sibling_vm}")
-            set(KRC_KR232_VM "${_krc_sibling_vm}" CACHE FILEPATH
-                "Path to a kr232 VM binary for the executed tests" FORCE)
-        endif()
-    endif()
-endif()
-
-# The kr216 emulator is the sibling repository's `kr216-emu` build output, by the
-# same rule as the others: a copy kept in this tree is preferred, the sibling
-# checkout is a Windows-only fallback, and an empty result registers no run test so
-# a host without the emulator stays green.
-set(KRC_KR216_VM "" CACHE FILEPATH "Path to a kr216 emulator binary for the executed tests")
-if(NOT KRC_KR216_VM)
-    foreach(_krc_vm_dir IN ITEMS
-            "${CMAKE_CURRENT_SOURCE_DIR}/vm"
-            "${CMAKE_CURRENT_SOURCE_DIR}/build/vm")
-        if(NOT KRC_KR216_VM AND EXISTS "${_krc_vm_dir}/kr216${CMAKE_EXECUTABLE_SUFFIX}")
-            set(KRC_KR216_VM "${_krc_vm_dir}/kr216${CMAKE_EXECUTABLE_SUFFIX}"
-                CACHE FILEPATH "Path to a kr216 emulator binary for the executed tests" FORCE)
-        endif()
-    endforeach()
-    if(WIN32 AND NOT KRC_KR216_VM)
-        foreach(_krc_sibling_vm IN ITEMS
-                "${CMAKE_CURRENT_SOURCE_DIR}/../kr216/build/windows-msvc-debug/tools/kr216-emu/Debug/kr216.exe"
-                "${CMAKE_CURRENT_SOURCE_DIR}/../kr216/build/windows-msvc-release/tools/kr216-emu/Release/kr216.exe")
-            if(NOT KRC_KR216_VM AND EXISTS "${_krc_sibling_vm}")
-                set(KRC_KR216_VM "${_krc_sibling_vm}" CACHE FILEPATH
-                    "Path to a kr216 emulator binary for the executed tests" FORCE)
-            endif()
-        endforeach()
-    endif()
-endif()
-
-# The disassembler that reads a kr232 image back. The round-trip and frame rows
-# need it, and the tests treat a configured emulator without one as an error
-# rather than silently registering fewer rows. It defaults to `kr232-dis` beside
-# the emulator, which is where the kr232 build puts it.
-set(KRC_KR232_DIS "" CACHE FILEPATH "Path to a kr232 disassembler for the round-trip tests")
-if(NOT KRC_KR232_DIS AND KRC_KR232_VM)
-    get_filename_component(_krc_kr232_dir "${KRC_KR232_VM}" DIRECTORY)
-    if(EXISTS "${_krc_kr232_dir}/kr232-dis${CMAKE_EXECUTABLE_SUFFIX}")
-        set(KRC_KR232_DIS "${_krc_kr232_dir}/kr232-dis${CMAKE_EXECUTABLE_SUFFIX}"
-            CACHE FILEPATH "Path to a kr232 disassembler for the round-trip tests" FORCE)
-    endif()
-endif()
+# The executed tests need a VM executable. In the merged tree the root sets
+# these to generator expressions for the in-tree targets; a standalone component
+# configure leaves them empty and registers no executed row. There is no
+# sibling-checkout fallback: the tree builds its own VMs.
+set(KRC_KR32_VM "" CACHE FILEPATH "kr32 VM for the executed tests (set by the merged root)")
+set(KRC_KR216_VM "" CACHE FILEPATH "kr216 emulator for the executed tests (set by the merged root)")
+set(KRC_KR232_VM "" CACHE FILEPATH "kr232 emulator for the executed tests (set by the merged root)")
+set(KRC_KR232_BLANK_IMAGE "" CACHE FILEPATH
+    "A kr232 program that commits the surface without drawing: no drawing golden may equal its frame")
+set(KRC_VMS_ARE_TARGETS OFF CACHE BOOL
+    "The VM entries are generator expressions for in-tree targets, not existing paths")
 
 # The implementation is an object library, not an installable target. The public
 # surface is `krc::toolchain`, whose archive carries these objects; `krc_impl`

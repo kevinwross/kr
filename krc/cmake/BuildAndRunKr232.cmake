@@ -122,20 +122,20 @@ if(DEFINED LINK_ONLY AND LINK_ONLY)
     return()
 endif()
 
-# The terminal transcript is the console's observable output: `--transcript`
+# The terminal transcript is the console's observable output: `--dump display`
 # prints the grid, and EXPECT_TRANSCRIPT is a substring the grid must contain.
 set(run_args)
 if(DEFINED EXPECT_TRANSCRIPT AND NOT EXPECT_TRANSCRIPT STREQUAL "")
-    list(APPEND run_args --transcript)
+    list(APPEND run_args --dump display)
 endif()
 if(DEFINED EXPECT_FRAME AND NOT EXPECT_FRAME STREQUAL "")
-    list(APPEND run_args --frame-hash)
+    list(APPEND run_args --dump frame-hash)
 endif()
 
 # Optional: INPUT is text queued on the guest console before the run.
 set(input_args)
 if(DEFINED INPUT AND NOT INPUT STREQUAL "")
-    list(APPEND input_args --input "${INPUT}")
+    list(APPEND input_args --display-input "${INPUT}")
 endif()
 
 # Optional: MAX_STEPS overrides the 200,000-instruction budget, for a program
@@ -145,7 +145,7 @@ if(DEFINED MAX_STEPS AND NOT MAX_STEPS STREQUAL "")
     set(step_limit "${MAX_STEPS}")
 endif()
 
-execute_process(COMMAND "${VM}" vm "${WORK}/kr232_program.kr232" --display=null --max-steps ${step_limit}
+execute_process(COMMAND "${VM}" vm "${WORK}/kr232_program.kr232" --display null --max-steps ${step_limit}
                         ${input_args} ${run_args}
                 RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(DEFINED EXPECT_EXIT AND NOT EXPECT_EXIT STREQUAL "" AND NOT result EQUAL EXPECT_EXIT)
@@ -169,7 +169,7 @@ if(DEFINED EXPECT_FRAME AND NOT EXPECT_FRAME STREQUAL "")
     # anything is not a drawing: two were recorded that way when the graphics
     # clip clipped every pixel away and the device still answered OK.
     if(DEFINED BLANK_IMAGE AND NOT BLANK_IMAGE STREQUAL "" AND EXISTS "${BLANK_IMAGE}")
-        execute_process(COMMAND "${VM}" vm "${BLANK_IMAGE}" --display=null --frame-hash
+        execute_process(COMMAND "${VM}" vm "${BLANK_IMAGE}" --display null --dump frame-hash
                         OUTPUT_VARIABLE blank_output RESULT_VARIABLE blank_code)
         if(NOT blank_code EQUAL 0 OR NOT blank_output MATCHES "frame ([0-9a-f]+)")
             message(FATAL_ERROR "cannot measure the blank frame: ${blank_output}")

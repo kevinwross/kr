@@ -23,7 +23,16 @@ bool read_input_file(const std::string& path, std::string& text, std::string& er
         error = "cannot open " + path;
         return false;
     }
-    text.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    std::string raw((std::istreambuf_iterator<char>(input)),
+                     std::istreambuf_iterator<char>());
+    text.clear();
+    text.reserve(raw.size());
+    for (std::size_t index = 0; index < raw.size(); ++index) {
+        if (raw[index] == '\r' && index + 1 < raw.size() && raw[index + 1] == '\n') {
+            continue;  // CRLF becomes LF below through the \n
+        }
+        text.push_back(raw[index]);
+    }
     return true;
 }
 
