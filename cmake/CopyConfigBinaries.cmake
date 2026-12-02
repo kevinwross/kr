@@ -22,3 +22,15 @@ foreach(_source IN LISTS SOURCES)
         message(FATAL_ERROR "CopyConfigBinaries: cannot copy ${_source} to ${_dest}")
     endif()
 endforeach()
+
+# A collection is a working toolchain root: the in-VM debugger builds a source with
+# the krc/krld beside it and the target sysroot under share/krc/sysroot.
+if(DEFINED SYSROOT AND NOT SYSROOT STREQUAL "" AND EXISTS "${SYSROOT}")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+                "${SYSROOT}" "${_dest}/share/krc/sysroot"
+        RESULT_VARIABLE _sysroot_result)
+    if(NOT _sysroot_result EQUAL 0)
+        message(FATAL_ERROR "CopyConfigBinaries: cannot stage ${SYSROOT}")
+    endif()
+endif()

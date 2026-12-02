@@ -65,13 +65,22 @@ endforeach()
 # Check builds (clang, sanitizer) set KR_BIN_COLLECT=OFF so they never overwrite it.
 option(KR_BIN_COLLECT "Copy the shipped executables into the tree bin/ collections" ON)
 if(KR_BIN_COLLECT)
+# The collections stage the staged target sysroot, so they depend on every target
+# that writes into it (the collections must not copy a partially staged tree).
+set(_kr_bin_deps kr32 kr216 kr232 krc krld)
+foreach(_kr_staged IN ITEMS krc_target_runtime_kr32 krc_target_runtime_kr232 krc_target_runtime_kr216)
+    if(TARGET ${_kr_staged})
+        list(APPEND _kr_bin_deps ${_kr_staged})
+    endif()
+endforeach()
 add_custom_target(kr_bin ALL
     COMMAND ${CMAKE_COMMAND}
             -DCONFIG=$<CONFIG>
             "-DSOURCES=$<TARGET_FILE:kr32>;$<TARGET_FILE:kr216>;$<TARGET_FILE:kr232>;$<TARGET_FILE:krc>;$<TARGET_FILE:krld>"
             "-DBIN_DIR=${KR_BIN_DIR}"
+            "-DSYSROOT=${KRC_SYSROOT}"
             -P "${KR_ROOT_DIR}/cmake/CopyConfigBinaries.cmake"
-    DEPENDS kr32 kr216 kr232 krc krld
+    DEPENDS ${_kr_bin_deps}
     VERBATIM)
 endif()
 

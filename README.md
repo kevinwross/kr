@@ -38,8 +38,11 @@ Each build fills a canonical collection under the repository root through the
 - **Debug:** `<repo>/bin/debug` — `cmake --build --preset windows-msvc-debug` (or
   `linux-gcc-debug`) leaves the same five there.
 
-Whichever configuration directory the generator used, the binaries are found from the
-tree root. `bin/` is build output and is not committed.
+Each collection also carries `share/krc/sysroot` — the staged target sysroot — so it is a
+working toolchain root: `<vm> dbg --load <source>` compiles the source with the
+`krc`/`krld` beside it, no `--toolchain` needed. Whichever configuration directory the
+generator used, the binaries are found from the tree root. `bin/` is build output and is
+not committed.
 
 `scripts/release.ps1` (Windows) and `scripts/release.sh` (Linux) install a Release configure
 into a staged prefix and pack it as one deterministic `kr-<version>-<platform>.zip` with

@@ -509,13 +509,25 @@ std::unique_ptr<IVideoWindow> create_video_window() {
     return std::make_unique<SdlVideoWindow>();
 }
 
-bool open_file_dialog(std::string& path) {
+bool open_file_dialog(std::string& path, std::string_view initial_directory) {
     // LOAD's picker on Linux. The commands are fixed literals: no user data
     // reaches the shell, and each picker runs only if the previous one produced
     // no path. A cancelled dialog and a missing program are the same answer,
-    // "the user chose nothing", so the caller keeps the current image.
+    // "the user chose nothing", so the caller keeps the current image. The
+    // picker tools have no portable initial-directory argument, so it is not
+    // forwarded here (the demo still opens at the project root on Win32).
+    (void)initial_directory;
     return run_picker("zenity --file-selection 2>/dev/null", path) ||
            run_picker("kdialog --getopenfilename 2>/dev/null", path);
+}
+
+std::filesystem::path executable_directory() {
+    std::error_code error;
+    const std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", error);
+    if (error) {
+        return {};
+    }
+    return self.parent_path();
 }
 
 std::string clipboard_text() {

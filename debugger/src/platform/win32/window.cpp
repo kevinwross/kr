@@ -716,7 +716,23 @@ std::unique_ptr<IVideoWindow> create_video_window() {
     return std::make_unique<Win32VideoWindow>();
 }
 
-bool open_file_dialog(std::string& path) {
+namespace {
+
+std::wstring wide(const std::string& text) {
+    const int length =
+        MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (length <= 0) {
+        return {};
+    }
+    std::wstring converted(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, converted.data(), length);
+    converted.resize(static_cast<std::size_t>(length - 1));
+    return converted;
+}
+
+} // namespace
+
+bool open_file_dialog(std::string& path, std::string_view initial_directory) {
     // The picker the LOAD button needs: a native dialog filtered to the image
     // types this build can load. A cancelled dialog is a refusal, not an error.
     wchar_t buffer[4096] = {};
@@ -728,6 +744,10 @@ bool open_file_dialog(std::string& path) {
     dialog.nMaxFile = static_cast<DWORD>(std::size(buffer));
     dialog.lpstrTitle = L"Load a program";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    const std::wstring initial = wide(std::string(initial_directory));
+    if (!initial.empty()) {
+        dialog.lpstrInitialDir = initial.c_str();
+    }
     if (GetOpenFileNameW(&dialog) == FALSE) {
         return false;
     }
@@ -741,6 +761,15 @@ bool open_file_dialog(std::string& path) {
     text.resize(static_cast<std::size_t>(length - 1));
     path = std::move(text);
     return true;
+}
+
+std::filesystem::path executable_directory() {
+    wchar_t buffer[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return {};
+    }
+    return std::filesystem::path(buffer).parent_path();
 }
 
 std::string clipboard_text() {

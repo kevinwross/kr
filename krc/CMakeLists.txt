@@ -321,6 +321,24 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated")
                         "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro.new"
                         "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro")
         endforeach()
+        # The kr216 runtime sources. The in-VM debugger builds a source against the
+        # staged sysroot, and a kr216 program links crt0/syscalls/eh/libc/display
+        # the same way the compiler tests do.
+        set(KRC_STAGE_RUNTIME_KR216 "${KRC_STAGE_SYSROOT}/kr216/lib")
+        set(KRC_KR216_STAGED_FILES crt0.s syscalls.s eh.s libc.c display.c)
+        set(_kr216_stage_commands
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${KRC_STAGE_RUNTIME_KR216}")
+        foreach(_file IN LISTS KRC_KR216_STAGED_FILES)
+            list(APPEND _kr216_stage_commands
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                        "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr216/runtime/${_file}"
+                        "${KRC_STAGE_RUNTIME_KR216}/${_file}")
+        endforeach()
+        add_custom_target(krc_target_runtime_kr216 ALL
+            ${_kr216_stage_commands}
+            COMMENT "Staging the kr216 runtime sources"
+            VERBATIM)
+        add_dependencies(krc_target_runtime_kr216 krc_stage_sysroot)
         add_custom_target(krc_target_runtime_kr232 ALL
             ${_kr232_package_commands}
             COMMENT "Building the staged kr232 packages"

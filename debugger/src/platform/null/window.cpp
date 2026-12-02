@@ -69,9 +69,14 @@ std::unique_ptr<IVideoWindow> create_video_window() {
     return std::make_unique<NullVideoWindow>();
 }
 
-bool open_file_dialog(std::string& path) {
+bool open_file_dialog(std::string& path, std::string_view initial_directory) {
     (void)path;
+    (void)initial_directory;
     return false;
+}
+
+std::filesystem::path executable_directory() {
+    return {};
 }
 
 std::string clipboard_text() {

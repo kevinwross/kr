@@ -2814,7 +2814,6 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             update_scroll(SurfacePanel::Source);
             const int line = scroll_state(SurfacePanel::Source).offset + row + 1;
             const SourceFile* source = current_source();
-            std::fprintf(stderr, "DEBUG gutter x=%d y=%d row=%d line=%d source=%p text=%zu\\n", event.x, event.y, row, line, static_cast<const void*>(source), source_state.text.size());
             if (source != nullptr && line > 0 &&
                 line <= static_cast<int>(source_state.text.size())) {
                 toggle_line_breakpoint(source->path, line);

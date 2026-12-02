@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <memory>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <string_view>
 
 #include "krdbg/canvas.h"
@@ -96,7 +98,13 @@ public:
 
 // M0 stubs: the host wires the picker and the clipboard when LOAD and the COM
 // panel land (M5 and M2).
-bool open_file_dialog(std::string& path);
+// Opens the native picker, starting in `initial_directory` when it is not empty.
+// A cancelled dialog is a refusal, not an error.
+bool open_file_dialog(std::string& path, std::string_view initial_directory = {});
+
+// The directory holding the running executable; empty when the platform cannot
+// report it. Used to find the toolchain and the project root beside the binary.
+[[nodiscard]] std::filesystem::path executable_directory();
 std::string clipboard_text();
 
 } // namespace krdbg::platform

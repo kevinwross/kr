@@ -47,8 +47,14 @@ bool discover_toolchain(const std::filesystem::path& prefix,
         return false;
     }
     paths.prefix = prefix;
+    // An installed prefix keeps the tools in bin/; a build collection (the tree's
+    // canonical bin/ and bin/debug/) keeps them directly in the collection root.
     paths.krc = executable(prefix / "bin", "krc");
     paths.krld = executable(prefix / "bin", "krld");
+    if (!std::filesystem::exists(paths.krc) || !std::filesystem::exists(paths.krld)) {
+        paths.krc = executable(prefix, "krc");
+        paths.krld = executable(prefix, "krld");
+    }
     paths.sysroot = prefix / "share" / "krc" / "sysroot";
     if (!std::filesystem::exists(paths.krc)) {
         error = "krc is not installed under " + paths.krc.string();
@@ -79,7 +85,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         return result;
     }
     if (options.target != "kr32" && options.target != "kr16" &&
-        options.target != "kr232") {
+        options.target != "kr216" && options.target != "kr232") {
         result.error = "unsupported target '" + options.target + "'";
         return result;
     }
@@ -169,7 +175,67 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             runtime.push_back(package.string());
         }
     }
-    if (options.target == "kr32") {
+    if (options.target == "kr216") {
+        // The compiler tests' recipe: compile the five runtime sources, then link
+        // the program object with krld and no explicit --target. The staging target
+        // in krc/CMakeLists puts the sources beside the other staged runtimes.
+        std::vector<std::string> objects;
+        if (assembly) {
+            objects.push_back(source.string());
+        } else {
+            std::vector<std::string> compile = common;
+            compile.push_back("-c");
+            compile.push_back(source.string());
+            compile.push_back("-o");
+            compile.push_back(object.string());
+            const ProcessResult compiled = run_process(paths_.krc, compile);
+            append(result.log, compiled.output);
+            if (compiled.exit_code != 0) {
+                result.error = "krc failed";
+                return result;
+            }
+            objects.push_back(object.string());
+        }
+        std::vector<std::string> runtime_objects;
+        for (const char* name : {"crt0.s", "syscalls.s", "eh.s", "libc.c", "display.c"}) {
+            const std::filesystem::path runtime_source =
+                paths_.sysroot / "kr216" / "lib" / name;
+            if (!std::filesystem::exists(runtime_source)) {
+                result.error = "the kr216 runtime is not staged under " +
+                               runtime_source.string();
+                return result;
+            }
+            std::filesystem::path runtime_object =
+                output_directory / (stem + "-" + std::filesystem::path(name).stem().string() +
+                                    ".kro");
+            std::vector<std::string> compile = common;
+            compile.push_back("-c");
+            compile.push_back(runtime_source.string());
+            compile.push_back("-o");
+            compile.push_back(runtime_object.string());
+            const ProcessResult compiled = run_process(paths_.krc, compile);
+            append(result.log, compiled.output);
+            if (compiled.exit_code != 0) {
+                result.error = std::string("krc failed to compile the kr216 runtime ") + name;
+                return result;
+            }
+            runtime_objects.push_back(runtime_object.string());
+        }
+        std::vector<std::string> link = objects;
+        link.insert(link.end(), runtime_objects.begin(), runtime_objects.end());
+        link.push_back("-o");
+        link.push_back(image.string());
+        link.push_back("--entry=" + options.entry);
+        if (!options.source_root.empty()) {
+            link.push_back("--source-root=" + options.source_root);
+        }
+        const ProcessResult linked = run_process(paths_.krld, link);
+        append(result.log, linked.output);
+        if (linked.exit_code != 0) {
+            result.error = "krld failed";
+            return result;
+        }
+    } else if (options.target == "kr32") {
         runtime = {
             (paths_.sysroot / "kr32" / "lib" / "crt0.s").string(),
             (paths_.sysroot / "kr32" / "lib" / "fileio.s").string(),
@@ -238,7 +304,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                 return result;
             }
         }
-    } else {
+    } else if (options.target != "kr216") {
         std::vector<std::string> objects;
         if (assembly) {
             objects.push_back(source.string());

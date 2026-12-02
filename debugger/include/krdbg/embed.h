@@ -20,6 +20,7 @@ namespace krdbg::embed {
 // One machine's debug session request, filled from its surface-2 options.
 struct DebugOptions {
     std::string image;         // container image; empty when not given
+    std::string target;        // build target for --load sources
     bool embedded_os = false;  // kr32's `dbg os`
     std::string load;          // --load source or image
     std::string toolchain;     // --toolchain prefix (with --load of a source)
@@ -37,6 +38,16 @@ struct DebugOptions {
 // selector ("--kr32", "--kr216", "--kr232"); `embedded_os` selects its "-os" form.
 [[nodiscard]] std::vector<std::string> command_arguments(const DebugOptions& options,
                                                          std::string_view image_flag);
+
+// The toolchain collection beside the executable (canonical bin/ or an
+// installed prefix), or empty when none is found. Used when --toolchain is not
+// given, so loading a source from the debugger window works out of the box.
+[[nodiscard]] std::string default_toolchain_prefix();
+
+// The checkout root: the nearest ancestor of the executable that holds the
+// tree's CMakePresets.json or migration.md; the executable directory otherwise.
+// This is where the load dialog and source roots start.
+[[nodiscard]] std::string project_root();
 
 int run(std::span<const std::string_view> arguments);
 

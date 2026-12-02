@@ -197,12 +197,17 @@ private:
             return {krcm::app::StopKind::HostError, 0};
         }
         krdbg::embed::DebugOptions options;
+        options.target = "kr32";
+        options.toolchain = debugger_.toolchain.empty()
+                                ? krdbg::embed::default_toolchain_prefix()
+                                : debugger_.toolchain;
+        options.source_root = debugger_.source_root.empty()
+                                  ? krdbg::embed::project_root()
+                                  : debugger_.source_root;
+        options.source_root_set = true;
         options.embedded_os = image_path_ == "os";
         options.image = image_path_ == "os" ? std::string{} : image_path_;
         options.load = debugger_.load;
-        options.toolchain = debugger_.toolchain;
-        options.source_root = debugger_.source_root;
-        options.source_root_set = debugger_.source_root_set;
         options.break_line = debugger_.break_line;
         options.instructions = debugger_.instructions;
         options.frames = debugger_.frames;

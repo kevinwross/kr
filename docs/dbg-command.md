@@ -170,3 +170,16 @@ not the process status of a debug session.
   and shipped with each VM including the release archive, `krdbg_demo` is the test /
   screenshot harness, and the contract, help, schema golden, tests, gates, release
   archive and docs reflect it.
+
+## Defaults
+
+- **Toolchain:** without `--toolchain`, the VM looks beside its executable for a
+  collection (`bin/`, `bin/debug/`) or an installed prefix that has `krc`, `krld`
+  and `share/krc/sysroot`. The canonical collections stage the sysroot, so loading a
+  source from the debugger window works with no flags. The `kr216` runtime sources
+  are staged the same way and the build chain links them.
+- **Load directory:** the LOAD dialog and the source roots start at the project root —
+  the nearest ancestor of the executable holding `CMakePresets.json` or
+  `migration.md` — falling back to the executable's directory.
+- **Target:** a source loaded in a VM's `dbg` builds for that VM, not for `kr32`
+  by default.

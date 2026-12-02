@@ -220,7 +220,10 @@ a 64 KiB address space may not fit the stdio layer, so the file API may land bef
 | `--print-status` | flag | off | yes | yes | yes | krdbg `--print-status` |
 
 The debugger is **inside the VM executable**: the VM hosts the same krdbg surface and
-window the standalone demo used, with its own adapter linked. `dbg` is a session, so it
+window the standalone demo used, with its own adapter linked. Without `--toolchain` the
+VM looks for the toolchain beside its own executable (the canonical `bin/` or `bin/debug/`
+collection, or an installed prefix), and the LOAD dialog starts at the project root, so
+loading a source works with no flags. `dbg` is a session, so it
 also accepts the execution options where they describe the machine it debugs; the
 options above are the session controls. `--headless` renders and exits, which is how the
 automated rows drive the same host as the window.

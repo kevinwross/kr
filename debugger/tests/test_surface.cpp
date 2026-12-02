@@ -193,7 +193,6 @@ KRDBG_TEST(surface_popup_opens_from_the_gear_and_closes) {
 KRDBG_TEST(surface_source_gutter_controls_switch_and_pin) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect source = scene.surface->layout().source;
-    std::fprintf(stderr, "DEBUG gutter source=(%d,%d,%d,%d)\\n", source.x, source.y, source.width, source.height);
     CHECK(scene.click(source.x + 10, source.y + 28 + 4 * 16 + 8));
     std::vector<krdbg::BreakpointView> breakpoints = scene.session->breakpoints();
     CHECK_EQ(breakpoints.size(), 1U);

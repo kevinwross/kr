@@ -407,13 +407,17 @@ class DemoHost final : public krdbg::IHostServices {
 public:
     DemoHost() : aggregator_({&vm_, &ui_, &cc_, &ld_, &as_, &dbg_}) {}
 
+    void set_load_directory(std::string directory) {
+        load_directory_ = std::move(directory);
+    }
+
     bool choose_and_load(std::string& error) override {
         if (!load_callback) {
             error = "LOAD needs a host-provided path";
             return false;
         }
         std::string chosen;
-        if (krdbg::platform::open_file_dialog(chosen)) {
+        if (krdbg::platform::open_file_dialog(chosen, load_directory_)) {
             return load_callback(chosen, error);
         }
         const std::string configured = environment_value("KRDBG_LOAD_PATH");
@@ -590,6 +594,7 @@ public:
         return save_user_document(error);
     }
 
+    std::string load_directory_;
     std::function<bool(const std::string&, std::string&)> load_callback;
     std::function<bool(std::string&)> reload_callback;
     std::function<bool(std::string&)> kernel_callback;
@@ -950,7 +955,9 @@ int run(std::span<const std::string_view> arguments) {
         return 0;
     }
     if (options.source_root.empty()) {
-        options.source_root = std::filesystem::current_path().string();
+        const std::string root = krdbg::embed::project_root();
+        options.source_root =
+            root.empty() ? std::filesystem::current_path().string() : root;
     }
     if (options.kr232_kernel_path.empty() != options.kr232_program_path.empty()) {
         std::fprintf(stderr,
@@ -963,6 +970,7 @@ int run(std::span<const std::string_view> arguments) {
     // XDG equivalent); the project file is `.krdbg/settings.json` in the nearest
     // ancestor of the path named on the command line.
     DemoHost host;
+    host.set_load_directory(options.source_root);
     const std::string settings_path = settings_file_path();
     host.set_settings_path(settings_path);
 
@@ -1756,6 +1764,10 @@ std::vector<std::string> command_arguments(const DebugOptions& options,
         words.emplace_back(image_flag);
         words.push_back(options.image);
     }
+    if (!options.target.empty()) {
+        words.emplace_back("--target");
+        words.push_back(options.target);
+    }
     if (!options.load.empty()) {
         words.emplace_back("--load");
         words.push_back(options.load);
@@ -1790,6 +1802,60 @@ std::vector<std::string> command_arguments(const DebugOptions& options,
         words.emplace_back("--print-status");
     }
     return words;
+}
+
+namespace {
+
+bool is_toolchain(const std::filesystem::path& directory) {
+    std::error_code error;
+#if defined(_WIN32)
+    const auto tool = [&](const std::filesystem::path& base) {
+        return std::filesystem::exists(base / "krc.exe", error) &&
+               std::filesystem::exists(base / "krld.exe", error);
+    };
+#else
+    const auto tool = [&](const std::filesystem::path& base) {
+        return std::filesystem::exists(base / "krc", error) &&
+               std::filesystem::exists(base / "krld", error);
+    };
+#endif
+    return (tool(directory / "bin") || tool(directory)) &&
+           std::filesystem::exists(directory / "share" / "krc" / "sysroot", error);
+}
+
+}  // namespace
+
+std::string default_toolchain_prefix() {
+    const std::filesystem::path directory = krdbg::platform::executable_directory();
+    if (directory.empty()) {
+        return {};
+    }
+    for (const std::filesystem::path& candidate : {directory, directory.parent_path()}) {
+        if (is_toolchain(candidate)) {
+            return candidate.lexically_normal().string();
+        }
+    }
+    return {};
+}
+
+std::string project_root() {
+    const std::filesystem::path directory = krdbg::platform::executable_directory();
+    if (directory.empty()) {
+        return {};
+    }
+    std::error_code error;
+    std::filesystem::path candidate = directory;
+    for (int depth = 0; depth < 8; ++depth) {
+        if (std::filesystem::exists(candidate / "CMakePresets.json", error) ||
+            std::filesystem::exists(candidate / "migration.md", error)) {
+            return candidate.string();
+        }
+        if (!candidate.has_parent_path() || candidate.parent_path() == candidate) {
+            break;
+        }
+        candidate = candidate.parent_path();
+    }
+    return directory.string();
 }
 
 }  // namespace krdbg::embed
