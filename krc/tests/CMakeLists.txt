@@ -89,6 +89,14 @@ endif()
 krc_apply_sanitizers(krc_tests)
 
 add_test(NAME krc_tests COMMAND krc_tests)
+add_test(NAME krc_install_version_header
+    COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${PROJECT_BINARY_DIR}
+            -DWORK=${KRC_TEST_OUTPUT_DIR}/install-version-header
+            "-DCONFIG=$<CONFIG>"
+            -DCXX=${CMAKE_CXX_COMPILER}
+            -DCXX_ID=${CMAKE_CXX_COMPILER_ID}
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckInstalledVersionHeader.cmake)
 
 # The vmcli surface is also runnable on its own, so a failing contract row names
 # itself in the log instead of hiding inside the one whole-unit row.

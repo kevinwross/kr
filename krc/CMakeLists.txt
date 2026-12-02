@@ -26,7 +26,7 @@ else()
 endif()
 set(KRC_BUILD_COMPILER "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 string(CONFIGURE
-    "#pragma once\n\n#define KRC_BUILD_REVISION \"@KRC_BUILD_REVISION@\"\n#define KRC_BUILD_COMPILER \"@KRC_BUILD_COMPILER@\"\n"
+    "#pragma once\n\n// The build tree defines KRC_BUILD_TYPE per configuration; an installed package\n// has no compiler definition, so the stamp supplies the configure-time fallback.\n#ifndef KRC_BUILD_TYPE\n#define KRC_BUILD_TYPE \"@KRC_BUILD_TYPE@\"\n#endif\n#define KRC_BUILD_REVISION \"@KRC_BUILD_REVISION@\"\n#define KRC_BUILD_COMPILER \"@KRC_BUILD_COMPILER@\"\n"
     KRC_BUILD_STAMP_CONTENT @ONLY)
 file(WRITE "${PROJECT_BINARY_DIR}/generated/krc/version_stamp.h" "${KRC_BUILD_STAMP_CONTENT}")
 # Every tool that reports its version reads the stamp, so the directory is on the
@@ -366,6 +366,9 @@ install(TARGETS ${KRC_INSTALL_TARGETS}
 # The package headers. The presenter assets that used to sit beside these now
 # ship with the krcm package, which owns them.
 install(DIRECTORY include/krc DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+# version.h includes the generated stamp, so the installed prefix must carry it.
+install(FILES "${PROJECT_BINARY_DIR}/generated/krc/version_stamp.h"
+    DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/krc")
 install(EXPORT krcTargets
     NAMESPACE krc::
     FILE krc-targets.cmake

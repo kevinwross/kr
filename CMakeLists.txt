@@ -61,6 +61,18 @@ foreach(component IN LISTS KR_COMPONENTS)
     add_subdirectory("${component}")
 endforeach()
 
+# The cross-VM uniformity matrix (gaps.md G-212): same family surface, names and
+# diagnostics on all three machines.
+if(TARGET kr32 AND TARGET kr216 AND TARGET kr232)
+    add_test(NAME family_uniformity
+        COMMAND ${CMAKE_COMMAND}
+                -DKR32=$<TARGET_FILE:kr32>
+                -DKR216=$<TARGET_FILE:kr216>
+                -DKR232=$<TARGET_FILE:kr232>
+                -P "${KR_ROOT_DIR}/cmake/CheckFamilyUniformity.cmake")
+    set_tests_properties(family_uniformity PROPERTIES LABELS "integration")
+endif()
+
 # The default presets fill their collection: Release -> bin/, Debug -> bin/debug/.
 # Check builds (clang, sanitizer) set KR_BIN_COLLECT=OFF so they never overwrite it.
 option(KR_BIN_COLLECT "Copy the shipped executables into the tree bin/ collections" ON)
