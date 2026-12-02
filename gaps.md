@@ -187,8 +187,6 @@ Still open or explicitly not closed:
 - **G-106 — kr32 dead code.** No provably-dead artifact remains; `tools/font8x16` and the
   remaining examples are cited by docs/P0, so they stay until those citations change.
 - **G-208 — ARM64 gate.** Deferred at the owner's suspension (2026-12-01).
-- **G-213, G-214 — krdbg settings usefulness and font size.** Registered 2026-12-02 from
-  the owner's review; workstream D, next steps in their rows.
 - **G-215 — KR32 loop-carried named locals at -O2.** The kernel paging loop keeps its
   `index` slot and per-value temporaries; see the row for evidence and the closure path.
 - **G-216 — KR32 1024-bound compare.** The paging loop's bound 1024 is one past the
