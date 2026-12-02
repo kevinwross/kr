@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -122,6 +123,84 @@ const ir::ConstantInt* inline_literal(const ir::Value* value) {
     }
     const auto* constant = static_cast<const ir::ConstantInt*>(value);
     return fits_inline_literal(constant->value) ? constant : nullptr;
+}
+
+// The literal form of a comparison against a constant, and the predicate that
+// literal belongs to.
+struct InlineCompare {
+    ir::ICmpPredicate predicate = ir::ICmpPredicate::Eq;
+    std::int64_t literal = 0;
+};
+
+// The inline form of `left <predicate> right` when `right` is a constant.
+//
+// The inline field is a signed 11-bit immediate (fits_inline_literal), so a bound
+// of 1024 - or the signed boundary -1025 - cannot be named directly and reached
+// the ALU through a materialised register. The comparison it belongs to has an
+// equivalent adjacent form that names the neighbour: `x < 1024` is `x <= 1023`,
+// `x <= -1025` is `x < -1024`, and likewise for the unsigned and `>` pairs; the
+// integer domain is discrete, so the neighbouring constant changes only which
+// predicate tests it. The rewrite is taken only when the original literal misses
+// the field and the neighbour fits it, so a comparison whose literal already fits
+// - or whose neighbour also does not - keeps exactly the form the IR wrote.
+std::optional<InlineCompare> inline_compare(ir::ICmpPredicate predicate,
+                                            const ir::Value* right) {
+    const auto* constant = dynamic_cast<const ir::ConstantInt*>(right);
+    if (!constant) {
+        return std::nullopt;
+    }
+    if (fits_inline_literal(constant->value)) {
+        return InlineCompare{predicate, constant->value};
+    }
+    ir::ICmpPredicate moved = predicate;
+    std::int64_t step = 0;
+    switch (predicate) {
+    case ir::ICmpPredicate::Ult:
+        moved = ir::ICmpPredicate::Ule;
+        step = -1;
+        break;
+    case ir::ICmpPredicate::Ule:
+        moved = ir::ICmpPredicate::Ult;
+        step = 1;
+        break;
+    case ir::ICmpPredicate::Ugt:
+        moved = ir::ICmpPredicate::Uge;
+        step = 1;
+        break;
+    case ir::ICmpPredicate::Uge:
+        moved = ir::ICmpPredicate::Ugt;
+        step = -1;
+        break;
+    case ir::ICmpPredicate::Slt:
+        moved = ir::ICmpPredicate::Sle;
+        step = -1;
+        break;
+    case ir::ICmpPredicate::Sle:
+        moved = ir::ICmpPredicate::Slt;
+        step = 1;
+        break;
+    case ir::ICmpPredicate::Sgt:
+        moved = ir::ICmpPredicate::Sge;
+        step = 1;
+        break;
+    case ir::ICmpPredicate::Sge:
+        moved = ir::ICmpPredicate::Sgt;
+        step = -1;
+        break;
+    case ir::ICmpPredicate::Eq:
+    case ir::ICmpPredicate::Ne:
+        // Equality has no adjacent form: both operands are named, not bounded.
+        return std::nullopt;
+    }
+    if ((step < 0 && constant->value == std::numeric_limits<std::int64_t>::min()) ||
+        (step > 0 && constant->value == std::numeric_limits<std::int64_t>::max())) {
+        return std::nullopt;
+    }
+    const auto adjacent = constant->value + step;
+    if (!fits_inline_literal(adjacent)) {
+        return std::nullopt;
+    }
+    return InlineCompare{moved, adjacent};
 }
 
 std::string condition_for(ir::ICmpPredicate predicate) {
@@ -2111,6 +2190,23 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         }
         store_value(out, function, layout, instruction, destination);
     };
+    // Emits the compare for an integer comparison and returns the predicate the
+    // branch must test. The inline form may have rewritten the predicate to its
+    // equivalent neighbouring one, so both call sites branch on the returned
+    // value rather than on the IR's stored predicate.
+    const auto emit_integer_compare = [&](const ir::Instruction& compare) {
+        const auto left =
+            compare_operand(out, function, layout, compare.operands[0], 0);
+        if (const auto literal =
+                inline_compare(compare.icmp_predicate, compare.operands[1])) {
+            emit_compare(out, left, machine::Operand::immediate(literal->literal));
+            return literal->predicate;
+        }
+        const auto right =
+            compare_operand(out, function, layout, compare.operands[1], 1);
+        emit_compare(out, left, right);
+        return compare.icmp_predicate;
+    };
 
     switch (instruction.opcode) {
     case ir::Opcode::FAdd: {
@@ -2489,26 +2585,18 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
             emit_wide_icmp(out, function, layout, instruction);
             break;
         }
-        const auto left = compare_operand(out, function, layout,
-                                          instruction.operands[0], 0);
-        if (const auto* literal = inline_literal(instruction.operands[1])) {
-            emit_compare(out, left, machine::Operand::immediate(literal->value));
-        } else {
-            const auto right = compare_operand(out, function, layout,
-                                               instruction.operands[1], 1);
-            emit_compare(out, left, right);
-        }
+        const auto predicate = emit_integer_compare(instruction);
         emit_move(out, machine::Operand::physical(2), machine::Operand::immediate(0));
         const auto serial = compare_label_counter_++;
         const auto true_label = ".L" + function.name + ".icmp." +
                                 std::to_string(serial) + ".true";
         const auto done_label = ".L" + function.name + ".icmp." +
                                 std::to_string(serial) + ".done";
-        if (const auto opcode = machine::mnemonic_to_opcode(
-                condition_for(instruction.icmp_predicate))) {
+        if (const auto opcode =
+                machine::mnemonic_to_opcode(condition_for(predicate))) {
             emit_jump(out, *opcode, true_label);
         } else {
-            out += "        " + condition_for(instruction.icmp_predicate) + " " + true_label +
+            out += "        " + condition_for(predicate) + " " + true_label +
                    "\n";
         }
         emit_jump(out, machine::Opcode::Jump, done_label);
@@ -2537,20 +2625,12 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         if (const auto* condition =
                 dynamic_cast<const ir::Instruction*>(instruction.operands[0]);
             condition && folded_conditions_.count(condition) != 0) {
-            const auto left = compare_operand(out, function, layout,
-                                              condition->operands[0], 0);
-            if (const auto* literal = inline_literal(condition->operands[1])) {
-                emit_compare(out, left, machine::Operand::immediate(literal->value));
-            } else {
-                const auto right = compare_operand(out, function, layout,
-                                                   condition->operands[1], 1);
-                emit_compare(out, left, right);
-            }
-            if (const auto opcode = machine::mnemonic_to_opcode(
-                    condition_for(condition->icmp_predicate))) {
+            const auto predicate = emit_integer_compare(*condition);
+            if (const auto opcode =
+                    machine::mnemonic_to_opcode(condition_for(predicate))) {
                 emit_jump(out, *opcode, block_label(function, *instruction.successors[0]));
             } else {
-                out += "        " + condition_for(condition->icmp_predicate) + " " +
+                out += "        " + condition_for(predicate) + " " +
                        block_label(function, *instruction.successors[0]) + "\n";
             }
             emit_jump(out, machine::Opcode::Jump,

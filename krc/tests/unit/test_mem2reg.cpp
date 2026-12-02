@@ -429,3 +429,118 @@ TEST_CASE("A temporary whose last load is dead loses its stores and its alloca")
     CHECK(fixture.print().find("store") == std::string::npos);
 }
 
+TEST_CASE("A loop body's second read of a recorded local reuses the first") {
+    // G-215: a named loop counter keeps its frame home (the store and the alloca
+    // survive, because the debugger reads the slot), but the loop body reads it
+    // twice with no store between, and the second read is the first one's result.
+    // The header's read is a different block and a different iteration's value, so
+    // it stays: this is the same-block half of the round trip, not the whole one,
+    // which needs a register-location record to remove.
+    Fixture fixture;
+    const auto i32 = fixture.module.types().int_type(32);
+    auto* entry = fixture.function->add_block("entry");
+    auto* header = fixture.function->add_block("loop.header");
+    auto* body = fixture.function->add_block("loop.body");
+    auto* exit = fixture.function->add_block("loop.exit");
+
+    krc::ir::IRBuilder builder(fixture.module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i32, 0, "index.addr");
+    builder.create_store(fixture.module.constant_int(i32, 0), slot);
+    builder.create_br(header);
+
+    builder.set_insert_point(header);
+    auto* current = builder.create_load(i32, slot, false, 0, "current");
+    auto* more = builder.create_icmp(krc::ir::ICmpPredicate::Ult, current,
+                                      fixture.module.constant_int(i32, 16), "more");
+    builder.create_cond_br(more, body, exit);
+
+    builder.set_insert_point(body);
+    auto* first = builder.create_load(i32, slot, false, 0, "first");
+    auto* second = builder.create_load(i32, slot, false, 0, "second");
+    auto* updated = builder.create_add(first, second, "updated");
+    builder.create_store(updated, slot);
+    builder.create_br(header);
+
+    builder.set_insert_point(exit);
+    builder.create_ret(fixture.module.constant_int(i32, 0));
+    REQUIRE(fixture.verifies());
+
+    const auto change = krc::ir::eliminate_redundant_loads(
+        fixture.module, krc::ir::LoadForwardingPolicy::RegisterLocalValues);
+    CHECK(change.instructions_removed == 1);
+    CHECK(fixture.verifies());
+
+    // One read in the header, one in the body: the debug home (the alloca and its
+    // two stores) survives the forwarding unchanged.
+    CHECK(fixture.count("= load") == 2);
+    CHECK(fixture.print().find("%index.addr = alloca") != std::string::npos);
+    CHECK(fixture.count("store") == 2);
+    CHECK(fixture.print().find("%first") != std::string::npos);
+    CHECK(fixture.print().find("%second") == std::string::npos);
+
+    // The repeated load is gone for good: a second round finds nothing.
+    const auto again = krc::ir::eliminate_redundant_loads(
+        fixture.module, krc::ir::LoadForwardingPolicy::RegisterLocalValues);
+    CHECK(again.instructions_removed == 0);
+}
+
+TEST_CASE("A call between two reads keeps the second load for a register target") {
+    // Forwarding a same-block read is only free while the earlier load stays in a
+    // register. A call between the two would force it out of the register, so the
+    // register-local policy keeps the second load; a frame-per-value target reads
+    // a slot either way and may forward. The slot is written on both arms so the
+    // reaching-store half of the pass has nothing to forward and this case
+    // isolates the repeated-load half.
+    const auto build = [](Fixture& fixture) {
+        const auto i32 = fixture.module.types().int_type(32);
+        const auto callee_type =
+            fixture.module.types().function_type(i32, std::vector<krc::ir::TypePtr>{i32});
+        auto* callee =
+            fixture.module.add_function("ext", callee_type, krc::ir::Linkage::External,
+                                        true);
+        static_cast<void>(callee->add_parameter(i32, "value"));
+        auto* entry = fixture.function->add_block("entry");
+        auto* take_left = fixture.function->add_block("take.left");
+        auto* take_right = fixture.function->add_block("take.right");
+        auto* join = fixture.function->add_block("join");
+        krc::ir::IRBuilder builder(fixture.module.types());
+        builder.set_insert_point(entry);
+        auto* slot = builder.create_alloca(i32, 0, "named.addr");
+        auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, fixture.flag,
+                                              fixture.module.constant_int(i32, 0), "cond");
+        builder.create_cond_br(condition, take_left, take_right);
+
+        builder.set_insert_point(take_left);
+        builder.create_store(fixture.left, slot);
+        builder.create_br(join);
+
+        builder.set_insert_point(take_right);
+        builder.create_store(fixture.right, slot);
+        builder.create_br(join);
+
+        builder.set_insert_point(join);
+        auto* first = builder.create_load(i32, slot, false, 0, "first");
+        auto* called = builder.create_call(callee, {first}, i32, "called");
+        auto* second = builder.create_load(i32, slot, false, 0, "second");
+        builder.create_ret(builder.create_add(called, second, "sum"));
+    };
+
+    Fixture register_fixture;
+    build(register_fixture);
+    REQUIRE(register_fixture.verifies());
+    const auto kept = krc::ir::eliminate_redundant_loads(
+        register_fixture.module, krc::ir::LoadForwardingPolicy::RegisterLocalValues);
+    CHECK(kept.instructions_removed == 0);
+    CHECK(register_fixture.verifies());
+    CHECK(register_fixture.count("= load") == 2);
+
+    Fixture frame_fixture;
+    build(frame_fixture);
+    REQUIRE(frame_fixture.verifies());
+    const auto forwarded = krc::ir::eliminate_redundant_loads(
+        frame_fixture.module, krc::ir::LoadForwardingPolicy::All);
+    CHECK(forwarded.instructions_removed == 1);
+    CHECK(frame_fixture.verifies());
+    CHECK(frame_fixture.count("= load") == 1);
+}

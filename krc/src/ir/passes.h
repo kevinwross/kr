@@ -28,10 +28,12 @@ struct PassChange {
 };
 
 // Folds a pure integer operation whose operands are all constants into a constant
-// of the operation's own type, then rewrites every use. Only 32- and 64-bit
-// results are folded: on a narrower type the backend keeps the value in a whole
-// word and truncates at the store, so a folded constant would carry a different
-// bit pattern than the sequence it replaces.
+// of the operation's own type, then rewrites every use. A bitcast between two
+// same-width integer types folds to the same constant in the result type: it
+// reinterprets one word, and an integer constant's word is its value. Only 32-
+// and 64-bit results are folded: on a narrower type the backend keeps the value
+// in a whole word and truncates at the store, so a folded constant would carry a
+// different bit pattern than the sequence it replaces.
 //
 // Nothing that can trap is folded — no division, no remainder — and a shift is
 // folded only when its count is inside the type's width, because the backend
@@ -162,7 +164,13 @@ enum class LoadForwardingPolicy {
 //      and initialization a must analysis; together they mean the store executes
 //      on every path before the load, and the stored value dominates the store,
 //      so the replacement dominates the load, a loop's back edge included; or
-//  (b) no instruction uses its result, terminators and phi incoming values
+//  (b) an earlier load of the same slot in the same block reaches it with no
+//      store between, so the later load is the earlier load's result. Both loads
+//      read one object the address cannot escape to, so the two reads agree, and
+//      the earlier load dominates the later one. This is what removes a loop
+//      body's second and third reads of a recorded local while the frame slot,
+//      and the store that maintains it, stay for the debugger; or
+//  (c) no instruction uses its result, terminators and phi incoming values
 //      included, so the read is unobservable.
 //
 // It refuses, and why:

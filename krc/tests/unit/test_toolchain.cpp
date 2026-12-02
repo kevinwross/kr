@@ -531,3 +531,149 @@ TEST_CASE("A function's definition line maps to its entry address") {
         CHECK_MESSAGE(at_entry, "target " << static_cast<int>(target));
     }
 }
+
+TEST_CASE("A recorded loop local keeps its KDBG home while its body reads are forwarded") {
+    // G-215: at -O2 the optimiser may replace a loop body's second and third reads
+    // of a recorded local with the first read, but a named variable's frame home
+    // must survive: KDBG still describes the slot, and the store that maintains it
+    // is still emitted. The V record's own offset is used to find the slot in the
+    // assembly, so this pins the promise the debugger relies on rather than a
+    // particular frame layout: the body still reads the slot once (its first
+    // read), the latch still reads it (the value it increments), and the two
+    // assignments still write it.
+    const std::string text =
+        "int walk(int *data, int limit) {\n"
+        "    int total = 0;\n"
+        "    for (int index = 0; index < limit; ++index) {\n"
+        "        data[index] = index + index;\n"
+        "        total += index;\n"
+        "    }\n"
+        "    return total;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    return walk((int *)0, 4) + walk((int *)0, 5);\n"
+        "}\n";
+    krc::toolchain::Options options;
+    options.optimize = 2;
+    options.target = krc::toolchain::Target::Kr32;
+    const auto compiled = krc::toolchain::compile(source("g215_loop.c", text), options);
+    REQUIRE_MESSAGE(compiled.ok, compiled.error);
+
+    const auto built =
+        krc::toolchain::build(std::vector<krc::toolchain::Source>{source("g215_loop.c", text)},
+                              options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    krc::debug::KdbgImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::debug::decode_kdbg_image(built.image, image, error), error);
+
+    bool walk_defined = false;
+    for (const auto& function : image.functions) {
+        walk_defined = walk_defined || function.name == "walk";
+    }
+    REQUIRE_MESSAGE(walk_defined, "walk was inlined out of the image");
+
+    const krc::debug::KdbgVariable* index = nullptr;
+    for (const auto& variable : image.variables) {
+        if (variable.function == "walk" && variable.name == "index") {
+            index = &variable;
+        }
+    }
+    REQUIRE_MESSAGE(index != nullptr, "KDBG lost the recorded local's V record");
+    CHECK(index->offset > 0);
+
+    // Only the function's own body: a slot offset is not unique across functions.
+    const auto begin = compiled.assembly.find(".Lwalk.begin:");
+    const auto finish = compiled.assembly.find(".Lwalk.end:");
+    REQUIRE(begin != std::string::npos);
+    REQUIRE(finish != std::string::npos);
+    REQUIRE(begin < finish);
+    const auto body = compiled.assembly.substr(begin, finish - begin);
+    const auto slot = "[R7 + " + std::to_string(index->offset) + "]";
+    const auto count = [&body](const std::string& operation, const std::string& operand) {
+        std::size_t total = 0;
+        for (auto at = body.find(operation);
+             at != std::string::npos; at = body.find(operation, at + 1)) {
+            const auto line_end = body.find('\n', at);
+            const auto line = body.substr(at, line_end == std::string::npos
+                                                  ? std::string::npos
+                                                  : line_end - at);
+            if (line.find(operand) != std::string::npos) {
+                ++total;
+            }
+        }
+        return total;
+    };
+    // One read in the header, one in the body, one in the latch: the body's
+    // repeated reads are one value. The debug home is still written at both
+    // assignments, so a breakpoint in the function reads the slot.
+    CHECK_MESSAGE(count("LOAD ", slot) == 3, body);
+    CHECK_MESSAGE(count("STORE ", slot) == 2, body);
+}
+
+namespace {
+
+// One translation unit compiled for KR32 at -O2, which is the level the OS
+// images are built at; the assembly is what each comparison case inspects. The
+// source text comes from memory, so the case pins the code generation, not a
+// path in the tree.
+std::string compile_for_kr32_at_o2(std::string_view text) {
+    krc::toolchain::Options options;
+    options.optimize = 2;
+    const auto compiled = krc::toolchain::compile(source("bound.c", text), options);
+    REQUIRE_MESSAGE(compiled.ok, compiled.error);
+    return compiled.assembly;
+}
+
+}  // namespace
+
+TEST_CASE("An unsigned 2^n bound compares inline through 2^n-1") {
+    // G-216: the KR32 ALU inline immediate is a signed 11-bit field, so the paging
+    // loop's `index < 1024` cannot name its bound and used to pay a materialised
+    // register. `index <= 1023` is the same comparison and names its bound inline;
+    // the bitcast IRGen puts around the unsigned literal must not hide the
+    // constant from that choice.
+    const auto assembly = compile_for_kr32_at_o2(
+        "unsigned int clear(unsigned int *code) {\n"
+        "    unsigned int index = 0;\n"
+        "    while (index < 1024) {\n"
+        "        code[index] = 0;\n"
+        "        ++index;\n"
+        "    }\n"
+        "    return index;\n"
+        "}");
+    CHECK_MESSAGE(assembly.find("#1023") != std::string::npos, assembly);
+    CHECK_MESSAGE(assembly.find("#1024") == std::string::npos, assembly);
+}
+
+TEST_CASE("The inline compare canonicalisation covers signed and negative bounds") {
+    // The `>=` and `<=` pairs move the constant the other way and flip the
+    // strictness so the neighbouring constant is the same comparison:
+    // `value >= 1024` is `value > 1023`, and `value <= -1025` is `value < -1024`.
+    const auto above =
+        compile_for_kr32_at_o2("int at_least(int value) { return value >= 1024; }");
+    CHECK_MESSAGE(above.find("#1023") != std::string::npos, above);
+    CHECK_MESSAGE(above.find("#1024") == std::string::npos, above);
+    CHECK_MESSAGE(above.find("JGT") != std::string::npos, above);
+
+    const auto at_most =
+        compile_for_kr32_at_o2("int at_most(int value) { return value <= -1025; }");
+    CHECK_MESSAGE(at_most.find("#-1024") != std::string::npos, at_most);
+    CHECK_MESSAGE(at_most.find("#-1025") == std::string::npos, at_most);
+    CHECK_MESSAGE(at_most.find("JLT") != std::string::npos, at_most);
+}
+
+TEST_CASE("A comparison whose literal already fits keeps its form") {
+    // The rewrite is for an out-of-range literal only: a literal already inside
+    // the field, and one no neighbour brings into it, keep exactly the comparison
+    // the IR wrote, so the pass cannot churn every compare in the tree.
+    const auto fitting =
+        compile_for_kr32_at_o2("int below(int value) { return value < 1023; }");
+    CHECK_MESSAGE(fitting.find("JLT") != std::string::npos, fitting);
+    CHECK_MESSAGE(fitting.find("#1022") == std::string::npos, fitting);
+
+    const auto far =
+        compile_for_kr32_at_o2("int below(int value) { return value < 100000; }");
+    CHECK_MESSAGE(far.find("#100000") != std::string::npos, far);
+    CHECK_MESSAGE(far.find("#99999") == std::string::npos, far);
+}

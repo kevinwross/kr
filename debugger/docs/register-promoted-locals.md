@@ -10,6 +10,19 @@ is now `-O2`; named locals keep home slots, but small internal helpers may be
 inlined and lose their frames. The `-O2` paragraphs below record the pre-fix
 audit and are not current behaviour.
 
+**Update 2026-12-02 (G-215, partial).** The merged krc's `eliminate_redundant_loads`
+now also replaces a load with an earlier load of the same non-escaping slot in the
+same block when no store sits between (`src/ir/passes.cpp`). At `-O2` this removes a
+loop body's second and third reads of a recorded loop variable while every store and
+the alloca stay, so the `V` record and its half-open-free frame home remain true:
+`walk.index` keeps frame offset 24 across the change and the two assignments still
+write that slot. The cross-block read (the loop header's and the latch's read of the
+value the previous iteration stored) still costs a frame load and needs either a
+register location (`P`, no producer yet) or a backend that pins the loop-carried
+value; a `phi` does not help because KR32 gives a phi a frame slot, not a register.
+The remaining G-215 work is therefore the register-location producer, not another
+IR forwarding pass.
+
 **Question.** KR32 and its compilers coped with register promotion so a promoted local
 still appears in the debugger's Variables window. How did that work end to end, what do
 kr232 and krdbg do today, and what is the kr232 equivalent?

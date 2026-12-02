@@ -70,6 +70,26 @@ ConstantInt* fold_instruction(Module& module, const Instruction& instruction,
     if (bits != 32 && bits != 64) {
         return nullptr;
     }
+    // A bitcast between same-width integer types reinterprets one word as the
+    // other type, and for an integer constant the word is the value: the result
+    // is the same constant in the result type. IRGen emits these for the
+    // conversions C's usual arithmetic conversions make to a literal operand
+    // (`bitcast i32 1024 to i32` is 1024 as an unsigned operand), and while the
+    // cast is an instruction the backend cannot see the literal it carries and
+    // materialises it in a register instead.
+    if (instruction.opcode == Opcode::BitCast) {
+        if (instruction.operands.size() != 1 || !instruction.operands[0] ||
+            !instruction.operands[0]->type ||
+            instruction.operands[0]->type->kind != TypeKind::Integer ||
+            instruction.operands[0]->type->bits != bits) {
+            return nullptr;
+        }
+        const auto value = constant_operand(instruction.operands[0], folded);
+        if (!value) {
+            return nullptr;
+        }
+        return module.constant_int(instruction.type, *value);
+    }
     if (instruction.operands.size() != 2) {
         return nullptr;
     }
@@ -539,10 +559,13 @@ struct ReachingStores {
 // the load ends at that store. That store's value dominates the store by SSA
 // rules, so the replacement dominates the load it replaces, a loop's back edge
 // included -- a loop that stores a different value on its back edge leaves two
-// reaching stores and nothing is forwarded. The dead half removes a load from a
-// local slot whose result no instruction uses -- terminator operands and phi
-// incoming values count -- which is legal because the slot is a frame object the
-// program cannot address, so the read neither faults nor is observable.
+// reaching stores and nothing is forwarded. A load whose slot was already read
+// earlier in the same block and not stored since is replaced by that earlier
+// load: it is the same value, and the earlier load dominates it. The dead half
+// removes a load from a local slot whose result no instruction uses -- terminator
+// operands and phi incoming values count -- which is legal because the slot is a
+// frame object the program cannot address, so the read neither faults nor is
+// observable.
 std::size_t eliminate_redundant_loads_once(Function& function,
                                           LoadForwardingPolicy policy) {
     const auto slots = non_escaping_slots(function);
@@ -690,6 +713,35 @@ std::size_t eliminate_redundant_loads_once(Function& function,
         return instruction.opcode == Opcode::Call ||
                instruction.opcode == Opcode::Invoke;
     };
+    // Whether reading `value` where the load stands costs no more than the load
+    // it replaces, for a target that keeps a value in a register only inside one
+    // block: a constant, parameter or global is always free, an instruction must
+    // be a register the allocator already keeps across the gap -- same block, no
+    // call between, and not a call's own result (whose value the calling
+    // convention has already stored).
+    const auto register_readable = [&](const Value* value, const BasicBlock* block,
+                                       std::size_t load_position) {
+        if (value == nullptr || value->kind != ValueKind::Instruction) {
+            return true;
+        }
+        const auto* defining = static_cast<const Instruction*>(value);
+        if (defining->parent != block || is_call(*defining)) {
+            return false;
+        }
+        const auto position = position_in_block.find(defining);
+        if (position == position_in_block.end() ||
+            position->second >= load_position) {
+            return false;
+        }
+        for (std::size_t between = position->second + 1; between < load_position;
+             ++between) {
+            const auto& step = block->instructions[between];
+            if (step && is_call(*step)) {
+                return false;
+            }
+        }
+        return true;
+    };
     // Collect the loads one reaching store covers. An unreachable block has no
     // entry facts, so nothing in one is forwarded.
     std::unordered_map<const Instruction*, const Value*> replacements;
@@ -698,6 +750,11 @@ std::size_t eliminate_redundant_loads_once(Function& function,
             continue;
         }
         SlotFacts current = in[block.get()];
+        // The last surviving load of each slot in this block. Two loads of one
+        // slot with no store between them read the same value, so the later load
+        // is the earlier load's result. Only the earlier load stays, so a
+        // recorded `<variable>.addr` keeps its stores and its debug home.
+        std::map<const Value*, const Instruction*> last_load;
         for (std::size_t index = 0; index < block->instructions.size(); ++index) {
             const auto& instruction = block->instructions[index];
             if (!instruction) {
@@ -710,6 +767,7 @@ std::size_t eliminate_redundant_loads_once(Function& function,
                     ReachingStores definition;
                     definition.add(instruction.get());
                     current[slot] = definition;
+                    last_load.erase(slot);
                 }
                 continue;
             }
@@ -721,47 +779,36 @@ std::size_t eliminate_redundant_loads_once(Function& function,
             if (slot == nullptr || slots.count(slot) == 0 || !slots.at(slot)) {
                 continue;
             }
+            if (instruction->type == nullptr) {
+                continue;
+            }
+            const Value* replacement = nullptr;
             const auto fact = current.find(slot);
-            if (fact == current.end() || fact->second.many ||
-                fact->second.single == nullptr) {
+            if (fact != current.end() && !fact->second.many &&
+                fact->second.single != nullptr) {
+                const auto* stored = fact->second.single->operands.empty()
+                                         ? nullptr
+                                         : fact->second.single->operands[0];
+                if (stored != nullptr && stored->type == instruction->type &&
+                    (policy != LoadForwardingPolicy::RegisterLocalValues ||
+                     register_readable(stored, block.get(), index))) {
+                    replacement = stored;
+                }
+            }
+            if (replacement == nullptr) {
+                const auto previous = last_load.find(slot);
+                if (previous != last_load.end() &&
+                    previous->second->type == instruction->type &&
+                    (policy != LoadForwardingPolicy::RegisterLocalValues ||
+                     register_readable(previous->second, block.get(), index))) {
+                    replacement = previous->second;
+                }
+            }
+            if (replacement != nullptr) {
+                replacements[instruction.get()] = replacement;
                 continue;
             }
-            const auto* value = fact->second.single->operands.empty()
-                                    ? nullptr
-                                    : fact->second.single->operands[0];
-            if (value == nullptr || instruction->type == nullptr ||
-                value->type != instruction->type) {
-                continue;
-            }
-            if (policy == LoadForwardingPolicy::RegisterLocalValues &&
-                value->kind == ValueKind::Instruction) {
-                // The replacement must cost no more than the load it removes: a
-                // register the allocator already keeps across the gap, so same
-                // block, no call between, and not a call's own result (whose
-                // value the calling convention has already stored).
-                const auto* defining = static_cast<const Instruction*>(value);
-                if (defining->parent != block.get() || is_call(*defining)) {
-                    continue;
-                }
-                const auto position = position_in_block.find(defining);
-                if (position == position_in_block.end() ||
-                    position->second >= index) {
-                    continue;
-                }
-                bool crosses_call = false;
-                for (std::size_t between = position->second + 1; between < index;
-                     ++between) {
-                    const auto& step = block->instructions[between];
-                    if (step && is_call(*step)) {
-                        crosses_call = true;
-                        break;
-                    }
-                }
-                if (crosses_call) {
-                    continue;
-                }
-            }
-            replacements[instruction.get()] = value;
+            last_load[slot] = instruction.get();
         }
     }
 
