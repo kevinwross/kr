@@ -6,6 +6,14 @@ cmake_minimum_required(VERSION 3.28)
 # the whole tree.
 project(kr VERSION 0.2.0 LANGUAGES CXX)
 
+# MSVC embeds the build time in objects, archives and PE headers by default, so two
+# builds of the same source differ. /Brepro makes those fields content-derived; the
+# release verifier compares two builds byte for byte (migration.md P6).
+if(MSVC)
+    add_compile_options(/Brepro)
+    add_link_options(/Brepro)
+    string(APPEND CMAKE_STATIC_LINKER_FLAGS " /Brepro")
+endif()
 include(CTest)
 include(cmake/KrLayout.cmake)
 
@@ -56,3 +64,13 @@ if(KRC_BUILD_TESTS)
     endforeach()
 endif()
 
+# The release archive carries the contracts and the licence set beside the
+# binaries (migration.md P6).
+install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+    "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/migration.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/cli-contract.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gaps.md"
+    DESTINATION "share/doc/kr")

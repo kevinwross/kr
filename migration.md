@@ -843,8 +843,37 @@ clang test targets, as the compiler's own suite already did.
 
 **P5 exit is met (2026-12-02).** One command, one summary and one exit code per
 platform; the row-count table is asserted on every gate; the sanitizer and clang
-rows are green. ARM64 was not exercised: no such host is attached to this
-workspace, and the preset exists but is unproven. Next: P6, release packaging.
+rows are green. ARM64 was not exercised: no such host is attached to this workspace, and the
+preset exists but is unproven.
+
+**P6 progress (2026-12-02):** the Release install carries all five executables
+(`kr32`, `kr216`, `kr232`, `krc`, `krld`), the `krcm`/`krc` CMake packages, headers,
+the staged sysroot and runtime, and the contracts under `share/doc/kr`
+(`LICENSE`, notices, README, migration, CLI contract, gap register). The two VMs'
+executables now have install rules; the docs install was mis-scoped at first
+(destination expanded to `/doc/kr`) and was fixed before anything was packed.
+`scripts/release.ps1`/`release.sh` build one deterministic
+`kr-<version>-<platform>.zip` with a fixed timestamp and sorted entries plus
+`SHA256SUMS`; `scripts/verify-release.ps1`/`verify-release.sh` build it twice,
+compare the archives byte for byte, then unpack one and run it without the build
+tree: all three VMs print their surface-2 version, and the packaged `krc` compiles,
+assembles and links a C guest from the packaged sysroot and the packaged `kr32` runs
+it with exit 42. **Decisions recorded:** MSVC needs `/Brepro` (objects, archives and
+PE headers otherwise embed the build time, so two builds differed); the two builds
+use one build root, wiped in between, because host binaries record the
+configure-time staged sysroot path, and the archive's relocatability is proved
+separately by deleting the build tree before the unpacked tools run — the installed
+`krc` falls back to `<exe>/../share/krc/sysroot` when its recorded path is absent;
+and ZIP extraction in Python does not restore Unix mode bits, so the verifier
+applies the executable bit it recorded. **Archives are not committed** (Q13):
+`build/releases/` is output.
+
+**P6 exit is met (2026-12-02).** The Windows archive is 130 files; two builds are
+byte-identical (`sha256 47013e27…` class), the unpacked archive runs all three VMs and
+a compiled-and-run guest, and the Linux archive and verifier do the same
+(`sha256 1a3895f2…`). The standalone `krc`/`krcm` packages remain, with their
+install-and-consume rows green in every gated configuration. Next: P7, cleanup and
+retirement.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

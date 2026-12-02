@@ -77,6 +77,7 @@ add_subdirectory(tools)
 
 add_executable(kr216 src/entry.cpp)
 target_link_libraries(kr216 PRIVATE krcm::app_entry kr216_app)
+install(TARGETS kr216 RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 add_subdirectory(tests)
 

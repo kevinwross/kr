@@ -4,14 +4,38 @@ One repository for the KR teaching machines — **kr32**, **kr232** and **kr216*
 with their compiler (`krc`, `krld`), the shared host layer (`krcm`) and the debugger
 (`krdbg`).
 
-**Status:** P1 is complete (compiler, host layer and the top-level build in place; Windows
-Debug, Windows Release and Linux from the mirror are green, the two packages install and a
-separate consumer builds, and compiler parity is byte-identical). P2 has started with kr232
-imported under `vm/kr232`. The five existing repositories remain the authoritative trees
-until their phase replaces them.
+**Status:** P1–P5 are complete (compiler, host layer, all three VMs, debugger and the
+single gate in place; Windows Debug/Release and Linux gcc Debug/Release, clang and
+sanitize are green at measured row counts; the two packages install and separate
+consumers build; compiler parity is byte-identical). P6 (release packaging) is closing.
 
 **kr16 is out of scope.** It keeps its own repository and is not imported, built or released
 from this tree. The compiler's kr16 target support is removed with it.
+
+## Build
+
+```powershell
+cmake --preset windows-msvc-debug        # one configure for the whole tree
+cmake --build --preset windows-msvc-debug
+ctest --preset windows-msvc-debug
+```
+
+```sh
+cmake --preset linux-gcc-debug && cmake --build --preset linux-gcc-debug && ctest --preset linux-gcc-debug
+```
+
+The gate entry points are `scripts/gate-windows.ps1` and `scripts/gate-linux.sh`: each runs
+`scripts/doctor`, configures, builds, tests and asserts the row-count table.
+
+## Release
+
+`scripts/release.ps1` (Windows) and `scripts/release.sh` (Linux) install a Release configure
+into a staged prefix and pack it as one deterministic `kr-<version>-<platform>.zip` with
+`bin/`, `include/`, `lib/`, the staged sysroot/runtime and the contracts under
+`share/doc/kr`, plus `SHA256SUMS`. `scripts/verify-release.ps1` / `.sh` build it twice,
+compare the archives byte for byte, then unpack one and run all three VMs plus a
+compiled-and-run guest from the packaged tools and sysroot. Archives are build output and
+are not committed.
 
 ## Documents
 
@@ -25,9 +49,9 @@ from this tree. The compiler's kr16 target support is removed with it.
 
 ## Ground rules
 
-- The old repositories (`krcompiler`, `kr32`, `kr216`, `kr232`, `krdbg`) are read-only for
-  sources: no tracked file is edited, added, deleted or committed there. Their gates may
-  regenerate ignored build output.
+- The old repositories (`krcompiler`, `kr32`, `kr216`, `kr232`, `krdbg`) are frozen as
+  reference only: no tracked file is edited, added, deleted or committed there, and this
+  tree neither builds nor reads them.
 - Linux builds run from the ext4 mirror (`~/mirrors/<repo>`), never from `/mnt/c`.
 - Inner loop: Windows x64 Debug. Batch gate: Windows Debug + WSL. Milestone: Release,
   sanitize, and ARM64 when it is unsuspended.

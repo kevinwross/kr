@@ -499,6 +499,30 @@ int run_image(int argc, char** argv) {
     return 0;
 }
 
+// The sysroot the compiler uses when no --sysroot is given. The build tree has a
+// staged sysroot at the configure-recorded path; an installed release carries it
+// beside the executable, so fall back to the archive's layout there. This keeps
+// the archive relocatable without baking the build directory into the behaviour.
+std::string default_sysroot(std::string_view argv0) {
+    std::error_code error;
+    const std::filesystem::path compiled(KRC_SYSROOT_DIR);
+    if (std::filesystem::exists(compiled / "include", error)) {
+        return compiled.string();
+    }
+    const std::filesystem::path executable = std::filesystem::absolute(argv0, error);
+    if (!error) {
+        const std::filesystem::path directory = executable.parent_path();
+        for (const std::filesystem::path& candidate :
+             {directory / ".." / "share" / "krc" / "sysroot",
+              directory / ".." / "sysroot", directory / "sysroot"}) {
+            if (std::filesystem::exists(candidate / "include", error)) {
+                return candidate.lexically_normal().string();
+            }
+        }
+    }
+    return compiled.string();
+}
+
 } // namespace
 int main(int argc, char** argv) {
     if (argc >= 2 && std::string_view(argv[1]) == "image") {
@@ -528,7 +552,7 @@ int main(int argc, char** argv) {
     // the front end reject `typeid` and `dynamic_cast`.
     bool rtti = true;
     std::string output_path;
-    std::string sysroot_path = KRC_SYSROOT_DIR;
+    std::string sysroot_path = default_sysroot(argc > 0 ? argv[0] : "");
     std::string source_root;
     std::vector<frontend::RecordedPathMap> root_maps;
     bool record_absolute_paths = false;
