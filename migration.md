@@ -607,6 +607,21 @@ Keep `KRC_*_VM` pointed at the old trees' binaries for the three remaining VMs.
 7/7, Debug and Release; WSL gate from the mirror; `cmake --install` yields two packages;
 parity green for compiler-only cases.
 
+**Progress (2026-12-01):** the compiler is imported unmodified (`7651521`); ADR 0076 records
+the kr16 removal, which landed in `3959ff1`. Measured Windows Debug: `--list-targets` names
+`kr32`, `kr216`, `kr232` plus the profile-only `kr64`; `--target=kr16` is rejected by name;
+**1010/1010 rows pass** with the VM overrides — `752/752` without them — against 1256 before.
+The override invocation, which points the three VMs at the old trees' copies:
+
+    cmake --preset windows-msvc-debug `
+      -DKRC_KR32_VM=C:/Users/kevin/repos/krcompiler/vm/krc_kr32.exe `
+      -DKRC_KR232_VM=C:/Users/kevin/repos/krcompiler/vm/kr232.exe `
+      -DKRC_KR216_VM=C:/Users/kevin/repos/krcompiler/vm/kr216.exe `
+      -DKRC_KR232_DIS=C:/Users/kevin/repos/krcompiler/vm/kr232-dis.exe
+
+Remaining in P1: the `krcm` split, the top-level scaffold, the Release row, the WSL gate
+from the mirror, and the two-package install.
+
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
 Each is a commit series and a gate; no VM starts while the previous one is red. Within each:
