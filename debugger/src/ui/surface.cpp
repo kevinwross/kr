@@ -2123,6 +2123,25 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
         }
     }
 
+    // Reserve byte columns for the widest instruction in the listing. A row with
+    // an extension word needs eight bytes; clipping the strip to the fixed width
+    // of a four-byte instruction hid the literal and made the row look wrong.
+    int max_bytes = 4;
+    for (const DisasmEntry& entry : disasm_entries) {
+        if (entry.valid) {
+            max_bytes = std::max(
+                max_bytes, std::min(8, static_cast<int>(entry.instruction.length)));
+        }
+    }
+    // Extended instructions need two 32-bit groups; grouping keeps all eight
+    // bytes visible while leaving room for the mnemonic in a narrow pane.
+    const bool grouped = max_bytes > 4;
+    const std::string byte_field =
+        grouped ? "00000000 00000000" : "00 00 00 00 ";
+    const int byte_x = rect.x + 104;
+    const int mnemonic_x =
+        byte_x + Canvas::text_width(byte_field, FontRole::MonoSmall) + 8;
+
     int y = rect.y + ui::theme::kPanelHeaderHeight + 4;
     for (int viewport_row = 0; viewport_row < scroll.visible; ++viewport_row) {
         const std::size_t index = static_cast<std::size_t>(scroll.offset) +
@@ -2158,25 +2177,32 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
                     FontRole::MonoSmall);
         std::string bytes;
         if (valid) {
-            for (unsigned byte_index = 0; byte_index < instruction.length;
-                 ++byte_index) {
+            const unsigned count =
+                std::min<unsigned>(8, std::max<unsigned>(4, instruction.length));
+            for (unsigned byte_index = 0; byte_index < count; ++byte_index) {
                 char buffer[4] = {};
-                std::snprintf(buffer, sizeof(buffer), "%02X ",
+                std::snprintf(buffer, sizeof(buffer), "%02X",
                               static_cast<unsigned>(
                                   instruction.bytes[byte_index]));
                 bytes += buffer;
+                if (valid && instruction.length > 4) {
+                    if ((byte_index + 1) % 4 == 0 && byte_index + 1 < count) {
+                        bytes += ' ';
+                    }
+                } else {
+                    bytes += ' ';
+                }
             }
         } else {
-            bytes = "?? ?? ?? ?? ";
+            bytes = grouped ? "???????? ????????" : "?? ?? ?? ?? ";
         }
-        canvas.text(rect.x + 104, y,
-                    clip(bytes, 82, FontRole::MonoSmall), ui::theme::kDim,
-                    FontRole::MonoSmall);
+        canvas.text(byte_x, y, bytes, ui::theme::kDim, FontRole::MonoSmall);
         const std::string text =
             valid ? instruction.mnemonic + " " + instruction.operands
                   : "(no code)";
-        canvas.text(rect.x + 190, y,
-                    clip(text, rect.width - 198, FontRole::MonoSmall),
+        canvas.text(mnemonic_x, y,
+                    clip(text, std::max(0, rect.x + rect.width - mnemonic_x - 8),
+                         FontRole::MonoSmall),
                     current ? ui::theme::kText : ui::theme::kDim,
                     FontRole::MonoSmall);
         y += row_height();
