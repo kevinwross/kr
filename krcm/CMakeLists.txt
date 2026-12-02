@@ -113,10 +113,31 @@ target_include_directories(krcm_vmcli INTERFACE
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_compile_features(krcm_vmcli INTERFACE cxx_std_20)
+# Surface 2 (`cli-contract.md`): the family command and option model, the strict
+# parser, the help text and the schema document. Data and pure functions only;
+# the driver that owns main() is krcm::app, built next.
+add_library(krcm_surface2 STATIC
+    src/surface2/help.cpp
+    src/surface2/parse.cpp
+    src/surface2/schema.cpp
+    src/surface2/spec.cpp
+)
+add_library(krcm::surface2 ALIAS krcm_surface2)
+set_target_properties(krcm_surface2 PROPERTIES
+    OUTPUT_NAME krcm-surface2
+    EXPORT_NAME surface2
+)
+target_include_directories(krcm_surface2 PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_compile_features(krcm_surface2 PUBLIC cxx_std_20)
+krc_apply_warnings(krcm_surface2)
+krc_apply_sanitizers(krcm_surface2)
 
 # The package: one export set, `krcm::display`, `krcm::presenter` and `krcm::vmcli`.
 set(KRC_PRESENTER_FONTS_INSTALL_REL "${CMAKE_INSTALL_DATADIR}/krcm/presenter/fonts")
-set(KRCM_INSTALL_TARGETS krcm_display krcm_vmcli)
+set(KRCM_INSTALL_TARGETS krcm_display krcm_vmcli krcm_surface2)
 if(_krcm_presenter_installable)
     list(APPEND KRCM_INSTALL_TARGETS krcm_presenter)
 endif()

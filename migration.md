@@ -651,9 +651,18 @@ kernel and fixtures are built by the **in-tree `krc`** through target generator
 expressions (no installed prefix), its sibling paths point at `krc/` and `krcm/`, and
 its obsolete scaffolding (component presets, gate scripts, agent templates, nested
 git attributes) is gone. Measured on the root configure: **1053/1053 pass** (1011 prior
-+ 42 kr232 rows, kernel and fixtures built by the tree's compiler). The surface-2
-`krcm::app` front end, test-name prefixing and the G-008 console/keyboard wiring are the
-next P2.1 steps.
++ 42 kr232 rows, kernel and fixtures built by the tree's compiler).
+
+The **surface-2 model then landed in `krcm`** (`krcm::surface2`, `cli-contract.md`
+§2/§4): the family command table (`vm`, `dis`, `size`, `os`) and the 38-option table with
+every option × VM cell recorded as implemented, a numbered gap or structurally n/a; a
+strict typed parser with the contract's one-line diagnostics (unknown-option suggestion,
+named gap, n/a sentence, enum/address/count/size validation, `--` guest arguments);
+help and version text; and the schema v2 document with its byte golden
+(`krcm/tests/fixtures/surface2/schema.json`, 7 847 bytes). The `krcm::app` driver
+(`App`/`Stop`/`Stats`/`Reader`) and the kr232 front-end swap are the next steps, then
+test-name prefixing and the G-008 console/keyboard wiring. Measured: 14 surface-2 cases
+/ 232 assertions; full suite **1054/1054**.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
