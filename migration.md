@@ -537,7 +537,7 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 | `vm/kr232` | **24** | **24** | surface 2; the P0 count of 42 included the surface-1 alias/exit-policy/diagnostic rows, replaced by the in-process conformance cases and the four named diagnostics |
 | `vm/kr32` | **48** | **48** | surface 2 with the `os` command; the plain-import set was 38 rows |
 | `vm/kr216` | **81** | **81** | surface 2; the plain-import set was 85 rows, of which 17 surface-1 contract rows were replaced by 13 conformance/command rows |
-| `debugger` | - | - | P3 |
+| `debugger` | **24** | **24** | krdbg with the three in-tree adapters linked (the plan's "5 bare / ~20 with adapters") |
 
 **P2.1 batch gate (2026-12-02):** Windows Debug **1037/1037** and, concurrently, Linux
 Debug from the ext4 mirror **779/779**. **P2.2 batch gate (2026-12-02):** Windows Debug
@@ -764,7 +764,28 @@ gives it a home.
 concurrently and both are green (1166/1166 and 908/908); kr32 is the surface-2 set
 (48 measured rows), the `os` command boots both the embedded and the file images,
 the trap strings are byte-identical, and there is no `find_package(krc-*)` or
-surface-1 row left. Next: P3, the debugger import.
+surface-1 row left.
+
+**P3 progress (2026-12-02):** krdbg is imported under `debugger/` and registered in
+`KrLayout` after the VMs. The three adapters are built when their machine core is in
+the configure and link `kr32::core`/`kr216::core`/`kr232::core`; the kr16 adapter and
+the vendored `krc-debug` pair are deleted (KDBG translation links `krc::debug`), and
+the five per-tree `add_subdirectory` root blocks and their option forcing are
+replaced by target checks. The fixture-drift rows rebuild the committed images with
+the in-tree `krc`/`krld` from canonical roots. **Decisions recorded by the import:**
+the kr216 fixtures were regenerated with the in-tree compiler (the committed pair
+predated two bytes of codegen) and their drift row now passes; the KDBG decoder moved
+from the vendored copy to `krc::debug`, which changes the rendered debug-info text,
+so the render goldens were re-recorded; MSVC and GCC rasterize the embedded fonts
+differently, so every render hash that differs has a `-linux` variant that the test
+prefers on that platform. Measured: **Windows Debug 1190/1190** and **Linux Debug
+932/932**, the debugger contributing 24 rows on each.
+
+**P3 exit is met (2026-12-02).** The debugger builds and gates on both platforms
+with all three adapters linked, the per-adapter fixtures are rebuilt byte-for-byte
+from the in-tree compiler, the bar-relative cross-VM smokes load compiler-built
+images, and no `find_package(krc-*)` remains. Next: P4, the compiler executed rows
+on the in-tree VMs.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

@@ -1,0 +1,90 @@
+#include "test_framework.h"
+
+#include "test_presenter.h"
+#include "test_scene.h"
+
+#include <vector>
+
+// The pop-out window's key route: the surface creates the VIDEO window itself
+// and receives its keys only through IVideoWindow::poll(), so a surface test
+// cannot reach it with handle_event(). test_presenter.cpp is the platform
+// implementation this binary links: it mimics the null presenter and lets a test
+// queue the events the OS would deliver to that window.
+
+using krdbg::platform::Event;
+
+namespace {
+
+int center_x(krdbg::Rect rect) { return rect.x + rect.width / 2; }
+int center_y(krdbg::Rect rect) { return rect.y + rect.height / 2; }
+
+// Opens the VIDEO tab and its pop-out window. The next tick polls the window,
+// so the caller queues its events after this returns.
+void pop_out_video(krdbg::test::TestScene& scene, bool grant_guest_focus) {
+    const krdbg::Rect video = scene.surface->layout().toolbar_video;
+    CHECK(scene.click(center_x(video), center_y(video)));
+    if (grant_guest_focus) {
+        const krdbg::Rect preview = scene.surface->layout().video_preview;
+        CHECK(scene.click(center_x(preview), center_y(preview)));
+    }
+    scene.surface->tick();
+    CHECK(scene.surface->video_popped());
+}
+
+Event character_key(int character) {
+    Event event;
+    event.kind = Event::Kind::KeyDown;
+    event.character = character;
+    return event;
+}
+
+Event named_key(int key) {
+    Event event;
+    event.kind = Event::Kind::KeyDown;
+    event.key = key;
+    return event;
+}
+
+} // namespace
+
+// A printable key typed in the popped-out VIDEO window reaches the guest through
+// the target's text display, not the COM queue: the same routing the in-surface
+// test covers through handle_event().
+KRDBG_TEST(surface_video_window_forwards_printable_keys_to_the_text_display) {
+    krdbg::test::clear_video_events();
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    pop_out_video(scene, true);
+    CHECK(scene.fake_target->display_source().keys().empty());
+
+    krdbg::test::push_video_event(character_key('q'));
+    scene.surface->tick();
+
+    const std::vector<int>& keys = scene.fake_target->display_source().keys();
+    CHECK_EQ(keys.size(), 1U);
+    // Guard the front() read: a regression must report the empty queue, not
+    // index into it.
+    if (!keys.empty()) {
+        CHECK_EQ(keys.front(), static_cast<int>('q'));
+    }
+    CHECK_EQ(scene.surface->com_queued(), 0);
+}
+
+// A function key in the popped-out VIDEO window stays with the debugger. F5 is
+// passed to key_down(), which starts a run; the same tick then executes the
+// guest until it halts, so the executed count and the halt are the observable
+// proof that the key arrived. It never becomes guest input.
+KRDBG_TEST(surface_video_window_f5_reaches_the_debugger) {
+    krdbg::test::clear_video_events();
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    pop_out_video(scene, false);
+    CHECK_EQ(scene.fake_target->instructions_executed(), 0U);
+
+    krdbg::test::push_video_event(named_key(krdbg::platform::key::F5));
+    scene.surface->tick();
+
+    CHECK(scene.fake_target->halted());
+    CHECK(scene.fake_target->instructions_executed() > 0U);
+    CHECK(!scene.surface->running());
+    CHECK(scene.fake_target->display_source().keys().empty());
+    CHECK_EQ(scene.surface->com_queued(), 0);
+}
