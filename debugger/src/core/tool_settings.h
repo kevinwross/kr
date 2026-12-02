@@ -107,12 +107,15 @@ private:
 // to VM. The values record today's built-in behaviour; the surface still uses
 // those constants until a follow-up reads the keys, so editing one changes the
 // stored preference without changing the current render yet.
+// The surface reads these at startup and after APPLY; the values are live, not a
+// record of built-in behaviour.
 struct PresentationSettings {
     std::int64_t com_scrollback = 5000;      // lines kept in the COM panel
     std::int64_t com_input_cap = 4096;       // bytes buffered for the guest
     std::int64_t video_popout_width = 640;   // popped-out video window, pixels
     std::int64_t video_popout_height = 480;
     std::string video_fit = "fit";           // "fit" or "one-to-one"
+    std::int64_t font_scale = 115;           // percent of the base pixel sizes
 };
 
 class PresentationSettingsProvider final : public ISettingsProvider {

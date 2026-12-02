@@ -65,6 +65,12 @@ public:
                                         int scale = 1);
     [[nodiscard]] static int text_height(FontRole role = FontRole::Mono);
 
+    // The presentation font scale, a percentage of the built-in pixel sizes.
+    // The surface reads `ui.font_scale` and sets this before drawing; the
+    // faces are reloaded lazily when the value changes.
+    static void set_font_scale(int percent);
+    [[nodiscard]] static int font_scale();
+
     [[nodiscard]] int width() const { return width_; }
     [[nodiscard]] int height() const { return height_; }
     [[nodiscard]] const std::vector<std::uint32_t>& pixels() const { return pixels_; }

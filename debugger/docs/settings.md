@@ -145,15 +145,19 @@ before starting the compiler.
 
 ## Presentation preferences
 
-These are `shared` UI settings. Their defaults record today's built-in
-behaviour: COM scrollback 5000 lines, COM input cap 4096 bytes (candidate, low
-confidence, owner to confirm), video pop-out window 640x480, and video fit
-`fit`. The surface still uses the built-in constants; a follow-up that wires the
-keys changes no default.
+These are `shared` UI settings and are live: the debugger surface reads them at
+startup and after `APPLY`, and a change re-renders the current session (layout
+metrics follow the font scale). Defaults: COM scrollback 5000 lines, COM input
+cap 4096 bytes (candidate, low confidence, owner to confirm), video pop-out
+window 640x480, video fit `fit`, and font scale 115% (the base pixel set is the
+canvas's built-in 14/14/15/13 px; the scale is clamped to 100-160%).
+
+`vm.env` was retired in the same change: there is no guest environment in these
+machines, and no consumer ever passed the stored map anywhere.
 
 ## Current limits and owner-to-confirm items
 
-- `vm.time_slice` is an instruction budget per screen update, not a wall-clock
+- The font scale is a presentation preference, not a per-machine setting: it is `shared`\n  and changes the pixel size of all four canvas faces together.\n- `vm.time_slice` is an instruction budget per screen update, not a wall-clock
   interval. krdbg has no wall-clock guard, so kr16's 200000 (its GUI's 8 ms
   tick) is an approximation, not a time conversion.
 - `ld.base` and `as.base` are inert for kr232: its container records its own

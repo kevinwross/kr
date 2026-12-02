@@ -15,6 +15,9 @@ namespace {
 
 int center_x(krdbg::Rect rect) { return rect.x + rect.width / 2; }
 int center_y(krdbg::Rect rect) { return rect.y + rect.height / 2; }
+int row_step() {
+    return std::max(16, krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall) + 2);
+}
 
 } // namespace
 
@@ -24,8 +27,8 @@ KRDBG_TEST(surface_layout_matches_the_1440x900_baseline) {
     CHECK_EQ(scene.surface->width(), 1440);
     CHECK_EQ(scene.surface->height(), 900);
     CHECK_EQ(layout.toolbar.height, 30);
-    CHECK_EQ(layout.status.height, 22);
-    CHECK_EQ(layout.status.y, 878);
+    CHECK(layout.status.height >= 22);
+    CHECK_EQ(layout.status.y, 900 - layout.status.height);
     CHECK_EQ(layout.source.y, 30);
     CHECK_EQ(layout.memory.y, layout.source.y + layout.source.height);
     CHECK_EQ(layout.com.x + layout.com.width, 1440);
@@ -56,7 +59,8 @@ KRDBG_TEST(surface_handles_quit_and_resize_events) {
     CHECK_EQ(scene.surface->width(), 1000);
     CHECK_EQ(scene.surface->height(), 700);
     CHECK_EQ(scene.surface->layout().toolbar.width, 1000);
-    CHECK_EQ(scene.surface->layout().status.y, 678);
+    CHECK_EQ(scene.surface->layout().status.y,
+             700 - scene.surface->layout().status.height);
 
     Event quit;
     quit.kind = Event::Kind::Quit;
@@ -100,7 +104,7 @@ KRDBG_TEST(surface_layout_uses_the_exact_kr32_proportions) {
     CHECK_EQ(at800.source.width, 230);
     CHECK_EQ(at800.disassembly.width, 300);
     CHECK_EQ(at800.variables.height, 190);
-    CHECK_EQ(at800.status.y, 498);
+    CHECK_EQ(at800.status.y, 520 - at800.status.height);
     CHECK_EQ(at800.memory.height, 112);
     CHECK_EQ(at800.com.x + at800.com.width, 800);
 
@@ -111,7 +115,8 @@ KRDBG_TEST(surface_layout_uses_the_exact_kr32_proportions) {
     CHECK_EQ(at1440.state.width, 403);
     CHECK_EQ(at1440.source.width, 604);
     CHECK_EQ(at1440.disassembly.width, 433);
-    CHECK_EQ(at1440.variables.height, 210);
+    CHECK_EQ(at1440.variables.y + at1440.variables.height,
+             900 - at1440.status.height);
 }
 
 KRDBG_TEST(surface_resize_enforces_the_800x520_minimum) {
@@ -119,7 +124,8 @@ KRDBG_TEST(surface_resize_enforces_the_800x520_minimum) {
     scene.surface->resize(100, 100);
     CHECK_EQ(scene.surface->width(), 800);
     CHECK_EQ(scene.surface->height(), 520);
-    CHECK_EQ(scene.surface->layout().status.y, 498);
+    CHECK_EQ(scene.surface->layout().status.y,
+             520 - scene.surface->layout().status.height);
     CHECK(scene.surface->layout().source.width > 0);
     CHECK(scene.surface->layout().disassembly.width >= 300);
 }
@@ -193,7 +199,7 @@ KRDBG_TEST(surface_popup_opens_from_the_gear_and_closes) {
 KRDBG_TEST(surface_source_gutter_controls_switch_and_pin) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect source = scene.surface->layout().source;
-    CHECK(scene.click(source.x + 10, source.y + 28 + 4 * 16 + 8));
+    CHECK(scene.click(source.x + 10, source.y + 28 + 4 * row_step() + 8));
     std::vector<krdbg::BreakpointView> breakpoints = scene.session->breakpoints();
     CHECK_EQ(breakpoints.size(), 1U);
     // Guard the index: a failed precondition must report as a check, not crash
@@ -202,7 +208,7 @@ KRDBG_TEST(surface_source_gutter_controls_switch_and_pin) {
         CHECK(breakpoints[0].has_line);
         CHECK_EQ(breakpoints[0].line, 5);
     }
-    CHECK(scene.click(source.x + 10, source.y + 28 + 4 * 16 + 8));
+    CHECK(scene.click(source.x + 10, source.y + 28 + 4 * row_step() + 8));
     CHECK_EQ(scene.session->breakpoints().size(), 0U);
 
     const std::uint64_t before_switch = scene.render_hash();
@@ -294,7 +300,7 @@ KRDBG_TEST(surface_arrow_keys_never_quit) {
 KRDBG_TEST(surface_state_edits_a_register_value) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect state = scene.surface->layout().state;
-    CHECK(scene.click(state.x + 20, state.y + 28 + 3 * 16 + 8));
+    CHECK(scene.click(state.x + 20, state.y + 28 + 3 * row_step() + 8));
     CHECK(scene.send_key('F'));
     CHECK(scene.send_key('F'));
     CHECK(scene.send_key(krdbg::platform::key::Enter));
@@ -309,7 +315,7 @@ KRDBG_TEST(surface_advances_variable_length_disassembly_rows) {
     scene.fake_target->set_instruction_length(0x1000, 2);
     (void)scene.render_hash();
     const krdbg::Rect disassembly = scene.surface->layout().disassembly;
-    CHECK(scene.click(disassembly.x + 8, disassembly.y + 28 + 16 + 8));
+    CHECK(scene.click(disassembly.x + 8, disassembly.y + 28 + row_step() + 8));
     const std::vector<krdbg::BreakpointView> breakpoints =
         scene.session->breakpoints();
     CHECK(breakpoints.size() == 1U);
@@ -322,15 +328,15 @@ KRDBG_TEST(surface_variables_expand_and_open_the_inspector) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect variables = scene.surface->layout().variables;
     CHECK(scene.mouse_move(variables.x + 100,
-                           variables.y + 28 + 1 * 16 + 8));
+                           variables.y + 28 + 1 * row_step() + 8));
     CHECK(scene.surface->tooltip_visible());
-    CHECK(scene.click(variables.x + 100, variables.y + 28 + 3 * 16 + 8, 1));
+    CHECK(scene.click(variables.x + 100, variables.y + 28 + 3 * row_step() + 8, 1));
     CHECK(scene.surface->inspector_open());
     CHECK(scene.click(10, 10));
     CHECK(!scene.surface->inspector_open());
 
     const std::uint64_t before_expand = scene.render_hash();
-    CHECK(scene.click(variables.x + 20, variables.y + 28 + 4 * 16 + 8));
+    CHECK(scene.click(variables.x + 20, variables.y + 28 + 4 * row_step() + 8));
     CHECK(scene.render_hash() != before_expand);
 }
 
@@ -355,7 +361,7 @@ KRDBG_TEST(surface_call_stack_selects_a_frame) {
     }
     CHECK(scene.session->call_stack().size() >= 2U);
     const krdbg::Rect stack = scene.surface->layout().call_stack;
-    CHECK(scene.click(stack.x + 20, stack.y + 28 + 16 + 8));
+    CHECK(scene.click(stack.x + 20, stack.y + 28 + row_step() + 8));
     CHECK_EQ(scene.surface->selected_frame(), 1);
     CHECK(scene.click(stack.x + 20, stack.y + 28 + 8));
     CHECK_EQ(scene.surface->selected_frame(), 0);
@@ -364,7 +370,7 @@ KRDBG_TEST(surface_call_stack_selects_a_frame) {
 KRDBG_TEST(surface_state_hover_shows_a_tooltip) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect state = scene.surface->layout().state;
-    CHECK(scene.mouse_move(state.x + 20, state.y + 28 + 3 * 16 + 8));
+    CHECK(scene.mouse_move(state.x + 20, state.y + 28 + 3 * row_step() + 8));
     CHECK(scene.surface->tooltip_visible());
     CHECK(scene.mouse_move(0, 0));
     CHECK(!scene.surface->tooltip_visible());
@@ -645,7 +651,7 @@ KRDBG_TEST(null_video_window_creates_no_os_window) {
 KRDBG_TEST(surface_state_edits_a_float_register_and_shows_matrix) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect state = scene.surface->layout().state;
-    CHECK(scene.click(state.x + 20, state.y + 28 + 12 * 16 + 8));
+    CHECK(scene.click(state.x + 20, state.y + 28 + 12 * row_step() + 8));
     CHECK(scene.send_key('1'));
     CHECK(scene.send_key('.'));
     CHECK(scene.send_key('5'));
@@ -729,7 +735,7 @@ KRDBG_TEST(surface_source_over_button_steps_a_line) {
 KRDBG_TEST(surface_context_menu_opens_and_closes) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect source = scene.surface->layout().source;
-    CHECK(scene.click(center_x(source), source.y + 28 + 3 * 16 + 8, 1));
+    CHECK(scene.click(center_x(source), source.y + 28 + 3 * row_step() + 8, 1));
     CHECK_EQ(scene.surface->focused_panel(), SurfacePanel::Source);
     CHECK(scene.surface->popup_open());
     CHECK(scene.send_key(krdbg::platform::key::Escape));

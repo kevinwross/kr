@@ -333,14 +333,8 @@ public:
         slice_setting.step = 1000;
         slice_setting.unit = "instructions";
         schema.settings.push_back(slice_setting);
-        krdbg::SettingDescriptor env_setting;
-        env_setting.id = "env";
-        env_setting.group = "environment";
-        env_setting.label = "Environment";
-        env_setting.description = "KEY=VALUE entries passed to the guest.";
-        env_setting.type = krdbg::SettingType::StringMap;
-        env_setting.default_json = "{}";
-        schema.settings.push_back(env_setting);
+        // There is no guest environment: the retired vm.env setting was stored
+        // but no consumer ever passed it anywhere.
         krdbg::SettingDescriptor target_setting;
         target_setting.id = "target";
         target_setting.group = "run";
@@ -358,7 +352,6 @@ public:
     krdbg::SettingsSnapshot values() const override {
         krdbg::SettingsSnapshot snapshot;
         snapshot.values["time_slice"] = time_slice;
-        snapshot.values["env"] = env;
         snapshot.values["target"] = target;
         return snapshot;
     }
@@ -368,7 +361,7 @@ public:
         krdbg::SettingsApplyResult result;
         const krdbg::SettingsSchema current = schema();
         for (const auto& [id, value] : next.values) {
-            if (id != "time_slice" && id != "env" && id != "target") {
+            if (id != "time_slice" && id != "target") {
                 continue;
             }
             const auto found = std::find_if(
@@ -389,8 +382,6 @@ public:
                 time_slice = std::get<std::int64_t>(value);
             } else if (id == "target") {
                 target = std::get<std::string>(value);
-            } else {
-                env = std::get<std::map<std::string, std::string>>(value);
             }
             result.reload_required = true;
         }
@@ -399,8 +390,6 @@ public:
 
     std::int64_t time_slice = 100000;
     std::string target = "kr32";
-    std::map<std::string, std::string> env = {{"PATH", "/bin"},
-                                             {"TERM", "dumb"}};
 };
 
 class DemoHost final : public krdbg::IHostServices {

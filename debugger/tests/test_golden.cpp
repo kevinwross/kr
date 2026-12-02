@@ -10,6 +10,9 @@
 #include "test_scene.h"
 
 namespace {
+int row_step() {
+    return std::max(16, krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall) + 2);
+}
 
 std::string format_hash(std::uint64_t hash) {
     char buffer[24] = {};
@@ -197,14 +200,14 @@ KRDBG_TEST(golden_settings_dialog_matches_the_committed_hash) {
 KRDBG_TEST(golden_context_menu_matches_the_committed_hash) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect source = scene.surface->layout().source;
-    scene.click(source.x + 120, source.y + 28 + 3 * 16 + 8, 1);
+    scene.click(source.x + 120, source.y + 28 + 3 * row_step() + 8, 1);
     expect_golden("context.hash", scene.render_hash());
 }
 
 KRDBG_TEST(golden_tooltip_matches_the_committed_hash) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect state = scene.surface->layout().state;
-    scene.mouse_move(state.x + 20, state.y + 28 + 3 * 16 + 8);
+    scene.mouse_move(state.x + 20, state.y + 28 + 3 * row_step() + 8);
     CHECK(scene.surface->tooltip_visible());
     expect_golden("tooltip.hash", scene.render_hash());
 }
@@ -212,7 +215,7 @@ KRDBG_TEST(golden_tooltip_matches_the_committed_hash) {
 KRDBG_TEST(golden_variable_expansion_matches_the_committed_hash) {
     krdbg::test::TestScene scene(true);
     const krdbg::Rect variables = scene.surface->layout().variables;
-    scene.click(variables.x + 20, variables.y + 28 + 4 * 16 + 8);
+    scene.click(variables.x + 20, variables.y + 28 + 4 * row_step() + 8);
     expect_golden("variables.hash", scene.render_hash());
 }
 

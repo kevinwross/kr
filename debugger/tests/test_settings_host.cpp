@@ -398,7 +398,13 @@ KRDBG_TEST(settings_tool_fields_render_in_the_existing_dialog) {
     char hash[24] = {};
     std::snprintf(hash, sizeof(hash), "%016llX",
                   static_cast<unsigned long long>(canvas.hash()));
-    std::ifstream input(std::string(KRDBG_GOLDEN_DIR) + "/tool-settings.hash");
+    const std::string path =
+        std::string(KRDBG_GOLDEN_DIR) + "/tool-settings.hash";
+    if (krdbg::test::update_goldens()) {
+        krdbg::test::write_golden(path, std::string(hash));
+        return;
+    }
+    std::ifstream input(path);
     std::string expected;
     std::getline(input, expected);
     CHECK_EQ(std::string(hash), expected);
@@ -628,14 +634,23 @@ KRDBG_TEST(settings_presentation_preferences_are_shared) {
              480);
     CHECK_EQ(std::get<std::string>(defaults.values.at("ui.video_fit")),
              std::string("fit"));
+    CHECK_EQ(std::get<std::int64_t>(defaults.values.at("ui.font_scale")), 115);
 
     SettingsSnapshot next = aggregator.values();
     next.values["ui.com_scrollback"] = std::int64_t{2000};
     next.origins["ui.com_scrollback"] = SettingOrigin::User;
+    next.values["ui.font_scale"] = std::int64_t{130};
+    next.origins["ui.font_scale"] = SettingOrigin::User;
     CHECK(aggregator.apply(next, SettingsLayer::User).ok);
     CHECK_EQ(presentation.settings().com_scrollback, 2000);
+    CHECK_EQ(presentation.settings().font_scale, 130);
     CHECK_EQ(aggregator.values().origins.at("ui.com_scrollback"),
              SettingOrigin::User);
+
+    // Out-of-range values are rejected by the descriptor's range.
+    SettingsSnapshot invalid = aggregator.values();
+    invalid.values["ui.font_scale"] = std::int64_t{300};
+    CHECK(!aggregator.apply(invalid, SettingsLayer::User).ok);
 }
 
 KRDBG_TEST(settings_optimization_choice_includes_o2) {

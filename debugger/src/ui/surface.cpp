@@ -31,7 +31,26 @@ namespace {
 
 constexpr int kMinWidth = 800;
 constexpr int kMinHeight = 520;
-constexpr int kRowHeight = 16;
+int row_height() {
+    return std::max(16, Canvas::text_height(FontRole::MonoSmall) + 2);
+}
+
+int status_bar_height() {
+    return std::max(ui::theme::kStatusBarHeight,
+                    Canvas::text_height(FontRole::MonoSmall) + 10);
+}
+
+int settings_row_height() {
+    return std::max(24, Canvas::text_height(FontRole::MonoSmall) + 6);
+}
+
+int settings_button_height() {
+    return std::max(22, Canvas::text_height(FontRole::MonoSmall) + 8);
+}
+
+int settings_group_height() {
+    return std::max(22, Canvas::text_height(FontRole::MonoSmall) + 4);
+}
 constexpr int kPanelCount = 9;
 // The chooser shows this many most-recently loaded paths.
 constexpr int kMaxRecentFiles = 5;
@@ -274,6 +293,7 @@ struct DebuggerSurface::Impl {
 
     Impl(DebugSession& session_ref, IHostServices& host_ref)
         : session(&session_ref), host(&host_ref) {
+        apply_presentation_settings();
         recompute_layout();
     }
 
@@ -310,6 +330,7 @@ struct DebuggerSurface::Impl {
     void remember_recent(const std::string& path);
     [[nodiscard]] std::vector<const SettingDescriptor*> visible_settings() const;
     [[nodiscard]] std::string setting_text(const SettingDescriptor& setting) const;
+    void apply_presentation_settings();
     void open_settings();
     void close_settings();
     void apply_settings(bool reload);
@@ -408,6 +429,12 @@ struct DebuggerSurface::Impl {
     bool video_auto_opened = false;
     bool video_guest_focus = false;
     bool video_fit = true;
+    // Presentation preferences, read from the settings layers. They replace
+    // the built-in constants that used to be compiled into the surface.
+    int com_scrollback_limit = 5000;
+    int com_input_cap = 4096;
+    int video_popout_width = 640;
+    int video_popout_height = 480;
     std::unique_ptr<platform::IVideoWindow> video_window;
     bool display_tab = false;
     bool display_tab_chosen = false;
@@ -519,7 +546,7 @@ void DebuggerSurface::Impl::recompute_layout() {
         source_width = w - disassembly_width - right_width;
     }
 
-    const int content_height = h - ui::theme::kStatusBarHeight;
+    const int content_height = h - status_bar_height();
     const int bottom_height = std::clamp(content_height * 24 / 100, 190, 230);
     const int bottom_top = content_height - bottom_height;
     const int top_height = bottom_top - ui::theme::kToolbarHeight;
@@ -554,7 +581,7 @@ void DebuggerSurface::Impl::recompute_layout() {
 
     layout.toolbar = Rect{0, 0, w, ui::theme::kToolbarHeight};
     layout.status =
-        Rect{0, h - ui::theme::kStatusBarHeight, w, ui::theme::kStatusBarHeight};
+        Rect{0, h - status_bar_height(), w, status_bar_height()};
     layout.source = Rect{0, ui::theme::kToolbarHeight, source_width, source_height};
     layout.disassembly =
         Rect{source_width, ui::theme::kToolbarHeight, disassembly_width, top_height};
@@ -682,22 +709,35 @@ void DebuggerSurface::Impl::recompute_layout() {
         layout.display_preview = {};
     }
 
-    const int dialog_width = std::min(900, w - 40);
-    const int dialog_height = std::min(620, h - 40);
+    const int dialog_width = std::min(1000, w - 40);
+    const int dialog_height = std::min(760, h - 40);
     layout.settings_dialog = Rect{(w - dialog_width) / 2,
                                   (h - dialog_height) / 2, dialog_width,
                                   dialog_height};
-    const int footer_y = layout.settings_dialog.y + dialog_height - 34;
-    layout.settings_layer = Rect{layout.settings_dialog.x + 12, footer_y, 82, 22};
+    const int button_height = settings_button_height();
+    const int footer_y =
+        layout.settings_dialog.y + dialog_height - button_height - 10;
+    const auto button_width = [](std::string_view label) {
+        return std::max(58, Canvas::text_width(label, FontRole::MonoSmall) + 16);
+    };
+    int button_x = layout.settings_dialog.x + 12;
+    layout.settings_layer =
+        Rect{button_x, footer_y, button_width("SAVE: USER") + 10, button_height};
+    button_x += layout.settings_layer.width + 8;
     layout.settings_advanced =
-        Rect{layout.settings_dialog.x + 102, footer_y, 92, 22};
+        Rect{button_x, footer_y, button_width("ADV: OFF") + 10, button_height};
     int button_right = layout.settings_dialog.x + dialog_width - 12;
-    layout.settings_cancel = Rect{button_right - 68, footer_y, 68, 22};
-    button_right -= 74;
+    layout.settings_cancel = Rect{button_right - button_width("CANCEL"),
+                                  footer_y, button_width("CANCEL"),
+                                  button_height};
+    button_right -= layout.settings_cancel.width + 8;
     layout.settings_apply_reload =
-        Rect{button_right - 118, footer_y, 118, 22};
-    button_right -= 124;
-    layout.settings_apply = Rect{button_right - 58, footer_y, 58, 22};
+        Rect{button_right - button_width("APPLY & RELOAD"), footer_y,
+             button_width("APPLY & RELOAD"), button_height};
+    button_right -= layout.settings_apply_reload.width + 8;
+    layout.settings_apply = Rect{button_right - button_width("APPLY"),
+                                 footer_y, button_width("APPLY"),
+                                 button_height};
 
     // The startup chooser is a centred card independent of the debugger panels;
     // its controls are fixed here so interaction tests hit-test the layout.
@@ -861,9 +901,9 @@ void DebuggerSurface::Impl::update_scroll(SurfacePanel panel) const {
     }
     ScrollState& state = const_cast<Impl*>(this)->scroll_state(panel);
     state.content = panel_rows(panel);
-    const int row_height = panel == SurfacePanel::Memory ? 20 : kRowHeight;
+    const int line_step = panel == SurfacePanel::Memory ? 20 : row_height();
     state.visible = std::max(1, (rect.height - ui::theme::kPanelHeaderHeight - 8) /
-                                    row_height);
+                                    line_step);
     const int max_offset = std::max(0, state.content - state.visible);
     state.offset = std::clamp(state.offset, 0, max_offset);
     state.track = Rect{rect.x + rect.width - 10,
@@ -1226,9 +1266,9 @@ DebuggerSurface::Impl::variable_rows() const {
     const int content_width = layout.variables.width - 16;
     const auto add = [&](VarRow value) {
         value.row = row;
-        value.rect = Rect{layout.variables.x + 8, y, content_width, kRowHeight};
+        value.rect = Rect{layout.variables.x + 8, y, content_width, row_height()};
         rows.push_back(std::move(value));
-        y += kRowHeight;
+        y += row_height();
         ++row;
     };
 
@@ -1326,7 +1366,7 @@ DebuggerSurface::Impl::state_rows() const {
 
     if (!program.loaded) {
         push(StateRow::Kind::Blank, "(no target)",
-             Rect{layout.state.x + 8, y, content_width, kRowHeight}, false);
+             Rect{layout.state.x + 8, y, content_width, row_height()}, false);
         return rows;
     }
 
@@ -1336,22 +1376,22 @@ DebuggerSurface::Impl::state_rows() const {
         push(StateRow::Kind::Context,
              context.name + "   PC " +
                  hex_value(context.pc, session->layout().address_bits),
-             Rect{layout.state.x + 8, y, content_width, kRowHeight},
+             Rect{layout.state.x + 8, y, content_width, row_height()},
              context.id == selected || context.current);
         StateRow& added = rows.back();
         added.context_id = context.id;
-        y += kRowHeight;
+        y += row_height();
         ++row;
     }
-    push(StateRow::Kind::Blank, "", Rect{layout.state.x + 8, y, content_width, kRowHeight},
+    push(StateRow::Kind::Blank, "", Rect{layout.state.x + 8, y, content_width, row_height()},
          false);
-    y += kRowHeight;
+    y += row_height();
     ++row;
 
     for (const RegisterGroup& group : session->layout().groups) {
         push(StateRow::Kind::Group, group.title,
-             Rect{layout.state.x + 8, y, content_width, kRowHeight}, false);
-        y += kRowHeight;
+             Rect{layout.state.x + 8, y, content_width, row_height()}, false);
+        y += row_height();
         ++row;
 
         if (group.kind == GroupKind::Registers ||
@@ -1360,7 +1400,7 @@ DebuggerSurface::Impl::state_rows() const {
             const int cell = std::max(40, content_width / columns);
             for (std::size_t index = 0; index < group.registers.size(); ++index) {
                 if (index > 0 && index % static_cast<std::size_t>(columns) == 0) {
-                    y += kRowHeight;
+                    y += row_height();
                     ++row;
                 }
                 const RegisterDef& def = group.registers[index];
@@ -1372,7 +1412,7 @@ DebuggerSurface::Impl::state_rows() const {
                 const int column =
                     static_cast<int>(index) % std::max(1, columns);
                 push(StateRow::Kind::Register, std::move(text),
-                     Rect{layout.state.x + 8 + column * cell, y, cell, kRowHeight},
+                     Rect{layout.state.x + 8 + column * cell, y, cell, row_height()},
                      def.role == RegisterRole::Pc);
                 StateRow& added = rows.back();
                 added.group = group.id;
@@ -1380,12 +1420,12 @@ DebuggerSurface::Impl::state_rows() const {
                 added.bits = def.bits;
                 added.format = def.format;
                 if (index + 1 == group.registers.size()) {
-                    y += kRowHeight;
+                    y += row_height();
                     ++row;
                 }
             }
             if (group.registers.empty()) {
-                y += kRowHeight;
+                y += row_height();
                 ++row;
             }
         } else if (group.kind == GroupKind::Flags) {
@@ -1396,11 +1436,11 @@ DebuggerSurface::Impl::state_rows() const {
                 const FlagDef& flag = session->layout().flags[index];
                 const bool set = (bits >> flag.bit) & 1U;
                 push(StateRow::Kind::Flag, flag.label + "  " + (set ? "1" : "0"),
-                     Rect{layout.state.x + 8, y, content_width, kRowHeight}, set);
+                     Rect{layout.state.x + 8, y, content_width, row_height()}, set);
                 StateRow& added = rows.back();
                 added.group = group.id;
                 added.index = static_cast<int>(index);
-                y += kRowHeight;
+                y += row_height();
                 ++row;
             }
         } else if (group.kind == GroupKind::Matrix) {
@@ -1417,11 +1457,11 @@ DebuggerSurface::Impl::state_rows() const {
                     }
                 }
                 push(StateRow::Kind::Matrix, std::move(text),
-                     Rect{layout.state.x + 8, y, content_width, kRowHeight}, false);
+                     Rect{layout.state.x + 8, y, content_width, row_height()}, false);
                 StateRow& added = rows.back();
                 added.group = group.id;
                 added.index = matrix_row;
-                y += kRowHeight;
+                y += row_height();
                 ++row;
             }
         }
@@ -1471,7 +1511,7 @@ std::string DebuggerSurface::Impl::com_status() const {
 }
 
 void DebuggerSurface::Impl::enqueue_com_input(std::uint8_t byte) {
-    if (com_input.size() >= 4096) {
+    if (com_input.size() >= static_cast<std::size_t>(com_input_cap)) {
         com_queue_overrun = true;
         return;
     }
@@ -1523,10 +1563,11 @@ void DebuggerSurface::Impl::poll_com() {
         }
         com_input.pop_front();
     }
-    if (com_lines.size() > 5000) {
+    if (static_cast<int>(com_lines.size()) > com_scrollback_limit) {
         com_lines.erase(com_lines.begin(),
                         com_lines.begin() + static_cast<std::ptrdiff_t>(
-                                               com_lines.size() - 5000));
+                                               com_lines.size() -
+                                               static_cast<std::size_t>(com_scrollback_limit)));
     }
     update_scroll(SurfacePanel::Com);
     ScrollState& scroll = scroll_state(SurfacePanel::Com);
@@ -1858,11 +1899,11 @@ void DebuggerSurface::Impl::draw_panel(Canvas& canvas, Rect rect,
     const int text_width = rect.width - 16 - (scrollbar ? 8 : 0);
     int y = rect.y + ui::theme::kPanelHeaderHeight + 8;
     for (std::size_t index = static_cast<std::size_t>(state.offset);
-         index < lines.size() && y + kRowHeight <= rect.y + rect.height; ++index) {
+         index < lines.size() && y + row_height() <= rect.y + rect.height; ++index) {
         canvas.text(rect.x + 8, y,
                     clip(lines[index], text_width, FontRole::MonoSmall),
                     ui::theme::kDim, FontRole::MonoSmall);
-        y += kRowHeight;
+        y += row_height();
     }
     if (scrollbar) {
         draw_scrollbar(canvas, panel);
@@ -1883,7 +1924,7 @@ void DebuggerSurface::Impl::draw_source_panel(Canvas& canvas) {
     if (!source_state.pinned && current_line != nullptr && source != nullptr &&
         current_line->source == source->id && state.autoscroll) {
         const int visible_rows = std::max(
-            1, (rect.height - ui::theme::kPanelHeaderHeight - 4) / kRowHeight);
+            1, (rect.height - ui::theme::kPanelHeaderHeight - 4) / row_height());
         const int line_index = static_cast<int>(current_line->line) - 1;
         if (line_index < state.offset) {
             state.offset = line_index;
@@ -1925,15 +1966,15 @@ void DebuggerSurface::Impl::draw_source_panel(Canvas& canvas) {
     int y = rect.y + ui::theme::kPanelHeaderHeight + 4;
     for (std::size_t index = static_cast<std::size_t>(state.offset);
          index < source_state.text.size() &&
-         y + kRowHeight <= rect.y + rect.height; ++index) {
+         y + row_height() <= rect.y + rect.height; ++index) {
         const int line_number = static_cast<int>(index) + 1;
         const bool current = current_line != nullptr && source != nullptr &&
                              current_line->source == source->id &&
                              static_cast<int>(current_line->line) == line_number;
         if (current) {
-            canvas.fill(Rect{rect.x + 1, y, rect.width - 2, kRowHeight},
+            canvas.fill(Rect{rect.x + 1, y, rect.width - 2, row_height()},
                         ui::theme::kPanelAlt);
-            canvas.fill(Rect{rect.x + 1, y, 2, kRowHeight}, ui::theme::kAccent);
+            canvas.fill(Rect{rect.x + 1, y, 2, row_height()}, ui::theme::kAccent);
         }
         bool has_breakpoint = false;
         bool unresolved = false;
@@ -1966,7 +2007,7 @@ void DebuggerSurface::Impl::draw_source_panel(Canvas& canvas) {
         canvas.text(rect.x + 60, y,
                     clip(source_state.text[index], text_width, FontRole::MonoSmall),
                     current ? ui::theme::kText : ui::theme::kDim, FontRole::MonoSmall);
-        y += kRowHeight;
+        y += row_height();
     }
     if (scrollbar) {
         draw_scrollbar(canvas, SurfacePanel::Source);
@@ -2048,9 +2089,9 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
         const bool valid = entry.valid;
         const bool current = address == pc;
         if (current) {
-            canvas.fill(Rect{rect.x + 1, y, rect.width - 2, kRowHeight},
+            canvas.fill(Rect{rect.x + 1, y, rect.width - 2, row_height()},
                         ui::theme::kPanelAlt);
-            canvas.fill(Rect{rect.x + 1, y, 2, kRowHeight}, ui::theme::kAccent);
+            canvas.fill(Rect{rect.x + 1, y, 2, row_height()}, ui::theme::kAccent);
         }
         bool has_breakpoint = false;
         for (const BreakpointView& breakpoint : session->breakpoints()) {
@@ -2091,7 +2132,7 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
                     clip(text, rect.width - 198, FontRole::MonoSmall),
                     current ? ui::theme::kText : ui::theme::kDim,
                     FontRole::MonoSmall);
-        y += kRowHeight;
+        y += row_height();
     }
     if (scroll.content > scroll.visible) {
         draw_scrollbar(canvas, SurfacePanel::Disassembly);
@@ -2198,13 +2239,13 @@ void DebuggerSurface::Impl::draw_variables_panel(Canvas& canvas) {
     const bool scrollbar = state.content > state.visible;
     const int text_width = rect.width - 16 - (scrollbar ? 8 : 0);
     for (const VarRow& row : rows) {
-        const int y = row.rect.y - state.offset * kRowHeight;
+        const int y = row.rect.y - state.offset * row_height();
         if (y < rect.y + ui::theme::kPanelHeaderHeight + 4 ||
-            y + kRowHeight > rect.y + rect.height) {
+            y + row_height() > rect.y + rect.height) {
             continue;
         }
         if (!row.header && row.key == selected_variable) {
-            canvas.fill(Rect{rect.x + 1, y, rect.width - 2, kRowHeight},
+            canvas.fill(Rect{rect.x + 1, y, rect.width - 2, row_height()},
                         ui::theme::kPanelAlt);
         }
         const int marker_x = rect.x + 8 + row.depth * 12;
@@ -2252,13 +2293,13 @@ void DebuggerSurface::Impl::draw_breakpoints_panel(Canvas& canvas) {
     } else {
         for (std::size_t index = 0; index < breakpoints.size(); ++index) {
             const int y = rect.y + ui::theme::kPanelHeaderHeight + 4 +
-                          (static_cast<int>(index) - state.offset) * kRowHeight;
+                          (static_cast<int>(index) - state.offset) * row_height();
             if (y < rect.y + ui::theme::kPanelHeaderHeight + 2 ||
-                y + kRowHeight > rect.y + rect.height) {
+                y + row_height() > rect.y + rect.height) {
                 continue;
             }
             if (static_cast<int>(index) == selected_breakpoint) {
-                canvas.fill(Rect{rect.x + 1, y, rect.width - 2, kRowHeight},
+                canvas.fill(Rect{rect.x + 1, y, rect.width - 2, row_height()},
                             ui::theme::kPanelAlt);
             }
             const BreakpointView& breakpoint = breakpoints[index];
@@ -2315,13 +2356,13 @@ void DebuggerSurface::Impl::draw_stack_panel(Canvas& canvas) {
     } else {
         for (std::size_t index = 0; index < frames.size(); ++index) {
             const int y = rect.y + ui::theme::kPanelHeaderHeight + 4 +
-                          (static_cast<int>(index) - state.offset) * kRowHeight;
+                          (static_cast<int>(index) - state.offset) * row_height();
             if (y < rect.y + ui::theme::kPanelHeaderHeight + 2 ||
-                y + kRowHeight > rect.y + rect.height) {
+                y + row_height() > rect.y + rect.height) {
                 continue;
             }
             if (static_cast<int>(index) == selected_frame) {
-                canvas.fill(Rect{rect.x + 1, y, rect.width - 2, kRowHeight},
+                canvas.fill(Rect{rect.x + 1, y, rect.width - 2, row_height()},
                             ui::theme::kPanelAlt);
             }
             canvas.text(rect.x + 8, y,
@@ -2378,14 +2419,14 @@ void DebuggerSurface::Impl::draw_inspector(Canvas& canvas) {
                          : session->members(inspector_variable);
     int y = inspector_rect.y + 76;
     for (const MemberView& member : members) {
-        if (y + kRowHeight > inspector_rect.y + inspector_rect.height) {
+        if (y + row_height() > inspector_rect.y + inspector_rect.height) {
             break;
         }
         canvas.text(inspector_rect.x + 10, y,
                     clip(member.name + " = " + member.value,
                          inspector_rect.width - 20, FontRole::MonoSmall),
                     ui::theme::kDim, FontRole::MonoSmall);
-        y += kRowHeight;
+        y += row_height();
     }
 }
 
@@ -2412,8 +2453,8 @@ void DebuggerSurface::Impl::draw_state_panel(Canvas& canvas) {
     const int content_top = rect.y + ui::theme::kPanelHeaderHeight + 4;
     const int content_bottom = rect.y + rect.height;
     for (const StateRow& row : rows) {
-        const int y = row.rect.y - state.offset * kRowHeight;
-        if (y < content_top || y + kRowHeight > content_bottom) {
+        const int y = row.rect.y - state.offset * row_height();
+        if (y < content_top || y + row_height() > content_bottom) {
             continue;
         }
         if (row.text.empty()) {
@@ -2810,7 +2851,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             return;
         }
         if (event.x < layout.source.x + 58) {
-            const int row = (event.y - (layout.source.y + 28)) / kRowHeight;
+            const int row = (event.y - (layout.source.y + 28)) / row_height();
             update_scroll(SurfacePanel::Source);
             const int line = scroll_state(SurfacePanel::Source).offset + row + 1;
             const SourceFile* source = current_source();
@@ -2822,7 +2863,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         }
         if (event.button == 1) {
             const SourceFile* source = current_source();
-            const int row = (event.y - (layout.source.y + 28)) / kRowHeight;
+            const int row = (event.y - (layout.source.y + 28)) / row_height();
             update_scroll(SurfacePanel::Source);
             const int line = scroll_state(SurfacePanel::Source).offset + row + 1;
             if (source != nullptr && line > 0 &&
@@ -2865,7 +2906,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             return;
         }
         const int row =
-            (event.y - (layout.disassembly.y + 28)) / kRowHeight;
+            (event.y - (layout.disassembly.y + 28)) / row_height();
         if (row >= 0 && row < scroll_state(SurfacePanel::Disassembly).visible) {
             const std::uint64_t address = disasm_address_at(row);
             if (event.x < layout.disassembly.x + 18) {
@@ -2933,7 +2974,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         const int offset = scroll_state(SurfacePanel::Variables).offset;
         for (const VarRow& row : variable_rows()) {
             Rect rect = row.rect;
-            rect.y -= offset * kRowHeight;
+            rect.y -= offset * row_height();
             if (!rect.contains(event.x, event.y) || row.header) {
                 continue;
             }
@@ -2959,7 +3000,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 const std::vector<MemberView> members =
                     inspector_member ? session->members(inspector_member_view)
                                      : session->members(inspector_variable);
-                const int needed = 84 + static_cast<int>(members.size()) * kRowHeight;
+                const int needed = 84 + static_cast<int>(members.size()) * row_height();
                 const int panel_bottom =
                     layout.variables.y + layout.variables.height;
                 const int available = std::max(160, panel_bottom - 8);
@@ -2979,7 +3020,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         update_scroll(SurfacePanel::Breakpoints);
         const int offset = scroll_state(SurfacePanel::Breakpoints).offset;
         const std::vector<BreakpointView> breakpoints = session->breakpoints();
-        const int index = (event.y - (layout.breakpoints.y + 28)) / kRowHeight +
+        const int index = (event.y - (layout.breakpoints.y + 28)) / row_height() +
                           offset;
         if (index >= 0 && index < static_cast<int>(breakpoints.size())) {
             const BreakpointView& breakpoint = breakpoints[
@@ -3029,7 +3070,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
     if (panel == SurfacePanel::CallStack) {
         const std::vector<FrameView> frames = session->call_stack();
         const int offset = scroll_state(SurfacePanel::CallStack).offset;
-        const int index = (event.y - (layout.call_stack.y + 28)) / kRowHeight +
+        const int index = (event.y - (layout.call_stack.y + 28)) / row_height() +
                           offset;
         if (index >= 0 && index < static_cast<int>(frames.size())) {
             selected_frame = index;
@@ -3096,7 +3137,9 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 if (!video_window) {
                     video_window = platform::create_video_window();
                 }
-                if (video_window && video_window->create("krdbg video", 640, 480)) {
+                if (video_window &&
+                    video_window->create("krdbg video", video_popout_width,
+                                         video_popout_height)) {
                     video_popped = true;
                 }
             }
@@ -3172,7 +3215,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         const int offset = scroll_state(SurfacePanel::State).offset;
         for (const StateRow& row : state_rows()) {
             Rect rect = row.rect;
-            rect.y -= offset * kRowHeight;
+            rect.y -= offset * row_height();
             if (!rect.contains(event.x, event.y)) {
                 continue;
             }
@@ -3272,7 +3315,7 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
         const int offset = scroll_state(SurfacePanel::State).offset;
         for (const StateRow& row : state_rows()) {
             Rect rect = row.rect;
-            rect.y -= offset * kRowHeight;
+            rect.y -= offset * row_height();
             if (!rect.contains(event.x, event.y)) {
                 continue;
             }
@@ -3311,7 +3354,7 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
         }
     } else if (panel == SurfacePanel::Disassembly && program.loaded) {
         const int row =
-            (event.y - (layout.disassembly.y + 28)) / kRowHeight;
+            (event.y - (layout.disassembly.y + 28)) / row_height();
         if (row >= 0 && row < scroll_state(SurfacePanel::Disassembly).visible) {
             const std::uint64_t address = disasm_address_at(row);
             InstructionView instruction;
@@ -3326,7 +3369,7 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
         const int offset = scroll_state(SurfacePanel::Variables).offset;
         for (const VarRow& row : variable_rows()) {
             Rect rect = row.rect;
-            rect.y -= offset * kRowHeight;
+            rect.y -= offset * row_height();
             if (!rect.contains(event.x, event.y) || row.header) {
                 continue;
             }
@@ -3342,7 +3385,7 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
     } else if (panel == SurfacePanel::Breakpoints && program.loaded) {
         update_scroll(SurfacePanel::Breakpoints);
         const int offset = scroll_state(SurfacePanel::Breakpoints).offset;
-        const int index = (event.y - (layout.breakpoints.y + 28)) / kRowHeight +
+        const int index = (event.y - (layout.breakpoints.y + 28)) / row_height() +
                           offset;
         const std::vector<BreakpointView> breakpoints = session->breakpoints();
         if (index >= 0 && index < static_cast<int>(breakpoints.size())) {
@@ -3362,7 +3405,7 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
     } else if (panel == SurfacePanel::CallStack && program.loaded) {
         update_scroll(SurfacePanel::CallStack);
         const int offset = scroll_state(SurfacePanel::CallStack).offset;
-        const int index = (event.y - (layout.call_stack.y + 28)) / kRowHeight +
+        const int index = (event.y - (layout.call_stack.y + 28)) / row_height() +
                           offset;
         const std::vector<FrameView> frames = session->call_stack();
         if (index >= 0 && index < static_cast<int>(frames.size())) {
@@ -3518,6 +3561,39 @@ void DebuggerSurface::Impl::close_settings() {
     settings_error.clear();
 }
 
+void DebuggerSurface::Impl::apply_presentation_settings() {
+    if (host == nullptr) {
+        return;
+    }
+    const SettingsSnapshot live = host->settings_values();
+    const auto integer = [&live](const char* id, int fallback) {
+        const auto found = live.values.find(id);
+        if (found == live.values.end()) {
+            return fallback;
+        }
+        if (const auto* value = std::get_if<std::int64_t>(&found->second)) {
+            return static_cast<int>(*value);
+        }
+        return fallback;
+    };
+    const auto text = [&live](const char* id, const std::string& fallback) {
+        const auto found = live.values.find(id);
+        if (found == live.values.end()) {
+            return fallback;
+        }
+        if (const auto* value = std::get_if<std::string>(&found->second)) {
+            return *value;
+        }
+        return fallback;
+    };
+    com_scrollback_limit = std::max(0, integer("ui.com_scrollback", 5000));
+    com_input_cap = std::max(0, integer("ui.com_input_cap", 4096));
+    video_popout_width = std::max(160, integer("ui.video_popout_width", 640));
+    video_popout_height = std::max(120, integer("ui.video_popout_height", 480));
+    video_fit = text("ui.video_fit", "fit") != "one-to-one";
+    Canvas::set_font_scale(std::max(50, std::min(200, integer("ui.font_scale", 115))));
+}
+
 void DebuggerSurface::Impl::apply_settings(bool reload) {
     SettingsApplyResult result =
         host->apply_settings(settings_snapshot, settings_layer);
@@ -3535,6 +3611,8 @@ void DebuggerSurface::Impl::apply_settings(bool reload) {
             return;
         }
     }
+    apply_presentation_settings();
+    recompute_layout();
     close_settings();
 }
 
@@ -3568,7 +3646,8 @@ void DebuggerSurface::Impl::settings_click(const platform::Event& event) {
         return;
     }
     if (event.x < dialog.x + 220) {
-        const int index = (event.y - (dialog.y + 40)) / 22;
+        const int index = (event.y - (dialog.y + 40)) /
+                          std::max(1, settings_group_height());
         if (index >= 0 &&
             index < static_cast<int>(settings_schema.groups.size())) {
             settings_group = index;
@@ -4015,14 +4094,17 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
                 FontRole::MonoSmall);
 
     const std::vector<const SettingDescriptor*> settings = visible_settings();
+    const int row_step = settings_row_height();
+    const int footer_top =
+        dialog.y + dialog.height - settings_button_height() - 18;
     int y = dialog.y + 72;
     for (std::size_t index = 0; index < settings.size(); ++index) {
-        if (y + 24 > dialog.y + dialog.height - 48) {
+        if (y + row_step > footer_top - 30) {
             break;
         }
         const SettingDescriptor& setting = *settings[index];
         if (static_cast<int>(index) == settings_selected) {
-            canvas.fill(Rect{dialog.x + 224, y - 2, dialog.width - 232, 22},
+            canvas.fill(Rect{dialog.x + 224, y - 2, dialog.width - 232, row_step},
                         ui::theme::kPanelAlt);
         }
         canvas.text(dialog.x + 232, y,
@@ -4048,15 +4130,16 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
             canvas.text(dialog.x + dialog.width - 38, y, "*", ui::theme::kBad,
                         FontRole::MonoSmall);
         }
-        y += 24;
+        y += row_step;
     }
     if (settings.empty()) {
         canvas.text(dialog.x + 232, dialog.y + 76, "(no settings)",
                     ui::theme::kDim, FontRole::MonoSmall);
     }
 
+    const int text_step = Canvas::text_height(FontRole::MonoSmall) + 2;
     if (!settings_error.empty()) {
-        canvas.text(dialog.x + 12, dialog.y + dialog.height - 58,
+        canvas.text(dialog.x + 12, footer_top - text_step * 2,
                     clip(settings_error, dialog.width - 24, FontRole::MonoSmall),
                     ui::theme::kBad, FontRole::MonoSmall);
     }
@@ -4064,7 +4147,7 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
         settings_selected < static_cast<int>(settings.size())) {
         const SettingDescriptor& selected =
             *settings[static_cast<std::size_t>(settings_selected)];
-        canvas.text(dialog.x + 12, dialog.y + dialog.height - 74,
+        canvas.text(dialog.x + 12, footer_top - text_step,
                     clip(selected.description, dialog.width - 24,
                          FontRole::MonoSmall),
                     ui::theme::kDim, FontRole::MonoSmall);
@@ -4802,7 +4885,9 @@ void DebuggerSurface::tick() {
                 impl_->video_window = platform::create_video_window();
             }
             if (impl_->video_window &&
-                impl_->video_window->create("krdbg video", 640, 480)) {
+                impl_->video_window->create("krdbg video",
+                                            impl_->video_popout_width,
+                                            impl_->video_popout_height)) {
                 impl_->video_popped = true;
             }
             impl_->video_auto_opened = true;

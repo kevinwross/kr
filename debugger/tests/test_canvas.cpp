@@ -30,6 +30,15 @@ bool has_non_background_pixel(const Canvas& canvas) {
 
 } // namespace
 
+KRDBG_TEST(canvas_font_scale_changes_the_metrics) {
+    const int base = Canvas::text_height(FontRole::Mono);
+    Canvas::set_font_scale(140);
+    CHECK_EQ(Canvas::font_scale(), 140);
+    CHECK(Canvas::text_height(FontRole::Mono) > base);
+    Canvas::set_font_scale(115);  // the presentation default the surface applies
+    CHECK_EQ(Canvas::font_scale(), 115);
+}
+
 KRDBG_TEST(canvas_fill_sets_only_the_requested_rect) {
     Canvas canvas(8, 8);
     canvas.clear(Color{0, 0, 0, 255});

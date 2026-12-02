@@ -470,12 +470,17 @@ SettingsSchema PresentationSettingsProvider::schema() const {
                      {"fit", "one-to-one"},
                      "Scale the popped-out video to fit, or show it 1:1.");
     fit.scope = SettingScope::Shared;
+    SettingDescriptor font =
+        int_setting("font_scale", "presentation", "Font scale", 115, 100, 160,
+                    5, "%", "UI and code text size, as a percentage of the base size.");
+    font.scope = SettingScope::Shared;
     schema.settings = {
         scrollback,
         input_cap,
         width,
         height,
         fit,
+        font,
     };
     return schema;
 }
@@ -487,6 +492,7 @@ SettingsSnapshot PresentationSettingsProvider::values() const {
         {"video_popout_width", settings_.video_popout_width},
         {"video_popout_height", settings_.video_popout_height},
         {"video_fit", settings_.video_fit},
+        {"font_scale", settings_.font_scale},
     });
 }
 
@@ -497,7 +503,7 @@ SettingsApplyResult PresentationSettingsProvider::apply(
     for (const auto& [id, value] : values.values) {
         if (id != "com_scrollback" && id != "com_input_cap" &&
             id != "video_popout_width" && id != "video_popout_height" &&
-            id != "video_fit") {
+            id != "video_fit" && id != "font_scale") {
             continue;
         }
         std::optional<SettingDescriptor> descriptor;
@@ -521,6 +527,8 @@ SettingsApplyResult PresentationSettingsProvider::apply(
             next.video_popout_width = std::get<std::int64_t>(value);
         } else if (id == "video_popout_height") {
             next.video_popout_height = std::get<std::int64_t>(value);
+        } else if (id == "font_scale") {
+            next.font_scale = std::get<std::int64_t>(value);
         } else {
             next.video_fit = std::get<std::string>(value);
         }

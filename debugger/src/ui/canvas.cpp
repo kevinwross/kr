@@ -76,16 +76,27 @@ std::unique_ptr<Canvas::FontFace> load_face(std::span<const std::uint8_t> source
     return face;
 }
 
+int g_font_scale = 100;
+
+// The base pixel heights today; the scale is applied on top of them.
+constexpr int kBasePixelHeight[4] = {14, 14, 15, 13};
+
+int scaled_pixels(int base) {
+    return std::max(6, (base * g_font_scale + 50) / 100);
+}
+
 const std::array<std::unique_ptr<Canvas::FontFace>, 4>& shared_fonts() {
-    static const std::array<std::unique_ptr<Canvas::FontFace>, 4> fonts = [] {
-        const ui::EmbeddedFonts embedded = ui::embedded_fonts();
-        std::array<std::unique_ptr<Canvas::FontFace>, 4> result;
-        result[0] = load_face(embedded.ui_regular, 14);
-        result[1] = load_face(embedded.ui_bold, 14);
-        result[2] = load_face(embedded.mono_regular, 15);
-        result[3] = load_face(embedded.mono_regular, 13);
-        return result;
-    }();
+    static std::array<std::unique_ptr<Canvas::FontFace>, 4> fonts;
+    static int loaded_scale = -1;
+    if (loaded_scale == g_font_scale) {
+        return fonts;
+    }
+    const ui::EmbeddedFonts embedded = ui::embedded_fonts();
+    fonts[0] = load_face(embedded.ui_regular, scaled_pixels(kBasePixelHeight[0]));
+    fonts[1] = load_face(embedded.ui_bold, scaled_pixels(kBasePixelHeight[1]));
+    fonts[2] = load_face(embedded.mono_regular, scaled_pixels(kBasePixelHeight[2]));
+    fonts[3] = load_face(embedded.mono_regular, scaled_pixels(kBasePixelHeight[3]));
+    loaded_scale = g_font_scale;
     return fonts;
 }
 
@@ -224,6 +235,12 @@ int Canvas::text_width(std::string_view value, FontRole role, int scale) {
     }
     return width;
 }
+
+void Canvas::set_font_scale(int percent) {
+    g_font_scale = std::max(50, std::min(200, percent));
+}
+
+int Canvas::font_scale() { return g_font_scale; }
 
 void Canvas::text(int x, int y, std::string_view value, Color color, FontRole role,
                   int scale) {
