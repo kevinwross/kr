@@ -24,6 +24,15 @@ ParseResult run(VmId vm, std::initializer_list<std::string_view> args) {
     return parse(vm, words(args));
 }
 
+bool is_ascii(const std::string& text) {
+    for (const char character : text) {
+        if (static_cast<unsigned char>(character) >= 0x80) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 TEST_CASE("surface2: the tables are well formed") {
@@ -216,4 +225,16 @@ TEST_CASE("surface2: the schema golden is byte-identical") {
     const std::string expected((std::istreambuf_iterator<char>(input)),
                                std::istreambuf_iterator<char>());
     CHECK(generated == expected);
+}
+// A Windows console in an OEM code page renders UTF-8 punctuation as mojibake
+// (`Surface 2 ΓÇö ...`), so every user-facing page stays 7-bit ASCII.
+TEST_CASE("surface2: the help and version text is ASCII") {
+    for (const auto& vm : spec().vms) {
+        for (const std::string_view command : {std::string_view{}, std::string_view{"vm"}}) {
+            CHECK_MESSAGE(is_ascii(help_text(vm.id, command)),
+                          "help for " << vm.id << " is not ASCII");
+        }
+        CHECK_MESSAGE(is_ascii(version_text(vm.id)),
+                      "version text for " << vm.id << " is not ASCII");
+    }
 }

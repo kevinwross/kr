@@ -41,7 +41,7 @@ std::string option_line(const OptionSpec& option, VmId vm) {
 std::string help_text(VmId vm, std::string_view command) {
     const auto& model = spec();
     std::ostringstream out;
-    out << "Surface 2 — " << model.surface << " (schema " << model.schema_version << ")\n";
+    out << "Surface 2 - " << model.surface << " (schema " << model.schema_version << ")\n";
     out << "Usage: " << model.grammar << "\n";
     out << "\n";
     const std::uint8_t vm_bit = static_cast<std::uint8_t>(1u << vm_index(vm));
@@ -53,7 +53,7 @@ std::string help_text(VmId vm, std::string_view command) {
         if (!command.empty() && candidate.name != command) {
             continue;
         }
-        out << "  " << candidate.name << " " << candidate.arguments << "  — "
+        out << "  " << candidate.name << " " << candidate.arguments << "  - "
             << candidate.purpose << "\n";
     }
     out << "\n";

@@ -23,7 +23,7 @@ namespace toolchain = krc::toolchain;
 namespace {
 
 void print_usage(std::ostream& out) {
-    out << "krc " << krc::kVersionString << " — KRCompiler driver\n"
+    out << "krc " << krc::kVersionString << " - KRCompiler driver\n"
         << "\n"
         << "Usage: krc [options] files...\n"
         << "       krc image [options] objects... -o image\n"

@@ -20,7 +20,7 @@ namespace toolchain = krc::toolchain;
 namespace {
 
 void print_usage(std::ostream& out) {
-    out << "krld " << krc::kVersionString << " — KRCompiler linker\n"
+    out << "krld " << krc::kVersionString << " - KRCompiler linker\n"
         << "\n"
         << "Usage: krld [options] objects... -o image\n"
         << "\n"
