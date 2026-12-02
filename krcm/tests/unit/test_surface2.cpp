@@ -173,7 +173,7 @@ TEST_CASE("surface2: duplicate non-repeatable options are refused") {
 TEST_CASE("surface2: help and version are deterministic and VM-aware") {
     const auto help = help_text(VmId::Kr232);
     CHECK(help.find("krvm surface 2") != std::string::npos);
-    CHECK(help.find("<vm> <command> [<image>] [options] [-- guest args]") !=
+    CHECK(help.find("Usage: kr232 <command> [<image>] [options] [-- guest args]") !=
           std::string::npos);
     CHECK(help.find("--console-input <text>") != std::string::npos);
     CHECK(help.find("[gap]") != std::string::npos);
@@ -236,5 +236,21 @@ TEST_CASE("surface2: the help and version text is ASCII") {
         }
         CHECK_MESSAGE(is_ascii(version_text(vm.id)),
                       "version text for " << vm.id << " is not ASCII");
+    }
+}
+TEST_CASE("surface2: the help usage line names the machine") {
+    for (const auto& machine : spec().vms) {
+        for (const std::string_view command : {std::string_view{}, std::string_view{"vm"}}) {
+            const std::string text = help_text(machine.id, command);
+            const auto usage = text.find("Usage: ");
+            REQUIRE(usage != std::string::npos);
+            const auto line_end = text.find('\n', usage);
+            REQUIRE(line_end != std::string::npos);
+            const std::string line = text.substr(usage, line_end - usage);
+            CHECK_MESSAGE(line.find(std::string(vm_name(machine.id))) != std::string::npos,
+                          line << " does not name " << vm_name(machine.id));
+            CHECK_MESSAGE(line.find("<vm>") == std::string::npos,
+                          line << " still carries the <vm> placeholder");
+        }
     }
 }

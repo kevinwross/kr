@@ -44,6 +44,7 @@ Toolchain properties (target, sysroot, optimisation) are `krc`'s, not the VM's.
 ```
 
 - `<vm>` is `kr32`, `kr216` or `kr232`. There is no single multi-VM binary.
+- A machine's `--help` page prints the executable's name in place of `<vm>` in the usage line.
 - `<command>` is required. Defaulting to `vm` when the first word is not a command makes
   `kr32 hello.kr32` and `kr32 vm hello.kr32` both valid, and then every future command name
   is a breaking change.
