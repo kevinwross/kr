@@ -452,7 +452,8 @@ Legend: **KEEP** unchanged, **EDIT** mechanical, **DROP** left behind.
   or in `docs/decisions/` at the top level, one index.
 - Normative documents stay with their component; `docs/` holds cross-component material
   only. History (`handoff-*`, superseded plans, logs) is quarantined under `docs/history/`.
-- One `LICENSE`, reconciled from the two MIT texts, covering every component; one
+- One `LICENSE` — the single MIT text the four repositories already agree on (the "two
+  variants" were EOL drift, `p0/licensing.md`), extended to cover `kr232` and `kr216` — one
   `THIRD_PARTY_NOTICES.md`; `krc-debug` stops being third party; one SDL2 dependency
   (`krcm::presenter` and krdbg) and no SDL3 at all, since SDL3 was kr16's UI; one font asset
   tree owned by `krcm::presenter`; one provenance manifest.
@@ -523,16 +524,18 @@ per-repository mirrors are used as they are.
   dominated by the two full suites (the compiler alone is ~87 s at `jobs: 8` Windows and
   ~17 s WSL) plus the builds.
 
-### 7.2 Baseline table to measure in P0
+### 7.2 Baseline table (measured 2026-12-01)
 
-| Suite | Rows (scripts' claims) | Notes |
-|---|---|---|
-| `krc` | 1256 | 379 VM-gated; the kr16 target and its rows disappear in P1, so the residual count is measured in P0, not carried |
-| `krcm` | 7 | moves out of the compiler in P1 |
-| `vm/kr32` | 49 | the debugger drop removes ≈8 |
-| `vm/kr216` | 85 asserted; 84 present — UNCERTAIN | guest rows need `krc`/`krld` |
-| `vm/kr232` | 42 with kernel | its own gate asserts 42 |
-| `debugger` | 5 bare; ~20 with three adapters | adapter tests are separate binaries |
+The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baseline.md).
+
+| Suite | Windows | Linux | Notes |
+|---|---|---|---|
+| `krc` | **1256** | **890** | the 366-row gap is VM-gated: no runnable Linux VM binaries. The kr16 target accounts for **245 rows**, so P1 leaves ≈1011 |
+| `krcm` | 7 | 7 | moves out of the compiler in P1 |
+| `vm/kr32` | **49** | **49** | the debugger drop removes ≈8 |
+| `vm/kr216` | **85** | **85** | matches the assertion; the 63/68/84 drift was prose |
+| `vm/kr232` | **42** | **42** | kernel enabled |
+| `debugger` | **5** bare | **5** bare, **92** with adapters | adapter rows are gated on the build option |
 
 The gate prints the table and fails on a mismatch, as `family-worker.ps1` does today.
 
