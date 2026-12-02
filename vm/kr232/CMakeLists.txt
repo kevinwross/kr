@@ -188,7 +188,7 @@ target_include_directories(kr232_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(kr232_app PUBLIC kr232_core kr232_warnings krcm::app)
 
 add_executable(kr232 src/entry.cpp)
-target_link_libraries(kr232 PRIVATE kr232_app krcm::app_entry)
+target_link_libraries(kr232 PRIVATE krcm::app_entry kr232_app)
 # The display host is the only user of the presenter. The definition is always
 # present so `src/display.cpp` has one branch to compile: with the package, the
 # window and font; without it, a constructor that names KR232_WITH_PRESENTER.

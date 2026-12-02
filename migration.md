@@ -530,12 +530,21 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 
 | Suite | Windows | Linux | Notes |
 |---|---|---|---|
-| `krc` | **1256** | **890** | the 366-row gap is VM-gated: no runnable Linux VM binaries. The kr16 target accounted for 246 rows; P1 measured **1010** with the VM overrides (752 without) |
-| `krcm` | 7 | 7 | moves out of the compiler in P1 |
-| `vm/kr32` | **49** | **49** | the debugger drop removes ≈8 |
-| `vm/kr216` | **85** | **85** | matches the assertion; the 63/68/84 drift was prose |
-| `vm/kr232` | **42** | **42** | kernel enabled |
-| `debugger` | **5** bare | **5** bare, **92** with adapters | adapter rows are gated on the build option |
+| Suite | Windows | Linux | Notes |
+|---|---|---|---|
+| `krc` + `krld` | **1003** (1002 + 1) | **745** (744 + 1) | the compiler rows the VM overrides allow; the Linux gap is still VM-gated until P2.3 imports kr32 |
+| `krcm` | **10** | **10** | display, presenter, vmcli, surface2, app, assets, screenshot, three package consumers |
+| `vm/kr232` | **24** | **24** | surface 2; the P0 count of 42 included the surface-1 alias/exit-policy/diagnostic rows, replaced by the in-process conformance cases and the four named diagnostics |
+| `vm/kr32` | - | - | P2.3 |
+| `vm/kr216` | - | - | P2.2 |
+| `debugger` | - | - | P3 |
+
+**P2.1 batch gate (2026-12-02):** Windows Debug **1037/1037** and, concurrently, Linux
+Debug from the ext4 mirror **779/779**. The Linux row set runs 258 fewer compiler rows
+because the VM overrides in this configure still point at the frozen binaries; that gap
+closes in P2.3. The gate found one real Linux-only failure: the kr232 executable passed
+`libkr232_app.a` before `libkrcm-app-entry.a`, so GNU ld left `make_app()` unresolved;
+the link order is now `app_entry` then `kr232_app` (MSVC had hidden it).
 
 The gate prints the table and fails on a mismatch, as `family-worker.ps1` does today.
 
@@ -685,6 +694,14 @@ bytes and events before the first step. The model cells are `implemented` and th
 schema golden is regenerated. Measured: full suite **1037/1037** (three input rows
 plus two encoding unit cases). Remaining P2.1: the test-name prefix and the batch
 gate with kr232 on Linux.
+
+**P2.1 exit is met (2026-12-02).** The batch gate runs Windows Debug and WSL Debug
+concurrently and both are green (1037/1037 and 779/779); kr232 has no `find_package(krc-*)`
+and no surface-1 CLI row left; the surface-2 conformance rows and the G-008 input rows are
+green. The plan's "42/42" exit count is superseded by the measured 24 rows: the surface-1
+alias/exit-policy/diagnostic/schema rows were deleted with the front end they tested and
+replaced by in-process conformance cases (configure coverage, a run row per command) and
+the four named diagnostics. Next: P2.2, kr216.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
