@@ -3,7 +3,7 @@
 // krc keeps named source variables in their frame slots at -O0/-O1, and
 // kr232 does not promote recorded locals at any level until a register
 // location producer exists (ADR 0052, Track A). This fixture is built at the
-// default -O1 to prove the guarantee end to end: a local whose shape a
+// explicit -O1 to prove the guarantee end to end: a local whose shape a
 // promotion pass would like to keep in a register stays listed, with a correct
 // value, across its live range and in a caller frame. The -O2 case is
 // documented as unsupported in docs/symbol-verification-plan.md until Track B.

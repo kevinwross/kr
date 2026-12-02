@@ -30,6 +30,27 @@ bool read_variable_storage(const IDebugTarget& target, std::uint64_t frame_base,
                            const Location& location, std::uint32_t size,
                            std::vector<std::uint8_t>& out);
 
+// Resolves a location to the address of the object it names. A register
+// location resolves to the register value (the address of a pointer in a
+// register, or a struct whose address was promoted), and an indirect slot is
+// read through. Returns false when no address can be named.
+bool resolve_storage_address(const IDebugTarget& target,
+                             std::uint64_t frame_base,
+                             const Location& location,
+                             std::uint64_t& address);
+
+// True for the 8-bit types a C string is stored in. KDBG names the compiler's
+// builtin types (`i8`, `u8`), so `char`, `signed char` and `uint8_t` share the
+// width; the display treats an 8-bit pointer as text rather than guessing a
+// signedness the debug payload does not carry.
+bool is_char_like(const TypeInfo* type);
+
+// Reads a NUL-terminated string from `address` for display, capped at `limit`
+// bytes. Non-printable bytes are escaped; an unreadable first byte returns an
+// empty string.
+std::string read_c_string(const IDebugTarget& target, std::uint64_t address,
+                          std::size_t limit = 64);
+
 // The display form of a register location: "register: R9" for a general
 // register, "register: F2" for a floating-point register, and the raw group and
 // index for a group with no letter. The surface shows this string; the group

@@ -43,8 +43,8 @@ void print_usage(std::ostream& out) {
         << "  --dump-ir              Lower to typed SSA IR and print it\n"
         << "  --dump-stats           Print IR instruction and block counts per function\n"
         << "  -O0                    Straightforward lowering\n"
-        << "  -O1, -O                Enable the optimiser (the default)\n"
-        << "  -O2                    Run the text pipeline to a second fixed point\n"
+        << "  -O1, -O                Enable the first optimiser pipeline\n"
+        << "  -O2                    Second fixed point (the default)\n"
         << "  -Os                    Size-oriented optimisation\n"
         << "  --dump-symbols FILE    Dump KDBG symbols from a target image\n"
         << "  --json                 Use JSON with --dump-symbols\n"
@@ -536,7 +536,7 @@ int main(int argc, char** argv) {
     bool dump_ast = false;
     bool dump_ir = false;
     bool dump_stats = false;
-    int optimization = 1;
+    int optimization = 2;
     bool emit_assembly = false;
     bool want_listing = false;
     std::string listing_path;
@@ -634,9 +634,10 @@ int main(int argc, char** argv) {
             continue;
         }
         // `-O0` is straightforward lowering; `-O1` adds the optimiser passes
-        // plan.md §8.8 lists and is the default. The level is not inferred from
-        // anywhere else, so a build without the flag is `-O1` and stays
-        // byte-identical to one that names it.
+        // plan.md §8.8 lists and `-O2` runs the text pipeline to a second fixed
+        // point, which is the default. The level is not inferred from anywhere
+        // else, so a build without the flag is `-O2` and stays byte-identical to
+        // one that names it.
         if (argument == "-O0") {
             optimization = 0;
             continue;

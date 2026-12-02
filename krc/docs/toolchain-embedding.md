@@ -105,7 +105,7 @@ a row and returns the listing and the linked sections. Each result has `ok`:
 | `exceptions` | exception handling; `false` rejects `throw`, `try`, and `catch` and suppresses cleanup landing pads, which is what `-fno-exceptions` sets |
 | `rtti` | run-time type information; `false` rejects `typeid` and `dynamic_cast`, clears each vtable's reserved RTTI word and omits the class metadata those constructs alone would name, which is what `-fno-rtti` sets |
 | `debug` | emit the `.debug_info` bridge into a produced VM object: KR32, KR16, and KR216 from the backend, KR232 from its assembler |
-| `optimize` | `0` = `-O0`, `1` = `-O1` (the default), `2` = `-O2`, `3` = `-Os` |
+| `optimize` | `0` = `-O0`, `1` = `-O1`, `2` = `-O2` (the default), `3` = `-Os` |
 | `stage` | `Syntax`, `Ir` or `Assembly`; a syntax check never reaches the backend |
 | `dump_ast`, `dump_ir`, `dump_stats` | fill the matching result string; `dump_ir` and `dump_stats` are filled only when `stage` is `Ir` or later, which the CLI arranges |
 | `base` | `0` selects the target default: `0x10000` for KR32 and KR64, `0x100` for KR16, `0x200` for KR216 and KR232 |

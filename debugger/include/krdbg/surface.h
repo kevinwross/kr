@@ -77,9 +77,7 @@ struct SurfaceLayout {
     Rect disassembly_in;
     Rect disassembly_out;
     Rect disassembly_gutter;
-    Rect memory_ptr;
-    Rect memory_page_up;
-    Rect memory_page_down;
+    Rect memory_address;  // the editable hex start address
 
     Rect video_tab_com;
     Rect video_tab_video;
@@ -190,6 +188,8 @@ public:
     [[nodiscard]] SurfacePanel focused_panel() const;
     [[nodiscard]] bool running() const;
     [[nodiscard]] bool popup_open() const;
+    // The open context menu rectangle; empty when no menu is open.
+    [[nodiscard]] Rect context_menu_rect() const;
     [[nodiscard]] bool editing() const;
     [[nodiscard]] bool inspector_open() const;
     [[nodiscard]] bool tooltip_visible() const;

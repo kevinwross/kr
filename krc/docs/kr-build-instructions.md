@@ -256,7 +256,7 @@ kernel tree 13.
 
 **What a passing gate looks like.** 20 rows is a full pass. One row is expected
 red today: `kr216`'s Debug preset, whose `density_benchmark` measures bytes per
-instruction against the plan's 2.5 target. It reads 2.57 at the default `-O1`
+instruction against the plan's 2.5 target. It reads 2.57 at `-O1`
 (2.53 with the branch-relaxation overhead removed; 2.47 at `-O0`). It is a codegen
 gap, not a build failure, so a clean run currently ends `19 of 20`; every other
 row must be green.

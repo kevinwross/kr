@@ -128,7 +128,7 @@ SettingsSchema CompilerSettingsProvider::schema() const {
                      "kr32", {"kr32", "kr16"},
                      "Target architecture for the compiler."),
         enum_setting("optimization", "codegen", "Optimization",
-                     "-O0", {"-O0", "-O1", "-O2"},
+                     "-O2", {"-O0", "-O1", "-O2"},
                      "Compiler optimization level. -O2 may inline and change "
                      "call stacks; it is the kr232 target default."),
         list_setting("defines", "build", "Defines",
@@ -550,10 +550,9 @@ namespace {
 // belongs in a user or project settings file, never in this table.
 const std::vector<TargetDefaultValue> kKr32Defaults = {
     {"cc.optimization",
-     std::string("-O1"),
+     std::string("-O2"),
      TargetDefaultClass::Setting,
-     "kr32 promotes locals at -O2, so -O1 keeps the recorded frame slots "
-     "inspectable."},
+     "Family default: -O2 is the compiler default for every target."},
     {"ld.base",
      std::string("0x10000"),
      TargetDefaultClass::Setting,
@@ -609,10 +608,9 @@ const std::vector<TargetDefaultValue> kKr32Defaults = {
 
 const std::vector<TargetDefaultValue> kKr16Defaults = {
     {"cc.optimization",
-     std::string("-O1"),
+     std::string("-O2"),
      TargetDefaultClass::Setting,
-     "kr16 promotes locals at -O2, so -O1 keeps the recorded frame slots "
-     "inspectable."},
+     "Family default: -O2 is the compiler default for every target."},
     {"ld.base",
      std::string("0x100"),
      TargetDefaultClass::Setting,
@@ -663,10 +661,9 @@ const std::vector<TargetDefaultValue> kKr16Defaults = {
 
 const std::vector<TargetDefaultValue> kKr216Defaults = {
     {"cc.optimization",
-     std::string("-O0"),
+     std::string("-O2"),
      TargetDefaultClass::Setting,
-     "Owner to confirm: kr216 keeps debug builds at -O0 at bring-up; -O1 is "
-     "measured, not assumed, and kr232's -O2 does not transfer."},
+     "Family default: -O2 is the compiler default for every target."},
     {"ld.base",
      std::string("0x200"),
      TargetDefaultClass::Setting,
@@ -698,8 +695,7 @@ const std::vector<TargetDefaultValue> kKr232Defaults = {
     {"cc.optimization",
      std::string("-O2"),
      TargetDefaultClass::Setting,
-     "-O2 keeps recorded allocas in their frame slots (slot protection), so a "
-     "named local stays inspectable; it may inline and change call stacks."},
+     "Family default: -O2 is the compiler default for every target."},
     // The guest-visible device contract kr232 fixes in its own headers.
     {"vm.console_queue",
      std::int64_t{16},

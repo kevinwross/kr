@@ -236,6 +236,38 @@ struct DebugSession::Impl {
             target != nullptr &&
             detail::read_variable_storage(*target, frame_base, view.location,
                                           view.size, storage);
+        std::string char_text;
+        bool char_pointer = false;
+        if (readable && target != nullptr) {
+            std::uint64_t address = 0;
+            if (detail::resolve_storage_address(*target, frame_base, view.location,
+                                                address)) {
+                view.storage_address = address;
+                view.has_storage_address = true;
+            }
+            const bool little_endian =
+                target->layout(target->current_context()).little_endian;
+            if (type != nullptr && type->kind == TypeKind::Pointer &&
+                !storage.empty()) {
+                view.pointer_target = bytes_to_uint(storage, little_endian);
+                view.has_pointer_target = true;
+                const TypeInfo* element = detail::find_type(debug, type->element);
+                if (detail::is_char_like(element)) {
+                    char_text = detail::read_c_string(*target, view.pointer_target);
+                    char_pointer = true;
+                }
+            } else if (type != nullptr && type->kind == TypeKind::Array) {
+                const TypeInfo* element = detail::find_type(debug, type->element);
+                if (detail::is_char_like(element)) {
+                    for (const std::uint8_t byte : storage) {
+                        if (byte == 0) {
+                            break;
+                        }
+                        char_text.push_back(static_cast<char>(byte));
+                    }
+                }
+            }
+        }
         // An indirect location whose slot still holds zero has no object to show.
         // Report that instead of the aggregate placeholder the type would
         // otherwise render, so the surface says "unavailable" rather than "{}".
@@ -256,8 +288,14 @@ struct DebugSession::Impl {
             const bool little_endian =
                 target->layout(target->current_context()).little_endian;
             view.value = detail::format_scalar(type, storage, little_endian);
+            if (char_pointer && !char_text.empty()) {
+                view.value += "  \"" + char_text + "\"";
+            }
         } else {
             view.value = "?";
+        }
+        if (!char_text.empty() && type != nullptr && type->kind == TypeKind::Array) {
+            view.value += "  \"" + char_text + "\"";
         }
         return view;
     }

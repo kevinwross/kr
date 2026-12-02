@@ -706,11 +706,10 @@ KRDBG_TEST(surface_source_rebuild_reset_clears_address_breakpoints) {
 
 KRDBG_TEST(surface_memory_address_editing_commits_a_new_base) {
     krdbg::test::TestScene scene(true);
-    const krdbg::Rect memory = scene.surface->layout().memory;
-    CHECK(scene.click(center_x(memory), center_y(memory)));
+    const krdbg::Rect address = scene.surface->layout().memory_address;
+    CHECK(scene.click(center_x(address), center_y(address)));
     CHECK_EQ(scene.surface->focused_panel(), SurfacePanel::Memory);
     const std::uint64_t before = scene.render_hash();
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
     CHECK(scene.surface->editing());
     CHECK(scene.send_key('2'));
     CHECK(scene.send_key('0'));
@@ -731,6 +730,33 @@ KRDBG_TEST(surface_source_over_button_steps_a_line) {
     const krdbg::Rect over = scene.surface->layout().source_over;
     CHECK(scene.click(center_x(over), center_y(over)));
     CHECK(scene.session->pc() != before);
+}
+KRDBG_TEST(surface_variable_click_targets_the_memory_panel) {
+    krdbg::test::TestScene scene(true);
+    const krdbg::Rect variables = scene.surface->layout().variables;
+    const std::uint64_t before = scene.surface->memory_base();
+    // The third local is `origin`, a Point stored at a frame offset; a click
+    // transfers its storage address to the memory panel.
+    CHECK(scene.click(variables.x + 100,
+                      variables.y + 28 + 3 * row_step() + 8));
+    CHECK(scene.surface->memory_base() != before);
+}
+
+KRDBG_TEST(surface_context_menu_can_disable_a_breakpoint) {
+    krdbg::test::TestScene scene(true);
+    scene.session->add_line_breakpoint("examples/fake/main.c", 5);
+    const krdbg::Rect source = scene.surface->layout().source;
+    CHECK(scene.click(center_x(source),
+                      source.y + 28 + 4 * row_step() + 8, 1));
+    const krdbg::Rect menu = scene.surface->context_menu_rect();
+    CHECK(!menu.empty());
+    const int menu_row = (menu.height - 10) / 3;
+    CHECK(scene.click(center_x(menu), menu.y + 5 + menu_row + menu_row / 2, 0));
+    const std::vector<krdbg::BreakpointView> after = scene.session->breakpoints();
+    CHECK_EQ(after.size(), 1U);
+    if (!after.empty()) {
+        CHECK(!after[0].enabled);
+    }
 }
 KRDBG_TEST(surface_context_menu_opens_and_closes) {
     krdbg::test::TestScene scene(true);

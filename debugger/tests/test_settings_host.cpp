@@ -315,7 +315,7 @@ KRDBG_TEST(settings_aggregator_rejects_invalid_values_transactionally) {
     CHECK(result.errors.count("vm.ram_mb") == 1U);
     CHECK(result.errors.count("cc.optimization") == 1U);
     CHECK_EQ(vm.ram, 128);
-    CHECK_EQ(cc.settings().optimization, std::string("-O0"));
+    CHECK_EQ(cc.settings().optimization, std::string("-O2"));
 
     vm.reject = true;
     SettingsSnapshot rejected = aggregator.values();
@@ -325,7 +325,7 @@ KRDBG_TEST(settings_aggregator_rejects_invalid_values_transactionally) {
         aggregator.apply(rejected, SettingsLayer::Project);
     CHECK(!rejected_result.ok);
     CHECK_EQ(vm.ram, 128);
-    CHECK_EQ(cc.settings().optimization, std::string("-O0"));
+    CHECK_EQ(cc.settings().optimization, std::string("-O2"));
 }
 
 KRDBG_TEST(settings_aggregator_refreshes_the_schema_after_load) {
@@ -453,11 +453,11 @@ KRDBG_TEST(settings_aggregator_resolves_per_target_optimization_defaults) {
         CHECK_EQ(aggregator.active_target(), target);
     };
     expect_optimization("kr232", "-O2");
-    expect_optimization("kr32", "-O1");
-    expect_optimization("kr16", "-O1");
-    expect_optimization("kr216", "-O0");
+    expect_optimization("kr32", "-O2");
+    expect_optimization("kr16", "-O2");
+    expect_optimization("kr216", "-O2");
     // A target with no defaults row keeps the descriptor default.
-    expect_optimization("kr64", "-O0");
+    expect_optimization("kr64", "-O2");
 }
 
 KRDBG_TEST(settings_layer_documents_resolve_in_precedence_order) {

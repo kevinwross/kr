@@ -1397,9 +1397,9 @@ int run(std::span<const std::string_view> arguments) {
             }
             krdbg::host::BuildOptions build_options;
             build_options.target = target_name;
-            // The target defaults set -O1 for the promoting VMs and -O2 for
-            // kr232; a user or project value overrides it.
-            build_options.optimization = setting_string("cc.optimization", "-O0");
+            // The family default is -O2 for every target; a user or project
+            // value overrides it.
+            build_options.optimization = setting_string("cc.optimization", "-O2");
             build_options.source_root =
                 options.source_root_set
                     ? options.source_root

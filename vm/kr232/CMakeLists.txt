@@ -572,6 +572,9 @@ if(KR232_BUILD_KERNEL)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildKr232Fixtures.cmake"
         COMMAND ${CMAKE_COMMAND} -E touch "${KR232_FIXTURE_DIR}/.stamp"
         DEPENDS
+            # The builder is krc; a compiler change must rebuild every image, or the
+            # drift row reports a stale fixture as builder drift (G-019).
+            $<TARGET_FILE:krc>
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuildKr232Fixtures.cmake"
             "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/kernel/kernel.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-exit42.s"

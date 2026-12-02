@@ -599,7 +599,7 @@ fixed, and so the location consumer is proven without a producer.
   program (§2.3 regression), one named `static` helper with a local, and one C++
   object temporary in a sibling `.cpp` for the temporary filter.
 - `tests/fixtures/kr232/promoted.kr232` — built by
-  `tests/fixtures/kr232/regenerate.ps1` at the default level (`-O1`; the script passes
+  `tests/fixtures/kr232/regenerate.ps1` at an explicit `-O1` (the script passes
   no `-O` flag, `regenerate.ps1:33`), committed, and covered by
   `CheckFixtureDrift.cmake` so it cannot drift from its source. Add the fixture to the
   table in `tests/fixtures/kr232/README.md`.

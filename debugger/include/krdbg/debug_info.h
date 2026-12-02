@@ -195,6 +195,16 @@ struct VariableView {
     // The frame base this view's FrameOffset resolves against; members() reads
     // through the location above instead of re-finding the variable.
     std::uint64_t frame_base = 0;
+    // The object's storage address when the location resolves to one (a frame
+    // slot, an indirect slot holding the address, an absolute address, or a
+    // register value). The Variables panel uses it to open the memory view.
+    std::uint64_t storage_address = 0;
+    bool has_storage_address = false;
+    // For a pointer variable: the address it points at. Clicking the variable
+    // opens the memory view there; the display appends an ASCII string when the
+    // pointee is an 8-bit character type.
+    std::uint64_t pointer_target = 0;
+    bool has_pointer_target = false;
 };
 
 struct MemberView {

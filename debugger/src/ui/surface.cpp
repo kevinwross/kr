@@ -339,6 +339,15 @@ struct DebuggerSurface::Impl {
     void draw_scrollbar(Canvas& canvas, SurfacePanel panel);
     void draw_popup(Canvas& canvas);
     void draw_context_menu(Canvas& canvas);
+    [[nodiscard]] std::optional<BreakpointView> line_breakpoint(
+        const std::string& file, int line) const;
+    [[nodiscard]] std::optional<BreakpointView> address_breakpoint(
+        std::uint64_t address) const;
+    [[nodiscard]] std::optional<BreakpointView> breakpoint_by_id(
+        BreakpointId id) const;
+    int menu_row_height() const;
+    void build_context_menu(int mode, int x, int y);
+    void activate_context_menu_item(int index);
     void draw_tooltip(Canvas& canvas);
 
     [[nodiscard]] Rect panel_rect(SurfacePanel panel) const;
@@ -363,6 +372,8 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] std::vector<std::string> memory_lines() const;
     [[nodiscard]] std::vector<std::string> lines_for(SurfacePanel panel) const;
     [[nodiscard]] std::vector<StateRow> state_rows() const;
+    [[nodiscard]] int memory_byte_prefix_width() const;
+    [[nodiscard]] int memory_byte_cell_width() const;
     [[nodiscard]] std::string com_title() const;
     [[nodiscard]] std::vector<std::string> com_display_lines() const;
     [[nodiscard]] std::string com_status() const;
@@ -458,7 +469,10 @@ struct DebuggerSurface::Impl {
     bool menu_open = false;
     Rect popup_rect;
     Rect menu_rect;
-    int menu_mode = 0;  // 0 = source line, 1 = disassembly address
+    int menu_mode = 0;  // 0 = source line, 1 = disassembly address, 2 = bp row
+    enum class MenuAction { ToggleExists, ToggleEnabled, Remove, RunTo };
+    std::vector<std::string> menu_labels;
+    std::vector<MenuAction> menu_actions;
     std::string menu_file;
     int menu_line = 0;
     std::uint64_t menu_address = 0;
@@ -466,7 +480,6 @@ struct DebuggerSurface::Impl {
     bool editing = false;
     std::string edit_buffer;
     std::uint64_t memory_base = 0x2000;
-    bool memory_ptr = false;
     std::uint64_t memory_edit_byte = static_cast<std::uint64_t>(-1);
     std::string memory_byte_buffer;
     SourceState source_state;
@@ -669,12 +682,7 @@ void DebuggerSurface::Impl::recompute_layout() {
     layout.disassembly_gutter = Rect{layout.disassembly.x, layout.disassembly.y + 24,
                                      18, layout.disassembly.height - 24};
 
-    layout.memory_ptr =
-        Rect{layout.memory.x + layout.memory.width - 50, layout.memory.y + 3, 42, 18};
-    layout.memory_page_down =
-        Rect{layout.memory_ptr.x - 22, layout.memory.y + 3, 18, 18};
-    layout.memory_page_up =
-        Rect{layout.memory_page_down.x - 22, layout.memory.y + 3, 18, 18};
+    layout.memory_address = Rect{layout.memory.x + 88, layout.memory.y + 3, 124, 18};
 
     if (com_visible) {
         int tab_x = layout.com.x + 70;
@@ -810,7 +818,16 @@ const DebuggerSurface::Impl::ScrollState& DebuggerSurface::Impl::scroll_state(
 
 int DebuggerSurface::Impl::panel_rows(SurfacePanel panel) const {
     if (panel == SurfacePanel::State) {
-        return static_cast<int>(state_rows().size());
+        // Several rows (the flag strip) can share one visual line.
+        int lines = 0;
+        int previous_y = -1;
+        for (const StateRow& row : state_rows()) {
+            if (row.rect.y != previous_y) {
+                ++lines;
+                previous_y = row.rect.y;
+            }
+        }
+        return lines;
     }
     if (panel == SurfacePanel::Variables) {
         return static_cast<int>(variable_rows().size());
@@ -1258,6 +1275,15 @@ std::vector<std::string> DebuggerSurface::Impl::lines_for(
     return {};
 }
 
+int DebuggerSurface::Impl::memory_byte_prefix_width() const {
+    const unsigned bits = session->layout().address_bits;
+    return Canvas::text_width(hex_value(0, bits) + "  ", FontRole::MonoSmall);
+}
+
+int DebuggerSurface::Impl::memory_byte_cell_width() const {
+    return std::max(1, Canvas::text_width("00 ", FontRole::MonoSmall));
+}
+
 std::vector<DebuggerSurface::Impl::VarRow>
 DebuggerSurface::Impl::variable_rows() const {
     std::vector<VarRow> rows;
@@ -1429,17 +1455,36 @@ DebuggerSurface::Impl::state_rows() const {
                 ++row;
             }
         } else if (group.kind == GroupKind::Flags) {
+            // One horizontal strip: each flag is a separate clickable cell, and
+            // the cells wrap to a new row only when the panel is too narrow.
             std::uint64_t bits = 0;
             session->read_flags(bits);
+            const int left = layout.state.x + 8;
+            const int available = std::max(1, content_width - 8);
+            int cell_x = left;
+            bool cell_pending = false;
             for (std::size_t index = 0; index < session->layout().flags.size();
                  ++index) {
                 const FlagDef& flag = session->layout().flags[index];
                 const bool set = (bits >> flag.bit) & 1U;
-                push(StateRow::Kind::Flag, flag.label + "  " + (set ? "1" : "0"),
-                     Rect{layout.state.x + 8, y, content_width, row_height()}, set);
+                std::string text = flag.label + " " + (set ? "1" : "0");
+                const int cell_width =
+                    Canvas::text_width(text, FontRole::MonoSmall) + 18;
+                if (cell_pending && cell_x - left + cell_width > available) {
+                    y += row_height();
+                    ++row;
+                    cell_x = left;
+                    cell_pending = false;
+                }
+                push(StateRow::Kind::Flag, std::move(text),
+                     Rect{cell_x, y, cell_width, row_height()}, set);
                 StateRow& added = rows.back();
                 added.group = group.id;
                 added.index = static_cast<int>(index);
+                cell_x += cell_width;
+                cell_pending = true;
+            }
+            if (cell_pending) {
                 y += row_height();
                 ++row;
             }
@@ -1926,10 +1971,12 @@ void DebuggerSurface::Impl::draw_source_panel(Canvas& canvas) {
         const int visible_rows = std::max(
             1, (rect.height - ui::theme::kPanelHeaderHeight - 4) / row_height());
         const int line_index = static_cast<int>(current_line->line) - 1;
-        if (line_index < state.offset) {
-            state.offset = line_index;
-        } else if (line_index >= state.offset + visible_rows) {
-            state.offset = line_index - visible_rows + 1;
+        // Keep the highlight between the top 20% and bottom 80% of the pane;
+        // once it leaves that band, scroll so it sits at about 50% again.
+        const int band_low = state.offset + visible_rows * 2 / 10;
+        const int band_high = state.offset + visible_rows * 8 / 10;
+        if (line_index < band_low || line_index >= band_high) {
+            state.offset = line_index - visible_rows / 2;
         }
         state.offset = ui::clamp_scroll(state.offset, state.content, state.visible);
     }
@@ -2178,19 +2225,14 @@ void DebuggerSurface::Impl::draw_memory_panel(Canvas& canvas) {
                 ui::theme::kPanelAlt);
     canvas.text(rect.x + 8, rect.y + 5, "MEMORY", ui::theme::kAccent,
                 FontRole::UiBold);
-    draw_small_button(canvas, layout.memory_page_up, "^", ui::theme::kText,
-                      ui::theme::kBorder);
-    draw_small_button(canvas, layout.memory_page_down, "v", ui::theme::kText,
-                      ui::theme::kBorder);
-    draw_small_button(canvas, layout.memory_ptr, "PTR",
-                      memory_ptr ? ui::theme::kAccent : ui::theme::kText,
-                      memory_ptr ? ui::theme::kAccent : ui::theme::kBorder);
-    const std::string label =
-        editing && focus == SurfacePanel::Memory ? edit_buffer + "_" : "ADDR";
-    if (!label.empty()) {
-        canvas.text(layout.memory_page_up.x - 54, rect.y + 5, label,
-                    ui::theme::kDim, FontRole::MonoSmall);
-    }
+    canvas.fill(layout.memory_address, ui::theme::kPanel);
+    canvas.frame(layout.memory_address, ui::theme::kBorder);
+    const std::string address_text =
+        editing && focus == SurfacePanel::Memory
+            ? edit_buffer + "_"
+            : hex_value(memory_base, 32);
+    canvas.text(layout.memory_address.x + 6, layout.memory_address.y + 3,
+                address_text, ui::theme::kText, FontRole::MonoSmall);
 
     const std::vector<std::string> lines = memory_lines();
     int y = rect.y + ui::theme::kPanelHeaderHeight + 4;
@@ -2199,12 +2241,16 @@ void DebuggerSurface::Impl::draw_memory_panel(Canvas& canvas) {
         if (memory_edit_byte != static_cast<std::uint64_t>(-1)) {
             const std::uint64_t row_base =
                 memory_base + static_cast<std::uint64_t>(index) * 8U;
+            const int byte_x = rect.x + 8 + memory_byte_prefix_width();
+            const int byte_width = memory_byte_cell_width();
             for (int column = 0; column < 8; ++column) {
                 if (row_base + static_cast<std::uint64_t>(column) ==
                     memory_edit_byte) {
-                    canvas.fill(Rect{rect.x + 64 + column * 18, y, 18, 19},
+                    canvas.fill(Rect{byte_x + column * byte_width, y,
+                                     byte_width, 19},
                                 ui::theme::kPanelAlt);
-                    canvas.frame(Rect{rect.x + 64 + column * 18, y, 18, 19},
+                    canvas.frame(Rect{byte_x + column * byte_width, y,
+                                      byte_width, 19},
                                  ui::theme::kAccent);
                 }
             }
@@ -2500,22 +2546,132 @@ void DebuggerSurface::Impl::draw_popup(Canvas& canvas) {
                 FontRole::MonoSmall);
 }
 
+std::optional<BreakpointView> DebuggerSurface::Impl::line_breakpoint(
+    const std::string& file, int line) const {
+    for (const BreakpointView& breakpoint : session->breakpoints()) {
+        if (breakpoint.has_line && breakpoint.file == file &&
+            breakpoint.line == line) {
+            return breakpoint;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<BreakpointView> DebuggerSurface::Impl::address_breakpoint(
+    std::uint64_t address) const {
+    for (const BreakpointView& breakpoint : session->breakpoints()) {
+        if (!breakpoint.has_line && breakpoint.address == address) {
+            return breakpoint;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<BreakpointView> DebuggerSurface::Impl::breakpoint_by_id(
+    BreakpointId id) const {
+    for (const BreakpointView& breakpoint : session->breakpoints()) {
+        if (breakpoint.id == id) {
+            return breakpoint;
+        }
+    }
+    return std::nullopt;
+}
+
+int DebuggerSurface::Impl::menu_row_height() const {
+    return std::max(20, Canvas::text_height(FontRole::MonoSmall) + 8);
+}
+
+void DebuggerSurface::Impl::build_context_menu(int mode, int x, int y) {
+    menu_mode = mode;
+    menu_labels.clear();
+    menu_actions.clear();
+    std::optional<BreakpointView> breakpoint;
+    if (mode == 0) {
+        breakpoint = line_breakpoint(menu_file, menu_line);
+    } else if (mode == 1) {
+        breakpoint = address_breakpoint(menu_address);
+    } else {
+        breakpoint = breakpoint_by_id(menu_breakpoint);
+    }
+    if (mode == 2) {
+        menu_labels = {"REMOVE BREAKPOINT",
+                       breakpoint.has_value() && breakpoint->enabled
+                           ? "DISABLE BREAKPOINT"
+                           : "ENABLE BREAKPOINT"};
+        menu_actions = {MenuAction::Remove, MenuAction::ToggleEnabled};
+    } else if (breakpoint.has_value()) {
+        menu_labels = {"REMOVE BREAKPOINT",
+                       breakpoint->enabled ? "DISABLE BREAKPOINT"
+                                           : "ENABLE BREAKPOINT",
+                       mode == 0 ? "RUN TO LINE" : "RUN TO ADDRESS"};
+        menu_actions = {MenuAction::ToggleExists, MenuAction::ToggleEnabled,
+                        MenuAction::RunTo};
+    } else {
+        menu_labels = {"ADD BREAKPOINT",
+                       mode == 0 ? "RUN TO LINE" : "RUN TO ADDRESS"};
+        menu_actions = {MenuAction::ToggleExists, MenuAction::RunTo};
+    }
+    int menu_width = 180;
+    for (const std::string& label : menu_labels) {
+        menu_width = std::max(
+            menu_width, Canvas::text_width(label, FontRole::MonoSmall) + 24);
+    }
+    const int row = menu_row_height();
+    const int menu_height = static_cast<int>(menu_labels.size()) * row + 10;
+    menu_rect = Rect{x, y, menu_width, menu_height};
+    menu_rect.x = std::clamp(menu_rect.x, 0, std::max(0, width - menu_width));
+    menu_rect.y = std::clamp(menu_rect.y, 0, std::max(0, height - menu_height));
+    menu_open = true;
+}
+
+void DebuggerSurface::Impl::activate_context_menu_item(int index) {
+    if (index < 0 || index >= static_cast<int>(menu_actions.size())) {
+        return;
+    }
+    switch (menu_actions[static_cast<std::size_t>(index)]) {
+    case MenuAction::ToggleExists:
+        if (menu_mode == 0) {
+            toggle_line_breakpoint(menu_file, menu_line);
+        } else {
+            toggle_address_breakpoint(menu_address);
+        }
+        break;
+    case MenuAction::ToggleEnabled: {
+        const std::optional<BreakpointView> breakpoint =
+            menu_mode == 0   ? line_breakpoint(menu_file, menu_line)
+            : menu_mode == 1 ? address_breakpoint(menu_address)
+                             : breakpoint_by_id(menu_breakpoint);
+        if (breakpoint.has_value()) {
+            session->set_breakpoint_enabled(breakpoint->id, !breakpoint->enabled);
+        }
+        break;
+    }
+    case MenuAction::Remove:
+        session->remove_breakpoint(menu_breakpoint);
+        break;
+    case MenuAction::RunTo:
+        running = false;
+        if (menu_mode == 0) {
+            note_stop(session->run_to_line(menu_file, menu_line));
+        } else {
+            note_stop(session->run_to_address(menu_address));
+        }
+        break;
+    }
+}
+
 void DebuggerSurface::Impl::draw_context_menu(Canvas& canvas) {
     if (!menu_open) {
         return;
     }
     canvas.fill(menu_rect, ui::theme::kPanel);
     canvas.frame(menu_rect, ui::theme::kAccent);
-    const char* first = menu_mode == 0   ? "ADD BREAKPOINT"
-                        : menu_mode == 1 ? "ADD BREAKPOINT"
-                                         : "REMOVE BREAKPOINT";
-    const char* second = menu_mode == 0   ? "RUN TO LINE"
-                         : menu_mode == 1 ? "RUN TO ADDRESS"
-                                          : "DISABLE BREAKPOINT";
-    canvas.text(menu_rect.x + 10, menu_rect.y + 8, first, ui::theme::kText,
-                FontRole::MonoSmall);
-    canvas.text(menu_rect.x + 10, menu_rect.y + 28, second, ui::theme::kText,
-                FontRole::MonoSmall);
+    const int row = menu_row_height();
+    for (std::size_t index = 0; index < menu_labels.size(); ++index) {
+        canvas.text(menu_rect.x + 10,
+                    menu_rect.y + 5 + static_cast<int>(index) * row,
+                    menu_labels[index], ui::theme::kText, FontRole::MonoSmall);
+    }
 }
 
 void DebuggerSurface::Impl::draw_tooltip(Canvas& canvas) {
@@ -2743,29 +2899,9 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         }
     }
     if (menu_open) {
-        const bool inside = menu_rect.contains(event.x, event.y);
-        if (inside) {
-            if (menu_mode == 0) {
-                if (event.y < menu_rect.y + 28) {
-                    toggle_line_breakpoint(menu_file, menu_line);
-                } else if (!menu_file.empty() && menu_line > 0) {
-                    running = false;
-                    note_stop(session->run_to_line(menu_file, menu_line));
-                }
-            } else if (menu_mode == 1) {
-                if (event.y < menu_rect.y + 28) {
-                    toggle_address_breakpoint(menu_address);
-                } else {
-                    running = false;
-                    note_stop(session->run_to_address(menu_address));
-                }
-            } else if (menu_mode == 2) {
-                if (event.y < menu_rect.y + 28) {
-                    session->remove_breakpoint(menu_breakpoint);
-                } else {
-                    session->set_breakpoint_enabled(menu_breakpoint, false);
-                }
-            }
+        if (menu_rect.contains(event.x, event.y)) {
+            const int index = (event.y - (menu_rect.y + 5)) / menu_row_height();
+            activate_context_menu_item(index);
         }
         menu_open = false;
         return;
@@ -2850,30 +2986,21 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             selected_frame = 0;
             return;
         }
-        if (event.x < layout.source.x + 58) {
-            const int row = (event.y - (layout.source.y + 28)) / row_height();
-            update_scroll(SurfacePanel::Source);
-            const int line = scroll_state(SurfacePanel::Source).offset + row + 1;
-            const SourceFile* source = current_source();
-            if (source != nullptr && line > 0 &&
-                line <= static_cast<int>(source_state.text.size())) {
-                toggle_line_breakpoint(source->path, line);
-            }
+        const SourceFile* source = current_source();
+        const int row = (event.y - (layout.source.y + 28)) / row_height();
+        update_scroll(SurfacePanel::Source);
+        const int line = scroll_state(SurfacePanel::Source).offset + row + 1;
+        const bool valid_line = source != nullptr && line > 0 &&
+                                line <= static_cast<int>(source_state.text.size());
+        if (event.button == 1 && valid_line) {
+            menu_file = source->path;
+            menu_line = line;
+            build_context_menu(0, event.x, event.y);
             return;
         }
-        if (event.button == 1) {
-            const SourceFile* source = current_source();
-            const int row = (event.y - (layout.source.y + 28)) / row_height();
-            update_scroll(SurfacePanel::Source);
-            const int line = scroll_state(SurfacePanel::Source).offset + row + 1;
-            if (source != nullptr && line > 0 &&
-                line <= static_cast<int>(source_state.text.size())) {
-                menu_mode = 0;
-                menu_file = source->path;
-                menu_line = line;
-                menu_open = true;
-                menu_rect = Rect{event.x, event.y, 180, 56};
-            }
+        if (event.button == 0 && valid_line &&
+            event.x < layout.source.x + 58) {
+            toggle_line_breakpoint(source->path, line);
             return;
         }
         if (event.button == 0) {
@@ -2909,33 +3036,25 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             (event.y - (layout.disassembly.y + 28)) / row_height();
         if (row >= 0 && row < scroll_state(SurfacePanel::Disassembly).visible) {
             const std::uint64_t address = disasm_address_at(row);
-            if (event.x < layout.disassembly.x + 18) {
-                toggle_address_breakpoint(address);
+            if (event.button == 1) {
+                menu_address = address;
+                build_context_menu(1, event.x, event.y);
                 return;
             }
-            if (event.button == 1) {
-                menu_mode = 1;
-                menu_address = address;
-                menu_open = true;
-                menu_rect = Rect{event.x, event.y, 180, 56};
+            if (event.button == 0 &&
+                event.x < layout.disassembly.x + 18) {
+                toggle_address_breakpoint(address);
+                return;
             }
         }
         return;
     }
 
     if (panel == SurfacePanel::Memory) {
-        if (layout.memory_ptr.contains(event.x, event.y)) {
-            memory_ptr = !memory_ptr;
-            return;
-        }
-        if (layout.memory_page_up.contains(event.x, event.y)) {
-            memory_base = memory_base >= 32 ? memory_base - 32 : 0;
-            scroll_state(SurfacePanel::Memory).offset = 0;
-            return;
-        }
-        if (layout.memory_page_down.contains(event.x, event.y)) {
-            memory_base += 32;
-            scroll_state(SurfacePanel::Memory).offset = 0;
+        if (layout.memory_address.contains(event.x, event.y)) {
+            focus = SurfacePanel::Memory;
+            editing = true;
+            edit_buffer.clear();
             return;
         }
         update_scroll(SurfacePanel::Memory);
@@ -2945,25 +3064,14 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         }
         const int offset = scroll_state(SurfacePanel::Memory).offset;
         const int row = (event.y - (layout.memory.y + 28)) / 20;
-        const int column = (event.x - (layout.memory.x + 64)) / 18;
+        const int byte_x = layout.memory.x + 8 + memory_byte_prefix_width();
+        const int column = (event.x - byte_x) / memory_byte_cell_width();
         if (row >= 0 && row < 16 && column >= 0 && column < 8) {
-            const std::uint64_t address =
-                memory_base + static_cast<std::uint64_t>(row + offset) * 8U +
-                static_cast<std::uint64_t>(column);
-            if (memory_ptr) {
-                std::array<std::uint8_t, 4> bytes{};
-                if (session->read_memory(address, bytes)) {
-                    memory_base = static_cast<std::uint64_t>(bytes[0]) |
-                                  (static_cast<std::uint64_t>(bytes[1]) << 8) |
-                                  (static_cast<std::uint64_t>(bytes[2]) << 16) |
-                                  (static_cast<std::uint64_t>(bytes[3]) << 24);
-                    scroll_state(SurfacePanel::Memory).offset = 0;
-                }
-            } else {
-                memory_edit_byte = address;
-                memory_byte_buffer.clear();
-                editing = false;
-            }
+            memory_edit_byte = memory_base +
+                               static_cast<std::uint64_t>(row + offset) * 8U +
+                               static_cast<std::uint64_t>(column);
+            memory_byte_buffer.clear();
+            editing = false;
             return;
         }
         return;
@@ -2988,6 +3096,15 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 return;
             }
             selected_variable = row.key;
+            if (event.button == 0 && !row.header && !row.has_member) {
+                if (row.variable.has_pointer_target) {
+                    memory_base = row.variable.pointer_target;
+                    scroll_state(SurfacePanel::Memory).offset = 0;
+                } else if (row.variable.has_storage_address) {
+                    memory_base = row.variable.storage_address;
+                    scroll_state(SurfacePanel::Memory).offset = 0;
+                }
+            }
             if (event.button == 1) {
                 inspector_member = row.has_member;
                 inspector_variable = row.variable;
@@ -3031,10 +3148,8 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             }
             selected_breakpoint = index;
             if (event.button == 1) {
-                menu_mode = 2;
                 menu_breakpoint = breakpoint.id;
-                menu_open = true;
-                menu_rect = Rect{event.x, event.y, 200, 56};
+                build_context_menu(2, event.x, event.y);
                 return;
             }
             if (breakpoint.has_line) {
@@ -3225,6 +3340,16 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 return;
             }
             if (row.kind == StateRow::Kind::Register) {
+                if (row.format != ValueFormat::Float32 &&
+                    row.format != ValueFormat::Float64 &&
+                    row.format != ValueFormat::Char &&
+                    row.format != ValueFormat::Bool) {
+                    ScalarValue value;
+                    if (session->read_value(row.group, row.index, value)) {
+                        memory_base = value.bits;
+                        scroll_state(SurfacePanel::Memory).offset = 0;
+                    }
+                }
                 state_edit.active = true;
                 state_edit.group = row.group;
                 state_edit.index = row.index;
@@ -4987,6 +5112,10 @@ bool DebuggerSurface::running() const {
 bool DebuggerSurface::popup_open() const {
     return impl_->popup || impl_->menu_open || impl_->source_state.menu ||
            impl_->settings_open;
+}
+
+Rect DebuggerSurface::context_menu_rect() const {
+    return impl_->menu_open ? impl_->menu_rect : Rect{};
 }
 
 bool DebuggerSurface::editing() const {

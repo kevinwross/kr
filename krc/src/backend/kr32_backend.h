@@ -22,7 +22,7 @@ class Kr32Backend {
 public:
     // The constructor's default is `-O0` so a direct caller can request the
     // unoptimised path without naming it. `krc` passes the level explicitly, and
-    // its own default is `-O1` (ADR 0060).
+    // its own default is `-O2` (ADR 0077).
     Kr32Backend(const ir::Module& module, const target::TargetProfile& profile,
                 OptimizationLevel level = OptimizationLevel::O0);
 

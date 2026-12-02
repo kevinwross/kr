@@ -72,7 +72,7 @@ directly. See [docs/tree.md](docs/tree.md).
 - **C front end:** preprocessor, lexer, C11 parser, and Sema; `-E`, `-fsyntax-only`, and `--dump-ast`.
 - **C++ front end:** classes with single inheritance, virtual dispatch, RTTI, exceptions where the target supports them, function and class templates including partial specialisation, variadic packs and fold expressions, `constexpr` including `if constexpr`, lambdas with captures, structured bindings, `enum class`, range-for, and `auto`/`decltype`.
 - **IR:** typed SSA with a verifier, a deterministic textual dump, and per-function statistics (`--dump-ir`, `--dump-stats`), plus mem2reg, inlining, and the optimisation pipeline.
-- **Optimisation:** `-O0`, `-O1`/`-O` (the default), `-O2`, and `-Os`.
+- **Optimisation:** `-O0`, `-O1`/`-O`, `-O2` (the default), and `-Os`.
 - **Backends:** KR32, KR216, and KR232 emit assembly (`-S`), KRO objects, and runnable images.
 - **Linking:** `krld` links KRO objects and archives into `.kr32`, `.kr216`, and `.kr232` images with a deterministic map, section sizes, layout scripts, weak symbols, and section garbage collection. `krc image` exposes the same link from the driver.
 - **Debug information:** KDBG v1 plus the v1.1 scope records; `krc --dump-symbols` prints text or JSON.

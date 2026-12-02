@@ -8285,7 +8285,7 @@ endforeach()
 # bug that no other test could see; eight more feature areas — structs, pointers,
 # arrays, control flow, the preprocessor, varargs, printf and the string routines
 # — are the ones a code-generation change is most likely to break silently. The
-# runtime is the staged -O0 object in both halves, so the only difference from the
+# runtime is the staged runtime object in both halves, so the only difference from the
 # tests above is the level the program itself is compiled at.
 foreach(tier1_source IN ITEMS structs pointers arrays control preprocessor varargs printf strings)
     set(tier1_expect_output "")

@@ -1,6 +1,6 @@
 # 0060 — `-O1` is the default optimisation level
 
-**Status:** accepted 2026-11-24.
+**Status:** accepted 2026-11-24; **superseded 2026-12-02 by [ADR 0077](0077-o2-default.md)** (`-O2` is the default).
 **Date:** 2026-11-24.
 **Decision:** `D-052`.
 **Relates to:** `D-049` (optimisation contract), [ADR 0049](0049-register-allocation-wiring.md),

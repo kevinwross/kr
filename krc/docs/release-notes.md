@@ -63,8 +63,8 @@ produced.
 
 ## Optimisation levels
 
-`krc` has four levels. **`-O1` is the default**, so a build with no `-O` flag is
-byte-identical to `-O1`; `krc_optimization_levels` asserts that identity and
+`krc` has four levels. **`-O2` is the default**, so a build with no `-O` flag is
+byte-identical to `-O2`; `krc_optimization_levels` asserts that identity and
 that the level is deterministic. `-O1` runs the pass list in
 [`docs/optimize.md`](optimize.md) §7 — constant folding, local
 common-subexpression elimination, dead code elimination, single-block and

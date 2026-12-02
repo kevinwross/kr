@@ -316,18 +316,18 @@ public:
 
     bool read_matrix(std::string_view group, int row, int column,
                      float& value) const override {
-        if (group != "tile" || row < 0 || row >= 16 || column < 0 || column >= 16) {
+        if (group != "tile" || row < 0 || row >= 4 || column < 0 || column >= 4) {
             return false;
         }
-        value = machine_.tile_value(0, static_cast<std::size_t>(row * 16 + column));
+        value = machine_.tile_value(0, static_cast<std::size_t>(row * 4 + column));
         return true;
     }
     bool write_matrix(std::string_view group, int row, int column,
                       float value) override {
-        if (group != "tile" || row < 0 || row >= 16 || column < 0 || column >= 16) {
+        if (group != "tile" || row < 0 || row >= 4 || column < 0 || column >= 4) {
             return false;
         }
-        machine_.set_tile_value(0, static_cast<std::size_t>(row * 16 + column), value);
+        machine_.set_tile_value(0, static_cast<std::size_t>(row * 4 + column), value);
         return true;
     }
 
@@ -671,8 +671,9 @@ private:
         tile.id = "tile";
         tile.title = "TILE 0";
         tile.kind = GroupKind::Matrix;
-        tile.matrix_rows = 16;
-        tile.matrix_columns = 16;
+        // The tile unit operates on one 4x4 f32 transform matrix (16 floats).
+        tile.matrix_rows = 4;
+        tile.matrix_columns = 4;
         layout_.groups.push_back(std::move(tile));
 
         layout_.memory = {

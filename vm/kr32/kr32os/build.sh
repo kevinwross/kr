@@ -17,7 +17,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$here/../../.." && pwd)"
 remap=(--source-root="$repo_root")
 build="${KR32OS_BUILD_DIR:-$here/build/linux}"
-opt="${KR32OS_OPT:--O1}"
+opt="${KR32OS_OPT:-}"
+opt_args=()
+[[ -n "$opt" ]] && opt_args=("$opt")
 bios_base=0xFFFF0000
 kernel_base=0x00020000
 user_base=0x00400000
@@ -44,7 +46,7 @@ mkdir -p "$build"
 includes=(-I "$here/../include" -I "$here/include" -I "$here/kernel" -I "$here/libc" -I "$here/user")
 
 compile() {
-    "$KRC" -c --target=kr32 "$opt" "${remap[@]}" "${includes[@]}" "$1" -o "$2"
+    "$KRC" -c --target=kr32 "${opt_args[@]}" "${remap[@]}" "${includes[@]}" "$1" -o "$2"
 }
 
 image() {

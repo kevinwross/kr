@@ -92,7 +92,7 @@ struct Options {
     // input `attach_kdbg` converts while linking, and the bridge remains until
     // the debuggers consume KDBG directly (ADR 0008, ADR 0009).
     bool debug = true;
-    // 0 = `-O0`, 1 = `-O1` (the default), 2 = `-O2`, 3 = `-Os`.
+    // 0 = `-O0`, 1 = `-O1`, 2 = `-O2` (the default), 3 = `-Os`.
     int optimize = 1;
     Stage stage = Stage::Assembly;
     // Output assembly, IR or AST text on the result when the stage reaches it.

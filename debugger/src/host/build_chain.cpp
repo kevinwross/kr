@@ -89,10 +89,9 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         result.error = "unsupported target '" + options.target + "'";
         return result;
     }
-    // `-O2` is a real level: kr232 keeps recorded allocas in their frame slots at
-    // -O2 (slot protection), while the promoting backends stay at -O1 for
-    // inspectable locals. Validate here so a bad settings file names the field
-    // instead of failing inside krc.
+    // -O2 is the compiler default and the family default for source builds.
+    // Validate here so a bad settings file names the field instead of failing
+    // inside krc.
     if (options.optimization != "-O0" && options.optimization != "-O1" &&
         options.optimization != "-O2") {
         result.error = "unsupported optimization '" + options.optimization +
@@ -127,8 +126,12 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
     std::vector<std::string> common = {
         "--target=" + options.target,
         "--sysroot=" + paths_.sysroot.string(),
-        options.optimization,
     };
+    // Leave -O2 off the command line: it is the compiler default. An explicit
+    // lower level is a deliberate debugging choice and is passed through.
+    if (options.optimization != "-O2") {
+        common.push_back(options.optimization);
+    }
     for (const std::string& define : options.defines) {
         common.push_back("-D" + define);
     }

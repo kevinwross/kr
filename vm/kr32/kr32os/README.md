@@ -33,7 +33,7 @@ bash kr32os/build.sh
 
 Both scripts compile with the installed krc toolchain: pass `-Krc <path>`, or set
 `KRC`; the root configure passes the krc it resolved. Kernel and user C sources
-are compiled with `-O1` by default; set `KR32OS_OPT` (or pass `-Opt` to
+are compiled with the compiler default (`-O2`); set `KR32OS_OPT` (or pass `-Opt` to
 `build.ps1`) to choose a different optimization level, for example
 `-Opt "-O0"` on PowerShell or `KR32OS_OPT=-O0` on Linux.
 

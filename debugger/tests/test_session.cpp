@@ -739,3 +739,55 @@ KRDBG_TEST(session_matches_locals_by_function_symbol_and_shows_display_name) {
     const VariableView* plain_x = find_variable(plain, "x");
     CHECK(plain_x != nullptr && plain_x->value == "6");
 }
+KRDBG_TEST(session_char_pointer_shows_the_ascii_string) {
+    krdbg::DebugInfo info;
+    info.pointer_bits = 32;
+
+    krdbg::TypeInfo char_type;
+    char_type.name = "i8";
+    char_type.size = 1;
+    char_type.kind = krdbg::TypeKind::Builtin;
+
+    krdbg::TypeInfo pointer_type;
+    pointer_type.name = "i8*";
+    pointer_type.size = 4;
+    pointer_type.kind = krdbg::TypeKind::Pointer;
+    pointer_type.element = 0;
+
+    info.types = {char_type, pointer_type};
+    info.type_by_name = {{"i8", 0}, {"i8*", 1}};
+    info.functions = {
+        krdbg::FunctionInfo{"main", "main", 0x1000, 0x1040, 0, 0, 0}};
+
+    krdbg::VariableInfo text;
+    text.function = "main";
+    text.name = "text";
+    text.type = 1;
+    text.size = 4;
+    text.location = krdbg::Location{krdbg::LocationKind::FrameOffset, -40, {}, 0, 0};
+    text.flags = krdbg::VariableLocal;
+    info.variables = {text};
+
+    auto target = std::make_unique<FakeTarget>();
+    FakeTarget* fake = target.get();
+    const auto reload =
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{};
+    DebugSession session(std::move(target), std::optional<krdbg::DebugInfo>{info},
+                         reload);
+
+    const std::array<std::uint8_t, 4> address{0x00, 0x30, 0x00, 0x00};
+    CHECK(fake->write_memory(0x20D8, std::span<const std::uint8_t>(address)));
+    const std::string message = "hello, KR32";
+    CHECK(fake->write_memory(
+        0x3000, std::span<const std::uint8_t>(
+                    reinterpret_cast<const std::uint8_t*>(message.data()),
+                    message.size())));
+
+    const std::vector<VariableView> locals = session.locals();
+    CHECK_EQ(locals.size(), 1U);
+    if (!locals.empty()) {
+        CHECK_EQ(locals[0].pointer_target, 0x3000U);
+        CHECK(locals[0].has_pointer_target);
+        CHECK(locals[0].value.find("hello, KR32") != std::string::npos);
+    }
+}

@@ -68,6 +68,35 @@ KRDBG_TEST(kr32_adapter_loads_the_kdbg_fixture) {
     CHECK(saw_global);
 }
 
+KRDBG_TEST(kr32_adapter_exposes_the_tile_as_a_4x4_matrix) {
+    krdbg::kr32adapter::LoadedProgram program;
+    std::string error;
+    CHECK(krdbg::kr32adapter::load_standalone(KRDBG_KR32_FIXTURE,
+                                              fixture_options(), program, error));
+    const krdbg::TargetLayout& layout = program.target->layout(1);
+    const krdbg::RegisterGroup* tile = nullptr;
+    for (const krdbg::RegisterGroup& group : layout.groups) {
+        if (group.id == "tile") {
+            tile = &group;
+            break;
+        }
+    }
+    CHECK(tile != nullptr);
+    if (tile != nullptr) {
+        CHECK(tile->kind == krdbg::GroupKind::Matrix);
+        CHECK_EQ(tile->matrix_rows, 4);
+        CHECK_EQ(tile->matrix_columns, 4);
+    }
+    float value = 0.0F;
+    CHECK(program.target->read_matrix("tile", 0, 0, value));
+    CHECK(program.target->write_matrix("tile", 3, 3, 1.5F));
+    CHECK(program.target->read_matrix("tile", 3, 3, value));
+    CHECK(value == 1.5F);
+    // Outside the 4x4 tile the group reports no value rather than reading the
+    // next tile's storage.
+    CHECK(!program.target->read_matrix("tile", 4, 0, value));
+    CHECK(!program.target->read_matrix("tile", 0, 4, value));
+}
 KRDBG_TEST(kr32_adapter_breakpoint_step_locals_stack_and_globals) {
     krdbg::kr32adapter::LoadedProgram program;
     std::string error;

@@ -1,11 +1,10 @@
 # Asserts the optimisation-level contract (ADR 0049, D-049, D-052):
-#   * a build with no `-O` flag is byte-identical to `-O1`, so `-O1` is the
+#   * a build with no `-O` flag is byte-identical to `-O2`, so `-O2` is the
 #     default rather than a separate mode;
-#   * `-O1` output is identical across two runs, so the level does not introduce
-#     nondeterminism;
-#   * `-O0` differs from `-O1`, so the flag is wired to a pass rather than
+#   * `-O1` and `-O2` output is identical across two runs, so neither level
+#     introduces nondeterminism;
+#   * `-O0` differs from `-O2`, so the flag is wired to a pass rather than
 #     accepted and ignored;
-#   * `-O2` is deterministic;
 #   * `-Os` is deterministic and is not the `-O1` output, so the size tier is
 #     wired to its own pipeline rather than accepted and ignored.
 #
@@ -58,9 +57,9 @@ file(SHA256 "${OUT_OS_AGAIN}" os_again_hash)
 file(REMOVE "${OUT_DEFAULT}" "${OUT_O0}" "${OUT_O1}" "${OUT_O1_AGAIN}"
             "${OUT_O2}" "${OUT_O2_AGAIN}" "${OUT_OS}" "${OUT_OS_AGAIN}")
 
-if(NOT default_hash STREQUAL o1_hash)
+if(NOT default_hash STREQUAL o2_hash)
     message(FATAL_ERROR
-        "no flag and -O1 differ: ${default_hash} != ${o1_hash}")
+        "no flag and -O2 differ: ${default_hash} != ${o2_hash}")
 endif()
 
 if(NOT o1_hash STREQUAL o1_again_hash)
@@ -68,9 +67,9 @@ if(NOT o1_hash STREQUAL o1_again_hash)
         "-O1 is not deterministic: ${o1_hash} != ${o1_again_hash}")
 endif()
 
-if(o0_hash STREQUAL o1_hash)
+if(o0_hash STREQUAL o2_hash)
     message(FATAL_ERROR
-        "-O0 produced the same output as -O1; the flag is not wired to a pass")
+        "-O0 produced the same output as -O2; the flag is not wired to a pass")
 endif()
 
 if(NOT o2_hash STREQUAL o2_again_hash)

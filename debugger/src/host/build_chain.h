@@ -20,7 +20,7 @@ bool discover_toolchain(const std::filesystem::path& prefix,
 
 struct BuildOptions {
     std::string target = "kr32";
-    std::string optimization = "-O0";
+    std::string optimization = "-O2";
     std::vector<std::string> defines;
     std::vector<std::string> include_paths;
     std::string base = "0x10000";

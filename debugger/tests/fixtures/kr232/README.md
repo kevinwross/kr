@@ -25,7 +25,7 @@ The symbol fixtures' sources live in `tests/fixtures/kr232/src/` and their
 assertions are in `tests/test_kr232_symbols.cpp`. Each image links `crt0` only
 (no libc), so the symbol images are 2-24 KB. The symbol fixtures are compiled
 `-O0` for deterministic stepping except `promoted_o1.kr232`, which is `-O1`;
-`krc`'s default is `-O1` (ADR 0060).
+The fixtures pin `-O0`/`-O1` explicitly; `krc`'s default is `-O2`.
 
 `host_build.c` is a source file compiled at test time by
 `tests/test_host_build.cpp`; it is not a fixture container.

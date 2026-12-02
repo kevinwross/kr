@@ -135,13 +135,16 @@ resolved level into the source build (`BuildOptions::optimization` → `krc`), s
 target default is not inert. `src/host/build_chain.cpp` rejects any other level
 before starting the compiler.
 
-- `kr232` defaults to `-O2`. Recorded allocas stay in their frame slots at `-O2`
-  (slot protection), so a named local remains inspectable. `-O2` may inline small
-  internal functions, which removes their frame and coarsens the line table, and
-  it may change call stacks.
-- `kr32` and `kr16` default to `-O1`: those backends promote locals at `-O2`, so
-  the frame-slot guarantee holds only at `-O1`.
-- `kr216` stays at `-O0` during bring-up; the kr216 owner must confirm any move.
+The default is `-O2` for every target — it is also the compiler's default, so the
+host leaves the flag off the `krc` command line unless a lower level is selected.
+`-O0` and `-O1` remain available per target, user or project as deliberate
+debugging choices:
+
+- `kr232` and `kr216` keep recorded allocas in their frame slots at `-O2`, so a
+  named local remains inspectable; `-O2` may still inline small internal
+  functions, which removes their frames and coarsens the line table.
+- `kr32` and `kr16` promote locals at `-O2`; selecting `-O1` (or `-O0`) keeps the
+  recorded frame-slot guarantee for promotion-sensitive debugging.
 
 ## Presentation preferences
 

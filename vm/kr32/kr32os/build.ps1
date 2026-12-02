@@ -1,6 +1,6 @@
 # Builds KR32OS with the KRCompiler toolchain: no kr32 executable is involved.
 #
-#   powershell -ExecutionPolicy Bypass -File kr32os/build.ps1 [-Krc <krc.exe>] [-Out <dir>] [-Opt -O1]
+#   powershell -ExecutionPolicy Bypass -File kr32os/build.ps1 [-Krc <krc.exe>] [-Out <dir>] [-Opt -O0|-O1]
 #
 # The guest C is compiled by `krc -c`, every image is linked and flattened by
 # `krc image`, and the guest assembly is handed to the same command, which
@@ -27,7 +27,8 @@ $build = $Out
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 if (-not $Opt) { $Opt = $env:KR32OS_OPT }
-if (-not $Opt) { $Opt = '-O1' }
+$optArgs = @()
+if ($Opt) { $optArgs = @($Opt) }
 
 if (-not $Krc) { $Krc = $env:KRC }
 if (-not $Krc) {
@@ -71,7 +72,7 @@ function Invoke-Krc {
 }
 
 function Compile-Guest([string]$Source, [string]$Output) {
-    $arguments = @('-c', '--target=kr32', $Opt) + $remapArgs
+    $arguments = @('-c', '--target=kr32') + $optArgs + $remapArgs
     foreach ($include in $includes) { $arguments += @('-I', $include) }
     $arguments += @($Source, '-o', $Output)
     Invoke-Krc -Arguments $arguments

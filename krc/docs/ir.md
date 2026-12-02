@@ -154,7 +154,7 @@ Constants are `i32 42`, `f64 1.5`, `null`, `undef`, and `c"..."` for a byte imag
 ## Passes and levels
 
 - `-O0`: straightforward lowering, all variables in frame slots, full debug.
-- `-O1` (the default, [ADR 0060](decisions/0060-o1-default.md)): mem2reg, constant folding, DCE, CSE, copy propagation, CFG simplification, branch folding, peepholes, graph-colouring register allocation.
+- `-O2` (the default, [ADR 0077](decisions/0077-o2-default.md)): the `-O1` pass list plus a second text-pipeline fixed point; `-O1` runs mem2reg, constant folding, DCE, CSE, copy propagation, CFG simplification, branch folding, peepholes, graph-colouring register allocation.
 - `-O2`: the `-O1` pipeline plus `inline_small_functions` (one call site, at most twelve IR instructions), promotion of named locals on KR32 and KR16, and the text pipeline run to a second fixed point kept only when the text is smaller.
 - `-Os`: the same passes with the size policy of [ADR 0069](decisions/0069-size-optimisation-tier.md): a multi-call-site body is inlined only under a strict no-growth budget, and the size-only text peepholes run (producer-move coalescing on KR32, store/load forwarding on KR16). `-Os` text must not exceed `-O2`'s. On KR216 and KR232 `-Os` runs `-O2`'s pipeline unchanged, because IR inlining there can widen an address encoding as the caller's frame grows.
 

@@ -1130,7 +1130,7 @@ KRDBG_TEST(kr232_symbols_include_frame1_aggregate) {
 
 // --------------------------------------------------------- F6 promotion ---
 
-// At the default -O1 a named local keeps its home slot and stays listed, with
+// At the fixture's explicit -O1 a named local keeps its home slot and stays listed, with
 // the value updating as execution moves through its live range.
 KRDBG_TEST(kr232_symbols_promoted_home_slots) {
     Loaded loaded = load("promoted_o1.kr232");

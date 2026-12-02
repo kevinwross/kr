@@ -10,7 +10,7 @@ in [krcompiler](../krcompiler); the debugger is [krdbg](../krdbg).
 The machine runs C++ classes, single inheritance and virtual dispatch, `new`/`delete`,
 templates, `double`, RTTI, exceptions with destructor cleanup, and a `std::string`/`std::vector`
 subset. The benchmark corpus measures **2.5699 bytes per static instruction** at the compiler's
-default `-O1`, above the 2.5 target, so `density_benchmark` fails; the gap is recorded as
+at `-O1`, above the 2.5 target, so `density_benchmark` fails; the gap is recorded as
 compiler-side codegen work in the compiler repository.
 
 ## Prerequisites

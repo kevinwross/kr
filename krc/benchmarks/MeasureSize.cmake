@@ -41,7 +41,7 @@ file(MAKE_DIRECTORY "${WORK_DIR}")
 file(WRITE "${OUT}" "workload\ttarget\tobject_bytes\tinstructions\tstatus\n")
 
 # Optional: LEVEL is the optimisation level the workload is compiled at, such as
-# `-O1`. Empty means the compiler's default, which is `-O0`.
+# `-O1`. Empty means the compiler's default, which is `-O2`.
 set(LEVEL_ARGS)
 if(DEFINED LEVEL AND NOT LEVEL STREQUAL "")
     list(APPEND LEVEL_ARGS "${LEVEL}")

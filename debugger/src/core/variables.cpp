@@ -130,6 +130,87 @@ bool read_variable_storage(const IDebugTarget& target, std::uint64_t frame_base,
     return false;
 }
 
+bool resolve_storage_address(const IDebugTarget& target,
+                             std::uint64_t frame_base,
+                             const Location& location,
+                             std::uint64_t& address) {
+    const TargetLayout& layout = target.layout(target.current_context());
+    switch (location.kind) {
+    case LocationKind::FrameOffset:
+        address = static_cast<std::uint64_t>(
+            static_cast<std::int64_t>(frame_base) + location.frame_offset);
+        return true;
+    case LocationKind::Absolute:
+        address = location.address;
+        return true;
+    case LocationKind::IndirectFrameOffset: {
+        if (layout.pointer_bits == 0 || layout.pointer_bits % 8U != 0U ||
+            layout.pointer_bits / 8U > sizeof(std::uint64_t)) {
+            return false;
+        }
+        const std::size_t pointer_bytes = layout.pointer_bits / 8U;
+        const auto slot = static_cast<std::uint64_t>(
+            static_cast<std::int64_t>(frame_base) + location.frame_offset);
+        std::array<std::uint8_t, sizeof(std::uint64_t)> pointer{};
+        if (!target.read_memory(slot,
+                                std::span<std::uint8_t>(pointer.data(), pointer_bytes))) {
+            return false;
+        }
+        address = 0;
+        for (std::size_t index = 0; index < pointer_bytes; ++index) {
+            const std::size_t source =
+                layout.little_endian ? index : pointer_bytes - 1 - index;
+            address |= static_cast<std::uint64_t>(pointer[source]) << (8 * index);
+        }
+        return address != 0;
+    }
+    case LocationKind::Register: {
+        ScalarValue value;
+        if (!target.read_value(location.group, location.index, value)) {
+            return false;
+        }
+        address = value.bits;
+        return true;
+    }
+    case LocationKind::None:
+        return false;
+    }
+    return false;
+}
+
+bool is_char_like(const TypeInfo* type) {
+    if (type == nullptr || type->kind != TypeKind::Builtin || type->size != 1) {
+        return false;
+    }
+    return type->name == "char" || type->name == "i8" || type->name == "u8" ||
+           type->name == "char8_t" || type->name == "signed char" ||
+           type->name == "unsigned char";
+}
+
+std::string read_c_string(const IDebugTarget& target, std::uint64_t address,
+                          std::size_t limit) {
+    std::string text;
+    for (std::size_t index = 0; index < limit; ++index) {
+        std::uint8_t byte = 0;
+        std::span<std::uint8_t> one(&byte, 1);
+        if (!target.read_memory(address + index, one) || byte == 0) {
+            break;
+        }
+        if (byte >= 32 && byte < 127) {
+            text.push_back(static_cast<char>(byte));
+        } else if (byte == '\n') {
+            text += "\\n";
+        } else if (byte == '\t') {
+            text += "\\t";
+        } else {
+            char escaped[8] = {};
+            std::snprintf(escaped, sizeof(escaped), "\\x%02X", byte);
+            text += escaped;
+        }
+    }
+    return text;
+}
+
 std::string register_label(const Location& location) {
     if (location.kind != LocationKind::Register) {
         return {};

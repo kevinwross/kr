@@ -15,7 +15,7 @@ namespace krdbg {
 // them with `cc.` so the dialog sees stable, collision-free ids.
 struct CompilerSettings {
     std::string target = "kr32";
-    std::string optimization = "-O0";
+    std::string optimization = "-O2";
     std::vector<std::string> defines;
     std::vector<std::string> include_paths;
     bool warnings = true;
