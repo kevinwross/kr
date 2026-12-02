@@ -31,6 +31,10 @@ is how a component change is checked before the root configure.
 - The suite runs at the presets' `jobs: 8`; builds use `-j 30`; one build directory per
   agent.
 - **Linux builds run from the ext4 mirror** (`~/mirrors/<repo>`), never from `/mnt/c`.
+- **The default presets fill canonical collections** through the root `kr_bin` target:
+  Release puts `krc`, `krld`, `kr32`, `kr216`, `kr232` in `<repo>/bin`; Debug puts
+  them in `<repo>/bin/debug`. The clang and sanitizer check builds set
+  `KR_BIN_COLLECT=OFF` and never overwrite those directories.
 
 ## Rules
 

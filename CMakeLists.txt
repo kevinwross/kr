@@ -6,6 +6,15 @@ cmake_minimum_required(VERSION 3.28)
 # the whole tree.
 project(kr VERSION 0.2.0 LANGUAGES CXX)
 
+# The canonical place for the current executables: a Release build puts the five
+# shipped binaries in bin/ and a Debug build puts them in bin/debug/, so "the
+# build's binaries" is always under the repository root rather than a configuration
+# directory deep in build/.
+set(KR_BIN_DIR "${CMAKE_SOURCE_DIR}/bin" CACHE PATH
+    "Where a Release build places the current executables")
+set(KR_ROOT_DIR "${CMAKE_SOURCE_DIR}")
+
+
 # MSVC embeds the build time in objects, archives and PE headers by default, so two
 # builds of the same source differ. /Brepro makes those fields content-derived; the
 # release verifier compares two builds byte for byte (migration.md P6).
@@ -51,6 +60,20 @@ endif()
 foreach(component IN LISTS KR_COMPONENTS)
     add_subdirectory("${component}")
 endforeach()
+
+# The default presets fill their collection: Release -> bin/, Debug -> bin/debug/.
+# Check builds (clang, sanitizer) set KR_BIN_COLLECT=OFF so they never overwrite it.
+option(KR_BIN_COLLECT "Copy the shipped executables into the tree bin/ collections" ON)
+if(KR_BIN_COLLECT)
+add_custom_target(kr_bin ALL
+    COMMAND ${CMAKE_COMMAND}
+            -DCONFIG=$<CONFIG>
+            "-DSOURCES=$<TARGET_FILE:kr32>;$<TARGET_FILE:kr216>;$<TARGET_FILE:kr232>;$<TARGET_FILE:krc>;$<TARGET_FILE:krld>"
+            "-DBIN_DIR=${KR_BIN_DIR}"
+            -P "${KR_ROOT_DIR}/cmake/CopyConfigBinaries.cmake"
+    DEPENDS kr32 kr216 kr232 krc krld
+    VERBATIM)
+endif()
 
 # Deleting a VM component must fail the configure rather than silently shrinking
 # the compiler's executed suite into a green subset (migration §7.4).

@@ -68,6 +68,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_COMPILER": "clang++",
+        "KR_BIN_COLLECT": "OFF",
         "KRC_BUILD_TESTS": "ON",
         "KR_WITH_KRCM": "ON",
         "KR_WITH_KRC": "ON",
@@ -83,6 +84,7 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_COMPILER": "clang++",
         "KRC_SANITIZE": "ON",
+        "KR_BIN_COLLECT": "OFF",
         "KRC_BUILD_TESTS": "ON",
         "KR_WITH_KRCM": "ON",
         "KR_WITH_KRC": "ON",

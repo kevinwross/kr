@@ -10,3 +10,6 @@ build/
 *.swp
 
 # Generated corpus manifest is committed once reviewed; its raw log is not.
+
+# The canonical current-release executables (a Release build fills it).
+bin/

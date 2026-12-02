@@ -53,6 +53,23 @@ try {
     & cmake --build --preset $Preset
     if ($LASTEXITCODE -ne 0) { throw "gate-windows: build failed for $Preset" }
 
+    # The canonical collections (root CMakeLists kr_bin): Release -> bin/,
+    # Debug -> bin/debug/.
+    $collection = switch ($Preset) {
+        'windows-msvc-release' { 'bin' }
+        'windows-msvc-debug' { 'bin/debug' }
+        default { '' }
+    }
+    if ($collection) {
+        $expected = @('krc.exe', 'krld.exe', 'kr32.exe', 'kr216.exe', 'kr232.exe')
+        foreach ($name in $expected) {
+            if (-not (Test-Path (Join-Path $root "$collection/$name"))) {
+                throw "gate-windows: $collection/$name is missing after the build"
+            }
+        }
+        Write-Host "gate-windows: $collection/ holds the current executables"
+    }
+
     if (-not $SkipTests) {
         & ctest --preset $Preset
         if ($LASTEXITCODE -ne 0) { throw "gate-windows: tests failed for $Preset" }

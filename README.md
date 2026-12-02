@@ -30,6 +30,17 @@ The gate entry points are `scripts/gate-windows.ps1` and `scripts/gate-linux.sh`
 
 ## Release
 
+Each build fills a canonical collection under the repository root through the
+`kr_bin` target:
+
+- **Release:** `<repo>/bin` — `cmake --build --preset windows-msvc-release` (or
+  `linux-gcc-release`) leaves `krc`, `krld`, `kr32`, `kr216` and `kr232` there.
+- **Debug:** `<repo>/bin/debug` — `cmake --build --preset windows-msvc-debug` (or
+  `linux-gcc-debug`) leaves the same five there.
+
+Whichever configuration directory the generator used, the binaries are found from the
+tree root. `bin/` is build output and is not committed.
+
 `scripts/release.ps1` (Windows) and `scripts/release.sh` (Linux) install a Release configure
 into a staged prefix and pack it as one deterministic `kr-<version>-<platform>.zip` with
 `bin/`, `include/`, `lib/`, the staged sysroot/runtime and the contracts under

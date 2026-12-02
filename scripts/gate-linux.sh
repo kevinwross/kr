@@ -91,6 +91,24 @@ for preset in $PRESETS; do
     fi
     tail -3 "$build_log"
     rm -f "$build_log"
+
+    # The canonical collections (root CMakeLists kr_bin): Release -> bin/,
+    # Debug -> bin/debug/. Only the default presets fill them; the clang and
+    # sanitizer check builds set KR_BIN_COLLECT=OFF.
+    case "$preset" in
+        linux-gcc-release) _collection=bin ;;
+        linux-gcc-debug) _collection=bin/debug ;;
+        *) _collection= ;;
+    esac
+    if [ -n "$_collection" ]; then
+        for _name in krc krld kr32 kr216 kr232; do
+            if [ ! -x "$ROOT/$_collection/$_name" ]; then
+                echo "gate-linux: $_collection/$_name is missing after the build" >&2
+                FAILED=1
+            fi
+        done
+        echo "gate-linux: $_collection/ holds the current executables"
+    fi
     if [ "$SKIP_TESTS" = "0" ]; then
         if ! ctest --preset "$preset"; then
             echo "gate-linux: tests failed for $preset" >&2

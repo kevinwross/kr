@@ -79,7 +79,10 @@ echo "$$" > "$lock"
 # from its previous version.
 echo "kr-mirror: $source_root -> $mirror"
 rsync -a --checksum --no-times --delete \
-    --exclude 'build/' --exclude '.git/' --exclude '.tmp/' --exclude '*.tmp' \
+    --exclude 'build/' --exclude 'bin/' --exclude '.git/' --exclude '.tmp/' --exclude '*.tmp' \
     "$source_root"/ "$mirror"/
+
+# The source's bin/ holds Windows executables; the mirror's bin/ is Linux build output.
+rm -rf "$mirror/bin"
 
 echo "kr-mirror: refreshed (lock held by $$)"
