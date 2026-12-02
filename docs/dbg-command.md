@@ -113,3 +113,17 @@ not the process status of a debug session.
   both entries (and `KR_WITH_KR32=OFF` removes kr32, which the registry previously
   missed). Windows Debug and WSL Debug gates: **1186/1186 each**, row table
   asserted — no behaviour change.
+
+- **D2 complete (2026-12-02).** The demo's host and render loop are callable in
+  process: `krdbg/include/krdbg/embed.h` declares
+  `krdbg::embed::run(std::span<const std::string_view> arguments)` with the
+  `krdbg_demo` grammar after the program name. `debugger/apps/demo/main.cpp` holds
+  the implementation and builds as the `krdbg_embed` static library; the demo
+  binary is `apps/demo/entry.cpp`, a thin wrapper that forwards `argv`. Numeric
+  options parse through a copied `std::string`, because a span carries no
+  terminator. The demo's synthetic states, screenshots and `--headless` paths — its
+  harness role — are unchanged.
+
+  Measured: debugger rows **23/23** (`krdbg_*`; the 24th is the platform-boundary
+  row) and the demo frame hash `61A0150C361E3C13` still matches its goldens;
+  Windows Debug and WSL Debug gates **1186/1186** each with the row table asserted.

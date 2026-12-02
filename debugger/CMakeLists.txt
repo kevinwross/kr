@@ -32,23 +32,31 @@ if(TARGET kr232_core)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/adapters/kr232")
 endif()
 
-add_executable(krdbg_demo apps/demo/main.cpp)
-# The adapter table is the compiler's; the demo reads it rather than its own list.
-target_link_libraries(krdbg_demo PRIVATE krc::toolchain)
-target_link_libraries(krdbg_demo PRIVATE
+# The embedded debugger entry (krdbg/include/krdbg/embed.h). The demo binary and a
+# VM's `dbg` command both go through it; a VM-specific build compiles the same source
+# with only its own adapter enabled.
+add_library(krdbg_embed STATIC apps/demo/main.cpp)
+target_include_directories(krdbg_embed PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(krdbg_embed PRIVATE krc::toolchain)
+target_link_libraries(krdbg_embed PRIVATE
     krdbg_ui krdbg_host ${KRDBG_PLATFORM_TARGET} krdbg_warnings)
 if(KRDBG_KR32_ADAPTER)
-    target_link_libraries(krdbg_demo PRIVATE krdbg_kr32)
-    target_compile_definitions(krdbg_demo PRIVATE KRDBG_HAVE_KR32=1)
+    target_link_libraries(krdbg_embed PRIVATE krdbg_kr32)
+    target_compile_definitions(krdbg_embed PRIVATE KRDBG_HAVE_KR32=1)
 endif()
 if(KRDBG_KR216_ADAPTER)
-    target_link_libraries(krdbg_demo PRIVATE krdbg_kr216)
-    target_compile_definitions(krdbg_demo PRIVATE KRDBG_HAVE_KR216=1)
+    target_link_libraries(krdbg_embed PRIVATE krdbg_kr216)
+    target_compile_definitions(krdbg_embed PRIVATE KRDBG_HAVE_KR216=1)
 endif()
 if(KRDBG_KR232_ADAPTER)
-    target_link_libraries(krdbg_demo PRIVATE krdbg_kr232)
-    target_compile_definitions(krdbg_demo PRIVATE KRDBG_HAVE_KR232=1)
+    target_link_libraries(krdbg_embed PRIVATE krdbg_kr232)
+    target_compile_definitions(krdbg_embed PRIVATE KRDBG_HAVE_KR232=1)
 endif()
+
+# The demo binary is the thin wrapper; its synthetic states, screenshots and
+# --headless paths remain the debugger's test harness.
+add_executable(krdbg_demo apps/demo/entry.cpp)
+target_link_libraries(krdbg_demo PRIVATE krdbg_embed krdbg_warnings)
 
 # External tool contract: schema and values as JSON without the UI.
 add_executable(krdbg_settings apps/settings_cli/main.cpp)

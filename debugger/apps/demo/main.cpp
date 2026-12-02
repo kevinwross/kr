@@ -1,3 +1,4 @@
+#include "krdbg/embed.h"
 #include "krdbg/session.h"
 #include "krdbg/surface.h"
 #include "krdbg/version.h"
@@ -13,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -777,72 +779,72 @@ void print_usage() {
         krdbg::kVersionString);
 }
 
-bool parse_options(int argc, char** argv, Options& options) {
-    for (int index = 1; index < argc; ++index) {
-        const std::string_view argument = argv[index];
+bool parse_long(std::string_view text, long& value) {
+    const std::string copy(text);
+    char* end = nullptr;
+    value = std::strtol(copy.c_str(), &end, 10);
+    return end != copy.c_str() && *end == '\0';
+}
+
+bool parse_options(std::span<const std::string_view> arguments, Options& options) {
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        const std::string_view argument = arguments[index];
         if (argument == "--headless") {
             options.headless = true;
-        } else if (argument == "--screenshot" && index + 1 < argc) {
-            options.screenshot = argv[++index];
-        } else if (argument == "--kr32" && index + 1 < argc) {
-            options.kr32_image = argv[++index];
+        } else if (argument == "--screenshot" && index + 1 < arguments.size()) {
+            options.screenshot = std::string(arguments[++index]);
+        } else if (argument == "--kr32" && index + 1 < arguments.size()) {
+            options.kr32_image = arguments[++index];
         } else if (argument == "--kr32-os") {
             options.kr32_os = true;
-        } else if (argument == "--kr232" && index + 1 < argc) {
-            options.kr232_image = argv[++index];
-        } else if (argument == "--kr232-kernel" && index + 1 < argc) {
-            options.kr232_kernel_path = argv[++index];
-        } else if (argument == "--kr232-program" && index + 1 < argc) {
-            options.kr232_program_path = argv[++index];
+        } else if (argument == "--kr232" && index + 1 < arguments.size()) {
+            options.kr232_image = arguments[++index];
+        } else if (argument == "--kr232-kernel" && index + 1 < arguments.size()) {
+            options.kr232_kernel_path = arguments[++index];
+        } else if (argument == "--kr232-program" && index + 1 < arguments.size()) {
+            options.kr232_program_path = arguments[++index];
         } else if (argument == "--kernel") {
             options.kernel = true;
         } else if (argument == "--reset") {
             options.reset = true;
         } else if (argument == "--version") {
             options.version = true;
-        } else if (argument == "--kr216" && index + 1 < argc) {
-            options.kr216_image = argv[++index];
-        } else if (argument == "--load" && index + 1 < argc) {
-            options.load_path = argv[++index];
-        } else if (argument == "--toolchain" && index + 1 < argc) {
-            options.toolchain = argv[++index];
-        } else if (argument == "--target" && index + 1 < argc) {
-            options.build_target = argv[++index];
+        } else if (argument == "--kr216" && index + 1 < arguments.size()) {
+            options.kr216_image = arguments[++index];
+        } else if (argument == "--load" && index + 1 < arguments.size()) {
+            options.load_path = std::string(arguments[++index]);
+        } else if (argument == "--toolchain" && index + 1 < arguments.size()) {
+            options.toolchain = std::string(arguments[++index]);
+        } else if (argument == "--target" && index + 1 < arguments.size()) {
+            options.build_target = std::string(arguments[++index]);
             options.build_target_set = true;
-        } else if (argument == "--source-root" && index + 1 < argc) {
-            options.source_root = argv[++index];
+        } else if (argument == "--source-root" && index + 1 < arguments.size()) {
+            options.source_root = std::string(arguments[++index]);
             options.source_root_set = true;
-        } else if (argument == "--frames" && index + 1 < argc) {
-            char* end = nullptr;
-            const long frames = std::strtol(argv[++index], &end, 10);
-            if (end == argv[index] || *end != '\0' || frames <= 0 || frames > 100000) {
+        } else if (argument == "--frames" && index + 1 < arguments.size()) {
+            long frames = 0;
+            if (!parse_long(arguments[++index], frames) || frames <= 0 || frames > 100000) {
                 std::fprintf(stderr, "krdbg: --frames needs a positive count\n");
                 return false;
             }
             options.frames = static_cast<int>(frames);
-        } else if (argument == "--ticks" && index + 1 < argc) {
-            char* end = nullptr;
-            const long ticks = std::strtol(argv[++index], &end, 10);
-            if (end == argv[index] || *end != '\0' || ticks < 0 ||
-                ticks > 100000) {
+        } else if (argument == "--ticks" && index + 1 < arguments.size()) {
+            long ticks = 0;
+            if (!parse_long(arguments[++index], ticks) || ticks < 0 || ticks > 100000) {
                 std::fprintf(stderr, "krdbg: --ticks needs a count\n");
                 return false;
             }
             options.ticks = static_cast<int>(ticks);
-        } else if (argument == "--run" && index + 1 < argc) {
-            char* end = nullptr;
-            const long count = std::strtol(argv[++index], &end, 10);
-            if (end == argv[index] || *end != '\0' || count < 0 ||
-                count > 100000000) {
+        } else if (argument == "--run" && index + 1 < arguments.size()) {
+            long count = 0;
+            if (!parse_long(arguments[++index], count) || count < 0 || count > 100000000) {
                 std::fprintf(stderr, "krdbg: --run needs an instruction count\n");
                 return false;
             }
             options.run_instructions = static_cast<int>(count);
-        } else if (argument == "--break-line" && index + 1 < argc) {
-            char* end = nullptr;
-            const long line = std::strtol(argv[++index], &end, 10);
-            if (end == argv[index] || *end != '\0' || line <= 0 ||
-                line > 100000) {
+        } else if (argument == "--break-line" && index + 1 < arguments.size()) {
+            long line = 0;
+            if (!parse_long(arguments[++index], line) || line <= 0 || line > 100000) {
                 std::fprintf(stderr, "krdbg: --break-line needs a line\n");
                 return false;
             }
@@ -851,10 +853,10 @@ bool parse_options(int argc, char** argv, Options& options) {
             options.no_stop_at_main = true;
         } else if (argument == "--print-status") {
             options.print_status = true;
-        } else if (argument == "--set" && index + 1 < argc) {
-            options.set_values.push_back(argv[++index]);
-        } else if (argument == "--click" && index + 1 < argc) {
-            const std::string position = argv[++index];
+        } else if (argument == "--set" && index + 1 < arguments.size()) {
+            options.set_values.push_back(std::string(arguments[++index]));
+        } else if (argument == "--click" && index + 1 < arguments.size()) {
+            const std::string position(arguments[++index]);
             const std::size_t comma = position.find(',');
             char* end = nullptr;
             const long x = comma == std::string::npos
@@ -868,8 +870,8 @@ bool parse_options(int argc, char** argv, Options& options) {
                 return false;
             }
             options.clicks.emplace_back(static_cast<int>(x), static_cast<int>(y));
-        } else if (argument == "--state" && index + 1 < argc) {
-            const std::string_view state = argv[++index];
+        } else if (argument == "--state" && index + 1 < arguments.size()) {
+            const std::string_view state = arguments[++index];
             if (state == "loaded") {
                 options.loaded = true;
                 options.running = false;
@@ -932,9 +934,11 @@ bool parse_options(int argc, char** argv, Options& options) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+namespace krdbg::embed {
+
+int run(std::span<const std::string_view> arguments) {
     Options options;
-    if (!parse_options(argc, argv, options)) {
+    if (!parse_options(arguments, options)) {
         return 2;
     }
     if (options.help) {
@@ -1742,3 +1746,5 @@ int main(int argc, char** argv) {
     window->destroy();
     return 0;
 }
+
+}  // namespace krdbg::embed
