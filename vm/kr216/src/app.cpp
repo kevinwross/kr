@@ -131,6 +131,16 @@ private:
             options_.debug.watch_page = static_cast<std::uint16_t>(number.value & 0xF000u);
         }
         options_.debug.watch_fp = reader.flag("--watch-fp");
+        options_.debug.trace = reader.flag("--trace");
+        options_.debug.trace_tail = reader.flag("--trace-tail");
+        options_.debug.trace_leave = reader.flag("--trace-leave");
+        options_.debug.trace_sp = reader.flag("--trace-sp");
+        options_.debug.trace_fault = reader.flag("--trace-fault");
+
+        const auto fs_root = reader.text("--fs-root");
+        options_.fs.root = std::string(fs_root.value);
+        options_.fs.quota = reader.number("--fs-quota").value;
+        options_.fs.read_only = reader.flag("--fs-read-only");
 
         options_.input.console = reader.flag("--console");
         const auto console_input = reader.text("--console-input");

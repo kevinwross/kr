@@ -721,9 +721,40 @@ use the vector table, does not push an exception frame, and does not change flag
 | `time` | 3 | — | R2:R3 = 32-bit seconds since the epoch (low word, high word) |
 | `debug_write` | 4 | R2 = address, R3 = length | R2 = 0 |
 
-Call numbers 5 and above are reserved and raise an illegal-operand trap (vector 3). A failed
-call returns a negative value in R2; the individual codes are the emulator's host-service
-contract.
+Call numbers 5 and above that are not listed below are reserved and raise an
+illegal-operand trap (vector 3). A failed call returns a negative value in R2; the
+individual codes are the emulator's host-service contract.
+
+### 13.1 Host filesystem (SYS 35-39)
+
+The file calls use **kr32's host-service numbers** so a guest runtime source reads the
+same on both machines. The argument ABI is kr216's: R2 is the first argument, R3-R5 the
+next ones, and the result returns in R2.
+
+| Call | Number | Arguments | Result |
+|---|---|---|---|
+| `open` | 35 | R2 = NUL-terminated path, R3 = flags | R2 = descriptor (>= 3), or a negative error |
+| `close` | 36 | R2 = descriptor | R2 = 0, or a negative error |
+| `read` | 37 | R2 = descriptor, R3 = address, R4 = length | R2 = bytes read, 0 at end, or a negative error |
+| `write` | 38 | R2 = descriptor, R3 = address, R4 = length | R2 = bytes written, or a negative error |
+| `seek` | 39 | R2 = descriptor, R3 = signed offset, R4 = whence (0/1/2) | R2 = position, or a negative error |
+
+Flags are kr32's: bits 0-1 select read(0), write(1) or read/write(2); bit 2 creates;
+bit 3 truncates; bit 4 appends. Errors are the low 16 bits of kr32's values: `0xFFFF`
+= -1 I/O failure, `0xFFFC` = -4 invalid argument, `0xFFFB` = -5 quota exhausted.
+
+**Sandbox semantics** (same as kr32's host): every path is relative to one sandbox root
+(`--fs-root`, default `.`); absolute paths and `..` components are rejected, and the
+canonical result must stay inside the root. `--fs-read-only` rejects every open that
+would write. `--fs-quota` (default 1 MiB, 0 = unlimited) bounds the total bytes the run
+may write. A rejected path or an exhausted quota returns the negative codes above and
+never writes outside or past the limit.
+
+**Deferred:** `unlink`/`rename`/`stat`/`truncate`/`getcwd`/`chdir`/`dup`/`dup2`
+(kr32's SYS 52-59) are not implemented yet, and the C stdio layer (`fopen`/`fread`/
+`fwrite`/`fclose`, file-backed `printf`) is deferred: the 64 KiB address space is the
+fit risk G-021 records. The file API above is the shipped surface; the trampolines are
+`__krc_file_open`/`_close`/`_read`/`_write`/`_seek` in the runtime.
 
 ## 14. Memory-mapped I/O
 
@@ -779,13 +810,17 @@ revision; changing one is an ISA change and takes the plan's change policy.
     undefined.
 12. **`DIV`/`DIVS` produce the quotient only.** No remainder is produced; the backend
     synthesizes `a − (a ÷ b) × b` for `%`, which is why no `MOD` claims an opcode.
-13. **`SYS` numbering** 0–4 and the reserved-5+ trap.
+13. **`SYS` numbering** 0–4 and the reserved-5+ trap, extended by section 13.1: file
+    host services 35-39 (kr32's numbers) leave 6-34 reserved.
 14. **MMIO register offsets** in section 14.
 15. **Undefined I/O addresses trap** rather than reading zero.
 16. **`BRK`'s resumability rule:** the handler advances the saved PC by hand.
 
 ## 16. Deferred
 
+- **C stdio on files and the remaining kr32 host calls** (`unlink`, `rename`, `stat`,
+  `truncate`, `getcwd`, `chdir`, `dup`, `dup2`) — G-021. The file SYS calls ship; the
+  stdio layer is the 64 KiB fit risk.
 - **Bit operations** (`BTST`/`BSET`/`BCLR`) — the plan's Q7. They would claim Normal-class
   opcodes 29–31 or `F0` bytes.
 - **Block move/fill** — Q8. Post-increment loops are the v1 mechanism.

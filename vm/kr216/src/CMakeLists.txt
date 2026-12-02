@@ -46,6 +46,8 @@ endif()
 add_library(kr216_app STATIC
     app.cpp
     commands.cpp
+    host_fs.cpp
+    trace.cpp
     vm_run.cpp
 )
 target_include_directories(kr216_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include)

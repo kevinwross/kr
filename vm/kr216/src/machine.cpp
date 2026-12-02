@@ -591,6 +591,9 @@ bool Machine::do_sys() {
         do_display_sys();
         return true;
     default:
+        if (syscall_handler_ && syscall_handler_(*this, call)) {
+            return true;
+        }
         raise_trap(TrapCode::IllegalOperand, current_pc_);
         return false;
     }

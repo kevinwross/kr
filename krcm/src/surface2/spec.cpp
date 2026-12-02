@@ -37,11 +37,8 @@ constexpr std::array<std::string_view, 3> kDumpKr32{"display", "disassembly", "f
 constexpr std::array<std::string_view, 2> kDumpKr216{"display", "disassembly"};
 constexpr std::array<std::string_view, 3> kDumpKr232{"display", "frame-hash", "disassembly"};
 
-constexpr std::string_view kGapTraceNote = "G-003";
-constexpr std::string_view kGapStatsNote = "G-004";
 constexpr std::string_view kGapDisplayNote = "G-002";
 constexpr std::string_view kGapKeyboardNote = "G-020";
-constexpr std::string_view kGapFsKr216Note = "G-021";
 constexpr std::string_view kGapFsKr232Note = "G-022";
 
 constexpr std::array<Support, kVmCount> all_implemented() noexcept {
@@ -105,21 +102,21 @@ constexpr std::array<OptionSpec, 47> kOptions{{
     // 4.2 Execution.
     value("--max-steps", ValueType::Count, "0", all_implemented()),
     flag("--trace", "off",
-         vms(implemented(), gap(kGapTraceNote), implemented())),
+         vms(implemented(), implemented(), implemented())),
     flag("--trace-tail", "off",
-         vms(implemented(), gap(kGapTraceNote),
+         vms(implemented(), implemented(),
              not_applicable("kr232's trace has no tail form"))),
     flag("--trace-leave", "off",
-         vms(implemented(), gap(kGapTraceNote),
+         vms(implemented(), implemented(),
              not_applicable("kr232's trace has no leave form"))),
     flag("--trace-sp", "off",
-         vms(implemented(), gap(kGapTraceNote),
+         vms(implemented(), implemented(),
              not_applicable("kr232's trace has no stack-pointer form"))),
     flag("--trace-fault", "off",
-         vms(implemented(), gap(kGapTraceNote),
+         vms(implemented(), implemented(),
              not_applicable("kr232's trace has no fault form"))),
     flag("--stats", "off",
-         vms(implemented(), gap(kGapStatsNote), implemented())),
+         vms(implemented(), implemented(), implemented())),
     value("--symbols", ValueType::Path, "none", all_implemented()),
     // 4.3 Debug instruments.
     value("--break", ValueType::Address, "none", all_implemented()),
@@ -177,11 +174,11 @@ constexpr std::array<OptionSpec, 47> kOptions{{
     }(),
     // 4.7 Filesystem.
     value("--fs-root", ValueType::Path, ".",
-          vms(implemented(), gap(kGapFsKr216Note), gap(kGapFsKr232Note))),
+          vms(implemented(), implemented(), gap(kGapFsKr232Note))),
     value("--fs-quota", ValueType::Size, "1M",
-          vms(implemented(), gap(kGapFsKr216Note), gap(kGapFsKr232Note))),
+          vms(implemented(), implemented(), gap(kGapFsKr232Note))),
     flag("--fs-read-only", "off",
-         vms(implemented(), gap(kGapFsKr216Note), gap(kGapFsKr232Note))),
+         vms(implemented(), implemented(), gap(kGapFsKr232Note))),
     flag("--fs-disable", "off",
          vms(not_applicable("retired with kr16; the --fs-* options are the family interface"),
              not_applicable("retired with kr16; the --fs-* options are the family interface"),

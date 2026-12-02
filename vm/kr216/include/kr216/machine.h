@@ -130,6 +130,22 @@ public:
     // need it. The callback may use display() but must not re-enter the machine.
     void set_display_input_refill(std::function<void()> refill);
 
+    // Host-service hook for SYS call numbers the core does not implement. The
+    // callback returns true when it handled the call; otherwise the call raises the
+    // illegal-operand trap as an unknown SYS always has. A service reads and writes
+    // guest memory through the checked accessors below, so a bad guest pointer is
+    // reported the same way the machine reports one.
+    using SyscallHandler = std::function<bool(Machine&, std::uint16_t call)>;
+    void set_syscall_handler(SyscallHandler handler) {
+        syscall_handler_ = std::move(handler);
+    }
+    [[nodiscard]] bool read_guest_byte(std::uint16_t address, std::uint8_t& out) {
+        return read8(address, out);
+    }
+    [[nodiscard]] bool write_guest_byte(std::uint16_t address, std::uint8_t value) {
+        return write8(address, value);
+    }
+
 private:
     // Checked byte access: MMIO dispatch, null-page and reserved-window traps. The
     // `_impl` forms do not record a trap; the public widths call them and record one
@@ -227,6 +243,7 @@ private:
     std::uint16_t timer_control_ = 0;
     krcm::display::TextDisplay display_;
     std::function<void()> display_refill_;
+    SyscallHandler syscall_handler_;
 };
 
 }  // namespace kr216

@@ -123,12 +123,12 @@ otherwise accept a container.
 | Option | Kind | Default | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
 | `--max-steps <n>` | count | `0` (no limit) | ✓ | ✓ | ✓ | `--max-steps` |
-| `--trace` | flag | off | ✓ | — (G-003) | ✓ | `--trace` |
-| `--trace-tail` | flag | off | ✓ | — | — | `--trace-tail` |
-| `--trace-leave` | flag | off | ✓ | — | — | `--trace-leave` |
-| `--trace-sp` | flag | off | ✓ | — | — | `--trace-sp` |
-| `--trace-fault` | flag | off | ✓ | — | — | `--trace-fault` |
-| `--stats` | flag | off | ✓ | — (G-004) | ✓ | `--stats` |
+| `--trace` | flag | off | ✓ | ✓ | ✓ | `--trace` |
+| `--trace-tail` | flag | off | ✓ | ✓ | — | `--trace-tail` |
+| `--trace-leave` | flag | off | ✓ | ✓ | — | `--trace-leave` |
+| `--trace-sp` | flag | off | ✓ | ✓ | — | `--trace-sp` |
+| `--trace-fault` | flag | off | ✓ | ✓ | — | `--trace-fault` |
+| `--stats` | flag | off | ✓ | ✓ | ✓ | `--stats` |
 | `--symbols <path>` | path | none | ✓ | ✓ | ✓ | `--symbols` |
 
 `--max-steps` counts instructions on all three remaining machines, so the unit is finally
@@ -201,18 +201,18 @@ other unsupported value.
 
 | Option | Kind | Default | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
-| `--fs-root <path>` | path | `.` | ✓ | — (G-021) | — (G-022) | `--fs-root` |
-| `--fs-quota <bytes>` | size (K/M/G) | 1 MiB | ✓ | — (G-021) | — (G-022) | `--quota` |
-| `--fs-read-only` | flag | off | ✓ | — (G-021) | — (G-022) | `--read-only` |
+| `--fs-root <path>` | path | `.` | ✓ | ✓ | — (G-022) | `--fs-root` |
+| `--fs-quota <bytes>` | size (K/M/G) | 1 MiB | ✓ | ✓ | — (G-022) | `--quota` |
+| `--fs-read-only` | flag | off | ✓ | ✓ | — (G-022) | `--read-only` |
 | `--fs-disable` | flag | off | — | — | — | kr16-only concept, retired |
 
 Four names for two concepts on the old trees (`--read-only`/`--quota` on kr32,
 `--fs-readonly`/`--fs-quota` on kr16) are two concepts, so they get two names each, once.
 
-`--fs-*` on kr216 and kr232 is **required capability work**, not n/a: both machines are
-missing a host filesystem. kr232 has no block device at all (G-022); kr216 has no file
-device and its SYS table stops at 5 (G-021). kr216's implementation carries an extra risk —
-a 64 KiB address space may not fit the stdio layer, so the file API may land before stdio.
+`--fs-*` is **required capability work**, not n/a. kr216 now has the sandboxed host filesystem
+behind SYS 35–39 with kr32's containment/quota/read-only semantics; its guest stdio is
+deliberately deferred because the 64 KiB address space may not fit it (kr216-isa.md §13.1).
+kr232 still has no block device (G-022).
 
 ### 4.8 Debugger (command: `dbg`)
 
@@ -404,6 +404,7 @@ Intended machine differences (recorded, not accidental):
 | line-editor input: no `--keyboard-input` | kr216 | input device |
 | `--display-input` delivered as keyboard events, not a line editor | kr32 | its terminal paints the framebuffer |
 | `--display-source text` rejected (framebuffer only) | kr32 | no standalone terminal snapshot |
+| guest stdio deferred; the file API (SYS 35–39) is the shipped surface | kr216 | 64 KiB fit risk (G-021) |
 | register width and machine report values | per ISA | machine |
 
 Anything else that differs is a bug or a numbered gap, not a convention.

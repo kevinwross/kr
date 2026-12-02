@@ -51,6 +51,25 @@ add_executable(kr216_app_test app_test.cpp)
 target_link_libraries(kr216_app_test PRIVATE kr216_app kr216_warnings)
 target_compile_definitions(kr216_app_test PRIVATE "KR216_ISA_PATH=\"${PROJECT_SOURCE_DIR}/kr216-isa.md\"")
 
+# gaps.md G-003/G-004/G-021: the trace and stats formats are asserted directly, and
+# the host filesystem's sandbox semantics are exercised through the SYS numbers.
+add_executable(kr216_host_fs_test host_fs_test.cpp)
+target_link_libraries(kr216_host_fs_test PRIVATE kr216_app kr216_warnings)
+target_include_directories(kr216_host_fs_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+foreach(fs_row IN ITEMS read write quota read_only sandbox_escape)
+    # Every run uses capture files in its working directory: serialize the rows
+    # so two concurrent runs cannot collide on the same file names.
+    add_test(NAME kr216_fs_${fs_row} COMMAND kr216_host_fs_test)
+    set_tests_properties(kr216_fs_${fs_row} PROPERTIES RESOURCE_LOCK kr216_host_fs)
+endforeach()
+
+add_executable(kr216_trace_test trace_stats_test.cpp)
+target_link_libraries(kr216_trace_test PRIVATE kr216_app kr216_warnings)
+target_include_directories(kr216_trace_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME kr216_trace COMMAND kr216_trace_test)
+add_test(NAME kr216_stats COMMAND kr216_trace_test)
+set_tests_properties(kr216_trace kr216_stats PROPERTIES RESOURCE_LOCK kr216_trace_test)
+
 if(TARGET kr216_app)
     add_executable(kr216_presenter_test presenter_test.cpp)
     target_link_libraries(kr216_presenter_test PRIVATE kr216_app kr216_warnings)
@@ -79,13 +98,6 @@ add_test(NAME kr216_unknown_option
             "-DARGS=vm|image.kr216|--bogus"
             -DEXPECT_EXIT=125
             "-DSTDERR_CONTAINS=kr216: unknown option '--bogus'"
-            -P ${KR216_CHECK_CLI})
-add_test(NAME kr216_gap_option
-    COMMAND ${CMAKE_COMMAND}
-            -DVM=$<TARGET_FILE:kr216>
-            "-DARGS=vm|image.kr216|--trace"
-            -DEXPECT_EXIT=125
-            "-DSTDERR_CONTAINS=kr216: '--trace' is not implemented on this machine (G-003)"
             -P ${KR216_CHECK_CLI})
 add_test(NAME kr216_na_option
     COMMAND ${CMAKE_COMMAND}

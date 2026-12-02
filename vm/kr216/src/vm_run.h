@@ -7,6 +7,7 @@
 #include <string>
 
 #include "krcm/app/app.h"
+#include "kr216/machine.h"
 
 namespace kr216 {
 
@@ -22,6 +23,11 @@ struct ExecutionOptions {
 };
 
 struct DebugOptions {
+    bool trace = false;
+    bool trace_tail = false;
+    bool trace_leave = false;
+    bool trace_sp = false;
+    bool trace_fault = false;
     std::uint16_t break_address = 0;
     bool want_break = false;
     unsigned break_limit = 1;
@@ -31,6 +37,12 @@ struct DebugOptions {
     bool want_watch_page = false;
     bool watch_fp = false;
     std::string symbols_path;
+};
+
+struct FsOptions {
+    std::string root = ".";
+    std::uint64_t quota = 1024U * 1024U;
+    bool read_only = false;
 };
 
 struct InputOptions {
@@ -56,10 +68,16 @@ struct RunOptions {
     LoadOptions load;
     ExecutionOptions execution;
     DebugOptions debug;
+    FsOptions fs;
     InputOptions input;
     PresentationOptions presentation;
     ObservationOptions observation;
 };
+
+// The family Stats shape for one stopped machine: instructions and steps are the
+// retired count, cycles the free-running counter, and traps is one when the run
+// ended on a trap. Exposed so the family columns are testable without an image.
+[[nodiscard]] krcm::app::Stats stats_for(const Machine& machine) noexcept;
 
 // Runs one `vm` command with the typed options; fills the driver's Stats.
 [[nodiscard]] krcm::app::Stop run_image(const RunOptions& options,

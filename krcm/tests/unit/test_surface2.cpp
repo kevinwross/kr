@@ -87,11 +87,11 @@ TEST_CASE("surface2: an unknown option is a typo with a suggestion") {
 }
 
 TEST_CASE("surface2: a numbered gap is named, not called unknown") {
-    const auto result = run(VmId::Kr216, {"vm", "game.kr216", "--trace"});
+    const auto result = run(VmId::Kr232, {"vm", "game.kr232", "--fs-root", "."});
     CHECK_FALSE(result.ok);
-    CHECK(result.error.find("'--trace' is not implemented on this machine (G-003)") !=
+    CHECK(result.error.find("'--fs-root' is not implemented on this machine (G-022)") !=
           std::string::npos);
-    CHECK(result.error.rfind("kr216: ", 0) == 0);
+    CHECK(result.error.rfind("kr232: ", 0) == 0);
 }
 
 TEST_CASE("surface2: a structurally n/a option says why") {
@@ -194,7 +194,7 @@ TEST_CASE("surface2: the schema names the whole family and is stable") {
     for (const auto& option : spec().options) {
         CHECK(schema.find("\"" + std::string(option.name) + "\"") != std::string::npos);
     }
-    CHECK(schema.find("gap:G-003") != std::string::npos);
+    CHECK(schema.find("gap:G-022") != std::string::npos);
     CHECK(schema.find("n/a:kr232 has no BIOS") != std::string::npos);
 }
 

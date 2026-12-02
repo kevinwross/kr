@@ -24,6 +24,8 @@
 
 #include "krcm/app/app.h"
 
+#include "host_fs.h"
+#include "trace.h"
 #include "vm_run.h"
 
 #if defined(KR216_HAS_PRESENTER)
@@ -39,7 +41,7 @@ struct StepCounter {
     krcm::app::Stats* stats = nullptr;
     ~StepCounter() {
         if (machine != nullptr && stats != nullptr) {
-            stats->steps = machine->state().retired;
+            *stats = stats_for(*machine);
         }
     }
 };
@@ -227,6 +229,15 @@ void print_stack(const kr216::Machine& machine,
 
 namespace kr216 {
 
+krcm::app::Stats stats_for(const Machine& machine) noexcept {
+    krcm::app::Stats stats;
+    stats.steps = machine.state().retired;
+    stats.instructions = machine.state().retired;
+    stats.cycles = machine.state().cycles;
+    stats.traps = machine.reason() == StopReason::Faulted ? 1U : 0U;
+    return stats;
+}
+
 krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext& context,
                           krcm::app::Stats& stats_out) {
     const auto status = [](krcm::app::StopKind kind, int guest_status = 0) {
@@ -297,6 +308,30 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     if (!kr216::load(image, bytes.data(), machine, error)) {
         return host_error("kr216: " + error);
     }
+
+    // The kr216 host filesystem (gaps.md G-021): the file SYS numbers are served
+    // here, on the same sandbox semantics as kr32.
+    kr216::vm::HostFs host_fs(kr216::vm::FsOptions{options.fs.root, options.fs.quota,
+                                                   options.fs.read_only});
+    machine.set_syscall_handler([&host_fs](kr216::Machine& current,
+                                           std::uint16_t call) {
+        return host_fs.handle(current, call);
+    });
+
+    std::vector<std::pair<std::uint16_t, std::uint16_t>> executable_ranges;
+    for (const kr216::ImageSection& section : image.sections) {
+        if (section.allocated() && section.executable() && section.size != 0) {
+            executable_ranges.emplace_back(
+                section.address,
+                static_cast<std::uint16_t>(section.address + section.size));
+        }
+    }
+    // The family trace instruments (gaps.md G-003), same kinds and line shapes as
+    // kr32/kr232 at kr216's instruction width.
+    kr216::vm::Trace trace(
+        kr216::vm::TraceOptions{options.debug.trace, options.debug.trace_tail,
+                                options.debug.trace_leave, options.debug.trace_sp,
+                                options.debug.trace_fault});
 
 #if !defined(KR216_HAS_PRESENTER)
     // This build carries no presenter. An explicit headless request needs no session, so it
@@ -438,7 +473,7 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
 #endif
     kr216::StopReason reason = kr216::StopReason::Running;
     bool stopped_at_break = false;
-    if (!watch && !breakpoint && !page && !frame_pointer) {
+    if (!watch && !breakpoint && !page && !frame_pointer && !trace.enabled()) {
 #if defined(KR216_HAS_PRESENTER)
         if (display_session != nullptr) {
             std::size_t remaining = run_budget;
@@ -486,7 +521,12 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
                         machine.read_memory(static_cast<std::uint16_t>(page_base + byte));
                 }
             }
+            const bool trap_valid_before = machine.trap().valid;
+            const std::uint16_t sp_before = machine.state().r[15];
+            trace.before_step(machine);
             reason = machine.step();
+            trace.after_step(machine, executable_ranges, sp_before, fp_before,
+                             trap_valid_before);
             ++done;
 #if defined(KR216_HAS_PRESENTER)
             if ((done % kDisplayPumpInterval) == 0 && !pump_display()) {
@@ -528,6 +568,7 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
             }
         }
     }
+    trace.finish();
 #if defined(KR216_HAS_PRESENTER)
     if (display_session != nullptr) {
         // The final pump paints the screen the guest left behind and asks the window to

@@ -152,3 +152,12 @@
 | G-107 | kr32os `CMakeLists.txt` passed `-Kr32`, a parameter `build.ps1` no longer has (`-Krc`). | Stale standalone wrapper deleted; the root `vm/kr32/CMakeLists.txt` is the one OS build entry. | **fixed 2026-12-02 (workstream A)** | — |
 | G-107 | kr32os `CMakeLists.txt` passed `-Kr32`, a parameter `build.ps1` no longer has (`-Krc`). | Stale standalone wrapper deleted; the root `vm/kr32/CMakeLists.txt` is the one OS build entry. | **fixed 2026-12-02 (workstream A)** | — |
 | G-107 | kr32os `CMakeLists.txt` passed `-Kr32`, a parameter `build.ps1` no longer has (`-Krc`). | Stale standalone wrapper deleted; the root `vm/kr32/CMakeLists.txt` is the one OS build entry. | **fixed 2026-12-02 (workstream A)** | — |
+
+### G-021 — guest stdio deferral (workstream B, recorded)
+
+kr216's host filesystem ships the file API (SYS 35 open / 36 close / 37 read / 38 write /
+39 seek) inside the 64 KiB address space. Guest stdio (`fopen`/`fread`/`fwrite`/`fclose`,
+printf-to-file) was deliberately not attempted: the fit risk was the reason the owner split
+the gap, and adding it would eat the remaining space for a feature the file API already
+covers. The decision and the SYS surface are recorded in `vm/kr216/kr216-isa.md` §13.1 and
+its deferred list; a later slice can add stdio if it proves the fit.
