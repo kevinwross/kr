@@ -44,6 +44,8 @@ struct DebugOptions {
 struct InputOptions {
     bool console = false;
     std::string display_input;    // text queued on the display before the run
+    std::string console_input;    // bytes queued on the console device (G-008)
+    std::string keyboard_input;   // ASCII text turned into keyboard events (G-008)
     bool stdin_fallback = false;
 };
 

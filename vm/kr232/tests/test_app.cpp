@@ -1,6 +1,8 @@
 #include "harness.h"
 
 #include <krcm/app/app.h>
+
+#include "input_encoding.h"
 #include <krcm/surface2/model.h>
 #include <krcm/surface2/parse.h>
 
@@ -42,6 +44,8 @@ TEST_CASE(kr232_configure_consumes_every_declared_vm_option) {
                "--break", "0x100", "--break-max", "2", "--watch", "0x200",
                "--watch-page", "0x1000", "--watch-fp", "--console", "--display", "null",
                "--display-source", "text", "--screenshot", "shot.ppm",
+               "--console-input", "console hello", "--console-inputfile", KR232_ISA_PATH,
+               "--keyboard-input", "A", "--keyboard-inputfile", KR232_ISA_PATH,
                "--display-input", "hi", "--display-inputfile", KR232_ISA_PATH,
                "--dump", "display", "--dump", "frame-hash"}));
     CHECK(parsed.ok);
@@ -87,4 +91,26 @@ TEST_CASE(kr232_reports_usage_and_host_errors) {
     CHECK(run_line({"kr232", "vm"}) == 125);
     CHECK(run_line({"kr232", "vm", "does-not-exist.kr232"}) == 125);
     CHECK(run_line({"kr232", "dis", "does-not-exist.kr232"}) == 125);
+}
+
+TEST_CASE(kr232_keyboard_text_encodes_ascii_and_shift) {
+    const auto events = kr232::encode_keyboard_text("aA!\n");
+    CHECK(events.size() == 4);
+    CHECK(events[0] == 0x61u);
+    CHECK(events[1] == (0x61u | kr232::kKeyboardShift));
+    CHECK(events[2] == (0x21u | kr232::kKeyboardShift));
+    CHECK(events[3] == 0x0Au);
+}
+
+TEST_CASE(kr232_keyboard_text_skips_characters_with_no_key) {
+    const auto events = kr232::encode_keyboard_text(std::string_view("\x01\x7F", 2));
+    CHECK(events.empty());
+}
+
+TEST_CASE(kr232_console_bytes_are_verbatim) {
+    const auto bytes = kr232::console_bytes("ab\n");
+    CHECK(bytes.size() == 3);
+    CHECK(bytes[0] == 'a');
+    CHECK(bytes[1] == 'b');
+    CHECK(bytes[2] == '\n');
 }

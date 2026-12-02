@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "display.h"
+#include "input_encoding.h"
 #include "vm_run.h"
 
 namespace {
@@ -86,6 +87,30 @@ private:
         const auto display_input = reader.text("--display-input");
         if (display_input.set) {
             options_.input.display_input = std::string(display_input.value);
+        }
+        const auto console_input = reader.text("--console-input");
+        if (console_input.set) {
+            options_.input.console_input = std::string(console_input.value);
+        }
+        const auto console_file = reader.text("--console-inputfile");
+        if (console_file.set) {
+            std::string error;
+            if (!read_input_file(std::string(console_file.value), options_.input.console_input,
+                                 error)) {
+                return {false, error};
+            }
+        }
+        const auto keyboard_input = reader.text("--keyboard-input");
+        if (keyboard_input.set) {
+            options_.input.keyboard_input = std::string(keyboard_input.value);
+        }
+        const auto keyboard_file = reader.text("--keyboard-inputfile");
+        if (keyboard_file.set) {
+            std::string error;
+            if (!read_input_file(std::string(keyboard_file.value), options_.input.keyboard_input,
+                                 error)) {
+                return {false, error};
+            }
         }
         const auto input_file = reader.text("--display-inputfile");
         if (input_file.set) {

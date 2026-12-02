@@ -7,6 +7,7 @@
 #include "krcm/app/app.h"
 
 #include "display.h"
+#include "input_encoding.h"
 #include "vm_run.h"
 
 #include <algorithm>
@@ -282,6 +283,15 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         std::fprintf(stderr, "kr232: display: %s\n", error.what());
         stats.steps = steps;
         return krcm::app::Stop{krcm::app::StopKind::HostError, 0};
+    }
+
+    // G-008: the scripted console bytes and keyboard events reach their devices
+    // before the first step, so a kernel that polls the page sees them.
+    for (const std::uint8_t byte : kr232::console_bytes(options.input.console_input)) {
+        (void)machine.devices().console_push_input(byte);
+    }
+    for (const std::uint32_t event : kr232::encode_keyboard_text(options.input.keyboard_input)) {
+        (void)machine.devices().keyboard_push_event(event);
     }
 
     // Standard input and output are the display. Scripted input is queued before the

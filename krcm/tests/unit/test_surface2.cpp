@@ -78,11 +78,11 @@ TEST_CASE("surface2: an unknown option is a typo with a suggestion") {
 }
 
 TEST_CASE("surface2: a numbered gap is named, not called unknown") {
-    const auto result = run(VmId::Kr232, {"vm", "game.kr232", "--console-input", "hello"});
+    const auto result = run(VmId::Kr32, {"vm", "game.kr32", "--display", "null"});
     CHECK_FALSE(result.ok);
-    CHECK(result.error.find("'--console-input' is not implemented on this machine (G-008)") !=
+    CHECK(result.error.find("'--display' is not implemented on this machine (G-002)") !=
           std::string::npos);
-    CHECK(result.error.rfind("kr232: ", 0) == 0);
+    CHECK(result.error.rfind("kr32: ", 0) == 0);
 }
 
 TEST_CASE("surface2: a structurally n/a option says why") {
@@ -185,7 +185,7 @@ TEST_CASE("surface2: the schema names the whole family and is stable") {
     for (const auto& option : spec().options) {
         CHECK(schema.find("\"" + std::string(option.name) + "\"") != std::string::npos);
     }
-    CHECK(schema.find("gap:G-008") != std::string::npos);
+    CHECK(schema.find("gap:G-002") != std::string::npos);
     CHECK(schema.find("n/a:kr232 has no BIOS") != std::string::npos);
 }
 

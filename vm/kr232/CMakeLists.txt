@@ -180,6 +180,7 @@ add_library(kr232_app STATIC
     src/app.cpp
     src/commands.cpp
     src/display.cpp
+    src/input_encoding.cpp
     src/vm_run.cpp
 )
 target_include_directories(kr232_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -400,9 +401,9 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
     add_test(NAME kr232_gap_option
         COMMAND ${CMAKE_COMMAND}
                 -DVM=$<TARGET_FILE:kr232>
-                "-DARGS=vm|image.kr232|--console-input|hi"
+                "-DARGS=vm|image.kr232|--fs-root|."
                 -DEXPECT_EXIT=125
-                "-DSTDERR_CONTAINS=kr232: '--console-input' is not implemented on this machine (G-008)"
+                "-DSTDERR_CONTAINS=kr232: '--fs-root' is not implemented on this machine (G-022)"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
     set_tests_properties(kr232_gap_option PROPERTIES LABELS "unit")
     add_test(NAME kr232_na_option
@@ -413,6 +414,31 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 "-DSTDERR_CONTAINS=kr232: '--bios' is not applicable; kr232 has no BIOS"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
     set_tests_properties(kr232_na_option PROPERTIES LABELS "unit")
+    # G-008: the scripted console bytes and keyboard events reach the devices.
+    add_test(NAME kr232_console_input
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/halt.bin|--base|0x08000000|--console-input|hello|--display|null|--max-steps|1000000"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=halted status 0"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_console_input PROPERTIES LABELS "unit")
+    add_test(NAME kr232_keyboard_input
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/halt.bin|--base|0x08000000|--keyboard-input|A|--display|null|--max-steps|1000000"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=halted status 0"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_keyboard_input PROPERTIES LABELS "unit")
+    add_test(NAME kr232_input_files
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/halt.bin|--base|0x08000000|--console-inputfile|${CMAKE_CURRENT_SOURCE_DIR}/kr232-isa.md|--keyboard-inputfile|${CMAKE_CURRENT_SOURCE_DIR}/kr232-isa.md|--display|null|--max-steps|1000000"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=halted status 0"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_input_files PROPERTIES LABELS "unit")
     add_test(NAME kr232_missing_image
         COMMAND ${CMAKE_COMMAND}
                 -DVM=$<TARGET_FILE:kr232>
