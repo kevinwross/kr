@@ -93,14 +93,14 @@ endif()
 # selects the null presenter and --max-steps 1000000 (the default here) bounds the run. A row
 # that deliberately exercises the unlimited spelling passes MAX_INSTRUCTIONS=0; it is the only
 # shape that relies on the no-limit default, and it says so in its own test registration.
-set(run_arguments --max-steps ${MAX_INSTRUCTIONS} --display=null)
+set(run_arguments vm --max-steps ${MAX_INSTRUCTIONS} --display null)
 if(DEFINED DISPLAY_INPUT AND NOT DISPLAY_INPUT STREQUAL "")
     string(REPLACE "|" "\n" display_input "${DISPLAY_INPUT}")
     file(WRITE "${WORK}/display-input.txt" "${display_input}")
     list(APPEND run_arguments --display-inputfile "${WORK}/display-input.txt")
 endif()
 if(DEFINED EXPECT_DISPLAY AND NOT EXPECT_DISPLAY STREQUAL "")
-    list(APPEND run_arguments --display-dump)
+    list(APPEND run_arguments --dump display)
 endif()
 if(DEFINED EXPECT_TRAP AND NOT EXPECT_TRAP STREQUAL "")
     list(APPEND run_arguments --symbols "${WORK}/program.sym")

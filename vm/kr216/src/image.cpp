@@ -105,6 +105,7 @@ bool Image::parse(const std::uint8_t* data, std::size_t size, Image& out, std::s
         section.offset = read_u32(data, record + 12);
         section.size = read_u32(data, record + 16);
         const std::uint16_t alignment = read_u16(data, record + 20);
+        section.alignment = alignment;
         if (section.type != kTypeProgbits && section.type != kTypeNobits) {
             return fail(error, "image: section type must be progbits (1) or nobits (8)");
         }

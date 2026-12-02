@@ -24,17 +24,6 @@ endif()
 # device, the emulator tool links the presenter.
 option(KR216_DISPLAY "Build the emulator's presenter-backed display window (krcm::presenter)" ON)
 
-# The family CLI contract files live beside the host layer.
-set(KR216_VMCLI_GOLDEN
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../krcm/tests/fixtures/vmcli/surface1.json"
-    CACHE FILEPATH "The byte golden every VM's --dump-schema prints")
-set(KR216_VMCLI_SCHEMA
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../krcm/docs/vm-cli.schema.json"
-    CACHE FILEPATH "The JSON schema the --dump-schema document satisfies")
-# The schema validator is a Node script: the row exists only where a validator can
-# run, so a host without Node shows the skip in its row count instead of passing.
-find_program(KR216_NODE_EXECUTABLE NAMES node)
-
 # src/ is host code, built by the host toolchain. src216/ is guest code, compiled by
 # `krc --target=kr216`, and is deliberately not part of this build: the boundary is
 # which compiler builds the tree (migration §7.5).
@@ -85,6 +74,10 @@ endif()
 enable_testing()
 add_subdirectory(src)
 add_subdirectory(tools)
+
+add_executable(kr216 src/entry.cpp)
+target_link_libraries(kr216 PRIVATE krcm::app_entry kr216_app)
+
 add_subdirectory(tests)
 
 # Guest code (src216/) is compiled by `krc --target=kr216`, never by this build. The

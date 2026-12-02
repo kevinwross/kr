@@ -54,7 +54,7 @@ endfunction()
 if(MODE STREQUAL "equal-dump")
     require_image()
     run_emulator(null_output null_error null_result
-                 --display=null --max-steps 1000000 --display-dump "${IMAGE}")
+                 vm --display null --max-steps 1000000 --dump display "${IMAGE}")
     if(NOT null_result EQUAL 0)
         message(FATAL_ERROR
             "the --display=null run failed (${null_result}):\n${null_output}${null_error}")
@@ -62,8 +62,8 @@ if(MODE STREQUAL "equal-dump")
     # No --display: --screenshot alone selects the headless backend by contract, so this run
     # opens no window and must print exactly what the explicit null run prints.
     run_emulator(shot_output shot_error shot_result
-                 --screenshot "${WORK}/equal-dump.ppm" --max-steps 1000000
-                 --display-dump "${IMAGE}")
+                 vm --screenshot "${WORK}/equal-dump.ppm" --max-steps 1000000
+                 --dump display "${IMAGE}")
     if(NOT shot_result EQUAL 0)
         message(FATAL_ERROR
             "the --screenshot run (no --display) failed (${shot_result}):\n"
@@ -88,7 +88,7 @@ elseif(MODE STREQUAL "screenshot")
     set(output "${WORK}/screenshot.ppm")
     # No --display: the no-option form must stay headless and write the last image.
     run_emulator(output_text error_text result
-                 --screenshot "${output}" --max-steps 1000000 "${IMAGE}")
+                 vm --screenshot "${output}" --max-steps 1000000 "${IMAGE}")
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "the screenshot run failed (${result}):\n${output_text}${error_text}")
     endif()
@@ -120,7 +120,7 @@ elseif(MODE STREQUAL "hash")
         message(FATAL_ERROR "CheckDisplayCli: hash needs an EXPECT_HASH")
     endif()
     run_emulator(output_text error_text result
-                 --display=null --max-steps 1000000 "${IMAGE}")
+                 vm --display null --max-steps 1000000 "${IMAGE}")
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "the hash run failed (${result}):\n${output_text}${error_text}")
     endif()
@@ -131,18 +131,18 @@ elseif(MODE STREQUAL "hash")
     endif()
     message(STATUS "CheckDisplayCli: presentation hash ${EXPECT_HASH}")
 elseif(MODE STREQUAL "invalid")
-    run_emulator(output_text error_text result --display=bogus)
-    if(NOT result EQUAL 2)
+    run_emulator(output_text error_text result vm image.kr216 --display bogus)
+    if(NOT result EQUAL 125)
         message(FATAL_ERROR
-            "invalid --display value exited ${result}, expected 2:\n${output_text}${error_text}")
+            "invalid --display value exited ${result}, expected 125:\n${output_text}${error_text}")
     endif()
     set(expected
-        "kr216: invalid value for '--display': 'bogus' (expected one of auto|window|headless|null)")
+        "kr216: invalid value for '--display': 'bogus' (expected one of: auto, window, headless, null)")
     string(FIND "${error_text}" "${expected}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR "expected the documented diagnostic, got:\n${error_text}")
     endif()
-    message(STATUS "CheckDisplayCli: invalid --display value fails with status 2")
+    message(STATUS "CheckDisplayCli: invalid --display value fails with status 125")
 else()
     message(FATAL_ERROR "CheckDisplayCli: unknown MODE '${MODE}'")
 endif()

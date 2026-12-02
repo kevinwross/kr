@@ -17,6 +17,7 @@ struct ImageSection {
     std::uint16_t address = 0;  // absolute address in the 64 KiB space
     std::uint32_t offset = 0;   // payload offset in the file
     std::uint32_t size = 0;
+    std::uint16_t alignment = 1;  // power of two, validated by parse
 
     [[nodiscard]] bool allocated() const noexcept { return (flags & 0x0001) != 0; }
     [[nodiscard]] bool writable() const noexcept { return (flags & 0x0002) != 0; }

@@ -3,8 +3,7 @@
 // The console's output goes to stdout and the diagnostics to stderr, so a guest program's
 // bytes survive redirection. The exit status follows the guest's `exit` call, which is what a
 // test harness checks. The command line is the family's `krvm surface 1` grammar (ADR 0074,
-// docs/vm-cli.md in the compiler checkout), parsed by `krcm::vmcli`; `cli.h` declares the kr216
-// row and the exit-status mapping.
+// (surface 2). The application layer parses the command line and fills typed options.
 
 #include <algorithm>
 #include <cstdint>
@@ -23,18 +22,9 @@
 #include "kr216/image.h"
 #include "kr216/machine.h"
 
-#include "krcm/vmcli/help.h"
-#include "krcm/vmcli/parse.h"
-#include "krcm/vmcli/schema.h"
-#include "krcm/vmcli/spec.h"
-#include "krcm/vmcli/version.h"
+#include "krcm/app/app.h"
 
-#if defined(_WIN32)
-#include <fcntl.h>
-#include <io.h>
-#endif
-
-#include "cli.h"
+#include "vm_run.h"
 
 #if defined(KR216_HAS_PRESENTER)
 #include "display_session.h"
@@ -42,17 +32,26 @@
 
 namespace {
 
-using kr216::cli::StopKind;
+// The driver's Stats carry the retired instruction count; the guard records it on
+// every return path, including a trap and a budget stop.
+struct StepCounter {
+    const kr216::Machine* machine = nullptr;
+    krcm::app::Stats* stats = nullptr;
+    ~StepCounter() {
+        if (machine != nullptr && stats != nullptr) {
+            stats->steps = machine->state().retired;
+        }
+    }
+};
+
+
+using krcm::app::StopKind;
 
 // The generated documents are compared byte for byte by another program: the
 // family's schema golden is LF, so the Windows CRT must not translate the
 // document's newlines through text mode. Only the document writers switch; the
 // machine's own report lines keep their existing line endings.
-void prepare_document_stdout() {
-#if defined(_WIN32)
-    (void)_setmode(_fileno(stdout), _O_BINARY);
-#endif
-}
+
 
 void write_line(std::string_view text, std::FILE* out) {
     if (!text.empty()) {
@@ -61,42 +60,20 @@ void write_line(std::string_view text, std::FILE* out) {
     std::fputc('\n', out);
 }
 
-void print_help(const krcm::vmcli::VmSpec& vm) {
-    prepare_document_stdout();
-    const std::string help = krcm::vmcli::help_text(vm);
-    std::fwrite(help.data(), 1, help.size(), stdout);
-}
+
 
 // The surface token leads the tuple so a harness can check the contract before
 // reading anything else (docs/vm-cli.md, "Invocation").
-void print_version() {
-    prepare_document_stdout();
-    write_line(krcm::vmcli::versionText(), stdout);
-}
 
-void print_schema() {
-    prepare_document_stdout();
-    const std::string schema = krcm::vmcli::schema_json();
-    std::fwrite(schema.data(), 1, schema.size(), stdout);
-}
+
+
 
 // The emulator's --display mode. The surface default is Window: a run with no --display and no
 // --screenshot presents in the platform window (Win32 on Windows, SDL2 on Linux), and an
 // automated caller that must not open one passes --display=null explicitly (docs/vm-cli.md,
 // "Display presentation"). The family parser validates the word against the shared display
 // enum, so every value it hands here is one of the four.
-enum class DisplayMode : std::uint8_t { Auto = 0, Window = 1, Headless = 2 };
 
-DisplayMode display_mode_for(std::string_view value) {
-    if (value == "auto") {
-        return DisplayMode::Auto;
-    }
-    if (value == "headless" || value == "null") {
-        return DisplayMode::Headless;
-    }
-    // "window" and the surface default; the parser rejects every other word.
-    return DisplayMode::Window;
-}
 
 // A function range from a `krc --dump-symbols` listing:
 //   function main 0x0208-0x0234 frame=12 type=i32
@@ -246,132 +223,59 @@ void print_stack(const kr216::Machine& machine,
 // option loop drove; the parser has validated the grammar, the alias resolution
 // and every value's syntax, so this function only applies the options and maps
 // the stop to the selected exit policy.
-int run_image(const krcm::vmcli::VmSpec& spec, const krcm::vmcli::ExitPolicy& policy,
-              const krcm::vmcli::ParseResult& parsed) {
-    const krcm::vmcli::LegacyExitCodes& legacy = spec.legacy_exit;
-    const auto status = [&policy, &legacy](StopKind kind, int guest_status = 0) {
-        return kr216::cli::exit_status(policy, legacy, kind, guest_status);
+}  // namespace
+
+namespace kr216 {
+
+krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext& context,
+                          krcm::app::Stats& stats_out) {
+    const auto status = [](krcm::app::StopKind kind, int guest_status = 0) {
+        return krcm::app::Stop{kind, guest_status};
     };
     const auto host_error = [&status](std::string_view message) {
         write_line(message, stderr);
-        return status(StopKind::HostError);
+        return status(krcm::app::StopKind::HostError);
     };
 
-    // 0 is the family's "no limit" spelling and the surface-1 default, so a plain run executes
-    // until the guest exits or stops for another reason. An automated caller that needs a bound
-    // passes --max-steps explicitly.
-    std::size_t budget = 0;
-    std::string input;
-    bool console = false;
-    bool stdin_fallback = false;
-    bool display_dump = false;
-    // The surface default is the platform window. --screenshot without --display keeps the
-    // headless backend, because a screenshot needs a presented image and no window needs to
-    // open; --display=null/headless selects the null backend explicitly.
-    bool display_given = false;
-    DisplayMode display_mode = DisplayMode::Window;
-    bool screenshot_given = false;
-    std::string screenshot_path;
-    bool display_input_given = false;
-    std::string display_input;
-    // The refill lambda below outlives the block that arms it, so the cursor into
-    // display_input must too: a block-local captured by reference dangled, and the
-    // release build then read garbage and delivered no input.
+    const std::size_t budget = static_cast<std::size_t>(options.execution.max_steps);
+    const std::string input = options.input.console_input;
+    const bool console = options.input.console;
+    const bool display_dump = options.observation.transcript;
+    const bool display_input_given = options.input.display_input_given;
+    std::string display_input = options.input.display_input;
     std::size_t display_position = 0;
-    std::string symbols_path;
+    const std::string& symbols_path = options.debug.symbols_path;
 
-    // The four debugging instruments described in debug-instruments.md. They are
-    // per-invocation state, not machine state, so they live beside the other
-    // options; the machine exposes step(), state() and read_memory_word() for them.
-    bool watch = false;
-    std::uint16_t watch_address = 0;
-    bool breakpoint = false;
-    std::uint16_t break_address = 0;
-    unsigned break_limit = 1;
+    const bool watch = options.debug.want_watch;
+    const std::uint16_t watch_address = options.debug.watch_address;
+    const bool breakpoint = options.debug.want_break;
+    const std::uint16_t break_address = options.debug.break_address;
+    const unsigned break_limit = options.debug.break_limit;
     unsigned break_hits = 0;
-    bool page = false;
-    std::uint16_t page_base = 0;
-    bool frame_pointer = false;
-    bool dump = false;
+    const bool page = options.debug.want_watch_page;
+    const std::uint16_t page_base = options.debug.watch_page;
+    const bool frame_pointer = options.debug.watch_fp;
+    const bool dump = options.observation.disassembly;
 
-    // `--quiet` and `--exit-policy` were read from the parse result before this
-    // function ran; the informational names never appear here.
-    for (const krcm::vmcli::ParsedOption& option : parsed.options) {
-        if (option.name == "--max-steps") {
-            budget = static_cast<std::size_t>(kr216::cli::option_number(option));
-        } else if (option.name == "--console-input") {
-            input = option.value;
-        } else if (option.name == "--console-inputfile") {
-            std::ifstream input_file(option.value, std::ios::binary);
-            if (!input_file) {
-                return host_error("kr216: cannot open " + option.value);
-            }
-            input.assign(std::istreambuf_iterator<char>(input_file),
-                         std::istreambuf_iterator<char>());
-            // The deprecated --inputfile spelling also fell back to stdin once the
-            // script was exhausted; the alias keeps that, while the canonical
-            // spelling queues its bytes only (docs/vm-cli.md, "Input devices").
-            stdin_fallback = option.spelling == "--inputfile";
-        } else if (option.name == "--console") {
-            console = true;
-        } else if (option.name == "--display-input") {
-            display_input = option.value;
-            display_input_given = true;
-        } else if (option.name == "--display-inputfile") {
-            std::ifstream display_file(option.value, std::ios::binary);
-            if (!display_file) {
-                return host_error("kr216: cannot open " + option.value);
-            }
-            display_input.assign(std::istreambuf_iterator<char>(display_file),
-                                 std::istreambuf_iterator<char>());
-            display_input_given = true;
-        } else if (option.name == "--display") {
-            display_given = true;
-            display_mode = display_mode_for(option.value);
-        } else if (option.name == "--screenshot") {
-            screenshot_given = true;
-            screenshot_path = option.value;
-        } else if (option.name == "--symbols") {
-            symbols_path = option.value;
-        } else if (option.name == "--kr216.display-dump") {
-            display_dump = true;
-        } else if (option.name == "--kr216.dump-disassembly") {
-            dump = true;
-        } else if (option.name == "--watch" || option.name == "--break" ||
-                   option.name == "--watch-page") {
-            const std::uint64_t value = kr216::cli::option_number(option);
-            if (!kr216::cli::address_fits(value)) {
-                return host_error(kr216::cli::address_out_of_range(spec, option));
-            }
-            if (option.name == "--watch") {
-                watch_address = static_cast<std::uint16_t>(value);
-                watch = true;
-            } else if (option.name == "--break") {
-                break_address = static_cast<std::uint16_t>(value);
-                breakpoint = true;
-            } else {
-                page_base = static_cast<std::uint16_t>(value & 0xF000u);
-                page = true;
-            }
-        } else if (option.name == "--break-max") {
-            break_limit = static_cast<unsigned>(kr216::cli::option_number(option));
-        } else if (option.name == "--watch-fp") {
-            frame_pointer = true;
-        }
-    }
-
-    // The resolved presentation request: an explicit --display wins, --screenshot without
-    // --display keeps the headless backend, and the surface default is the platform window.
+    // The resolved presentation request: an explicit --display wins, --screenshot
+    // without --display keeps the headless backend, the surface default is a window.
     const DisplayMode requested_display =
-        display_given ? display_mode
-                      : (screenshot_given ? DisplayMode::Headless : DisplayMode::Window);
+        options.presentation.display_given
+            ? options.presentation.display
+            : (!options.presentation.screenshot.empty() ? DisplayMode::Headless
+                                                        : DisplayMode::Window);
+    const bool screenshot_given = !options.presentation.screenshot.empty();
+    const std::string screenshot_path = options.presentation.screenshot;
+    (void)context;
+
+    krcm::app::Stats& stats = stats_out;
 
     std::vector<FunctionSymbol> symbols;
     if (!symbols_path.empty() && !load_symbols(symbols_path.c_str(), symbols)) {
         return status(StopKind::HostError);
     }
 
-    const std::string image_path(parsed.image);
+    const std::string& image_path = options.load.image_path;
     std::ifstream stream(image_path, std::ios::binary);
     if (!stream) {
         return host_error("kr216: cannot open " + image_path);
@@ -389,6 +293,7 @@ int run_image(const krcm::vmcli::VmSpec& spec, const krcm::vmcli::ExitPolicy& po
     }
 
     kr216::Machine machine;
+    const StepCounter step_counter{&machine, &stats};
     if (!kr216::load(image, bytes.data(), machine, error)) {
         return host_error("kr216: " + error);
     }
@@ -404,7 +309,7 @@ int run_image(const krcm::vmcli::VmSpec& spec, const krcm::vmcli::ExitPolicy& po
     }
 #endif
     machine.set_console_input(input);
-    if (console || stdin_fallback) {
+    if (console) {
         // A line is read only when the guest has consumed everything queued, so
         // execution blocks exactly where an interactive console would wait.
         machine.set_console_input_refill([&machine] {
@@ -759,44 +664,4 @@ int run_image(const krcm::vmcli::VmSpec& spec, const krcm::vmcli::ExitPolicy& po
     return status(StopKind::Trap);
 }
 
-}  // namespace
-
-// Surface 1's grammar is `<vm> vm <image> [options] [-- guest args]`; the bare
-// invocation this emulator has always had stays, so the `vm` word is optional and
-// dropped when it is the first argument. Everything after it is parsed by the
-// shared family parser, and the option loop above executes the result.
-int main(int argc, char** argv) {
-    const krcm::vmcli::VmSpec& spec = kr216::cli::kVm;
-    int first = 1;
-    if (argc > 1 && std::string_view(argv[1]) == "vm") {
-        first = 2;
-    }
-    std::vector<std::string_view> args;
-    if (argc > first) {
-        args.reserve(static_cast<std::size_t>(argc - first));
-    }
-    for (int index = first; index < argc; ++index) {
-        args.emplace_back(argv[index]);
-    }
-    const std::vector<std::string_view> expanded = kr216::cli::expand_bare_display(args);
-    const krcm::vmcli::ParseResult parsed = krcm::vmcli::parse(spec, expanded);
-    const krcm::vmcli::ExitPolicy& policy = kr216::cli::requested_policy(parsed);
-    if (!kr216::cli::requested_quiet(parsed)) {
-        for (const std::string& warning : parsed.warnings) {
-            write_line(warning, stderr);
-        }
-    }
-    if (parsed.informational()) {
-        switch (parsed.code) {
-            case krcm::vmcli::ParseCode::Help: print_help(spec); return 0;
-            case krcm::vmcli::ParseCode::Version: print_version(); return 0;
-            case krcm::vmcli::ParseCode::DumpSchema: print_schema(); return 0;
-            default: break;
-        }
-    }
-    if (!parsed.ok()) {
-        write_line(krcm::vmcli::format_error(spec, parsed.error), stderr);
-        return kr216::cli::exit_status(policy, spec.legacy_exit, StopKind::Usage, 0);
-    }
-    return run_image(spec, policy, parsed);
-}
+}  // namespace kr216

@@ -536,7 +536,7 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 | `krcm` | **10** | **10** | display, presenter, vmcli, surface2, app, assets, screenshot, three package consumers |
 | `vm/kr232` | **24** | **24** | surface 2; the P0 count of 42 included the surface-1 alias/exit-policy/diagnostic rows, replaced by the in-process conformance cases and the four named diagnostics |
 | `vm/kr32` | - | - | P2.3 |
-| `vm/kr216` | **85** | **85** | plain import; the surface-2 rows replace this set in P2.2 |
+| `vm/kr216` | **81** | **81** | surface 2; the plain-import set was 85 rows, of which 17 surface-1 contract rows were replaced by 13 conformance/command rows |
 | `debugger` | - | - | P3 |
 
 **P2.1 batch gate (2026-12-02):** Windows Debug **1037/1037** and, concurrently, Linux
@@ -711,8 +711,18 @@ second VM with `kr216/src216` added to the guest roots. The host layer resolves
 in-tree `krc`/`krld` through target expressions; the family CLI golden and schema
 point at `krcm/`; the component has `project(VERSION 0.1.0)` and a warnings/pathmap
 interface target. Measured on the root configure: **1122/1122 pass** (1037 prior + 85
-kr216 rows). Next: the surface-2 front end (`vm`, `dis`, `size`), the `-dis`
-executable deletion and the CheckDisassembly decision.
+kr216 rows). The **kr216 surface-2 front end landed**: `src/app.cpp` implements
+`krcm::app::App` with typed `RunOptions`, `vm_run.cpp` runs a `vm` command from
+them, and `commands.cpp` adds `dis` and `size` (the image keeps its section
+alignment for it). The surface-1 front end (`tools/kr216-emu/main.cpp` with its own
+option loop, `cli.h`, the `kr216-dis` executable and `vmcli_test`) is deleted. The
+guest runner and the display checker speak the surface-2 grammar; the trap rows
+assert the one policy (126) and the budget row 124. **Decisions:** `kr216-dis` is
+folded into `dis` and `CheckDisassembly.cmake` is deleted because the `dis` and
+`--dump disassembly` rows cover the listing; the surface-1 golden/schema cache
+entries leave the component configure. Measured: full suite **1118/1118** (the 85
+plain-import rows become 81: 17 surface-1 contract rows replaced by 13 conformance
+and command rows). Remaining P2.2: the batch gate with kr216 on Linux.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

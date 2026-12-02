@@ -39,3 +39,20 @@ if(KR216_INSTALL)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/kr216-core-config.cmake"
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/kr216-core")
 endif()
+
+# The surface-2 application: krcm::app_entry owns main(), the VM fills typed
+# options, and the engine (vm_run.cpp), the commands (commands.cpp) and the
+# display session are linked behind it.
+add_library(kr216_app STATIC
+    app.cpp
+    commands.cpp
+    vm_run.cpp
+)
+target_include_directories(kr216_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+target_include_directories(kr216_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(kr216_app PUBLIC kr216_core kr216_warnings krcm::app)
+if(KR216_DISPLAY)
+    target_sources(kr216_app PRIVATE display_session.cpp)
+    target_link_libraries(kr216_app PRIVATE krcm::presenter)
+    target_compile_definitions(kr216_app PRIVATE KR216_HAS_PRESENTER=1)
+endif()
