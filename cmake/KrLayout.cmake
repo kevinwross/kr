@@ -6,7 +6,7 @@
 # its own build entry point, so a component change is checked without the whole
 # tree. The root build is the integration configure, not the only configure.
 
-set(KR_COMPONENTS krcm krc vm/kr216 vm/kr232 vm/kr32 debugger)
+set(KR_COMPONENTS krcm krc debugger/surface vm/kr216 vm/kr232 vm/kr32 debugger)
 
 option(KR_WITH_KRCM "Build the krcm host layer (display, presenter, vmcli)" ON)
 option(KR_WITH_KRC "Build the compiler (krc, krld)" ON)
@@ -26,6 +26,13 @@ if(NOT KR_WITH_KR216)
 endif()
 if(NOT KR_WITH_KR232)
     list(REMOVE_ITEM KR_COMPONENTS vm/kr232)
+endif()
+if(NOT KR_WITH_KR32)
+    list(REMOVE_ITEM KR_COMPONENTS vm/kr32)
+endif()
+if(NOT KR_WITH_DEBUGGER)
+    list(REMOVE_ITEM KR_COMPONENTS debugger/surface)
+    list(REMOVE_ITEM KR_COMPONENTS debugger)
 endif()
 
 # P2 adds `vm/kr216` and `vm/kr32`, and P3 adds `debugger` to KR_COMPONENTS
