@@ -10,6 +10,8 @@
 .equ VECTOR_GENERAL_PROTECTION, 20
 .equ VECTOR_ALIGNMENT, 24
 .equ VECTOR_DOUBLE_FAULT, 28
+; STORE [base + n] carries a byte offset. Hardware interrupt line 0 (the timer)
+; is vector 16, whose table byte offset is 16 * 4 = 64.
 .equ VECTOR_TIMER, 64
 .equ TRAP_INVALID_OPCODE, 1
 .equ TRAP_DIVIDE_ZERO, 2

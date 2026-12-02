@@ -385,3 +385,18 @@ KRDBG_TEST(kr32_adapter_reports_extended_instruction_lengths) {
     CHECK_EQ(instruction.length, 8U);
     CHECK(instruction.operands.find("0x00000400") != std::string::npos);
 }
+KRDBG_TEST(kr32_adapter_timer_interrupts_do_not_stop_the_debugger) {
+    krdbg::kr32adapter::LoadedProgram program;
+    std::string error;
+    CHECK(krdbg::kr32adapter::load_embedded_os(fixture_options(), program, error));
+    const krdbg::DebugInfo info = *program.info;
+    std::unique_ptr<krdbg::IDebugTarget> target = std::move(program.target);
+    krdbg::DebugSession session(
+        std::move(target), info,
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
+    // The OS enables its 10,000-tick periodic timer before init. The first tick
+    // is delivered as hardware IRQ vector 16, which the kernel handles; it must
+    // not surface as a fault stop, or a run looks like a halted boot.
+    const krdbg::StopResult result = session.run(500'000);
+    CHECK(result.kind == krdbg::StopKind::Budget);
+}

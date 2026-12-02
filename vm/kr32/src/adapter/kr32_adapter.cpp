@@ -566,6 +566,14 @@ private:
         case kr32::core::StepResult::Kind::Raised:
             return StopResult{StopKind::Fault, "KR32 fault"};
         case kr32::core::StepResult::Kind::FaultDelivered:
+            // Hardware interrupt delivery is control transfer the kernel handles,
+            // not a fault in the program being debugged. Vectors 16..31 are the
+            // hardware range; treating them as stops made a periodic timer look
+            // like a halted boot. A software INT (32..255) still stops.
+            if (result.fault.kind == kr32::core::FaultKind::SoftwareInterrupt &&
+                result.fault.vector >= 16 && result.fault.vector <= 31) {
+                return StopResult{StopKind::Retired, {}};
+            }
             return StopResult{StopKind::Fault, "KR32 fault delivered"};
         }
         return StopResult{StopKind::Fault, "unknown KR32 result"};
