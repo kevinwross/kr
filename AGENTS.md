@@ -49,7 +49,7 @@ is how a component change is checked before the root configure.
 - Host code lives in `krcm/`, `krc/`, `vm/kr232/` and (from P3) `debugger/`; guest code
   lives under `krc/targets/`, `krc/sysroot/` and each `vm/*/targets/`, and is compiled by
   `krc`, never by the host compiler.
-- The frozen parity corpus is [`p0/parity-corpus.tsv`](p0/parity-corpus.tsv); a phase that
+- **Uniformity is a rule, not an aspiration.** The three VMs are operated the same way:\n  same option names, device semantics, report formats, exit codes and diagnostic shapes;\n  only the intended machine differences in `cli-contract.md` §9 are allowed. A gap that\n  exists because one VM drifted is closed toward the family behaviour.\n- The frozen parity corpus is [`p0/parity-corpus.tsv`](p0/parity-corpus.tsv); a phase that
   changes bytes it records has to explain the change, not normalise it.
 - Measured row counts are in [`migration.md`](migration.md) §7.2 and
   [`p0/baseline.md`](p0/baseline.md); the gate asserts them per platform.

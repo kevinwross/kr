@@ -368,3 +368,31 @@ Recorded 2026-12-01 after the owner reviewed the panel:
 | E | The **driver formats `--stats`** from a `Stats` the VM fills. | One output shape and one framing; the VMs agree on the fields and their meanings. |
 | F | **kr232 console/keyboard wiring and host filesystem are required** (G-008, G-022). | Wire `--console-input*` and `--keyboard-input*` to the existing devices with an ASCII+modifier text→event convention; add a block device and a sandboxed host filesystem so `--fs-*` behave as on kr32. The filesystem is a machine project scheduled after the P2.1 front end. |
 | G | **kr216 must gain a host filesystem as well** (G-021). | Extend its SYS surface with file calls and add the sandboxed filesystem so `--fs-*` match kr32. **Acknowledged risk:** the 64 KiB address space may not fit the stdio layer yet — the file API may ship first and stdio follow, or the guest API may need to change. |
+
+## 9. Uniformity (owner decision 2026-12-02)
+
+The three machines are operated in the same way. The family surface is one table and one
+driver, and the differences below are the only intended ones. This section is asserted by
+the `family_uniformity` row (gaps.md G-212): `--version` shares its family line,
+`--dump-schema` is byte-identical on all three, `--help` lists the same option names, the
+usage line names the machine, and an unknown option or a missing image is one
+`<vm>: ...` line with exit 125 on every machine.
+
+Shared guarantees: option names and spellings; value types and defaults; `--dump` kinds
+declared per VM with the same `--dump <kind>` grammar; the exit policy (§5); one diagnostic
+prefix and one-line shape; stop reports (hex registers, fresh line); the `dbg` command and
+its options; the filesystem options' semantics.
+
+Intended machine differences (recorded, not accidental):
+
+| Difference | Machines | Why |
+|---|---|---|
+| `--bios`, `--user`, BIOS+kernel `os` images | kr32 / kr232 respectively | hardware model |
+| self-addressed images: no `--base`/`--flat` | kr216 | image format |
+| fixed memory: no `--ram` | kr216, kr232 | machine model |
+| `--serial-input` | kr32 only | kr32 has a separate serial device |
+| text-only display: no `--display-source` | kr216 | output device |
+| line-editor input: no `--keyboard-input` | kr216 | input device |
+| register width and machine report values | per ISA | machine |
+
+Anything else that differs is a bug or a numbered gap, not a convention.

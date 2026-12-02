@@ -14,3 +14,16 @@
 *.kr16 binary
 *.kr216 binary
 *.kr232 binary
+# Component sources copied into the staged sysroot or hashed into guest objects
+# must keep LF in every checkout, so a Windows checkout stages the same bytes as
+# Linux and ARM64.
+krc/sysroot/include/** text eol=lf
+krc/sysroot/kr*/include/** text eol=lf
+krc/targets/**/*.s text eol=lf
+krc/targets/**/*.c text eol=lf
+krc/targets/**/*.h text eol=lf
+
+# The surface-2 schema golden and other byte-compared JSON goldens are generated
+# with LF and compared byte for byte.
+krcm/tests/fixtures/**/*.json text eol=lf
+krc/tests/fixtures/**/*.json text eol=lf
