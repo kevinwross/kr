@@ -1,9 +1,11 @@
 ; kr232 kernel: install the vectors, enter the user program, and serve its calls.
 ;
 ; The table is the one kr232-devices.md ?14 records: 0 exit, 1 write, 2 read,
-; 16 fill_rect, 17 flip, 18 copy_rect, 19 draw_line, 20 draw_text, 21 upload.
-; Calls that need more than four arguments take a pointer to a word block in
-; user memory -- one command block through SYSCALL, as ?11.1 says.
+; 16 fill_rect, 17 flip, 18 copy_rect, 19 draw_line, 20 draw_text, 21 upload,
+; 25 blit_copy, 26 blit_fill. Calls that need more than four arguments take a
+; pointer to a word block in user memory -- one command block through SYSCALL,
+; as ?11.1 says; the two blitter calls take their arguments directly because
+; they are three and four words.
 ;
 ; Standard input and output are the host text display (kr232-devices.md ?7): write
 ; stores characters on the terminal page and read asks the emulator for display
@@ -62,6 +64,12 @@ syscall_handler:
   ld r8, #24
   cmp r7, r8
   beq input_pending_call
+  ld r8, #25
+  cmp r7, r8
+  beq blit_copy_call
+  ld r8, #26
+  cmp r7, r8
+  beq blit_fill_call
   ; File calls: the guest side of the host sandbox (kr232-devices.md ?11). The
   ; kernel forwards the call unchanged: SYS 35/36/37/38/39 open/close/read/write/
   ; seek and SYS 52-57 unlink/rename/stat/truncate/getcwd/chdir, the same numbers
@@ -323,6 +331,88 @@ input_pending_call:
   mov r2, r5
   iret
 
+blit_copy_call:
+  ; R2 destination, R3 source, R4 length. Both ranges are checked against user
+  ; RAM before the blitter is programmed, so a refused call moves nothing. The
+  ; blitter copies with memmove semantics.
+  ld r9, #user_low
+  ld r9, [r9]
+  cmp r2, r9
+  bcc bad_argument
+  mov r5, r2
+  add r5, r4
+  cmp r5, r2             ; a wrapped sum lands below the address
+  bcc bad_argument
+  ld r10, #user_high
+  ld r10, [r10]
+  cmp r5, r10
+  bhi bad_argument
+  ld r9, #user_low
+  ld r9, [r9]
+  cmp r3, r9
+  bcc bad_argument
+  mov r5, r3
+  add r5, r4
+  cmp r5, r3
+  bcc bad_argument
+  ld r10, #user_high
+  ld r10, [r10]
+  cmp r5, r10
+  bhi bad_argument
+  ld r8, #blitter
+  ld r8, [r8]
+  st [r8+4], r2          ; DST
+  st [r8], r3            ; SRC
+  st [r8+8], r4          ; LEN
+  ld r9, #1
+  st [r8+16], r9         ; CONTROL: start, copy, 1-byte units
+  ld r2, [r8+20]         ; STATUS
+  iret
+
+blit_fill_call:
+  ; R2 destination, R3 value, R4 length, R5 unit (1, 2 or 4 bytes). A unit the
+  ; device does not define is refused before anything is programmed.
+  ld r9, #1
+  cmp r5, r9
+  beq fill_unit_1
+  ld r9, #2
+  cmp r5, r9
+  beq fill_unit_2
+  ld r9, #4
+  cmp r5, r9
+  beq fill_unit_4
+  jmp bad_argument
+fill_unit_1:
+  ld r6, #3              ; start | fill | 1-byte units
+  jmp fill_unit_set
+fill_unit_2:
+  ld r6, #7              ; start | fill | 2-byte units
+  jmp fill_unit_set
+fill_unit_4:
+  ld r6, #11             ; start | fill | 4-byte units
+fill_unit_set:
+  ; The whole destination range is checked before the blitter is programmed.
+  ld r9, #user_low
+  ld r9, [r9]
+  cmp r2, r9
+  bcc bad_argument
+  mov r5, r2
+  add r5, r4
+  cmp r5, r2
+  bcc bad_argument
+  ld r10, #user_high
+  ld r10, [r10]
+  cmp r5, r10
+  bhi bad_argument
+  ld r8, #blitter
+  ld r8, [r8]
+  st [r8+4], r2          ; DST
+  st [r8+8], r4          ; LEN
+  st [r8+12], r3         ; VALUE
+  st [r8+16], r6         ; CONTROL
+  ld r2, [r8+20]         ; STATUS
+  iret
+
 submit:
   ; Ring the doorbell and answer the device's own verdict.
   ld r9, #1
@@ -338,6 +428,8 @@ terminal:
   .word 0xFFF08000       ; the display: DATA is standard output
 gfx:
   .word 0xFFF09000
+blitter:
+  .word 0xFFF0B000
 fb:
   .word 0xFFF04000
 keyboard:

@@ -408,9 +408,18 @@ gap, the device window or the reserved ranges is rejected. Validation happens be
 moves, so a rejected command has no partial effect, and `LEN` = 0 is a successful no-op.
 
 The blitter is kernel-only like every other device. A user-mode copy or fill is a `SYSCALL` that the
-kernel validates and submits (§11.6), and the kernel may also use the blitter for its own buffer
-work. Small copies stay inline in the library: below a threshold of a few dozen bytes a trap costs
-more than the copy.
+kernel validates and submits (§11.6): call 25 is `blit_copy` (`R2` destination, `R3` source, `R4`
+length) and call 26 is `blit_fill` (`R2` destination, `R3` value, `R4` length, `R5` unit = 1, 2 or 4
+bytes). The kernel checks the whole user range before it writes `CONTROL`: a refused call answers
+-1 and the blitter is never started, so nothing moves. A submitted command answers the blitter
+`STATUS`, so a caller sees `DONE` or the device's `ERROR`. Copy moves bytes and keeps the `memmove`
+semantics above; fill's unit is the `SIZE` field, so a byte, halfword or word pattern repeats and a
+trailing partial unit takes the low bytes.
+
+A kernel-mode image runs without the kr232 kernel, so it has no `SYSCALL` to make; the kernel-mode
+runtime programs page 11 directly, and may also name the aperture. Both runtimes keep small moves
+inline: at 32 bytes or fewer the loop costs less than a trap (user mode) or a descriptor (kernel
+mode).
 
 ### 10.1 Reserved pages
 
@@ -435,7 +444,7 @@ That splits the implementation of each package, not its API:
 | `fb_back()` / `fb_front()` | real VRAM pointers | not available |
 | VRAM allocation | the package's bump allocator | the kernel's allocator, offset returned |
 | Drawing | one command to page 9 | one command block through `SYSCALL` |
-| Bulk copy or fill | one blitter command on page 11 | one `SYSCALL` per block |
+| Bulk copy or fill | one blitter command on page 11 | one `SYSCALL` per block (25/26) |
 
 Nothing above the package sees the difference: `gfx_fill_rect` is one call in both modes, and the
 arguments are the same. The plan ships the kernel-mode column in M3 and the user-mode column with
@@ -562,15 +571,16 @@ display call becomes a `SYSCALL`. The shape:
   error return, not a trap in the kernel.
 - `gfx_create` becomes an allocation call: the kernel owns the VRAM bump allocator and returns an
   offset the program cannot dereference, only pass back.
-- A bulk copy or fill is a `SYSCALL` that submits a blitter command; the kernel validates both
-  ranges before it starts, so a bad pointer is an error return, not a partial move.
+- A bulk copy or fill is a `SYSCALL` (25/26, §14) that submits a blitter command; the kernel
+  validates both ranges before it starts, so a bad pointer is an error return, not a partial move.
+  The call answers the blitter `STATUS`.
 - There is no `fb_back()` in user mode. A program that wants pixels back asks for a
   kernel-mediated read, which v0.1 does not provide.
 
 The register layout is fixed (ISA §15.36) and the numbering reuses the `SYS` meanings for 0–2 (ISA
-§15.49); the kernel copies the block (ISA §15.50). The display call numbers from 16 up and the error
-values are `kr232-plan.md`'s to fix; this section only says that the boundary is a syscall and that
-the kernel copies and validates everything.
+§15.49); the kernel copies the block (ISA §15.50). The call numbers and the error values are §14's;
+this section only says that the boundary is a syscall and that the kernel copies and validates
+everything.
 
 ## 12. Reset state
 
@@ -615,7 +625,7 @@ bound by the console's palette.
 
 ## 14. Settled at M5
 
-**None.** The display call numbers and their errors are settled here, at M5:
+**None.** The display and bulk-memory call numbers and their errors are settled here, at M5:
 
 | Call | Number | Arguments (`R2`-`R6`) |
 |---|---|---|
@@ -628,10 +638,15 @@ bound by the console's palette.
 | `fb_info` | 22 | pointer to three words that receive width, height, stride |
 | `input_next` | 23 | -- (one keyboard event, or `0xFFFFFFFF` when the queue is empty) |
 | `input_pending` | 24 | -- (the number of queued events) |
+| `blit_copy` | 25 | destination address, source address, length |
+| `blit_fill` | 26 | destination address, value, length, unit (1, 2 or 4 bytes) |
 
 Numbers 0-2 keep their shared meaning (ISA §15.49) and 3-15 stay reserved. Errors are the ISA
-§18 values: -1 for a refused argument, -2 for an unknown call; the device's own rejection is
-reported in `R2` as the graphics `STATUS` word rather than as a trap.
+§18 values: -1 for a refused argument, -2 for an unknown call. A range outside user RAM, a length
+whose sum with the address wraps, or a fill unit other than 1, 2 or 4 answers -1 and moves nothing.
+The device's own verdict on a submitted command is reported in `R2` as its `STATUS` word rather
+than as a trap: for `blit_copy`/`blit_fill` that is `DONE` (bit 0) or `ERROR` (bit 1), and for the
+graphics calls the page's own `STATUS`.
 
 `write` (1) and `read` (2) take a pointer and a length, and both **refuse a range before touching
 it**: an address below `0x08000000`, a length whose sum with the address wraps, or a sum above

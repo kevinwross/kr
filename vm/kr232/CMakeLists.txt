@@ -400,6 +400,25 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DFRAME_HASH=f6b786175f12b425
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # G-219: the bulk copy/fill calls and the user runtime above them. The
+        # fixture moves a frame through the blitter; the row's 200000-step budget
+        # would be exhausted by a byte loop, so passing is evidence of the host move.
+        add_test(NAME kr232_kernel_blit
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-blit.kr232
+                    -DEXPECT_EXIT=0
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # The kernel-mode runtime's direct blitter path: a kernel-mode image has no
+        # kernel to SYSCALL, so libc.c writes page 11 itself.
+        add_test(NAME kr232_blit_kernel
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    "-DARGS=vm|${KR232_FIXTURE_DIR}/kernel-blit.kr232|--display|null|--max-steps|200000"
+                    -DEXPECT_EXIT=0
+                    "-DSTDOUT_CONTAINS=halted status 0"
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
         # G-019: the one builder is also the one drift check. Every fixture, the
         # kernel included, is rebuilt from source through krc image and compared.
         add_test(NAME kr232_fixture_drift
@@ -582,6 +601,8 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-readcount.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-text.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-calls.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-blit.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-blit.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/blank-flip.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-gate.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/halt.s"
@@ -592,7 +613,10 @@ if(KR232_BUILD_KERNEL)
             "${KR232_RUNTIME_DIR}/crt0_user.s"
             "${KR232_RUNTIME_DIR}/crt0.s"
             "${KR232_RUNTIME_DIR}/libc_full.c"
+            "${KR232_RUNTIME_DIR}/libc.c"
+            "${KR232_RUNTIME_DIR}/libc_user.c"
             "${KR232_RUNTIME_DIR}/fileio_full.s"
+            "${KR232_RUNTIME_DIR}/syscall.s"
             "${KR232_RUNTIME_DIR}/syscall6.s"
         COMMENT "Building the kr232 fixtures and kernel with krc"
         VERBATIM)
