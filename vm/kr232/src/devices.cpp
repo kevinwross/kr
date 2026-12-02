@@ -41,6 +41,7 @@ unsigned palette_index(std::uint32_t color, unsigned fallback) noexcept {
 
 // The eight populated pages and their `ID` words (kr232-devices.md §3–§10).
 constexpr PageId kPageIds[] = {
+    {1, 0x424C4B31u},   // BLK1
     {0, 0x544D5231u},   // TMR1
     {2, 0x434F4E31u},   // CON1
     {4, 0x46425231u},   // FBR1
@@ -550,6 +551,30 @@ DeviceResult Devices::read(std::uint32_t address, std::uint32_t width,
                 return DeviceResult::Undefined;
         }
     }
+    if (page == 1) {  // block device: command aperture
+        switch (offset) {
+            case 0x00:
+                value = 0;  // COMMAND is write-only
+                return DeviceResult::Ok;
+            case 0x04:
+                value = block_fd_;
+                return DeviceResult::Ok;
+            case 0x08:
+                value = block_buffer_;
+                return DeviceResult::Ok;
+            case 0x0C:
+                value = block_count_;
+                return DeviceResult::Ok;
+            case 0x10:
+                value = block_result_;
+                return DeviceResult::Ok;
+            case 0x14:
+                value = block_offset_;
+                return DeviceResult::Ok;
+            default:
+                return DeviceResult::Undefined;
+        }
+    }
     if (page == 10) {
         switch (offset) {
             case 0x00:  // HALT: write-only, reads as zero
@@ -768,6 +793,37 @@ DeviceResult Devices::write(std::uint32_t address, std::uint32_t width, std::uin
                 return DeviceResult::Ok;
             case 0x10:
                 timer_irq_ = value;
+                return DeviceResult::Ok;
+            default:
+                return DeviceResult::Undefined;
+        }
+    }
+    if (page == 1) {  // block device: execute on COMMAND, store the other registers
+        switch (offset) {
+            case 0x00: {
+                if (!block_handler_) {
+                    block_result_ = 0xFFFF'FFFFU;
+                    return DeviceResult::Ok;
+                }
+                const std::int32_t status =
+                    block_handler_(value, block_fd_, block_buffer_, block_count_);
+                block_result_ = static_cast<std::uint32_t>(status);
+                return DeviceResult::Ok;
+            }
+            case 0x04:
+                block_fd_ = value;
+                return DeviceResult::Ok;
+            case 0x08:
+                block_buffer_ = value;
+                return DeviceResult::Ok;
+            case 0x0C:
+                block_count_ = value;
+                return DeviceResult::Ok;
+            case 0x10:
+                block_result_ = value;
+                return DeviceResult::Ok;
+            case 0x14:
+                block_offset_ = value;
                 return DeviceResult::Ok;
             default:
                 return DeviceResult::Undefined;

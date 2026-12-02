@@ -235,7 +235,9 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         return krcm::app::Stop{krcm::app::StopKind::Clean, 0};
     }
 
-    kr232::Machine machine;
+    kr232::Machine machine(
+        Memory::kRamSize,
+        FileSystemOptions{options.fs.root, options.fs.read_only, options.fs.quota});
     const kr232::LoadOutcome loaded =
         flat ? kr232::load_flat(machine, image, base)
              : kr232::load_image(machine, image, base);

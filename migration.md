@@ -781,7 +781,7 @@ predated two bytes of codegen) and their drift row now passes; the KDBG decoder 
 from the vendored copy to `krc::debug`, which changes the rendered debug-info text,
 so the render goldens were re-recorded; MSVC and GCC rasterize the embedded fonts
 differently, so every render hash that differs has a `-linux` variant that the test
-prefers on that platform. Measured: **Windows Debug 1207/1207** and **Linux Debug
+prefers on that platform. Measured: **Windows Debug 1211/1211** and **Linux Debug
 932/932**, the debugger contributing 24 rows on each.
 
 **P3 exit is met (2026-12-02).** The debugger builds and gates on both platforms
@@ -834,11 +834,11 @@ clang test targets, as the compiler's own suite already did.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1207/1207 |
-| Windows Release | 1207/1207 |
-| Linux gcc Debug (mirror) | 1207/1207 |
-| Linux gcc Release (mirror) | 1207/1207 |
-| Linux clang Debug (mirror) | 1207/1207 |
+| Windows Debug | 1211/1211 |
+| Windows Release | 1211/1211 |
+| Linux gcc Debug (mirror) | 1211/1211 |
+| Linux gcc Release (mirror) | 1211/1211 |
+| Linux clang Debug (mirror) | 1211/1211 |
 | Linux ASan/UBSan (mirror) | 1184/1184 (the two release path-hygiene rows do not run) |
 
 **P5 exit is met (2026-12-02).** One command, one summary and one exit code per
@@ -900,12 +900,12 @@ place.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1207/1207 |
-| Windows Release | 1207/1207 |
-| Linux gcc Debug (mirror) | 1207/1207 |
-| Linux gcc Release (mirror) | 1207/1207 |
-| Linux clang Debug (mirror) | 1207/1207 |
-| Linux ASan/UBSan (mirror) | 1205/1205 |
+| Windows Debug | 1211/1211 |
+| Windows Release | 1211/1211 |
+| Linux gcc Debug (mirror) | 1211/1211 |
+| Linux gcc Release (mirror) | 1211/1211 |
+| Linux clang Debug (mirror) | 1211/1211 |
+| Linux ASan/UBSan (mirror) | 1209/1209 |
 | Frozen parity corpus | 216/216 byte-identical |
 | Release archive (build twice, compare, unpack, run) | PASS on Windows and Linux |
 

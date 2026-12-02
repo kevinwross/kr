@@ -63,6 +63,15 @@ public:
 
     [[nodiscard]] std::uint32_t id_of(unsigned page) const noexcept;
 
+    // Page 1 is the block device (kr232-devices.md §11): a command aperture over the
+    // host filesystem. Writing COMMAND executes one request with the FD/BUFFER/COUNT/
+    // OFFSET registers and stores the status in RESULT; the SYS file calls use the
+    // same handler, so the page and the SYS surface are one implementation.
+    using BlockHandler = std::function<std::int32_t(std::uint32_t command,
+                                                  std::uint32_t a, std::uint32_t b,
+                                                  std::uint32_t c)>;
+    void set_block_handler(BlockHandler handler) { block_handler_ = std::move(handler); }
+
     // Host side of the console (page 2) and keyboard (page 6), kr232-devices.md
     // §4 and §6. The console queue's capacity is this implementation's choice:
     // the document fixes the keyboard's 64 and only says "full" for the console.
@@ -256,6 +265,14 @@ private:
     std::deque<std::uint8_t> terminal_pending_;
     std::function<void()> terminal_refill_;
     std::function<void(std::uint8_t)> terminal_sink_;
+
+    // Page 1: the block device aperture.
+    BlockHandler block_handler_;
+    std::uint32_t block_fd_ = 0;
+    std::uint32_t block_buffer_ = 0;
+    std::uint32_t block_count_ = 0;
+    std::uint32_t block_offset_ = 0;
+    std::uint32_t block_result_ = 0;
 
     // Page 11.
     std::uint32_t blit_src_ = 0;

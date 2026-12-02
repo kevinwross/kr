@@ -54,6 +54,13 @@ struct PresentationOptions {
     bool display_given = false;
 };
 
+// The sandboxed host filesystem (kr232-devices.md §11), the same knobs as kr32.
+struct HostFsOptions {
+    std::string root = ".";
+    bool read_only = false;
+    std::uint64_t quota = 1024U * 1024U;  // 0 = unlimited
+};
+
 struct ObservationOptions {
     bool frame_hash = false;      // --dump frame-hash
     std::string transcript;       // --dump display (one occurrence is enough)
@@ -64,6 +71,7 @@ struct ObservationOptions {
 
 struct RunOptions {
     LoadOptions load;
+    HostFsOptions fs;
     ExecutionOptions execution;
     DebugOptions debug;
     InputOptions input;

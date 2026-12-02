@@ -2,6 +2,8 @@
 
 #include <krcm/display/display_service.h>
 
+#include "host_fs.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -143,12 +145,21 @@ constexpr CompactMem kCompactMem[15] = {
 
 }  // namespace
 
-Machine::Machine(std::uint32_t ram_bytes)
-    : memory_(ram_bytes), instruction_cache_(kInstructionCacheEntries) {
+Machine::Machine(std::uint32_t ram_bytes, FileSystemOptions files)
+    : memory_(ram_bytes),
+      instruction_cache_(kInstructionCacheEntries),
+      files_(std::make_shared<HostFileSystem>(HostFileSystem::Options{
+          files.root, files.read_only, files.quota})) {
+    devices_.set_block_handler(
+        [this](std::uint32_t command, std::uint32_t a, std::uint32_t b,
+               std::uint32_t c) { return block_command(command, a, b, c); });
     reset();
 }
 
 void Machine::reset() {
+    if (files_) {
+        files_->reset();
+    }
     std::fill(std::begin(regs_), std::end(regs_), 0u);
     std::fill(std::begin(f_), std::end(f_), 0.0);
     clear_instruction_cache();
@@ -680,6 +691,50 @@ StepResult Machine::execute(const Decoded& d) {
                             regs_[2] = static_cast<std::uint32_t>(status);
                             return retired;
                         }
+                        case 35:  // open(path R2, flags R3)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(5, regs_[2], regs_[3], 0));
+                            return retired;
+                        case 36:  // close(fd R2)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(4, regs_[2], 0, 0));
+                            return retired;
+                        case 37:  // read(fd R2, buffer R3, count R4)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(1, regs_[2], regs_[3], regs_[4]));
+                            return retired;
+                        case 38:  // write(fd R2, buffer R3, count R4)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(2, regs_[2], regs_[3], regs_[4]));
+                            return retired;
+                        case 39:  // seek(fd R2, offset R3, whence R4)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(3, regs_[2], regs_[3], regs_[4]));
+                            return retired;
+                        case 52:  // unlink(path R2)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(6, regs_[2], 0, 0));
+                            return retired;
+                        case 53:  // rename(from R2, to R3)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(7, regs_[2], regs_[3], 0));
+                            return retired;
+                        case 54:  // stat(path R2, buffer R3, capacity R4)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(8, regs_[2], regs_[3], regs_[4]));
+                            return retired;
+                        case 55:  // truncate(path R2, length R3)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(9, regs_[2], regs_[3], 0));
+                            return retired;
+                        case 56:  // getcwd(buffer R2, capacity R3)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(10, regs_[2], regs_[3], 0));
+                            return retired;
+                        case 57:  // chdir(path R2)
+                            regs_[2] = static_cast<std::uint32_t>(
+                                block_command(11, regs_[2], 0, 0));
+                            return retired;
                         default:
                             return enter_trap(3);
                     }
@@ -1587,6 +1642,147 @@ StepResult Machine::execute(const Decoded& d) {
         case OpClass::Reserved:
         default:
             return enter_trap(2);
+    }
+}
+
+bool Machine::guest_string(std::uint32_t address, std::string& value) const {
+    value.clear();
+    for (std::uint32_t offset = 0; offset < 4096; ++offset) {
+        std::uint8_t byte = 0;
+        if (memory_.read8(address + offset, byte) != Access::Ok) {
+            return false;
+        }
+        if (byte == 0) {
+            return true;
+        }
+        value.push_back(static_cast<char>(byte));
+    }
+    return false;
+}
+
+bool Machine::guest_write_u32(std::uint32_t address, std::uint32_t value) {
+    for (std::uint32_t index = 0; index < 4; ++index) {
+        if (memory_.write8(address + index,
+                           static_cast<std::uint8_t>((value >> (index * 8U)) & 0xFFU)) !=
+            Access::Ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::int32_t Machine::block_command(std::uint32_t command, std::uint32_t a,
+                                    std::uint32_t b, std::uint32_t c) {
+    switch (command) {
+        case 1: {  // read(fd, buffer, count)
+            std::vector<std::uint8_t> buffer(c);
+            const std::uint32_t got =
+                files_->read(a, buffer.data(), c);
+            if (got > c) {
+                return static_cast<std::int32_t>(kFsIoError);
+            }
+            for (std::uint32_t index = 0; index < got; ++index) {
+                if (memory_.write8(b + index, buffer[index]) != Access::Ok) {
+                    return static_cast<std::int32_t>(kFsIoError);
+                }
+            }
+            return static_cast<std::int32_t>(got);
+        }
+        case 2: {  // write(fd, buffer, count)
+            std::vector<std::uint8_t> buffer(c);
+            for (std::uint32_t index = 0; index < c; ++index) {
+                if (memory_.read8(b + index, buffer[index]) != Access::Ok) {
+                    return static_cast<std::int32_t>(kFsIoError);
+                }
+            }
+            return static_cast<std::int32_t>(files_->write(a, buffer.data(), c));
+        }
+        case 3:  // seek(fd, offset, whence)
+            return static_cast<std::int32_t>(files_->seek(
+                a, static_cast<std::int32_t>(b), c));
+        case 4:  // close(fd)
+            return static_cast<std::int32_t>(files_->close(a));
+        case 5: {  // open(path, flags)
+            std::string path;
+            if (!guest_string(a, path)) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            return static_cast<std::int32_t>(files_->open(path, b));
+        }
+        case 6: {  // unlink(path)
+            std::string path;
+            if (!guest_string(a, path)) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            return static_cast<std::int32_t>(files_->unlink(path));
+        }
+        case 7: {  // rename(from, to)
+            std::string from;
+            std::string to;
+            if (!guest_string(a, from) || !guest_string(b, to)) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            return static_cast<std::int32_t>(files_->rename(from, to));
+        }
+        case 8: {  // stat(path, buffer, capacity)
+            std::string path;
+            if (!guest_string(a, path)) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            if (c < fs_stat::Size) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            HostFileSystem::StatResult result;
+            const std::uint32_t status = files_->stat(path, result);
+            if (status != 0) {
+                return static_cast<std::int32_t>(status);
+            }
+            if (!guest_write_u32(b, result.size) ||
+                !guest_write_u32(b + 4, result.mode) ||
+                !guest_write_u32(b + 8, result.modified) ||
+                !guest_write_u32(b + 12, 0)) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            return 0;
+        }
+        case 9: {  // truncate(path, length)
+            std::string path;
+            if (!guest_string(a, path)) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            return static_cast<std::int32_t>(files_->truncate(path, b));
+        }
+        case 10: {  // getcwd(buffer, capacity)
+            std::string path;
+            const std::uint32_t cwd_status = files_->getcwd(path);
+            if (cwd_status != 0) {
+                return static_cast<std::int32_t>(cwd_status);
+            }
+            if (b < path.size() + 1) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            for (std::size_t index = 0; index < path.size(); ++index) {
+                if (memory_.write8(a + static_cast<std::uint32_t>(index),
+                                   static_cast<std::uint8_t>(path[index])) !=
+                    Access::Ok) {
+                    return static_cast<std::int32_t>(kFsInvalid);
+                }
+            }
+            if (memory_.write8(a + static_cast<std::uint32_t>(path.size()), 0) !=
+                Access::Ok) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            return static_cast<std::int32_t>(path.size());
+        }
+        case 11: {  // chdir(path)
+            std::string path;
+            if (!guest_string(a, path)) {
+                return static_cast<std::int32_t>(kFsInvalid);
+            }
+            return static_cast<std::int32_t>(files_->chdir(path));
+        }
+        default:
+            return static_cast<std::int32_t>(kFsIoError);
     }
 }
 

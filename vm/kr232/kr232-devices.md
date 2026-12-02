@@ -31,7 +31,7 @@ this document fills in the registers.
 | Page | Base | Device | Section |
 |---|---|---|---|
 | 0 | `0xFFF00000` | timer | §3 |
-| 1 | `0xFFF01000` | reserved: block device planned | §10.1 |
+| 1 | `0xFFF01000` | block device: host filesystem aperture | §15 |
 | 2 | `0xFFF02000` | console: debug serial byte stream | §4 |
 | 3 | `0xFFF03000` | reserved: interrupt router planned | §10.1 |
 | 4 | `0xFFF04000` | framebuffer control | §5 |
@@ -414,7 +414,7 @@ more than the copy.
 
 ### 10.1 Reserved pages
 
-Pages 1 (block), 3 (interrupt router), 5 (serial tty), 7 (pointer) and 12–239 have no device: any
+Pages 3 (interrupt router), 5 (serial tty), 7 (pointer) and 12–239 have no device: any
 access raises an address-error trap. They are reserved so that the map does not move when those
 devices land, and the `ID` read at `0x3C` traps too, which distinguishes "not implemented" from
 "implemented and broken".
@@ -598,7 +598,7 @@ untouched pages; the architectural result is the same.
 | `SET_COLOR` command | op 2 sets the text pen | op 2 reserved; `DRAW_TEXT` takes XRGB colours | the gfx API passes a colour per call |
 | Empty FIFO reads | 0, distinguished by status | `0xFFFFFFFF` sentinel | 0 is a valid byte and a valid event |
 | Interrupts | per-device IRQ line registers, router | reserved registers, nothing raises | this draft has no interrupt delivery |
-| Serial, block, pointer | implemented on pages 5, 1, 7 | reserved, trapping | not needed yet; pages kept so the map does not move |
+| Serial, block, pointer | implemented on pages 5, 1, 7 | block device implemented on page 1 (§15); serial and pointer reserved | the host filesystem was required; the other two are not |
 | User/kernel split | drawing reaches the device through `SYS` calls | kernel-mode package writes registers; user mode uses `SYSCALL` | devices are kernel-only (ISA §2.3) |
 | Paging | devices decode only when paging is on | always decoded | no paging in this draft |
 | System control | halt/shutdown syscalls | page 10 registers plus `SYS exit` | kr232 already had MMIO halt/reset |
@@ -639,3 +639,80 @@ it**: an address below `0x08000000`, a length whose sum with the address wraps, 
 the only limit, and the kernel cannot see a machine whose physical RAM is smaller than the ISA's
 maximum, so a range inside the ISA limit but beyond the installed memory still traps where it is
 accessed. A caller that must not trap has to keep its range inside the RAM it was given.
+
+## 15. Block device — page 1 (`0xFFF01000`) and the host filesystem
+
+G-022 gives kr232 the same host filesystem kr32 has. The **SYS surface is the
+supported interface**; page 1 is its register-level face, so a kernel can drive one
+transfer without a SYS round trip.
+
+### 15.1 Register block
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| `0x00` | `COMMAND` | W | executes one request with the current registers (§15.2); reads 0 |
+| `0x04` | `FD` | RW | guest descriptor (from SYS 35) |
+| `0x08` | `BUFFER` | RW | guest byte address for the data, or the path string for the path commands |
+| `0x0C` | `COUNT` | RW | byte count, path length, flag word or length, per command |
+| `0x10` | `RESULT` | RW | status of the last command: byte count, 0, or a negative family error |
+| `0x14` | `OFFSET` | RW | seek offset / whence carrier for `SEEK` |
+| `0x3C` | `ID` | R | `BLK1` (`0x424C4B31`) like every populated page |
+
+The descriptor table, the sandbox root, the read-only mode, the quota and the
+family error values are the same implementation the SYS calls use
+(`vm/kr232/src/host_fs.cpp`): a command cannot be observed through one face and
+not the other.
+
+### 15.2 Commands
+
+| Command | Name | Registers |
+|---|---|---|
+| 1 | `READ` | FD, BUFFER, COUNT -> RESULT bytes read |
+| 2 | `WRITE` | FD, BUFFER, COUNT -> RESULT bytes written |
+| 3 | `SEEK` | FD, OFFSET (signed offset), COUNT (whence 0/1/2) -> RESULT position |
+| 4 | `CLOSE` | FD -> RESULT 0 |
+| 5 | `OPEN` | BUFFER path, COUNT flags -> RESULT descriptor |
+| 6 | `UNLINK` | BUFFER path -> RESULT 0 |
+| 7 | `RENAME` | BUFFER source, OFFSET target -> RESULT 0 |
+| 8 | `STAT` | BUFFER path, OFFSET result address, COUNT capacity -> RESULT 0 |
+| 9 | `TRUNCATE` | BUFFER path, OFFSET length -> RESULT 0 |
+| 10 | `GETCWD` | BUFFER, COUNT capacity -> RESULT length |
+| 11 | `CHDIR` | BUFFER path -> RESULT 0 |
+
+### 15.3 SYS surface
+
+The guest C runtime issues SYS calls with R7 = number and arguments in R2-R5; the
+kernel forwards these numbers unchanged to the host (`forward_call` in
+`targets/kr232/kernel/kernel.s`), and a flat kernel-mode program issues them
+directly. The numbers match kr32's host call table:
+
+| SYS | Call | Arguments (R2, R3, R4) |
+|---|---|---|
+| 35 | `open` | path, flags -> fd |
+| 36 | `close` | fd |
+| 37 | `read` | fd, buffer, count -> bytes |
+| 38 | `write` | fd, buffer, count -> bytes |
+| 39 | `seek` | fd, offset, whence -> position |
+| 52 | `unlink` | path |
+| 53 | `rename` | from, to |
+| 54 | `stat` | path, buffer, capacity -> 16-byte stat block |
+| 55 | `truncate` | path, length |
+| 56 | `getcwd` | buffer, capacity -> length |
+| 57 | `chdir` | path |
+
+Descriptors 0 and 1 keep their display meanings (`SYS 2`/`SYS 1`); the file
+descriptors start at 3. `dup`, `dup2`, `isatty`, `pipe` and `fcntl` keep
+answering -1 (deferred: the C library does not need them for the rows).
+
+### 15.4 Sandbox semantics (identical to kr32)
+
+- `--fs-root` is the only writable tree; a relative path resolves under it, an
+  absolute path is refused, and a `..` component or a canonical result outside the
+  root is refused. A refusal is a host error return (`0xFFFFFFFC` invalid,
+  `0xFFFFFFFF` I/O), never a silent clamp.
+- `--fs-quota` caps the bytes written over the sandbox's lifetime; `0` means
+  unlimited; exceeding it is `0xFFFFFFFB` no-space.
+- `--fs-read-only` refuses every write, truncate, unlink and rename before the
+  filesystem is touched; reads keep working.
+- Errors are the family status values, so the C library maps them to `-1`/errno
+  in one place.

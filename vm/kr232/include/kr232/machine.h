@@ -6,10 +6,23 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
 namespace kr232 {
+
+class HostFileSystem;
+
+// The host filesystem the SYS file calls and the page-1 block device use
+// (kr232-devices.md §11). 0 quota means unlimited; read-only refuses every write
+// before touching the disk, exactly as kr32's host services do.
+struct FileSystemOptions {
+    std::string root = ".";
+    bool read_only = false;
+    std::uint64_t quota = 1024U * 1024U;
+};
 
 enum class Stop : std::uint8_t {
     Retired,  // the instruction completed
@@ -47,7 +60,10 @@ public:
     static constexpr std::uint32_t kResetSp = 0x08000000;
     static constexpr std::uint32_t kResetWord = 0x00000100;
 
-    explicit Machine(std::uint32_t ram_bytes = Memory::kRamSize);
+    explicit Machine(std::uint32_t ram_bytes = Memory::kRamSize,
+                     FileSystemOptions files = {});
+    [[nodiscard]] HostFileSystem& files() noexcept { return *files_; }
+    [[nodiscard]] const HostFileSystem& files() const noexcept { return *files_; }
 
     // Power-on state: PC from the reset word, SP at the top of kernel RAM, K = 1
     // and I = 0, every other register zero.
@@ -129,10 +145,18 @@ private:
     void record_fault(std::uint32_t pc, std::uint32_t address, unsigned width, bool write,
                       bool fetch);
     [[nodiscard]] unsigned fetch(std::uint8_t* out, std::uint32_t address) const;
+    // The one implementation behind the SYS file calls and the page-1 block
+    // device: commands 1 read, 2 write, 3 seek, 4 close, 5 open, 6 unlink,
+    // 7 rename, 8 stat, 9 truncate, 10 getcwd, 11 chdir.
+    [[nodiscard]] std::int32_t block_command(std::uint32_t command, std::uint32_t a,
+                                             std::uint32_t b, std::uint32_t c);
+    [[nodiscard]] bool guest_string(std::uint32_t address, std::string& value) const;
+    [[nodiscard]] bool guest_write_u32(std::uint32_t address, std::uint32_t value);
     void set_nz(std::uint32_t value) noexcept;
 
     Memory memory_;
     Devices devices_;
+    std::shared_ptr<HostFileSystem> files_;
     std::uint32_t regs_[16] = {};
     double f_[4] = {};
     std::uint64_t cycles_ = 0;

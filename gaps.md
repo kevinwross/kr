@@ -183,7 +183,7 @@ Still open or explicitly not closed:
   remaining examples are cited by docs/P0, so they stay until those citations change.
 - **G-208 — ARM64 gate.** Deferred at the owner's suspension (2026-12-01).
 
-Evidence of closure: six gate configurations green at 1207 default / 1205 sanitizer rows
+Evidence of closure: six gate configurations green at 1211 default / 1209 sanitizer rows
 (Windows Debug/Release, Linux gcc Debug/Release, clang Debug, ASan/UBSan), the release
 archive rebuilt and `verify-release` passes on the packaged tools, and `cli-contract.md`
 §4/§9 records the current surface and the intended machine differences.

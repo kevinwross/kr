@@ -37,7 +37,6 @@ constexpr std::array<std::string_view, 3> kDumpKr32{"display", "disassembly", "f
 constexpr std::array<std::string_view, 2> kDumpKr216{"display", "disassembly"};
 constexpr std::array<std::string_view, 3> kDumpKr232{"display", "frame-hash", "disassembly"};
 
-constexpr std::string_view kGapFsKr232Note = "G-022";
 
 constexpr std::array<Support, kVmCount> all_implemented() noexcept {
     return {implemented(), implemented(), implemented()};
@@ -172,11 +171,11 @@ constexpr std::array<OptionSpec, 47> kOptions{{
     }(),
     // 4.7 Filesystem.
     value("--fs-root", ValueType::Path, ".",
-          vms(implemented(), implemented(), gap(kGapFsKr232Note))),
+          vms(implemented(), implemented(), implemented())),
     value("--fs-quota", ValueType::Size, "1M",
-          vms(implemented(), implemented(), gap(kGapFsKr232Note))),
+          vms(implemented(), implemented(), implemented())),
     flag("--fs-read-only", "off",
-         vms(implemented(), implemented(), gap(kGapFsKr232Note))),
+         vms(implemented(), implemented(), implemented())),
     flag("--fs-disable", "off",
          vms(not_applicable("retired with kr16; the --fs-* options are the family interface"),
              not_applicable("retired with kr16; the --fs-* options are the family interface"),

@@ -180,6 +180,14 @@ private:
         const auto screenshot = reader.text("--screenshot");
         options_.presentation.display.screenshot = std::string(screenshot.value);
 
+        const auto fs_root = reader.text("--fs-root");
+        options_.fs.root = std::string(fs_root.value);
+        const auto fs_quota = reader.number("--fs-quota");
+        if (fs_quota.set) {
+            options_.fs.quota = fs_quota.value;
+        }
+        options_.fs.read_only = reader.flag("--fs-read-only");
+
         options_.observation.stats = reader.flag("--stats");
         for (const auto dump : reader.texts("--dump")) {
             if (dump == "display") {

@@ -40,7 +40,10 @@ TEST_CASE(a_reserved_page_and_an_undefined_offset_are_address_errors) {
     Devices devices;
     std::uint32_t value = 0;
     CHECK(read_register(devices, 12, 0x00, value) == DeviceResult::Reserved);
-    CHECK(read_register(devices, 1, 0x00, value) == DeviceResult::Reserved);
+    CHECK(read_register(devices, 3, 0x00, value) == DeviceResult::Reserved);
+    // Page 1 is the block device now: its ID is the populated-page contract.
+    CHECK(read_register(devices, 1, Devices::kIdOffset, value) == DeviceResult::Ok);
+    CHECK(value == 0x424C4B31u);
     CHECK(read_register(devices, 0, 0x20, value) == DeviceResult::Undefined);
     CHECK(write_register(devices, 0, 0x20, 1) == DeviceResult::Undefined);
 }

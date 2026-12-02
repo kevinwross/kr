@@ -122,6 +122,7 @@ add_library(kr232_core STATIC
     src/loader.cpp
     src/machine.cpp
     src/memory.cpp
+    src/host_fs.cpp
     src/version.cpp
 )
 target_include_directories(kr232_core PUBLIC
@@ -329,6 +330,7 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
         tests/main.cpp
         tests/test_app.cpp
         tests/test_decode.cpp
+        tests/test_fs.cpp
         tests/test_devices.cpp
         tests/test_frame.cpp
         tests/test_loader.cpp
@@ -353,6 +355,15 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
     # rows (configure coverage, a run row per command).
     add_test(NAME kr232_unit COMMAND kr232_tests)
     set_tests_properties(kr232_unit PROPERTIES LABELS "unit")
+
+    # G-022: one row per host-filesystem behaviour. Each runs only its case, so a
+    # failure names the sandbox rule rather than the whole unit binary.
+    foreach(fs_case IN ITEMS fs_read fs_write fs_quota fs_read_only fs_sandbox_escape)
+        add_test(NAME kr232_${fs_case}
+            COMMAND $<TARGET_FILE:kr232_tests> ${fs_case})
+        set_tests_properties(kr232_${fs_case} PROPERTIES LABELS "unit")
+    endforeach()
+
 
     # Kernel and user-program rows: guest code built by the tree's krc and run
     # through the surface-2 `vm` command.
@@ -439,14 +450,6 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 "-DSTDERR_CONTAINS=kr232: unknown option '--bogus'"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
     set_tests_properties(kr232_unknown_option PROPERTIES LABELS "unit")
-    add_test(NAME kr232_gap_option
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=$<TARGET_FILE:kr232>
-                "-DARGS=vm|image.kr232|--fs-root|."
-                -DEXPECT_EXIT=125
-                "-DSTDERR_CONTAINS=kr232: '--fs-root' is not implemented on this machine (G-022)"
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
-    set_tests_properties(kr232_gap_option PROPERTIES LABELS "unit")
     add_test(NAME kr232_na_option
         COMMAND ${CMAKE_COMMAND}
                 -DVM=$<TARGET_FILE:kr232>

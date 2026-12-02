@@ -201,9 +201,9 @@ other unsupported value.
 
 | Option | Kind | Default | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
-| `--fs-root <path>` | path | `.` | ✓ | ✓ | — (G-022) | `--fs-root` |
-| `--fs-quota <bytes>` | size (K/M/G) | 1 MiB | ✓ | ✓ | — (G-022) | `--quota` |
-| `--fs-read-only` | flag | off | ✓ | ✓ | — (G-022) | `--read-only` |
+| `--fs-root <path>` | path | `.` | ✓ | ✓ | ✓ | `--fs-root` |
+| `--fs-quota <bytes>` | size (K/M/G) | 1 MiB | ✓ | ✓ | ✓ | `--quota` |
+| `--fs-read-only` | flag | off | ✓ | ✓ | ✓ | `--read-only` |
 | `--fs-disable` | flag | off | — | — | — | kr16-only concept, retired |
 
 Four names for two concepts on the old trees (`--read-only`/`--quota` on kr32,
@@ -212,7 +212,7 @@ Four names for two concepts on the old trees (`--read-only`/`--quota` on kr32,
 `--fs-*` is **required capability work**, not n/a. kr216 now has the sandboxed host filesystem
 behind SYS 35–39 with kr32's containment/quota/read-only semantics; its guest stdio is
 deliberately deferred because the 64 KiB address space may not fit it (kr216-isa.md §13.1).
-kr232 still has no block device (G-022).
+kr232 has the block device at `0xFFF01000` page 1 and the same sandbox behind SYS 35–39 and 52–57.
 
 ### 4.8 Debugger (command: `dbg`)
 

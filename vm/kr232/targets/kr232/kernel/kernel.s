@@ -62,7 +62,48 @@ syscall_handler:
   ld r8, #24
   cmp r7, r8
   beq input_pending_call
+  ; File calls: the guest side of the host sandbox (kr232-devices.md ?11). The
+  ; kernel forwards the call unchanged: SYS 35/36/37/38/39 open/close/read/write/
+  ; seek and SYS 52-57 unlink/rename/stat/truncate/getcwd/chdir, the same numbers
+  ; kr32 uses, with the arguments already in R2-R5 and the result in R2.
+  ld r8, #35
+  cmp r7, r8
+  beq forward_call
+  ld r8, #36
+  cmp r7, r8
+  beq forward_call
+  ld r8, #37
+  cmp r7, r8
+  beq forward_call
+  ld r8, #38
+  cmp r7, r8
+  beq forward_call
+  ld r8, #39
+  cmp r7, r8
+  beq forward_call
+  ld r8, #52
+  cmp r7, r8
+  beq forward_call
+  ld r8, #53
+  cmp r7, r8
+  beq forward_call
+  ld r8, #54
+  cmp r7, r8
+  beq forward_call
+  ld r8, #55
+  cmp r7, r8
+  beq forward_call
+  ld r8, #56
+  cmp r7, r8
+  beq forward_call
+  ld r8, #57
+  cmp r7, r8
+  beq forward_call
   jmp bad_call
+
+forward_call:
+  sys
+  iret
 
 bad_call:
   ; An unimplemented number is -2 and the caller resumes (ISA ?18).
