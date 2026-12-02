@@ -66,7 +66,7 @@ done
 # --- user programs ----------------------------------------------------------
 compile "$here/libc/gfx.c" "$build/user_gfx.kro"
 user_inputs=("$here/libc/crt0.S" "$here/libc/syscall.S" "$build/user_gfx.kro")
-for name in init fault wx gfxdemo gfxcheck shutdown readline; do
+for name in init fault wx gfxdemo gfxcheck shutdown readline bulkcheck; do
     compile "$here/user/$name.c" "$build/user_$name.kro"
     image "$build/$name.bin" "$user_base" --flat \
         "$here/libc/crt0.S" "$build/user_$name.kro" "$here/libc/syscall.S" "$build/user_gfx.kro"
@@ -76,7 +76,8 @@ done
 python3 "$here/tools/mkinitrd.py" "$build/initrd.bin" "$build/initrd.s" \
     init="$build/init.bin" fault="$build/fault.bin" wx="$build/wx.bin" \
     gfxdemo="$build/gfxdemo.bin" gfxcheck="$build/gfxcheck.bin" \
-    shutdown="$build/shutdown.bin" readline="$build/readline.bin"
+    shutdown="$build/shutdown.bin" readline="$build/readline.bin" \
+    bulkcheck="$build/bulkcheck.bin"
 
 # --- bios -------------------------------------------------------------------
 image "$build/bios.bin" "$bios_base" --flat --entry=bios_entry --sym="$build/bios.sym" "$here/bios/entry.S"

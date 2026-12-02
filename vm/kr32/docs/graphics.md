@@ -190,7 +190,8 @@ flip alone. `gfx_pixel`, `gfx_hline`, and `gfx_vline` are one-pixel or one-row
 
 These vectors are KR32OS kernel syscalls, implemented by
 `kr32os/kernel/syscall.c`, not by the host's `vm::Host`: the host services are
-vectors 32..43 and 51..59 ([host.md](host.md)).
+vectors 32..43 and 51..59, plus the bulk-memory vectors 77/78
+([host.md](host.md)).
 
 The syscall numbers are: `sys_gfx` 70, the surface allocator 71, `input_poll`
 72, `input_pending` 73, console control 74 (colour, cursor, clear, present,
@@ -199,6 +200,11 @@ hide), `sys_halt` 75, which halts the machine with status 0, and `sys_shutdown`
 calls `sys_shutdown(n)` makes the host process exit with `n`, under `kr32 run`,
 `kr32 os`, and `kr32 display` alike; the shell's `exit [status]` command takes the
 same path.
+
+Vectors 77/78 (`sys_mem_copy`/`sys_mem_fill`) are host services, not kernel
+calls: the host validates the caller's whole virtual range through the emulated
+MMU and performs the copy or fill in one operation, so a user program moves a
+surface-sized buffer without a guest byte loop.
 
 ## 4. Drawing primitives (`<kr32/gfx.h>`)
 
@@ -348,7 +354,7 @@ C++ test images do the same.
 | `<kr32/gfx.h>` | `gfx_surface`, `gfx_create`, `gfx_destroy`, `gfx_present`, drawing and text functions |
 | `<kr32/cons.h>` | `con_putc`, `con_puts`, `con_write`, `con_clear`, `con_set_colors`, `con_set_cursor`, `con_present`, `con_hide` |
 | `<kr32/input.h>` | `kr32_event`, `input_poll`, `input_pending` |
-| `<kr32/sys.h>` | `KR32_STDIN/STDOUT/STDERR`, `sys_write`, `sys_read`, `sys_getpid`, `sys_yield`, `sys_brk`, `sys_exit`, `sys_halt`, `sys_shutdown` |
+| `<kr32/sys.h>` | `KR32_STDIN/STDOUT/STDERR`, `sys_write`, `sys_read`, `sys_getpid`, `sys_yield`, `sys_brk`, `sys_exit`, `sys_halt`, `sys_shutdown`, `sys_mem_copy`, `sys_mem_fill` |
 
 Prefixes stay short: `fb_`, `gfx_`, `con_`, `input_`. The headers are already
 scoped by their `<kr32/...>` names, and the freestanding libc exposes

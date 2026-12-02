@@ -16,6 +16,15 @@ namespace {
 constexpr std::uint32_t kErrorIo = 0xFFFF'FFFFU;
 constexpr std::uint32_t kErrorInvalid = 0xFFFF'FFFCU;
 constexpr std::uint32_t kErrorNoSpace = 0xFFFF'FFFBU;
+// The bulk-memory services report the family's errno values so a guest can tell
+// a bad range from a bad argument.
+constexpr std::uint32_t kErrorFault = 0xFFFF'FFF2U;  // -EFAULT (14)
+constexpr std::uint32_t kErrorValue = 0xFFFF'FFEAU;  // -EINVAL (22)
+
+bool range_overflows(std::uint32_t address, std::uint32_t count) {
+    return static_cast<std::uint64_t>(address) + count >
+           static_cast<std::uint64_t>(0xFFFF'FFFFU) + 1U;
+}
 
 bool write_guest_u32(core::Machine& machine, std::uint32_t address, std::uint32_t value) {
     for (std::uint32_t index = 0; index < 4; ++index) {
@@ -687,6 +696,38 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
         }
         cwd_ = relative == "." ? std::string() : relative.generic_string();
         machine.set_reg(0, 0);
+        return true;
+    }
+    case syscall::MemCopy: {
+        const std::uint32_t destination = machine.reg(0);
+        const std::uint32_t source = machine.reg(1);
+        const std::uint32_t count = machine.reg(2);
+        if (range_overflows(destination, count) || range_overflows(source, count)) {
+            machine.set_reg(0, kErrorValue);
+            return true;
+        }
+        machine.set_reg(0, machine.copy_memory(destination, source, count)
+                               ? count
+                               : kErrorFault);
+        return true;
+    }
+    case syscall::MemFill: {
+        const std::uint32_t destination = machine.reg(0);
+        const std::uint32_t pattern = machine.reg(1);
+        const std::uint32_t count = machine.reg(2);
+        const std::uint32_t element_size = machine.reg(3);
+        if (range_overflows(destination, count)) {
+            machine.set_reg(0, kErrorValue);
+            return true;
+        }
+        if (element_size != 1U && element_size != 2U && element_size != 4U) {
+            machine.set_reg(0, kErrorValue);
+            return true;
+        }
+        machine.set_reg(0, machine.fill_memory(destination, pattern, element_size,
+                                               count)
+                               ? count
+                               : kErrorFault);
         return true;
     }
     case 46: // thread yield

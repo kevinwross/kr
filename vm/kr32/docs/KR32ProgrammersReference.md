@@ -755,6 +755,8 @@ values.
 | 44..50 | thread create/join/yield/exit, futex wait/wake, self | see host.md | handle, code, or 0 |
 | 51 | file dialog | mode, flags, path, capacity | path length or error |
 | 52..59 | unlink, rename, stat, truncate, getcwd, chdir, dup, dup2 | see host.md | 0 or error |
+| 77 | mem_copy | destination, source, count | count or `-errno` |
+| 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 
 Vector 32 halts with the exit code. Vector 33 is the host debug console: each
 character is echoed to the CLI's stdout immediately. This is not the guest
@@ -765,6 +767,14 @@ must be relative and stay under `--fs-root`; absolute paths and `..` are
 rejected. Open flags: bits 0..1 read/write (`0` read, `1` write, `2` both),
 bit 2 create, bit 3 truncate, bit 4 append. [host.md](host.md) is normative for
 argument and error details.
+
+Vectors 77/78 move guest memory in the host: the whole destination and source
+range is validated through the emulated MMU before the first byte moves, copy is
+`memmove`-safe, and fill repeats the low `element_size` bytes (1, 2, or 4) of
+its pattern. Success returns the byte count; a bad range returns -14 and a bad
+element size returns -22, with no partial effect. KR32OS user programs reach the
+same vectors; the host services them before the kernel vector table, so the
+kernel does not dispatch them.
 
 An `INT #n` uses the same dispatch path and the same vector range. A vector with
 no handler is delivered through the guest vector table instead, which is how a

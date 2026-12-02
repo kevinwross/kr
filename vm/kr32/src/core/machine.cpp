@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <utility>
@@ -651,6 +652,133 @@ bool Machine::write_virtual32(std::uint32_t address,
         fault.width = 4;
         fault.write = true;
         return false;
+    }
+    return true;
+}
+
+bool Machine::validate_virtual_range(std::uint32_t address,
+                                     std::uint32_t count,
+                                     bool write) {
+    if (count == 0) {
+        return true;
+    }
+    const std::uint64_t end = static_cast<std::uint64_t>(address) + count;
+    if (end > static_cast<std::uint64_t>(kWordMask) + 1U) {
+        return false;
+    }
+    const Access access = write ? Access::Store : Access::Load;
+    std::uint64_t current = address;
+    while (current < end) {
+        std::uint32_t physical = 0;
+        Fault fault;
+        if (!translate(static_cast<std::uint32_t>(current), access, physical, fault)) {
+            return false;
+        }
+        const std::uint64_t page_end =
+            (current & ~static_cast<std::uint64_t>(kPageOffsetMask)) + kPageSize;
+        current = std::min(page_end, end);
+    }
+    return true;
+}
+
+bool Machine::range_is_identity_ram(std::uint32_t address, std::uint32_t count) {
+    if (count == 0) {
+        return true;
+    }
+    const std::uint64_t end = static_cast<std::uint64_t>(address) + count;
+    const std::uint64_t ram_end =
+        static_cast<std::uint64_t>(kRamBase) + ram_->size();
+    if (address < kRamBase || end > ram_end) {
+        return false;
+    }
+    std::uint64_t current = address;
+    while (current < end) {
+        std::uint32_t physical = 0;
+        Fault fault;
+        if (!translate(static_cast<std::uint32_t>(current), Access::Load, physical,
+                       fault) ||
+            physical != current) {
+            return false;
+        }
+        const std::uint64_t page_end =
+            (current & ~static_cast<std::uint64_t>(kPageOffsetMask)) + kPageSize;
+        current = std::min(page_end, end);
+    }
+    return true;
+}
+
+bool Machine::copy_memory(std::uint32_t destination,
+                          std::uint32_t source,
+                          std::uint32_t count) {
+    // Validate both ranges before the first byte moves. The two passes run
+    // before any write, so a rejected range leaves guest memory unchanged.
+    if (!validate_virtual_range(destination, count, true)) {
+        return false;
+    }
+    if (!validate_virtual_range(source, count, false)) {
+        return false;
+    }
+    if (count == 0) {
+        return true;
+    }
+    if (range_is_identity_ram(destination, count) &&
+        range_is_identity_ram(source, count)) {
+        std::memmove(ram_->data() + (destination - kRamBase),
+                     ram_->data() + (source - kRamBase), count);
+        invalidate_reservation();
+        ++write_generation_;
+        return true;
+    }
+    // Paged mappings need not be physically contiguous, so fall back to virtual
+    // accesses in memmove order. The pre-validation above already guaranteed
+    // every access succeeds.
+    if (destination == source) {
+        return true;
+    }
+    if (destination < source) {
+        for (std::uint32_t index = 0; index < count; ++index) {
+            std::uint8_t byte = 0;
+            (void)read8(source + index, byte);
+            (void)write8(destination + index, byte);
+        }
+    } else {
+        for (std::uint32_t index = count; index > 0; --index) {
+            std::uint8_t byte = 0;
+            (void)read8(source + index - 1U, byte);
+            (void)write8(destination + index - 1U, byte);
+        }
+    }
+    return true;
+}
+
+bool Machine::fill_memory(std::uint32_t destination,
+                          std::uint32_t pattern,
+                          std::uint32_t element_size,
+                          std::uint32_t count) {
+    if (element_size != 1 && element_size != 2 && element_size != 4) {
+        return false;
+    }
+    if (!validate_virtual_range(destination, count, true)) {
+        return false;
+    }
+    if (count == 0) {
+        return true;
+    }
+    const auto byte_at = [pattern, element_size](std::uint32_t index) {
+        return static_cast<std::uint8_t>(
+            (pattern >> (8U * (index % element_size))) & 0xFFU);
+    };
+    if (range_is_identity_ram(destination, count)) {
+        unsigned char* bytes = ram_->data() + (destination - kRamBase);
+        for (std::uint32_t index = 0; index < count; ++index) {
+            bytes[index] = byte_at(index);
+        }
+        invalidate_reservation();
+        ++write_generation_;
+        return true;
+    }
+    for (std::uint32_t index = 0; index < count; ++index) {
+        (void)write8(destination + index, byte_at(index));
     }
     return true;
 }

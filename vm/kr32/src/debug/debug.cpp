@@ -394,6 +394,9 @@ void Session::install_syscall_handler() {
         if (vector == file_dialog::Vector) {
             return host_.handle(current, vector);
         }
+        if (vector == vm::syscall::MemCopy || vector == vm::syscall::MemFill) {
+            return host_.handle(current, vector);
+        }
         if (vector == 42) {
             current.set_reg(0, static_cast<std::uint32_t>(arguments_.size()));
             return true;

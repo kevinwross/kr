@@ -11,6 +11,10 @@
 .equ SYSCALL_CON, 74
 .equ SYSCALL_HALT, 75
 .equ SYSCALL_SHUTDOWN, 76
+; Bulk guest memory (host vectors 77/78). The VM host services these before the
+; kernel vector table, so there is no kernel dispatch stub for them.
+.equ SYSCALL_MEM_COPY, 77
+.equ SYSCALL_MEM_FILL, 78
 
     .text
     .global sys_exit
@@ -76,4 +80,14 @@ sys_halt:
     .global sys_shutdown
 sys_shutdown:
     SYSCALL #SYSCALL_SHUTDOWN
+    RET
+
+    .global sys_mem_copy
+sys_mem_copy:
+    SYSCALL #SYSCALL_MEM_COPY
+    RET
+
+    .global sys_mem_fill
+sys_mem_fill:
+    SYSCALL #SYSCALL_MEM_FILL
     RET

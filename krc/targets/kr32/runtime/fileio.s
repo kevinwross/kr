@@ -87,6 +87,21 @@ krc_sys_dup2:
         SYSCALL #59
         RET
 
+; Bulk guest memory (host vectors 77/78). See <kr32/sys.h> for the contract:
+; the host validates the entire range through the emulated MMU before moving
+; any byte, copy has memmove semantics, and fill repeats the low element_size
+; bytes of the pattern. Success returns the byte count; a rejected range
+; returns -EFAULT and a bad element size returns -EINVAL.
+        .global sys_mem_copy
+sys_mem_copy:
+        SYSCALL #77
+        RET
+
+        .global sys_mem_fill
+sys_mem_fill:
+        SYSCALL #78
+        RET
+
 ; The host's native open-file dialog. Narrower than the C ABI: the host takes
 ; a kind in R0, a buffer in R1, its size in R2, and the result returns in R0.
         .global sys_open_dialog

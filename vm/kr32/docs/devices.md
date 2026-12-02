@@ -205,3 +205,9 @@ stores are slow; the terminal (page 8) and graphics-command (page 9) devices are
 the fast path because the host does the pixel work. Direct guest pixel writes
 remain available for programs that want them. The pointer page is reserved and
 has no device behind it.
+
+Generic guest RAM moves do not use a device page: the host services
+`SYSCALL` vectors 77/78 (`mem_copy`/`mem_fill`, [host.md](host.md)) over the
+emulated MMU. They follow the caller's page tables, so they reach guest memory
+and nothing the caller could not already address; bulk pixel work stays on the
+graphics-command page.

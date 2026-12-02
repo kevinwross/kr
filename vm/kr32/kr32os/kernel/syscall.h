@@ -28,3 +28,11 @@ struct syscall_scratch {
 #define SYSCALL_CON 74U
 #define SYSCALL_HALT 75U
 #define SYSCALL_SHUTDOWN 76U
+/*
+ * Bulk guest memory. These are guest-visible through the same SYSCALL vectors
+ * as the kernel calls, but the VM host services them through the emulated MMU
+ * before delivery, so syscall.c does not dispatch them. The contract is
+ * <kr32/sys.h>.
+ */
+#define SYSCALL_MEM_COPY 77U
+#define SYSCALL_MEM_FILL 78U

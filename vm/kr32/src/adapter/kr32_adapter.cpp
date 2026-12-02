@@ -836,6 +836,45 @@ private:
                     current.halt(current.reg(0));
                     return true;
                 }
+                // Bulk guest memory (77/78): the host performs the move through
+                // the emulated MMU, so a debug session sees the same validated
+                // memmove/memset behaviour as `kr32 vm`.
+                if (vector == 77 || vector == 78) {
+                    constexpr std::uint32_t kFault = 0xFFFF'FFF2U;  // -EFAULT
+                    constexpr std::uint32_t kValue = 0xFFFF'FFEAU;  // -EINVAL
+                    const std::uint32_t destination = current.reg(0);
+                    const std::uint32_t count = current.reg(2);
+                    const bool overflows =
+                        static_cast<std::uint64_t>(destination) + count >
+                        static_cast<std::uint64_t>(0xFFFF'FFFFU) + 1U;
+                    if (overflows) {
+                        current.set_reg(0, kValue);
+                        return true;
+                    }
+                    if (vector == 77) {
+                        const std::uint32_t source = current.reg(1);
+                        if (static_cast<std::uint64_t>(source) + count >
+                            static_cast<std::uint64_t>(0xFFFF'FFFFU) + 1U) {
+                            current.set_reg(0, kValue);
+                            return true;
+                        }
+                        current.set_reg(0, current.copy_memory(destination, source, count)
+                                               ? count
+                                               : kFault);
+                        return true;
+                    }
+                    const std::uint32_t element_size = current.reg(3);
+                    if (element_size != 1U && element_size != 2U &&
+                        element_size != 4U) {
+                        current.set_reg(0, kValue);
+                        return true;
+                    }
+                    current.set_reg(0, current.fill_memory(destination, current.reg(1),
+                                                           element_size, count)
+                                           ? count
+                                           : kFault);
+                    return true;
+                }
                 return false;
             });
     }

@@ -16,6 +16,7 @@ set(KR32_TEST_SOURCES
     unit/test_container.cpp
     unit/test_terminal.cpp
     unit/test_graphics.cpp
+    unit/test_bulk_memory.cpp
     unit/test_guest_headers.cpp
     unit/test_embedded_os.cpp
     unit/test_fault_report.cpp)
@@ -79,6 +80,7 @@ kr32_add_test_image(libc_c ${PROJECT_SOURCE_DIR}/examples/libc-test.c FALSE)
 kr32_add_test_image(strings_c ${PROJECT_SOURCE_DIR}/examples/strings.c FALSE)
 kr32_add_test_image(binarytree_c ${PROJECT_SOURCE_DIR}/examples/binarytree.c FALSE)
 kr32_add_test_image(fileio_c ${PROJECT_SOURCE_DIR}/examples/fileio.c FALSE)
+kr32_add_test_image(bulk_memory_c ${PROJECT_SOURCE_DIR}/tests/fixtures/bulk_memory.c FALSE)
 kr32_add_test_image(trap_null ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_null.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
@@ -301,6 +303,16 @@ add_test(NAME kr32_build_c_binarytree
 set_tests_properties(kr32_build_c_binarytree PROPERTIES
     PASS_REGULAR_EXPRESSION "AVL tree of engineers \\(height 6, 30 names\\)")
 
+# G-218: a frame-sized buffer is moved by the host, and a rejected range leaves
+# memory unchanged. The step cap is far below the roughly ten million
+# instructions an 800x600 byte loop needs, so the row fails if the runtime falls
+# back to the guest loop.
+add_test(NAME kr32_run_c_bulk_memory
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/bulk_memory_c.kr32
+            --display null --max-steps 300000)
+set_tests_properties(kr32_run_c_bulk_memory PROPERTIES
+    PASS_REGULAR_EXPRESSION "bulk: ok")
+
 add_test(NAME kr32_host_smoke
     COMMAND ${CMAKE_COMMAND}
         -DKR32=$<TARGET_FILE:kr32>
@@ -324,6 +336,18 @@ add_test(NAME kr32_run_os_fixture
 set_tests_properties(kr32_run_os_fixture PROPERTIES
     LABELS "integration"
     PASS_REGULAR_EXPRESSION "HALTED exit=0")
+
+# G-218 under KR32OS: a user program moves, fills and overlaps buffers through
+# the host bulk-memory syscalls, and an unmapped page in either range returns
+# -EFAULT with no partial effect.
+add_test(NAME kr32_os_bulk_memory
+    COMMAND $<TARGET_FILE:kr32> os
+            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null
+            --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
+            --max-steps 4000000 --serial-input "run bulkcheck\nexit 0\n")
+set_tests_properties(kr32_os_bulk_memory PROPERTIES
+    LABELS "integration"
+    PASS_REGULAR_EXPRESSION "bulkcheck: ok")
 
 # The embedded OS images are build output. This row rebuilds them twice from the
 # same sources and requires both builds, and the copy the VM embedded, to be

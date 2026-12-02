@@ -1,10 +1,11 @@
 # Host services and sandbox
 
-The guest reaches the host through `SYSCALL` vectors 32..59. Vectors 32..43 and
-51..59 are host services; 44..50 are the thread and futex services, provided by
-`vm::ClusterHost` rather than by `vm::Host`. Arguments are in `R0..R3`; the
-result is in `R0`. Errors are small negative values (`0xFFFFFFFF` for an
-unsupported or failed operation, `0xFFFFFFFC` for a bad argument or buffer).
+The guest reaches the host through `SYSCALL` vectors 32..59 and the bulk-memory
+vectors 77/78. Vectors 32..43 and 51..59 are host services; 44..50 are the thread
+and futex services, provided by `vm::ClusterHost` rather than by `vm::Host`.
+Arguments are in `R0..R3`; the result is in `R0`. Errors are small negative
+values (`0xFFFFFFFF` for an unsupported or failed operation, `0xFFFFFFFC` for a
+bad argument or buffer).
 
 | Vector | Name | Arguments | Result |
 | --- | --- | --- | --- |
@@ -36,6 +37,8 @@ unsupported or failed operation, `0xFFFFFFFC` for a bad argument or buffer).
 | 57 | chdir | path | 0 or error |
 | 58 | dup | descriptor | new descriptor or error |
 | 59 | dup2 | source, target | target or error |
+| 77 | mem_copy | destination, source, count | count or `-errno` |
+| 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 
 Thread services are provided by `vm::ClusterHost`, which maps one guest thread
 per `core::Cluster` core and advances one core turn at a time. A thread handle
@@ -51,6 +54,39 @@ stack pointer, FPR save pointer, current exception, TLS block) followed by a
 Open flags: bits 0..1 select read/write (`0` read, `1` write, `2` both),
 bit 2 creates, bit 3 truncates, bit 4 appends.
 
+## Bulk guest memory
+
+Vectors 77 and 78 move guest memory in the host, so a frame-sized copy or fill
+costs one `SYSCALL` instead of a guest byte loop. `vm::Host` services them for
+`vm`, `run` and `os`, and the debugger session's handler does the same, so a
+program built against the krc runtime reaches them under every runner. KR32OS
+user programs use the same vectors: the host services them through the emulated
+MMU before the kernel vector table is consulted, which is why
+`kr32os/kernel/syscall.c` does not dispatch them.
+
+```text
+R0  destination   guest virtual address in the caller's address space
+R1  source        (mem_copy) guest virtual address
+    pattern       (mem_fill) repeated element, low element_size bytes
+R2  count         bytes
+R3  element_size  (mem_fill only) 1, 2, or 4
+
+returns  count      on success
+         -14 EFAULT a page of either range is not accessible to the caller
+         -22 EINVAL element_size is not 1, 2, or 4, or a range overflows 2^32
+```
+
+- Copy has `memmove` semantics: an overlapping source and destination produce
+  the source's original bytes.
+- Fill repeats the low `element_size` bytes of `pattern`. A trailing partial
+  element writes its low bytes, so a 2-byte `0xABCD` pattern over five bytes
+  writes `CD AB CD AB CD`.
+- The whole destination and source range is validated page by page through the
+  emulated MMU before the first byte moves. Validation uses the caller's current
+  mode and page tables, so user mode cannot write a read-only page or reach an
+  unmapped page, and a rejected range changes nothing.
+- A count of zero succeeds without touching memory.
+
 ## Runtime wrappers
 
 The krc sysroot and KR32 runtime supply the C wrappers over these vectors —
@@ -58,6 +94,11 @@ The krc sysroot and KR32 runtime supply the C wrappers over these vectors —
 `sys_argc`, and `sys_arg` — together with the standard headers that declare
 them. This repository ships only the guest device and syscall headers under
 `include/kr32/`; [libc.md](libc.md) lists them.
+
+The krc runtime's `memcpy`, `memmove`, and `memset` route sizes of 64 bytes or
+more through `mem_copy`/`mem_fill`; smaller sizes stay an inline byte loop. The
+guest headers declare the vector 77/78 wrappers as `sys_mem_copy` and
+`sys_mem_fill` for callers that need the error result.
 
 The standalone debugger `Session` installs its own handler for vectors 32..43,
 46, 50, and 51, and delegates 35..41 and 51 to a `vm::Host` rooted at the current

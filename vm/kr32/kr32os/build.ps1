@@ -107,13 +107,14 @@ $userGfx = Join-Path $build 'user_gfx.kro'
 Compile-Guest (Join-Path $here 'libc\gfx.c') $userGfx
 
 $userPrograms = [ordered]@{
-    'init'     = 'init'
-    'fault'    = 'fault'
-    'wx'       = 'wx'
-    'gfxdemo'  = 'gfxdemo'
-    'gfxcheck' = 'gfxcheck'
-    'shutdown' = 'shutdown'
-    'readline' = 'readline'
+    'init'      = 'init'
+    'fault'     = 'fault'
+    'wx'        = 'wx'
+    'gfxdemo'   = 'gfxdemo'
+    'gfxcheck'  = 'gfxcheck'
+    'shutdown'  = 'shutdown'
+    'readline'  = 'readline'
+    'bulkcheck' = 'bulkcheck'
 }
 $userImages = [ordered]@{}
 foreach ($entry in $userPrograms.GetEnumerator()) {

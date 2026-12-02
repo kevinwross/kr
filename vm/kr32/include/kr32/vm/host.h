@@ -22,6 +22,8 @@ namespace kr32::vm {
 //   40 time() -> seconds           41 random() -> uint32
 //   42 argc()                      43 arg(index, buffer, size)
 //   51 file_dialog(mode, flags, path, capacity) -> length or error
+//   77 mem_copy(destination, source, count) -> count or -errno
+//   78 mem_fill(destination, pattern, count, element_size) -> count or -errno
 namespace syscall {
 inline constexpr std::uint32_t Exit = 32;
 inline constexpr std::uint32_t PutChar = 33;
@@ -44,6 +46,13 @@ inline constexpr std::uint32_t GetCwd = 56;
 inline constexpr std::uint32_t Chdir = 57;
 inline constexpr std::uint32_t Dup = 58;
 inline constexpr std::uint32_t Dup2 = 59;
+// Bulk guest memory, serviced by the host with the emulated MMU's translation.
+// The whole destination and source ranges are validated before any byte moves;
+// copy has memmove semantics and fill repeats the low `element_size` bytes of
+// `pattern`. Success returns the byte count; a rejected range returns -EFAULT
+// and a bad element size or overflowing range returns -EINVAL.
+inline constexpr std::uint32_t MemCopy = 77;
+inline constexpr std::uint32_t MemFill = 78;
 } // namespace syscall
 
 namespace stat_abi {

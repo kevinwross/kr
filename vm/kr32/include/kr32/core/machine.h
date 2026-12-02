@@ -190,6 +190,20 @@ public:
     [[nodiscard]] bool read32(std::uint32_t address, std::uint32_t& value) const;
     [[nodiscard]] bool write32(std::uint32_t address, std::uint32_t value);
 
+    // Bulk guest-memory services behind the host's mem_copy/mem_fill syscalls.
+    // Both validate the whole virtual range in the current address space before
+    // touching memory, so a rejected range has no partial effect. copy_memory
+    // is memmove-safe; fill_memory repeats the low `element_size` bytes of
+    // `pattern` (element_size 1, 2, or 4). Return false on a bad range or
+    // element size.
+    [[nodiscard]] bool copy_memory(std::uint32_t destination,
+                                   std::uint32_t source,
+                                   std::uint32_t count);
+    [[nodiscard]] bool fill_memory(std::uint32_t destination,
+                                   std::uint32_t pattern,
+                                   std::uint32_t element_size,
+                                   std::uint32_t count);
+
     // Physical accesses bypass translation; used for page-table setup/debug.
     [[nodiscard]] bool read_physical8(std::uint32_t address, std::uint8_t& value) const;
     [[nodiscard]] bool write_physical8(std::uint32_t address, std::uint8_t value);
@@ -252,6 +266,16 @@ private:
     [[nodiscard]] bool write_virtual32(std::uint32_t address,
                                        std::uint32_t value,
                                        Fault& fault);
+    // Page-granular check that every byte of [address, address + count) is
+    // present and accessible for a load (write == false) or store. Returns
+    // false for an empty range that overflows the 32-bit address space.
+    [[nodiscard]] bool validate_virtual_range(std::uint32_t address,
+                                              std::uint32_t count,
+                                              bool write);
+    // True when every page of [address, address + count) identity-maps into RAM,
+    // so the range can be reached directly through the RAM image.
+    [[nodiscard]] bool range_is_identity_ram(std::uint32_t address,
+                                             std::uint32_t count);
     [[nodiscard]] bool push32(std::uint32_t value);
     [[nodiscard]] bool pop32(std::uint32_t& value);
 
