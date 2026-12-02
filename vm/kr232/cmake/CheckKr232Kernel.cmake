@@ -57,14 +57,14 @@ endif()
 
 set(optional_args)
 if(DEFINED FRAME_HASH AND NOT FRAME_HASH STREQUAL "")
-    list(APPEND optional_args --kr232.frame-hash)
+    list(APPEND optional_args --dump frame-hash)
 endif()
 if(DEFINED INPUT AND NOT INPUT STREQUAL "")
     list(APPEND optional_args --display-input "${INPUT}")
 endif()
 
-execute_process(COMMAND "${VM}" vm "${image}" --kr232.user "${PROGRAM}"
-                        --max-steps 200000 --display=null --kr232.transcript
+execute_process(COMMAND "${VM}" vm "${image}" --user "${PROGRAM}"
+                        --max-steps 200000 --display null --dump display
                         ${optional_args}
                 OUTPUT_VARIABLE output ERROR_VARIABLE error
                 RESULT_VARIABLE result)
@@ -98,7 +98,7 @@ if(DEFINED FRAME_HASH AND NOT FRAME_HASH STREQUAL "")
     # A golden that equals the blank committed frame is not a drawing.
     if(DEFINED BLANK_IMAGE AND NOT BLANK_IMAGE STREQUAL "")
         execute_process(COMMAND "${VM}" vm "${BLANK_IMAGE}" --max-steps 1000000
-                                --display=null --kr232.frame-hash
+                                --display null --dump frame-hash
                         OUTPUT_VARIABLE blank_output RESULT_VARIABLE blank_code)
         if(NOT blank_code EQUAL 0 OR NOT blank_output MATCHES "frame ([0-9a-f]+)")
             message(FATAL_ERROR "cannot measure the blank frame: ${blank_output}")

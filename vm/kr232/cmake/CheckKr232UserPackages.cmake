@@ -45,13 +45,13 @@ if(NOT linked EQUAL 0)
     message(FATAL_ERROR "linking the package program failed:\n${link_error}")
 endif()
 
-set(run_args --kr232.transcript --kr232.frame-hash --display=null)
+set(run_args --dump display --dump frame-hash --display null)
 if(DEFINED INPUT AND NOT INPUT STREQUAL "")
     # Display input the program reads back through cons_getc.
     list(APPEND run_args --display-input "${INPUT}")
 endif()
 
-execute_process(COMMAND "${VM}" vm "${KERNEL}" --kr232.user "${image}"
+execute_process(COMMAND "${VM}" vm "${KERNEL}" --user "${image}"
                         ${run_args} --max-steps 200000
                 OUTPUT_VARIABLE output ERROR_VARIABLE error
                 RESULT_VARIABLE result)

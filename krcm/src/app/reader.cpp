@@ -10,6 +10,21 @@ namespace krcm::app {
 Reader::Reader(const surface2::Parsed& parsed) noexcept
     : parsed_(&parsed), consumed_(surface2::spec().options.size(), 0) {}
 
+std::string_view Reader::command() const noexcept {
+    return parsed_ != nullptr && parsed_->command != nullptr ? parsed_->command->name
+                                                             : std::string_view{};
+}
+
+std::string_view Reader::image() const noexcept {
+    return parsed_ != nullptr ? parsed_->image : std::string_view{};
+}
+
+std::span<const std::string_view> Reader::guest_args() const noexcept {
+    return parsed_ != nullptr
+               ? std::span<const std::string_view>(parsed_->guest_args.data(),
+                                                   parsed_->guest_args.size())
+               : std::span<const std::string_view>{};
+}
 std::optional<std::size_t> Reader::index_of(std::string_view name) noexcept {
     const auto& options = surface2::spec().options;
     for (std::size_t index = 0; index < options.size(); ++index) {

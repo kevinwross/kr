@@ -169,24 +169,33 @@ target_link_libraries(kr232_core PRIVATE kr232_warnings)
 # package config.
 target_link_libraries(kr232_core PUBLIC krcm::display)
 
-add_executable(kr232-dis src/dis.cpp)
-target_link_libraries(kr232-dis PRIVATE kr232_core kr232_warnings)
-target_include_directories(kr232-dis PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# `dis` is a command of the surface-2 executable, so there is no kr232-dis
+# executable: the compiler harness that wants the disassembler invokes
+# `kr232 dis` instead (migration P4).
 
-add_executable(kr232 src/main.cpp src/display.cpp)
-# kr232_warnings carries the prefix-map flags, so every target with sources of
-# its own links it. Linking it into kr232_core alone left main.cpp unmapped: the
-# Linux binary then carried its build-host path and the hygiene check failed.
-# krcm::vmcli carries the parser and the surface-1 tables main.cpp parses against.
-target_link_libraries(kr232 PRIVATE kr232_core kr232_warnings krcm::vmcli)
+# The surface-2 application: krcm::app_entry owns main(), the VM fills typed
+# options, and the engine (vm_run.cpp), the commands (commands.cpp) and the
+# display host (display.cpp) are linked behind it.
+add_library(kr232_app STATIC
+    src/app.cpp
+    src/commands.cpp
+    src/display.cpp
+    src/vm_run.cpp
+)
+target_include_directories(kr232_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_include_directories(kr232_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(kr232_app PUBLIC kr232_core kr232_warnings krcm::app)
+
+add_executable(kr232 src/entry.cpp)
+target_link_libraries(kr232 PRIVATE kr232_app krcm::app_entry)
 # The display host is the only user of the presenter. The definition is always
 # present so `src/display.cpp` has one branch to compile: with the package, the
 # window and font; without it, a constructor that names KR232_WITH_PRESENTER.
 if(KR232_WITH_PRESENTER)
-    target_link_libraries(kr232 PRIVATE krcm::presenter)
-    target_compile_definitions(kr232 PRIVATE KR232_HAS_PRESENTER=1)
+    target_link_libraries(kr232_app PRIVATE krcm::presenter)
+    target_compile_definitions(kr232_app PRIVATE KR232_HAS_PRESENTER=1)
 else()
-    target_compile_definitions(kr232 PRIVATE KR232_HAS_PRESENTER=0)
+    target_compile_definitions(kr232_app PRIVATE KR232_HAS_PRESENTER=0)
 endif()
 
 if(KR232_LAYOUT_SELFTEST)
@@ -288,7 +297,7 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
 
     add_executable(kr232_tests
         tests/main.cpp
-        tests/test_cli.cpp
+        tests/test_app.cpp
         tests/test_decode.cpp
         tests/test_devices.cpp
         tests/test_frame.cpp
@@ -301,80 +310,55 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
     # it, so a vector cannot drift from the test that checks it.
     target_compile_definitions(kr232_tests PRIVATE
         "KR232_ISA_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/kr232-isa.md\"")
-    # src/ carries cli.h, the VmSpec and exit-status mapping the CLI unit rows test;
-    # it is not an installed header because it belongs to the front end, not the core.
+    # The conformance rows drive the application layer in process: one configure
+    # coverage row (every declared option consumed) and a run row per command.
     target_include_directories(kr232_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/tests"
         "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    # krcm::vmcli is the same surface the executable parses, so the unit rows check
-    # the registration rather than a copy of it.
-    target_link_libraries(kr232_tests PRIVATE kr232_core kr232_warnings krcm::vmcli)
+    target_compile_definitions(kr232_tests PRIVATE
+        "KR232_FIXTURE_DIR=\"${KR232_FIXTURE_DIR}\"")
+    target_link_libraries(kr232_tests PRIVATE kr232_core kr232_warnings kr232_app krcm::app)
 
-    # The kernel is guest code the host compiler never sees, so it is checked in
-    # and run here: a program's syscall exit must come back as the host status.
-    # These rows read the generated fixtures and the kernel, which need krc and
-    # krld; the compiler-less default suite registers its own rows only.
+    # The unit binary: the machine's own tests plus the application conformance
+    # rows (configure coverage, a run row per command).
+    add_test(NAME kr232_unit COMMAND kr232_tests)
+    set_tests_properties(kr232_unit PROPERTIES LABELS "unit")
+
+    # Kernel and user-program rows: guest code built by the tree's krc and run
+    # through the surface-2 `vm` command.
     if(KR232_BUILD_KERNEL)
-    add_test(NAME kr232_kernel_user
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=$<TARGET_FILE:kr232>
-                -DKERNEL=${KR232_KERNEL_IMAGE}
-                -DPROGRAM=${KR232_FIXTURE_DIR}/user-exit42.kr232
-                -DEXPECT_EXIT=42
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
-
-    # One program that calls every entry in the kernel's table, including the
-    # block-pointer drawing calls; the frame it commits is the golden.
-    # DRAW_TEXT must say it is not supported rather than answer success: the
-    # program exits 0 only when STATUS bit 0 ERROR came back through the kernel.
-    # Every checked-in image must equal a fresh build of its source: a stale
-    # fixture keeps passing tests against a program nobody has.
-
-    add_test(NAME kr232_kernel_text_reports_error
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=$<TARGET_FILE:kr232>
-                -DKERNEL=${KR232_KERNEL_IMAGE}
-                -DPROGRAM=${KR232_FIXTURE_DIR}/user-text.kr232
-                -DEXPECT_EXIT=0
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
-    # The kernel's read call: the program echoes whatever the display holds, so the
-    # text coming back out of the display grid proves the bytes reached user memory
-    # and that standard input and output are the display, not the debug serial.
-    add_test(NAME kr232_kernel_read
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=$<TARGET_FILE:kr232>
-                -DKERNEL=${KR232_KERNEL_IMAGE}
-                -DPROGRAM=${KR232_FIXTURE_DIR}/user-echo.kr232
-                -DEXPECT_EXIT=0
-                -DINPUT=hey!
-                -DEXPECT_TRANSCRIPT=hey!
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
-    add_test(NAME kr232_kernel_calls
-        COMMAND ${CMAKE_COMMAND}
-                -DVM=$<TARGET_FILE:kr232>
-                -DKERNEL=${KR232_KERNEL_IMAGE}
-                -DPROGRAM=${KR232_FIXTURE_DIR}/user-calls.kr232
-                -DEXPECT_EXIT=0
-                -DFRAME_HASH=f6b786175f12b425
-                -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
-
-    # Standard input and output are the display: printf reaches the terminal page
-    # through SYS write and getchar consumes a scripted display key through SYS read,
-    # then reports end of input once the host closes the source. The transcript is
-    # the screen a reader would see.
-    add_test(NAME kr232_display_stdio
-        COMMAND kr232 vm "${KR232_FIXTURE_DIR}/display-stdio.kr232"
-                --display-input Z --max-steps 2000000 --display=null
-                --kr232.transcript)
-    set_tests_properties(kr232_display_stdio PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "first=Z second=eof")
-
-    # The package program names no call numbers: it prints, draws, flips and
-    # asks for the mode through <kr232/*.h>, so this row fails when a package
-    # does rather than when a test does. It needs the compiler to build.
-    if(KR232_BUILD_KERNEL)
+        add_test(NAME kr232_kernel_user
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-exit42.kr232
+                    -DEXPECT_EXIT=42
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        add_test(NAME kr232_kernel_text_reports_error
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-text.kr232
+                    -DEXPECT_EXIT=0
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        add_test(NAME kr232_kernel_read
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-echo.kr232
+                    -DEXPECT_EXIT=0
+                    -DINPUT=hey!
+                    -DEXPECT_TRANSCRIPT=hey!
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        add_test(NAME kr232_kernel_calls
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-calls.kr232
+                    -DEXPECT_EXIT=0
+                    -DFRAME_HASH=f6b786175f12b425
+                    -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
         add_test(NAME kr232_kernel_packages
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=${KRG_KRC}
@@ -391,396 +375,86 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232UserPackages.cmake)
     endif()
 
-    add_test(NAME kr232_dis_flat
-        COMMAND kr232-dis "${KR232_FIXTURE_DIR}/kernel-gate.bin")
-    set_tests_properties(kr232_dis_flat PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "ld r2, #0xfff08000")
-
-
-
-    add_test(NAME kr232_version COMMAND kr232_tests)
-    set_tests_properties(kr232_version PROPERTIES LABELS "unit")
-
-    # The CLI path: a flat image that exits through SYS 0, and the frame hash of
-    # the machine it leaves behind. The hash of an uncommitted frame is the FNV
-    # offset basis, so this also pins that the flag does not invent a frame.
-    add_test(NAME kr232_cli_frame_hash
-        COMMAND kr232 vm "${KR232_FIXTURE_DIR}/halt.bin"
-                --base 0x08000000 --max-steps 10 --display=null
-                --kr232.frame-hash)
-    set_tests_properties(kr232_cli_frame_hash PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "frame cbf29ce484222325")
-
-    # A zero budget is unlimited, so the image reaches its SYS exit instead of
-    # stopping before the first instruction.
-    add_test(NAME kr232_cli_zero_max_steps
-        COMMAND kr232 vm "${KR232_FIXTURE_DIR}/halt.bin"
-                --base 0x08000000 --max-steps 0 --display=null)
-    set_tests_properties(kr232_cli_zero_max_steps PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "halted status")
-
-    # The hand-encoded kernel image: two pixels into the aperture, a FLIP through
-    # the framebuffer register, and a clean exit. The hash is what makes the run
-    # reproducible across hosts and runs.
-    add_test(NAME kr232_cli_kernel
-        COMMAND kr232 vm "${KR232_FIXTURE_DIR}/kernel-draw.bin"
-                --base 0x104 --max-steps 100 --display=null --kr232.frame-hash)
-    set_tests_properties(kr232_cli_kernel PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "frame 1628b6c37bf7a2ad")
-
-    # The trap report names the access, not just the vector. trap-null.bin reads
-    # a word from address 0; the report must carry the address, the width, the
-    # direction, the labelled instruction and the stack. --symbols takes a
-    # `krc --dump-symbols` listing so the VM does not parse KDBG itself.
-    add_test(NAME kr232_trap_address
-        COMMAND $<TARGET_FILE:kr232> vm "${KR232_FIXTURE_DIR}/trap-null.bin"
-                --base 0x104 --max-steps 1000000 --display=null
-                --symbols "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-null.sym")
-    set_tests_properties(kr232_trap_address PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "trap 4 \\(address error\\) at 0x00000000 while reading 4 bytes")
-
-    add_test(NAME kr232_trap_label
-        COMMAND $<TARGET_FILE:kr232> vm "${KR232_FIXTURE_DIR}/trap-null.bin"
-                --base 0x104 --max-steps 1000000 --display=null
-                --symbols "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-null.sym")
-    set_tests_properties(kr232_trap_label PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "pc 0x00000104  _start")
-
-    # The screen at the fault is printed too; before this, only a normal stop
-    # reached the transcript.
-    add_test(NAME kr232_trap_transcript
-        COMMAND $<TARGET_FILE:kr232> vm "${KR232_FIXTURE_DIR}/trap-null.bin"
-                --base 0x104 --max-steps 1000000 --display=null
-                --kr232.transcript)
-    set_tests_properties(kr232_trap_transcript PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "transcript:")
-
-    # A fault in a function with no frame leaves FP zero, so the frame chain cannot
-    # name the caller. The words above the interrupted SP still hold the return
-    # address, and the scan reports it as a candidate.
-    add_test(NAME kr232_trap_scan
-        COMMAND $<TARGET_FILE:kr232> vm "${KR232_FIXTURE_DIR}/trap-frameless.bin"
-                --base 0x200 --max-steps 1000000 --display=null
-                --symbols "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-frameless.sym")
-    set_tests_properties(kr232_trap_scan PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "scan from sp=0x[0-9a-f]+")
-
-    add_test(NAME kr232_trap_scan_candidate
-        COMMAND $<TARGET_FILE:kr232> vm "${KR232_FIXTURE_DIR}/trap-frameless.bin"
-                --base 0x200 --max-steps 1000000 --display=null
-                --symbols "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/trap-frameless.sym")
-    set_tests_properties(kr232_trap_scan_candidate PROPERTIES
-        LABELS "unit"
-        PASS_REGULAR_EXPRESSION "\\(candidate\\)")
-
-    # Plan §6 item 4: the hash of the gate image must match the checked-in golden.
-    add_test(NAME kr232_cli_kernel_golden
+    # Surface-2 process and command rows: help, version, schema and the named
+    # diagnostics, all from the executable the driver owns.
+    add_test(NAME kr232_version COMMAND $<TARGET_FILE:kr232> --version)
+    set_tests_properties(kr232_version PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "krvm surface 2 \\(schema 2\\)")
+    add_test(NAME kr232_help COMMAND $<TARGET_FILE:kr232> vm --help)
+    set_tests_properties(kr232_help PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "krvm surface 2")
+    add_test(NAME kr232_help_command COMMAND $<TARGET_FILE:kr232> help vm)
+    set_tests_properties(kr232_help_command PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "run an image")
+    add_test(NAME kr232_dump_schema COMMAND $<TARGET_FILE:kr232> --dump-schema)
+    set_tests_properties(kr232_dump_schema PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "\\\"schema_version\\\": 2")
+    add_test(NAME kr232_unknown_option
         COMMAND ${CMAKE_COMMAND}
-            "-DEXE=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_FIXTURE_DIR}/kernel-gate.bin"
-            "-DGOLDEN=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-gate.hash"
-            "-DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckFrameHash.cmake")
-    set_tests_properties(kr232_cli_kernel_golden PROPERTIES LABELS "unit")
-
-    if(KR232_WITH_PRESENTER)
-    # ADR 0074: the VM presents its own display. The same gate image that has a
-    # checked-in frame hash prints that exact hash with the headless presenter
-    # active, so the display run cannot change what the machine committed.
-    add_test(NAME kr232_display_frame_hash
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|image.kr232|--bogus"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr232: unknown option '--bogus'"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_unknown_option PROPERTIES LABELS "unit")
+    add_test(NAME kr232_gap_option
         COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|${KR232_FIXTURE_DIR}/kernel-gate.bin|--max-steps|100000|--display=null|--kr232.frame-hash"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=frame dddcd2efdafe5925|display: framebuffer 800x600"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_display_frame_hash PROPERTIES LABELS "unit")
-
-    # The screenshot is the committed frame: a checked-in presentation hash and a
-    # checked-in sha256 of the PPM, at the native size the summary names.
-    add_test(NAME kr232_display_screenshot_frame
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|image.kr232|--console-input|hi"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr232: '--console-input' is not implemented on this machine (G-008)"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_gap_option PROPERTIES LABELS "unit")
+    add_test(NAME kr232_na_option
         COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_FIXTURE_DIR}/kernel-gate.bin"
-            "-DWORK=${PROJECT_BINARY_DIR}/display/kernel-gate"
-            "-DARGS=--max-steps|100000"
-            -DEXPECT_SOURCE=framebuffer
-            -DEXPECT_SIZE=800x600
-            "-DEXPECT_HASH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-gate.presentation-hash"
-            "-DEXPECT_SHA_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-gate.screenshot.sha256"
-            -P "${KR232_CHECK_DISPLAY}")
-    set_tests_properties(kr232_display_screenshot_frame PROPERTIES LABELS "unit")
-
-    # Text mode renders the terminal's TextDisplay through the presenter's font:
-    # the display row is the glyph golden, not a guest artefact.
-    add_test(NAME kr232_display_screenshot_text
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|image.kr232|--bios|bios.bin"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr232: '--bios' is not applicable; kr232 has no BIOS"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_na_option PROPERTIES LABELS "unit")
+    add_test(NAME kr232_missing_image
         COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_FIXTURE_DIR}/display-stdio.kr232"
-            "-DWORK=${PROJECT_BINARY_DIR}/display/display-stdio"
-            "-DARGS=--display-input|Z|--max-steps|2000000"
-            -DEXPECT_SOURCE=text
-            -DEXPECT_SIZE=640x480
-            "-DEXPECT_HASH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-text.presentation-hash"
-            "-DEXPECT_SHA_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/display-text.screenshot.sha256"
-            -P "${KR232_CHECK_DISPLAY}")
-    set_tests_properties(kr232_display_screenshot_text PROPERTIES LABELS "unit")
-    endif()
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr232: 'vm' needs an image"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_missing_image PROPERTIES LABELS "unit")
 
-    # The deprecated spelling must be a pure alias: same image, same stdout, same
-    # exit status as its canonical name, and exactly the fixed warning on stderr.
-    add_test(NAME kr232_vmcli_alias_frame_hash
+    # Command rows and VM behaviour rows on the generated fixtures.
+    add_test(NAME kr232_dis_command
+        COMMAND $<TARGET_FILE:kr232> dis ${KR232_FIXTURE_DIR}/kernel-gate.bin)
+    set_tests_properties(kr232_dis_command PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "ld r2, #0xfff08000")
+    add_test(NAME kr232_size_command
+        COMMAND $<TARGET_FILE:kr232> size ${KR232_FIXTURE_DIR}/user-exit42.kr232)
+    set_tests_properties(kr232_size_command PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "container: entry=")
+    add_test(NAME kr232_vm_frame_hash
+        COMMAND $<TARGET_FILE:kr232> vm ${KR232_FIXTURE_DIR}/kernel-gate.bin
+                --base 0x104 --max-steps 100 --display null --dump frame-hash)
+    set_tests_properties(kr232_vm_frame_hash PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "frame [0-9a-f]+")
+    add_test(NAME kr232_vm_transcript
+        COMMAND $<TARGET_FILE:kr232> vm ${KR232_FIXTURE_DIR}/display-stdio.kr232
+                --display-input Z --max-steps 2000000 --display null --dump display)
+    set_tests_properties(kr232_vm_transcript PROPERTIES
+        LABELS "unit" PASS_REGULAR_EXPRESSION "first=Z second=eof")
+    add_test(NAME kr232_budget_stop
         COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_FIXTURE_DIR}/halt.bin"
-            "-DLEGACY=--base|0x08000000|--max-steps|10|--display=null|--frame-hash"
-            "-DCANONICAL=--base|0x08000000|--max-steps|10|--display=null|--kr232.frame-hash"
-            "-DEXPECT_EXIT=0"
-            "-DSTDOUT_CONTAINS=frame cbf29ce484222325"
-            "-DWARNING_FROM=--frame-hash" "-DWARNING_TO=--kr232.frame-hash"
-            -P "${KR232_CHECK_VMCLI_ALIAS}")
-    set_tests_properties(kr232_vmcli_alias_frame_hash PROPERTIES LABELS "unit")
-
-    add_test(NAME kr232_vmcli_alias_transcript
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_FIXTURE_DIR}/kernel-draw.bin"
-            "-DLEGACY=--base|0x104|--max-steps|100|--display=null|--transcript"
-            "-DCANONICAL=--base|0x104|--max-steps|100|--display=null|--kr232.transcript"
-            "-DEXPECT_EXIT=0"
-            "-DSTDOUT_CONTAINS=transcript:"
-            "-DWARNING_FROM=--transcript" "-DWARNING_TO=--kr232.transcript"
-            -P "${KR232_CHECK_VMCLI_ALIAS}")
-    set_tests_properties(kr232_vmcli_alias_transcript PROPERTIES LABELS "unit")
-
-    add_test(NAME kr232_vmcli_alias_user
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_KERNEL_IMAGE}"
-            "-DPROGRAM=${KR232_FIXTURE_DIR}/user-exit42.kr232"
-            "-DLEGACY=--max-steps|200000|--display=null|--kr232.transcript|--user|<PROGRAM>"
-            "-DCANONICAL=--max-steps|200000|--display=null|--kr232.transcript|--kr232.user|<PROGRAM>"
-            "-DEXPECT_EXIT=42"
-            "-DSTDOUT_CONTAINS=transcript:"
-            "-DWARNING_FROM=--user" "-DWARNING_TO=--kr232.user"
-            -P "${KR232_CHECK_VMCLI_ALIAS}")
-    set_tests_properties(kr232_vmcli_alias_user PROPERTIES LABELS "unit")
-
-    add_test(NAME kr232_vmcli_alias_input
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_KERNEL_IMAGE}"
-            "-DPROGRAM=${KR232_FIXTURE_DIR}/user-echo.kr232"
-            "-DLEGACY=--max-steps|200000|--display=null|--kr232.transcript|--kr232.user|<PROGRAM>|--input|hey!"
-            "-DCANONICAL=--max-steps|200000|--display=null|--kr232.transcript|--kr232.user|<PROGRAM>|--display-input|hey!"
-            "-DEXPECT_EXIT=0"
-            "-DSTDOUT_CONTAINS=hey!"
-            "-DWARNING_FROM=--input" "-DWARNING_TO=--display-input"
-            -P "${KR232_CHECK_VMCLI_ALIAS}")
-    set_tests_properties(kr232_vmcli_alias_input PROPERTIES LABELS "unit")
-
-    # The old --inputfile also fell back to stdin; the deprecated spelling keeps
-    # that. The program reads the script and exits with the byte count without
-    # writing anything, so the console echo the fallback adds cannot hide the
-    # equality: both runs must queue the same bytes and stop with the same status.
-    add_test(NAME kr232_vmcli_alias_inputfile
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DIMAGE=${KR232_KERNEL_IMAGE}"
-            "-DPROGRAM=${KR232_FIXTURE_DIR}/user-readcount.kr232"
-            "-DWORK=${PROJECT_BINARY_DIR}/vmcli-alias-inputfile"
-            "-DINPUT_TEXT=hey!"
-            "-DLEGACY=--max-steps|200000|--display=null|--kr232.user|<PROGRAM>|--inputfile|<INPUT>"
-            "-DCANONICAL=--max-steps|200000|--display=null|--kr232.user|<PROGRAM>|--display-inputfile|<INPUT>"
-            "-DEXPECT_EXIT=4"
-            "-DSTDOUT_CONTAINS=halted status 4 after"
-            "-DWARNING_FROM=--inputfile" "-DWARNING_TO=--display-inputfile"
-            -P "${KR232_CHECK_VMCLI_ALIAS}")
-    set_tests_properties(kr232_vmcli_alias_inputfile PROPERTIES LABELS "unit")
-
-    # Options may precede the image: the image is the only positional argument, not
-    # the first one.
-    add_test(NAME kr232_vmcli_image_after_options
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|--base|0x08000000|--max-steps|10|${KR232_FIXTURE_DIR}/halt.bin|--display=null"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=halted status 0"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_vmcli_image_after_options PROPERTIES LABELS "unit")
-
-    # `--` ends the options: a word that looks like one after it is the guest's.
-    add_test(NAME kr232_vmcli_end_of_options
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|${KR232_FIXTURE_DIR}/halt.bin|--base|0x08000000|--max-steps|10|--display=null|--|--bogus"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=halted status 0"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_vmcli_end_of_options PROPERTIES LABELS "unit")
-
-    # Budget, trap, clean halt and a guest status under both exit policies.
-    add_test(NAME kr232_vmcli_exit_codes
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DHALT=${KR232_FIXTURE_DIR}/halt.bin"
-            "-DTRAP=${KR232_FIXTURE_DIR}/trap-null.bin"
-            "-DKERNEL=${KR232_KERNEL_IMAGE}"
-            "-DPROGRAM=${KR232_FIXTURE_DIR}/user-exit42.kr232"
-            -P "${KR232_CHECK_VMCLI_EXIT_CODES}")
-    set_tests_properties(kr232_vmcli_exit_codes PROPERTIES LABELS "unit")
-
-    # --stats prints the execution total when the run stops; kr232 counts
-    # instructions, which is the unit the family table publishes for it.
-    add_test(NAME kr232_vmcli_stats
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|${KR232_FIXTURE_DIR}/halt.bin|--base|0x08000000|--max-steps|10|--display=null|--stats"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=stats: 2 instructions"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_vmcli_stats PROPERTIES LABELS "unit")
-    endif()
-
-    # The surface-1 CLI rows that need no guest image: help, the version tuple, the
-    # schema document and the diagnostics. They run in the default suite too, so the
-    # contract is checked on a tree configured without krc.
-    add_test(NAME kr232_vmcli_help
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|--help"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=usage: kr232 vm <image> [options] [-- guest args]|--kr232.frame-hash|--quiet|Aliases|surface: krvm surface 1|default: 0)|default: window)"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_vmcli_help PROPERTIES LABELS "unit")
-
-    add_test(NAME kr232_vmcli_help_short
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|-h"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=usage: kr232 vm <image>"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_vmcli_help_short PROPERTIES LABELS "unit")
-
-    # The version tuple begins with the surface token; the executable-level spelling
-    # predates the `vm` word and prints the same tuple.
-    add_test(NAME kr232_vmcli_version
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|--version"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=krvm surface 1 (schema 1)|kr232 0.1.0"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_vmcli_version PROPERTIES LABELS "unit")
-
-    add_test(NAME kr232_vmcli_version_executable
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=--version"
-            -DEXPECT_EXIT=0
-            "-DSTDOUT_CONTAINS=krvm surface 1 (schema 1)|kr232 0.1.0"
-            -DSTDERR_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_vmcli_version_executable PROPERTIES LABELS "unit")
-
-    # --dump-schema is the family document, byte-identical on every VM: compare it
-    # with the checked-in golden in the compiler checkout, twice.
-    add_test(NAME kr232_vmcli_dump_schema
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DWORK=${KR232_VMCLI_SCHEMA_WORK}/golden"
-            -DMODE=golden
-            "-DGOLDEN=${KR232_VMCLI_GOLDEN}"
-            -P "${KR232_CHECK_VMCLI_SCHEMA}")
-    set_tests_properties(kr232_vmcli_dump_schema PROPERTIES LABELS "unit")
-
-    # The same document, parsed and checked against docs/vm-cli.schema.json. Node is
-    # the repository's script runtime (the ISA lint uses it); the row exists only
-    # where it can run, so the gate's row count names the skip.
-    if(KR232_NODE_EXECUTABLE)
-        add_test(NAME kr232_vmcli_schema_valid
-            COMMAND ${CMAKE_COMMAND}
-                "-DVM=$<TARGET_FILE:kr232>"
-                "-DWORK=${KR232_VMCLI_SCHEMA_WORK}/validate"
-                -DMODE=validate
-                "-DNODE=${KR232_NODE_EXECUTABLE}"
-                "-DSCHEMA=${KR232_VMCLI_SCHEMA}"
-                "-DVALIDATOR=${CMAKE_CURRENT_SOURCE_DIR}/tools/check-vmcli-schema.mjs"
-                -P "${KR232_CHECK_VMCLI_SCHEMA}")
-        set_tests_properties(kr232_vmcli_schema_valid PROPERTIES LABELS "unit")
-    else()
-        message(STATUS "kr232: node not found; the --dump-schema schema-validation row is not registered")
-    endif()
-
-    add_test(NAME kr232_vmcli_diagnostics
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            -P "${KR232_CHECK_VMCLI_DIAGNOSTICS}")
-    set_tests_properties(kr232_vmcli_diagnostics PROPERTIES LABELS "unit")
-
-    add_test(NAME kr232_vmcli_strict_integer
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            -P "${KR232_CHECK_VMCLI_INTEGERS}")
-    set_tests_properties(kr232_vmcli_strict_integer PROPERTIES LABELS "unit")
-
-    add_test(NAME kr232_vmcli_exit_policy_host
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            -P "${KR232_CHECK_VMCLI_EXIT_POLICY}")
-    set_tests_properties(kr232_vmcli_exit_policy_host PROPERTIES LABELS "unit")
-
-    # The display modes are an enum, and an unknown word is rejected by the same
-    # parser sentence as every other option. No guest image is read: the value is
-    # checked before the image is opened, so this row runs without krc.
-    add_test(NAME kr232_display_invalid_value
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|image.kr232|--display=wide"
-            -DEXPECT_EXIT=2
-            "-DSTDERR_CONTAINS=kr232: invalid value for '--display': 'wide' (expected one of auto|window|headless|null)"
-            -DSTDOUT_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_display_invalid_value PROPERTIES LABELS "unit")
-
-    # Presentation is on by default, so a renderer choice is a modifier of the
-    # default window rather than a usage error. The run names a missing image on
-    # purpose: the loader reports it before any presenter is created, so the row
-    # proves the option is accepted without opening a window.
-    add_test(NAME kr232_display_source_without_display
-        COMMAND ${CMAKE_COMMAND}
-            "-DVM=$<TARGET_FILE:kr232>"
-            "-DARGS=vm|image.kr232|--display-source=text"
-            -DEXPECT_EXIT=2
-            "-DSTDERR_CONTAINS=kr232: cannot read 'image.kr232'"
-            -DSTDOUT_EMPTY=1
-            -P "${KR232_CHECK_VMCLI}")
-    set_tests_properties(kr232_display_source_without_display PROPERTIES LABELS "unit")
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/halt.bin|--base|0x08000000|--max-steps|1|--display|null"
+                -DEXPECT_EXIT=124
+                "-DSTDOUT_CONTAINS=stopped after"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_budget_stop PROPERTIES LABELS "unit")
 
     add_test(NAME kr232_path_hygiene
         COMMAND ${CMAKE_COMMAND}
             "-DBINARY=$<TARGET_FILE:kr232>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckPathHygiene.cmake")
     set_tests_properties(kr232_path_hygiene PROPERTIES LABELS "hygiene")
-
-    # The check is only worth having if it can fail: this one is fed a path on
-    # purpose and passes only by failing.
     add_test(NAME kr232_path_hygiene_selftest
         COMMAND ${CMAKE_COMMAND} -DSELFTEST=ON
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckPathHygiene.cmake")

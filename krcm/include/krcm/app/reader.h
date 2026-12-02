@@ -32,6 +32,12 @@ public:
     [[nodiscard]] surface2::VmId vm() const noexcept { return vm_; }
     void set_vm(surface2::VmId vm) noexcept { vm_ = vm; }
 
+    // The command and image the driver resolved, so a VM's configure knows which
+    // command it is filling options for.
+    [[nodiscard]] std::string_view command() const noexcept;
+    [[nodiscard]] std::string_view image() const noexcept;
+    [[nodiscard]] std::span<const std::string_view> guest_args() const noexcept;
+
     [[nodiscard]] bool flag(std::string_view name) noexcept;
     [[nodiscard]] Opt<std::uint64_t> number(std::string_view name) noexcept;
     [[nodiscard]] Opt<std::string_view> text(std::string_view name) noexcept;

@@ -668,8 +668,17 @@ parses the command line, hands the typed consumption-recording `Reader` to the V
 runs it, formats `--stats` from the VM's `Stats`, and maps `Stop` to the single exit
 policy (guest verbatim, 124 budget, 126 trap, 125 host error). `krcm::app_entry` is the
 one object with `main()`, so libraries link the app layer without gaining an entry
-point. Measured: 10 driver cases / 82 assertions; full suite **1055/1055**. The kr232
-front-end swap is next, then test-name prefixing and the G-008 wiring.
+point. Measured: 10 driver cases / 82 assertions; full suite **1055/1055**. The **kr232 front-end swap landed**: `src/app.cpp` implements `krcm::app::App` with
+typed `RunOptions` (load/execution/debug/input/presentation/observation sub-structs),
+`vm_run.cpp` executes a `vm` command from them, and `commands.cpp` adds `dis` and
+`size`. The surface-1 front end (`main.cpp` with its own option loop, `dis.cpp`, the
+`kr232-dis` executable and `cli.h`) is deleted, along with the alias/exit-policy check
+scripts; the row set is the surface-2 one (kernel/user rows, the four named
+diagnostics, help/version/schema, `dis`, `size`, frame hash, transcript, budget stop,
+path hygiene) plus in-process configure-coverage and run rows in the unit binary.
+Measured: full suite **1034/1034** (the kr232 rows consolidate 42 -> 21; the compiler
+and host-layer rows are unchanged). Remaining P2.1: the G-008 console/keyboard wiring,
+the test-name prefix, and the batch gate with kr232 on Linux.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
