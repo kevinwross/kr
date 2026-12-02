@@ -68,6 +68,17 @@ for vm in kr32 kr216 kr232; do
     echo "verify-release: $vm says $(printf '%s' "$output" | head -1)"
 done
 
+# The debugger is inside every shipped VM: the headless host must open, render and
+# exit from the unpacked archive alone.
+for vm in kr32 kr216 kr232; do
+    debug="$("$bin/$vm" dbg --headless --frames 1)"
+    if ! printf '%s' "$debug" | grep -q 'frame hash'; then
+        echo "verify-release: $vm dbg --headless failed: $debug" >&2
+        exit 1
+    fi
+    echo "verify-release: $vm hosts the debugger ($(printf '%s' "$debug" | head -1))"
+done
+
 guest="$work/hello.c"
 printf 'int main(void) {\n    return 42;\n}\n' > "$guest"
 object="$work/hello.kro"

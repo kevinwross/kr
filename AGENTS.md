@@ -38,6 +38,10 @@ is how a component change is checked before the root configure.
   frozen as reference only: no tracked file there is edited, and this tree neither
   builds nor reads them. The executed rows run the in-tree `kr32`/`kr216`/`kr232`
   targets, wired by the root as generator expressions.
+- The debugger is hosted by the VM executables: `<vm> dbg <image>` runs the krdbg surface
+  in process, and `krdbg_demo` remains the screenshot/headless test harness. The adapters
+  live with the machines they debug (`vm/krN/src/adapter/`); the shared surface is in
+  `debugger/surface/`.
 - Host code lives in `krcm/`, `krc/`, `vm/kr232/` and (from P3) `debugger/`; guest code
   lives under `krc/targets/`, `krc/sysroot/` and each `vm/*/targets/`, and is compiled by
   `krc`, never by the host compiler.

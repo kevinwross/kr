@@ -82,6 +82,16 @@ foreach ($vm in @('kr32', 'kr216', 'kr232')) {
     Write-Host "verify-release: $vm says $($output.Trim())"
 }
 
+# The debugger is inside every shipped VM: the same headless host the automated
+# rows use must open, render and exit from the unpacked archive alone.
+foreach ($vm in @('kr32', 'kr216', 'kr232')) {
+    $debug = & (Join-Path $bin "$vm.exe") dbg --headless --frames 1 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $debug -notmatch 'frame hash') {
+        throw "verify-release: $vm dbg --headless failed: $debug"
+    }
+    Write-Host "verify-release: $vm hosts the debugger ($($debug.Trim()))"
+}
+
 # Compile and link a guest from the packaged tools and run it on the packaged VM.
 $guest = Join-Path $work 'hello.c'
 @'

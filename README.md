@@ -4,10 +4,11 @@ One repository for the KR teaching machines — **kr32**, **kr232** and **kr216*
 with their compiler (`krc`, `krld`), the shared host layer (`krcm`) and the debugger
 (`krdbg`).
 
-**Status:** P1–P5 are complete (compiler, host layer, all three VMs, debugger and the
-single gate in place; Windows Debug/Release and Linux gcc Debug/Release, clang and
-sanitize are green at measured row counts; the two packages install and separate
-consumers build; compiler parity is byte-identical). P6 (release packaging) is closing.
+**Status:** the migration (P1–P7) is complete, and the debugger is hosted by the VMs
+themselves: `<vm> dbg <image>` opens it in process. Windows Debug/Release and Linux gcc
+Debug/Release, clang and sanitize are green at measured row counts; the two packages
+install and separate consumers build; compiler parity is byte-identical; the release
+archives are reproducible.
 
 **kr16 is out of scope.** It keeps its own repository and is not imported, built or released
 from this tree. The compiler's kr16 target support is removed with it.
@@ -32,9 +33,13 @@ The gate entry points are `scripts/gate-windows.ps1` and `scripts/gate-linux.sh`
 `scripts/release.ps1` (Windows) and `scripts/release.sh` (Linux) install a Release configure
 into a staged prefix and pack it as one deterministic `kr-<version>-<platform>.zip` with
 `bin/`, `include/`, `lib/`, the staged sysroot/runtime and the contracts under
-`share/doc/kr`, plus `SHA256SUMS`. `scripts/verify-release.ps1` / `.sh` build it twice,
-compare the archives byte for byte, then unpack one and run all three VMs plus a
-compiled-and-run guest from the packaged tools and sysroot. Archives are build output and
+`share/doc/kr`, plus `SHA256SUMS`. The shipped `kr32`/`kr216`/`kr232` executables include
+the debugger, so a release runs `<vm> dbg <image>` with no separate debugger binary. On Linux the VM executables link the SDL2 window layer, so
+the archive needs the host SDL2 runtime (`libSDL2-2.0.so.0`), as the presenting VMs already
+did; the Windows binaries use the Win32 window layer. `scripts/verify-release.ps1` / `.sh` build it twice,
+compare the archives byte for byte, then unpack one and run all three VMs (including their
+embedded debugger headlessly) plus a compiled-and-run guest from the packaged tools and
+sysroot. Archives are build output and
 are not committed.
 
 ## Documents
@@ -43,6 +48,7 @@ are not committed.
 |---|---|
 | [migration.md](migration.md) | the plan: scope, target tree, build topology, agent concurrency, import plan, phases, risks, decisions |
 | [cli-contract.md](cli-contract.md) | surface 2: commands, option table, exit policy, and the `krcm::app` driver |
+| [docs/dbg-command.md](docs/dbg-command.md) | the in-VM debugger command: design, milestones, and the decisions behind it |
 | [gaps.md](gaps.md) | the living gap register and worklist |
 | [p0-checklist.md](p0-checklist.md) | P0's execution checklist: measurements, licence, corpus, doctor baseline |
 | [p0/](p0/) | P0 working papers — doctor baseline and the parity-corpus manifest |

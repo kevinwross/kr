@@ -148,3 +148,25 @@ not the process status of a debug session.
   Measured: Windows Debug **1190/1190**, Linux Debug **1190/1190**, sanitizer
   **1188/1188**, row tables asserted. `krdbg_demo` is a thin wrapper around the same
   entry and remains the screenshot/headless harness; its goldens are unchanged.
+
+- **D4 complete (2026-12-02).** The release archive ships the debugger inside the three
+  VM executables (no separate debugger binary). `scripts/verify-release.ps1`/`.sh` now
+  prove it from the unpacked archive alone: each of `kr32`, `kr216`, `kr232` runs
+  `dbg --headless --frames 1` and renders the debugger, then the packaged toolchain
+  compiles, links and runs a guest. Both platforms' verifiers are byte-identical across
+  two builds: Windows archive 11.26 MB / 130 files (10.08 MB before the debugger),
+  Linux 8.66 MB (6.49 MB before). The Linux VM executables link the SDL2 window layer,
+  so the Linux archive requires `libSDL2-2.0.so.0`; the Windows binaries use the Win32
+  layer. `krdbg_demo` is a thin wrapper around the same entry and remains the
+  screenshot/headless harness; its goldens are unchanged.
+
+  **Final gates, all six configurations at the new row counts:** Windows Debug and
+  Release **1190/1190**, Linux gcc Debug and Release and clang **1190/1190**, Linux
+  ASan/UBSan **1188/1188**, every gate asserting `scripts/row-counts.tsv`; the frozen
+  parity corpus is **216/216 byte-identical**.
+
+  **Goal exit:** every VM executable hosts the krdbg surface (`<vm> dbg <image>`,
+  `kr32 dbg os`, `--load <source> --toolchain <prefix>`), the debugger is linked into
+  and shipped with each VM including the release archive, `krdbg_demo` is the test /
+  screenshot harness, and the contract, help, schema golden, tests, gates, release
+  archive and docs reflect it.
