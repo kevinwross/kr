@@ -1,0 +1,3846 @@
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "asm/kr232_assembler.h"
+#include "asm/kr32_assembler.h"
+#include "backend/kr16_backend.h"
+#include "backend/kr232_backend.h"
+#include "backend/kr32_backend.h"
+#include "doctest.h"
+#include "ir/ir.h"
+#include "ir/passes.h"
+#include "irgen/c_irgen.h"
+#include "krc/frontend/diagnostics.h"
+#include "krc/frontend/parser.h"
+#include "krc/frontend/preprocessor.h"
+#include "krc/frontend/sema.h"
+#include "krc/frontend/source_manager.h"
+#include "krc/target/target.h"
+
+using krc::frontend::DiagnosticEngine;
+using krc::frontend::Parser;
+using krc::frontend::Preprocessor;
+using krc::frontend::Sema;
+using krc::frontend::SourceManager;
+
+#ifndef KRC_SOURCE_DIR
+#define KRC_SOURCE_DIR "."
+#endif
+
+namespace {
+
+struct Generated {
+    std::unique_ptr<krc::ir::Module> module;
+    bool had_errors = false;
+    std::string verifier_error;
+};
+
+// The language comes from the declaration site rather than a bool at each call,
+// because the front end selects it from the input extension: `generate` is the C
+// path, `generate_cxx` the C++ one. `options` lets a case add include roots, so
+// the shipped headers can be compiled by the unit suite rather than only
+// through the CLI.
+Generated generate_for(std::string source, krc::target::TargetId target, bool cxx,
+                       Preprocessor::Options options = {}) {
+    SourceManager sources;
+    DiagnosticEngine diagnostics(sources);
+    const auto file = sources.add_buffer(cxx ? "test.cpp" : "test.c", std::move(source));
+    const auto& profile = krc::target::get_target(target);
+    Preprocessor preprocessor(sources, diagnostics, profile, std::move(options));
+    auto tokens = preprocessor.preprocess(file);
+    Parser parser(std::move(tokens), diagnostics, sources, cxx);
+    auto ast = parser.parse_translation_unit();
+    if (!ast || parser.had_error()) {
+        return Generated{nullptr, diagnostics.has_errors(), {}};
+    }
+    Sema sema(diagnostics, profile, cxx);
+    sema.analyze(*ast);
+    if (diagnostics.has_errors()) {
+        return Generated{nullptr, true, {}};
+    }
+    krc::irgen::CIRGen irgen(sema, *ast, profile, diagnostics);
+    auto module = irgen.generate();
+    std::string verifier_error;
+    if (module) {
+        krc::ir::Verifier verifier;
+        if (!verifier.verify(*module, verifier_error)) {
+            return Generated{std::move(module), true, std::move(verifier_error)};
+        }
+    }
+    return Generated{std::move(module), diagnostics.has_errors(), std::move(verifier_error)};
+}
+
+Generated generate_in(std::string source, bool cxx) {
+    return generate_for(std::move(source), krc::target::TargetId::Kr32, cxx);
+}
+
+Generated generate(std::string source) {
+    return generate_in(std::move(source), false);
+}
+
+Generated generate_cxx(std::string source) {
+    return generate_in(std::move(source), true);
+}
+
+// A C++ source that includes a shipped header. The include roots are the ones
+// the CLI's `--sysroot` builds: the common headers, then the target's own bits.
+// The source tree's sysroot is the checked-in copy, so a header that stops
+// parsing fails here as well as through the CLI.
+Generated generate_cxx_with_sysroot(std::string source, krc::target::TargetId target) {
+    Preprocessor::Options options;
+    const std::filesystem::path root = std::filesystem::path(KRC_SOURCE_DIR) / "sysroot";
+    options.include_paths.emplace_back(root / "include");
+    options.include_paths.emplace_back(
+        root / std::string(krc::target::to_string(target)) / "include");
+    return generate_for(std::move(source), target, true, std::move(options));
+}
+
+// Counts the calls and invokes of `callee` in every function named
+// `function_name`. An overloaded member has one function per signature, so the
+// caller names the exact symbol it expects rather than the plain spelling.
+std::size_t count_calls(const krc::ir::Module& module, std::string_view function_name,
+                        std::string_view callee) {
+    std::size_t count = 0;
+    for (const auto& function : module.functions()) {
+        if (!function || function->name != std::string(function_name)) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target_function =
+                    dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+                if (target_function && target_function->name == std::string(callee)) {
+                    ++count;
+                }
+            }
+        }
+    }
+    return count;
+}
+
+Generated generate_kr216(std::string source) {
+    return generate_for(std::move(source), krc::target::TargetId::Kr216, false);
+}
+
+Generated generate_cxx_kr232(std::string source) {
+    return generate_for(std::move(source), krc::target::TargetId::Kr232, true);
+}
+
+}  // namespace
+
+TEST_CASE("KR216 IRGen types an unsuffixed integer literal by its value") {
+    const auto generated = generate_kr216(R"SRC(
+long f(void) {
+    long x = 32768;
+    return x;
+}
+)SRC");
+    REQUIRE(generated.module);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto printed = out.str();
+    CHECK(printed.find("store i32 32768") != std::string::npos);
+    CHECK(printed.find("sext i16 32768") == std::string::npos);
+}
+
+TEST_CASE("C IRGen lowers a scalar function") {
+    const auto generated = generate(R"SRC(
+int add(int left, int right) {
+    return left + right;
+}
+int main(void) {
+    return add(1, 2);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    CHECK(generated.module->functions().size() == 2);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("define i32 @add(i32 %left, i32 %right)") != std::string::npos);
+    CHECK(text.find("call i32 @add(i32 1, i32 2)") != std::string::npos);
+}
+
+TEST_CASE("C IRGen lowers the hello program to verified IR") {
+    const auto generated = generate(R"SRC(
+int putchar(int c);
+void exit(int code);
+
+int main(void) {
+    char *message = "Hello, KR32!\n";
+    while (*message) {
+        putchar(*message);
+        message = message + 1;
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    CHECK(generated.module->globals().size() == 1);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("declare i32 @putchar(i32)") != std::string::npos);
+    CHECK(text.find("@.str.0 = constant") != std::string::npos);
+    CHECK(text.find("define i32 @main()") != std::string::npos);
+    CHECK(text.find("while.cond") != std::string::npos);
+    CHECK(text.find("call i32 @putchar") != std::string::npos);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+    CHECK(assembly->find("PUSH R7") != std::string::npos);
+    CHECK(assembly->find("CALL putchar") != std::string::npos);
+    CHECK(assembly->find(".global main") != std::string::npos);
+    CHECK(assembly->find("HALT ; unsupported") == std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
+                    assemble_error);
+    CHECK_FALSE(assembled.text.empty());
+    CHECK_FALSE(assembled.data.empty());
+    CHECK(assembled.relocations.size() >= 9);
+    const auto has_symbol = [&](std::string_view symbol) {
+        return std::any_of(assembled.relocations.begin(), assembled.relocations.end(),
+                           [&](const krc::asmkr32::AssembledRelocation& relocation) {
+                               return relocation.symbol == symbol;
+                           });
+    };
+    CHECK(has_symbol(".str.0"));
+    CHECK(has_symbol("putchar"));
+}
+
+TEST_CASE("KR32 emits a global's declared alignment") {
+    const auto generated = generate(
+        "char narrow = 1;\n"
+        "double wide = 2.5;\n"
+        "int word = 3;\n");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    // The `.align` value is the declaration's alignment, not a fixed four: a
+    // `double` asks for eight, a `char` for one, an `int` for four.
+    CHECK(assembly->find("        .align 1\nnarrow:") != std::string::npos);
+    CHECK(assembly->find("        .align 8\nwide:") != std::string::npos);
+    CHECK(assembly->find("        .align 4\nword:") != std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
+                    assemble_error);
+    // The tracked maximum is what the KRO writer puts in the section record, so
+    // the linker aligns the merged `.data` base to the same boundary.
+    CHECK(assembled.data_alignment == 8);
+}
+
+TEST_CASE("KR232 emits a global's declared alignment") {
+    const auto generated = generate_for(
+        "char narrow = 1;\n"
+        "double wide = 2.5;\n",
+        krc::target::TargetId::Kr232, false);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    CHECK(assembly->find("  .align 8\nwide:") != std::string::npos);
+    CHECK(assembly->find("  .align 1\nnarrow:") != std::string::npos);
+
+    krc::asm_kr232::AssembledProgram program;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(
+        krc::asm_kr232::assemble(*assembly, "globals.c", program, assemble_error),
+        assemble_error);
+    // The assembler raises the section's recorded alignment to the strictest
+    // directive, which the object writer carries to the linker.
+    CHECK(program.program.sections[1].alignment == 8);
+}
+
+TEST_CASE("C IRGen lowers structs and recursive pointers") {
+    const auto generated = generate(R"SRC(
+struct Node {
+    int value;
+    struct Node *next;
+};
+int main(void) {
+    struct Node node;
+    node.value = 5;
+    node.next = 0;
+    return node.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+    // `node.next` sits at byte offset 4, so the member offset is carried by the
+    // ADD itself. The semantic property is that a constant offset needs no stride
+    // arithmetic at all, which is what the absence of a multiply asserts; the old
+    // check looked for `MOV R1, #4`, an incidental register assignment that any
+    // unrelated change could move (docs/optimize.md §9 tier 2).
+    CHECK(assembly->find("ADD R0, R0, #4") != std::string::npos);
+    CHECK(assembly->find("MUL") == std::string::npos);
+    CHECK(assembly->find("HALT ; unsupported") == std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
+                    assemble_error);
+    CHECK_FALSE(assembled.text.empty());
+}
+
+TEST_CASE("KR32 backend carries a constant operand in the instruction") {
+    const auto generated = generate(R"SRC(
+int add_seven(int value) { return 7 + value; }
+int sub_five(int value) { return value - 5; }
+int less_seven(int value) { return value < 7; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    CHECK(assembly->find("ADD R0, R0, #7") != std::string::npos);
+    CHECK(assembly->find("SUB R0, R0, #5") != std::string::npos);
+    CHECK(assembly->find("CMP R0, #7") != std::string::npos);
+    // 7 + value puts the literal on the left; the op is commutative, so it
+    // becomes the instruction's literal operand and never reaches a register.
+    CHECK(assembly->find("MOV R0, #7") == std::string::npos);
+    CHECK(assembly->find("MOV R1, #5") == std::string::npos);
+}
+
+TEST_CASE("KR32 backend keeps a register operand for a constant outside the inline field") {
+    const auto generated = generate(R"SRC(
+int at_limit(int value) { return value + 1023; }
+int past_limit(int value) { return value + 1024; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // 1023 is the largest value the eleven-bit inline field holds.
+    CHECK(assembly->find("ADD R0, R0, #1023") != std::string::npos);
+    CHECK(assembly->find("MOV R1, #1024") != std::string::npos);
+}
+
+TEST_CASE("KR32 backend folds a constant element index into the address") {
+    const auto generated = generate(R"SRC(
+int third(int *values) { return values[3]; }
+int member(struct Pair { int first; int second; } *pair) { return pair->second; }
+int walk(int *values, int index) { return values[index]; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // values[3] is 3 * sizeof(int) bytes from the base, so the index never
+    // reaches a register and no stride multiply is emitted for it.
+    CHECK(assembly->find("ADD R0, R0, #12") != std::string::npos);
+    CHECK(assembly->find("ADD R0, R0, #4") != std::string::npos);
+    // A computed index still scales in a register; the fold is for literals.
+    CHECK(assembly->find("MUL R1, R1, #4") != std::string::npos);
+}
+
+TEST_CASE("KR32 backend branches on a comparison without materialising a boolean") {
+    const auto generated = generate(R"SRC(
+int classify(int value) {
+    if (value < 5) return 1;
+    return 2;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // The comparison reaches the branch directly, so no boolean is built in R2
+    // and stored to a slot.
+    CHECK(assembly->find("CMP R0, #5") != std::string::npos);
+    CHECK(assembly->find(".icmp.") == std::string::npos);
+}
+
+TEST_CASE("KR32 backend materialises a comparison that another use reads") {
+    const auto generated = generate(R"SRC(
+int reuse(int left, int right) {
+    int compared = left < right;
+    return compared + compared;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // Two uses: the value is needed beyond the branch, so the boolean survives.
+    CHECK(assembly->find(".icmp.") != std::string::npos);
+}
+
+TEST_CASE("KR32 backend does not fold a 64-bit comparison into a branch") {
+    const auto generated = generate(R"SRC(
+int wide(long long left, long long right) {
+    if (left < right) return 1;
+    return 2;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // A 64-bit comparison is a sequence over the register pair, so its flags are
+    // not the ones a conditional branch tests: the materialised form stays.
+    CHECK(assembly->find(".icmp64.") != std::string::npos);
+}
+
+TEST_CASE("KR32 backend addresses a local without a LEA") {
+    const auto generated = generate(R"SRC(
+int local(int value) {
+    int stored = value + 1;
+    return stored;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // The local's slot is addressed by the load and the store themselves, so no
+    // LEA computes its address and no instruction loads it indirectly.
+    CHECK(assembly->find("LOAD R0, [R7 + ") != std::string::npos);
+    CHECK(assembly->find("LEA R0, [R7 + 8]\n        LOAD R0, [R0]") == std::string::npos);
+}
+
+TEST_CASE("C IRGen initialises a record from an overloaded operator result") {
+    const auto generated = generate_cxx(R"SRC(
+struct Value {
+    int amount;
+    Value operator+(const Value& other) const {
+        Value result;
+        result.amount = amount + other.amount;
+        return result;
+    }
+};
+int total(void) {
+    Value left;
+    Value right;
+    left.amount = 2;
+    right.amount = 3;
+    Value sum = left + right;
+    return sum.amount;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    // An operator call is a binary expression, not a call expression; before the
+    // temporary was materialised this reported "expression is not an lvalue" and
+    // left the module failing the verifier.
+    CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("The shipped <vector> header lowers element insert and erase") {
+    // This is a unit-level check of the header itself: the source includes the
+    // real `<vector>` from the sysroot and the case asserts on the IR every
+    // member body lowers to, without a VM or a linker. Both targets the header
+    // ships for are compiled.
+    for (const auto target : {krc::target::TargetId::Kr32, krc::target::TargetId::Kr232}) {
+        const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <vector>
+
+struct Item {
+    int value;
+    Item() : value(0) {}
+    Item(const Item& other) : value(other.value) {}
+    Item& operator=(const Item& other) { value = other.value; return *this; }
+    ~Item() {}
+};
+
+int use(void) {
+    std::vector<Item> items;
+    items.push_back(Item());
+    items.insert(items.begin(), Item());
+    items.erase(items.begin());
+    items.erase(items.begin(), items.end());
+    return items.empty() ? 0 : 1;
+}
+)SRC",
+                                                     target);
+        CHECK_FALSE(generated.had_errors);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        // Insert constructs the new slot and shifts the elements after it with
+        // the element's own assignment operator, not a raw field copy. The
+        // member is now part of an overload set, so its symbol carries the
+        // parameter signature (ADR 0071).
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_RItem",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_RItem",
+                          "Item_op_eq_lvalue") >= 2);
+        // Erase shifts the survivors with the assignment operator and destroys
+        // each removed element through the vector's helper.
+        CHECK(count_calls(*generated.module, "vector__Item_erase", "Item_op_eq_lvalue") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_erase", "vector__Item_destroy") == 1);
+    }
+}
+
+TEST_CASE("The shipped <vector> header lowers resize, emplace_back and the insert forms") {
+    // The growth slice of the header: `emplace_back()` constructs through the
+    // header's value-initialisation helper, `resize` grows through the same
+    // helper and shrinks through the element destructor, and the fill and range
+    // insert overloads are distinct symbols that construct their new slots and
+    // shift by assignment. `at` lowers its bound check to the out_of_range
+    // constructor. Both targets the header ships for are compiled.
+    for (const auto target : {krc::target::TargetId::Kr32, krc::target::TargetId::Kr232}) {
+        const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <vector>
+
+struct Item {
+    int value;
+    Item() : value(0) {}
+    Item(const Item& other) : value(other.value) {}
+    Item& operator=(const Item& other) { value = other.value; return *this; }
+    ~Item() {}
+};
+
+int use(void) {
+    std::vector<Item> items;
+    items.push_back(Item());
+    Item extra[1];
+    items.emplace_back();
+    items.resize(4);
+    items.resize(1);
+    items.resize(3, Item());
+    items.insert(items.begin(), 2, Item());
+    items.insert(items.begin(), extra, extra + 1);
+    const std::vector<Item>& view = items;
+    return items.at(0).value + view.at(0).value;
+}
+)SRC",
+                                                     target);
+        CHECK_FALSE(generated.had_errors);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        // Value-initialisation zeroes the slot and then default-constructs the
+        // element; emplace_back and both resizes reach it.
+        CHECK(count_calls(*generated.module, "vector__Item_value_construct", "memset") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_value_construct",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_emplace_back",
+                          "vector__Item_value_construct") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul",
+                          "vector__Item_value_construct") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul",
+                          "vector__Item_destroy") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul_RItem",
+                          "vector__Item_value_construct") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_resize__ul_RItem",
+                          "Item_op_eq_lvalue") == 1);
+        // The fill insert default-constructs its new slots and runs the
+        // element's assignment for the shift and for each filled slot.
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_ul_RItem",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_ul_RItem",
+                          "Item_op_eq_lvalue") == 2);
+        // The range insert does the same from the source range.
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_pRItem_pRItem",
+                          "Item_ctor_0_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_insert__pRItem_pRItem_pRItem",
+                          "Item_op_eq_lvalue") == 2);
+        // `at` on both receivers builds the out_of_range it throws.
+        CHECK(count_calls(*generated.module, "vector__Item_at",
+                          "out_of_range_ctor_1_value") == 1);
+        CHECK(count_calls(*generated.module, "vector__Item_at__const",
+                          "out_of_range_ctor_1_value") == 1);
+    }
+}
+
+TEST_CASE("-O1 removes a branch to the label that follows it") {
+    // The shape every function tail has: a jump to the epilogue label, which is
+    // the next thing emitted. The jump is dead and the label stays.
+    const std::string tail =
+        "        JMP .Lmain.ret\n"
+        ".Ldbg.main.7:\n"
+        ".Lmain.ret:\n"
+        "        RET\n";
+    const auto optimized = krc::backend::remove_redundant_jumps(tail);
+    CHECK(optimized.find("JMP") == std::string::npos);
+    CHECK(optimized.find(".Lmain.ret:") != std::string::npos);
+    CHECK(optimized.find("RET") != std::string::npos);
+
+    // A jump to a label that is not next is live, and so is a conditional one.
+    const std::string live =
+        "        JMP .Lmain.ret\n"
+        "        MOV R0, #1\n"
+        ".Lmain.ret:\n"
+        "        RET\n";
+    CHECK(krc::backend::remove_redundant_jumps(live).find("JMP .Lmain.ret") !=
+          std::string::npos);
+    const std::string conditional =
+        "        JNZ .Lcond\n"
+        ".Lcond:\n"
+        "        RET\n";
+    CHECK(krc::backend::remove_redundant_jumps(conditional).find("JNZ") !=
+          std::string::npos);
+
+    // KR16's unconditional branch is `BRA`, and its register form has no label.
+    const std::string kr16 =
+        "    BRA .Lkr16.ret\n"
+        ".Lkr16.ret:\n"
+        "    RET\n";
+    CHECK(krc::backend::remove_redundant_jumps(kr16).find("BRA") == std::string::npos);
+    CHECK(krc::backend::remove_redundant_jumps("    JMP R3\n").find("JMP R3") !=
+          std::string::npos);
+}
+
+namespace {
+
+// A diamond whose join reads a `phi`. IRGen never builds one — it stages such
+// values through an alloca — so this is hand-built to exercise the lowering the
+// pass layer will depend on (docs/optimize.md E6).
+void build_phi_diamond(krc::ir::Module& module) {
+    const auto i32 = module.types().int_type(32);
+    const auto i1 = module.types().int_type(1);
+    const auto type = module.types().function_type(
+        i32, std::vector<krc::ir::TypePtr>{i32, i32, i32});
+    auto* function = module.add_function("pick", type, krc::ir::Linkage::External);
+    auto* flag = function->add_parameter(i32, "flag");
+    auto* left = function->add_parameter(i32, "left");
+    auto* right = function->add_parameter(i32, "right");
+    auto* entry = function->add_block("entry");
+    auto* take_left = function->add_block("take.left");
+    auto* take_right = function->add_block("take.right");
+    auto* join = function->add_block("join");
+
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* condition =
+        builder.create_icmp(krc::ir::ICmpPredicate::Ne, flag, module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, take_left, take_right);
+
+    builder.set_insert_point(take_left);
+    builder.create_br(join);
+
+    builder.set_insert_point(take_right);
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    auto* result = builder.create_phi(i32, "result");
+    result->type = i32;
+    result->incoming.push_back({left, take_left});
+    result->incoming.push_back({right, take_right});
+    builder.create_ret(result);
+    static_cast<void>(i1);
+}
+
+}  // namespace
+
+TEST_CASE("A phi's value is written on the incoming edges") {
+    // A phi has no code of its own. Each predecessor must store its incoming
+    // value before branching, and the join must read the slot the edges wrote.
+    for (const auto target : {krc::target::TargetId::Kr32, krc::target::TargetId::Kr16}) {
+        krc::ir::Module module(target);
+        build_phi_diamond(module);
+        const auto& profile = krc::target::get_target(target);
+
+        std::string assembly_error;
+        std::optional<std::string> assembly;
+        if (target == krc::target::TargetId::Kr32) {
+            krc::backend::Kr32Backend backend(module, profile);
+            assembly = backend.emit(assembly_error);
+        } else {
+            krc::backend::Kr16Backend backend(module, profile);
+            assembly = backend.emit(assembly_error);
+        }
+        REQUIRE_MESSAGE(assembly, assembly_error);
+        CHECK(assembly_error.empty());
+        CHECK(assembly->find("phi on a critical edge") == std::string::npos);
+        CHECK(assembly->find("HALT") == std::string::npos);
+        // Both arms carry a store into the phi's slot before their branch. The
+        // two targets spell a store differently, so the check accepts either.
+        for (const std::string arm : {".Lpick.take.left:", ".Lpick.take.right:"}) {
+            const auto start = assembly->find(arm);
+            REQUIRE(start != std::string::npos);
+            const auto end = assembly->find("\n.L", start + arm.size());
+            const auto body = assembly->substr(start, end - start);
+            const bool stored = body.find("STORE R0, [") != std::string::npos ||
+                                body.find("ST [SP+") != std::string::npos;
+            CHECK(stored);
+        }
+    }
+}
+
+TEST_CASE("Empty-block elimination removes an empty arm and keeps an EH block") {
+    const auto generated = generate(R"SRC(
+int choose(int a, int b) {
+    int result = 0;
+    if (a > b) { result = 1; }
+    return result;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto blocks_before = [&] {
+        std::size_t total = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (function) {
+                total += function->blocks.size();
+            }
+        }
+        return total;
+    }();
+    const auto change = krc::ir::empty_block_elimination(*generated.module);
+    const auto blocks_after = [&] {
+        std::size_t total = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (function) {
+                total += function->blocks.size();
+            }
+        }
+        return total;
+    }();
+    // The empty else arm is a block whose only instruction is the branch.
+    CHECK(blocks_after < blocks_before);
+    CHECK(change.instructions_removed == blocks_before - blocks_after);
+
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    CHECK(verifier.verify(*generated.module, verify_error));
+
+    // A landing pad is never a jump to a jump. The count is unchanged by the
+    // pass, and the module still verifies.
+    const auto guarded = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+int guarded(int value) {
+    try {
+        if (value < 0) {
+            Error raised;
+            raised.code = value;
+            throw raised;
+        }
+        return value;
+    } catch (Error& caught) {
+        return caught.code;
+    }
+}
+)SRC");
+    CHECK_FALSE(guarded.had_errors);
+    REQUIRE(guarded.module);
+    const auto count_pads = [&] {
+        std::size_t total = 0;
+        for (const auto& function : guarded.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (instruction && instruction->opcode == krc::ir::Opcode::LandingPad) {
+                        ++total;
+                    }
+                }
+            }
+        }
+        return total;
+    }();
+    static_cast<void>(krc::ir::empty_block_elimination(*guarded.module));
+    std::size_t pads_after = 0;
+    for (const auto& function : guarded.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (instruction && instruction->opcode == krc::ir::Opcode::LandingPad) {
+                    ++pads_after;
+                }
+            }
+        }
+    }
+    CHECK(pads_after == count_pads);
+    CHECK(verifier.verify(*guarded.module, verify_error));
+}
+
+TEST_CASE("A by-value catch copies through the copy constructor and destroys the copy") {
+    const auto generated = generate_cxx(R"SRC(
+struct Tracked {
+    int value;
+    Tracked() { value = 1; }
+    Tracked(const Tracked& other) { value = other.value; }
+    ~Tracked() { value = 0; }
+};
+static void raise() {
+    Tracked tracked;
+    throw tracked;
+}
+int main() {
+    try {
+        raise();
+    } catch (Tracked caught) {
+        return caught.value;
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Callees reached from `main`, by symbol name. The copy constructor call is
+    // the handler's copy-initialisation, and the destructor call is the same
+    // copy's end-of-handler destruction. The copy runs as an invoke into the
+    // handler's copy pad, so its call and the code after it live in the
+    // invoke's continuation block rather than in `catch.handler` itself; the
+    // thrown local's own destructor is in `raise`, which is why this counts
+    // only main.
+    const auto handler_calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function || function->name != "main") {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(handler_calls("Tracked_ctor_1_lvalue") == 1);
+    // The one copy is destroyed on the path the handler takes and again in the
+    // cleanup pad that protects a throw out of the handler body; both are call
+    // sites for the same object, so the test asks that destruction is emitted,
+    // not how many blocks emit it. `exceptions.cpp` asserts the runtime count.
+    CHECK(handler_calls("__krc_member_dtor_Tracked") >= 1);
+}
+
+TEST_CASE("An unnamed by-value catch copy-initialises its temporary") {
+    const auto generated = generate_cxx(R"SRC(
+struct Tracked {
+    int value;
+    Tracked() { value = 1; }
+    Tracked(const Tracked& other) { value = other.value; }
+    ~Tracked() { value = 0; }
+};
+static void raise() {
+    Tracked tracked;
+    throw tracked;
+}
+int main() {
+    try {
+        raise();
+    } catch (Tracked) {
+        return 0;
+    }
+    return 1;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // `catch (T)` is a by-value handler with no name to bind; the parameter
+    // object still exists, so its copy constructor and destructor run. The copy
+    // is an invoke into the handler's copy pad, so the destruction after it is
+    // in the invoke's continuation block; main is counted so the thrown local's
+    // destructor in `raise` is not.
+    const auto handler_calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function || function->name != "main") {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(handler_calls("Tracked_ctor_1_lvalue") == 1);
+    // The one copy is destroyed on the path the handler takes and again in the
+    // cleanup pad that protects a throw out of the handler body; both are call
+    // sites for the same object, so the test asks that destruction is emitted,
+    // not how many blocks emit it. `exceptions.cpp` asserts the runtime count.
+    CHECK(handler_calls("__krc_member_dtor_Tracked") >= 1);
+}
+
+TEST_CASE("A by-value catch slices a polymorphic exception to the handler type") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual int kind() const { return 1; }
+    int code;
+};
+struct Derived : Base {
+    int kind() const override { return 2; }
+};
+static void raise() {
+    Derived derived;
+    derived.code = 3;
+    throw derived;
+}
+int main() {
+    try {
+        raise();
+    } catch (Base base) {
+        Base& reference = base;
+        return reference.kind();
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // A field-wise copy of the thrown Derived would carry Derived's vptr across;
+    // the handler's copy installs the handler's static type's table. The copy is
+    // an invoke into the handler's copy pad, so the install follows it in the
+    // invoke's continuation block; main is counted to exclude the thrown local's
+    // own construction in `raise`.
+    const auto handler_references = [&](std::string_view global_name) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function || function->name != "main") {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction || instruction->opcode != krc::ir::Opcode::BitCast ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* global =
+                        dynamic_cast<const krc::ir::GlobalVariable*>(
+                            instruction->operands.front());
+                    if (global && global->name == global_name) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(handler_references("_ZTVBase") == 1);
+    CHECK(handler_references("_ZTVDerived") == 0);
+}
+
+TEST_CASE("A by-value catch copy runs a nested member's copy constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() { value = 0; }
+    Inner(const Inner& other) { value = other.value; }
+};
+struct Outer {
+    Inner inner;
+    int code;
+};
+static void raise(int code) {
+    Outer outer;
+    outer.inner.value = code;
+    outer.code = code;
+    throw outer;
+}
+int main() {
+    try {
+        raise(5);
+    } catch (Outer caught) {
+        return caught.inner.value + caught.code;
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Outer declares no copy constructor, so the handler's implicit copy must
+    // recurse: the nested `Inner` member's copy constructor is the one call.
+    const krc::ir::Instruction* member_copy = nullptr;
+    const auto calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                        member_copy = instruction.get();
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(calls("Inner_ctor_1_lvalue") == 1);
+    // The nested copy is an invoke into the handler's copy pad as well, so a
+    // throw from the member's copy constructor is what terminates the program.
+    REQUIRE(member_copy != nullptr);
+    CHECK(member_copy->opcode == krc::ir::Opcode::Invoke);
+    CHECK(member_copy->successors.size() == 2);
+    REQUIRE(member_copy->successors.size() == 2);
+    REQUIRE(member_copy->successors[1] != nullptr);
+    CHECK(member_copy->successors[1]->name.rfind("catch.copy.pad", 0) == 0);
+}
+
+TEST_CASE("A throwing handler-parameter copy constructor terminates the catch") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    Bomb() { value = 1; }
+    Bomb(const Bomb& other) {
+        Error error;
+        error.code = other.value;
+        throw error;
+    }
+};
+static void raise() {
+    Bomb bomb;
+    throw bomb;
+}
+int main() {
+    try {
+        try {
+            raise();
+        } catch (Bomb caught) {
+            return caught.value;
+        }
+    } catch (...) {
+        return 99;
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The copy construction is an invoke, and its landing pad ends the catch the
+    // handler had begun (`__cxa_end_catch`) and then terminates through the
+    // runtime's uncaught path instead of resuming the new exception outward.
+    const krc::ir::Instruction* copy_invoke = nullptr;
+    const krc::ir::BasicBlock* copy_pad = nullptr;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() ||
+                    !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "Bomb_ctor_1_lvalue") {
+                    copy_invoke = instruction.get();
+                    for (const auto* successor : instruction->successors) {
+                        if (successor) {
+                            copy_pad = successor;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    REQUIRE(copy_invoke != nullptr);
+    REQUIRE(copy_pad != nullptr);
+    CHECK(copy_pad->name.rfind("catch.copy.pad", 0) == 0);
+    CHECK(copy_invoke->successors.size() == 2);
+
+    // Walk the pad's chain (an invoke's normal edge adds one block per call) and
+    // record what it reaches. The chain is linear and ends in `unreachable`.
+    std::vector<std::string> callees;
+    std::size_t resumes = 0;
+    const krc::ir::BasicBlock* block = copy_pad;
+    for (std::size_t step = 0; block && step < 16; ++step) {
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            if (instruction->opcode == krc::ir::Opcode::Resume) {
+                ++resumes;
+            }
+            if ((instruction->opcode == krc::ir::Opcode::Call ||
+                 instruction->opcode == krc::ir::Opcode::Invoke) &&
+                !instruction->operands.empty() && instruction->operands.front()) {
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target) {
+                    callees.push_back(target->name);
+                }
+            }
+        }
+        const auto* terminator = block->terminator();
+        if (!terminator || terminator->opcode == krc::ir::Opcode::Unreachable ||
+            terminator->successors.empty()) {
+            break;
+        }
+        block = terminator->successors.front();
+    }
+    CHECK(std::find(callees.begin(), callees.end(), "__cxa_end_catch") !=
+          callees.end());
+    CHECK(std::find(callees.begin(), callees.end(), "__krc_eh_terminate") !=
+          callees.end());
+    CHECK(std::find(callees.begin(), callees.end(), "_Unwind_Resume") ==
+          callees.end());
+    CHECK(resumes == 0);
+}
+
+TEST_CASE("A try body's cleanup pad leaves an enclosing scope's objects alone") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Outer {
+    int value;
+    ~Outer() { value = 0; }
+};
+int main() {
+    Outer outer;
+    outer.value = 5;
+    int code = 0;
+    try {
+        Error error;
+        error.code = 1;
+        throw error;
+    } catch (Error& error) {
+        code = error.code + outer.value;
+    }
+    return code;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The try body owns nothing of its own, so its `throw` unwinds straight
+    // into the catch pad: the object declared before the `try` belongs to the
+    // enclosing chain, not to a body pad. A pad that started its snapshot at
+    // zero destroyed that object before the handler ran and again at scope exit.
+    const krc::ir::Instruction* throw_invoke = nullptr;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "main") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "__cxa_throw") {
+                    throw_invoke = instruction.get();
+                }
+            }
+        }
+    }
+    REQUIRE(throw_invoke != nullptr);
+    REQUIRE(throw_invoke->successors.size() == 2);
+    REQUIRE(throw_invoke->successors[1] != nullptr);
+    CHECK(throw_invoke->successors[1]->name == "catch.pad");
+}
+
+TEST_CASE("A nested try body's cleanup pad leaves a by-value handler parameter alone") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Tracked {
+    int value;
+    ~Tracked() { value = 0; }
+};
+struct Other {
+    int code;
+    ~Other() { code = 0; }
+};
+static void raise_tracked(int value) {
+    Tracked tracked;
+    tracked.value = value;
+    throw tracked;
+}
+int main() {
+    int sum = 0;
+    try {
+        raise_tracked(7);
+    } catch (Tracked caught) {
+        sum = caught.value;
+        try {
+            Other other;
+            other.code = 2;
+            throw other;
+        } catch (Other& nested) {
+            sum = sum + caught.value + nested.code;
+        }
+    }
+    return sum;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The pad the nested `throw` unwinds into protects only the nested try
+    // body, so it destroys `other` and not the handler's parameter. A pad that
+    // started at zero carried both, destroying the parameter before the nested
+    // handler ran and again when the outer handler exited.
+    const krc::ir::Instruction* throw_invoke = nullptr;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "main") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "__cxa_throw") {
+                    throw_invoke = instruction.get();
+                }
+            }
+        }
+    }
+    REQUIRE(throw_invoke != nullptr);
+    REQUIRE(throw_invoke->successors.size() == 2);
+    const krc::ir::BasicBlock* body_pad = throw_invoke->successors[1];
+    REQUIRE(body_pad != nullptr);
+    CHECK(body_pad->name.rfind("cleanup.pad", 0) == 0);
+    bool destroys_body_object = false;
+    bool destroys_handler_copy = false;
+    for (const auto& instruction : body_pad->instructions) {
+        if (!instruction ||
+            (instruction->opcode != krc::ir::Opcode::Call &&
+             instruction->opcode != krc::ir::Opcode::Invoke) ||
+            instruction->operands.empty() || !instruction->operands.front()) {
+            continue;
+        }
+        const auto* target =
+            dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+        if (!target) {
+            continue;
+        }
+        if (target->name == "__krc_member_dtor_Other") {
+            destroys_body_object = true;
+        }
+        if (target->name == "__krc_member_dtor_Tracked") {
+            destroys_handler_copy = true;
+        }
+    }
+    CHECK(destroys_body_object);
+    CHECK_FALSE(destroys_handler_copy);
+}
+
+namespace {
+
+// The invoke whose callee has `name`, and the pad it unwinds into. Searches
+// every function, which is enough for the single-function fixtures below.
+const krc::ir::Instruction* invoke_to(const krc::ir::Module& module,
+                                      std::string_view name) {
+    for (const auto& function : module.functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Invoke ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == name) {
+                    return instruction.get();
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+// The plain (non-unwinding) call whose callee has `name`, or null.
+const krc::ir::Instruction* call_to(const krc::ir::Module& module,
+                                    std::string_view name) {
+    for (const auto& function : module.functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    instruction->opcode != krc::ir::Opcode::Call ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == name) {
+                    return instruction.get();
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Whether the block calls (or invokes) the function `name`.
+bool block_calls(const krc::ir::BasicBlock& block, std::string_view name) {
+    for (const auto& instruction : block.instructions) {
+        if (!instruction ||
+            (instruction->opcode != krc::ir::Opcode::Call &&
+             instruction->opcode != krc::ir::Opcode::Invoke) ||
+            instruction->operands.empty() || !instruction->operands.front()) {
+            continue;
+        }
+        const auto* target =
+            dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+        if (target && target->name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The block called `block_name` in `function_name`, or null.
+const krc::ir::BasicBlock* block_named(const krc::ir::Module& module,
+                                       std::string_view function_name,
+                                       std::string_view block_name) {
+    for (const auto& function : module.functions()) {
+        if (!function || function->name != function_name) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (block && block->name == block_name) {
+                return block.get();
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Whether the block's terminator branches to the block called `target_name`.
+bool block_branches_to(const krc::ir::BasicBlock& block, std::string_view target_name) {
+    const auto* terminator = block.terminator();
+    if (!terminator) {
+        return false;
+    }
+    for (const auto* successor : terminator->successors) {
+        if (successor && successor->name == target_name) {
+            return true;
+        }
+    }
+    return terminator->default_successor != nullptr &&
+           terminator->default_successor->name == target_name;
+}
+
+}  // namespace
+
+TEST_CASE("A destructor call unwinds into the terminate pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    ~Bomb() {
+        Error error;
+        error.code = 1;
+        throw error;
+    }
+};
+int main() {
+    Bomb bomb;
+    bomb.value = 2;
+    return bomb.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // A destructor is implicitly non-throwing (ADR 0068): the scope-exit call is
+    // an invoke whose landing pad calls __krc_eh_terminate, not an unwind.
+    const auto* destroy = invoke_to(*generated.module, "__krc_member_dtor_Bomb");
+    REQUIRE(destroy != nullptr);
+    REQUIRE(destroy->successors.size() == 2);
+    REQUIRE(destroy->successors[1] != nullptr);
+    CHECK(destroy->successors[1]->name == "noexcept.pad");
+    CHECK(block_calls(*destroy->successors[1], "__krc_eh_terminate"));
+    CHECK_FALSE(block_calls(*destroy->successors[1], "_Unwind_Resume"));
+}
+
+TEST_CASE("A by-value parameter copy constructor call unwinds into the terminate pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    Bomb() { value = 0; }
+    Bomb(const Bomb& other) {
+        Error error;
+        error.code = other.value;
+        throw error;
+    }
+};
+static void take(Bomb bomb) {
+    bomb.value = 100;
+}
+int main() {
+    Bomb bomb;
+    bomb.value = 3;
+    take(bomb);
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The in-class copy constructor makes the record non-trivial for a call
+    // (ADR 0066), so the caller copy-constructs the parameter object; the copy
+    // constructor is implicitly non-throwing, so that call terminates.
+    const auto* copy = invoke_to(*generated.module, "Bomb_ctor_1_lvalue");
+    REQUIRE(copy != nullptr);
+    REQUIRE(copy->successors.size() == 2);
+    REQUIRE(copy->successors[1] != nullptr);
+    CHECK(copy->successors[1]->name == "noexcept.pad");
+    CHECK(block_calls(*copy->successors[1], "__krc_eh_terminate"));
+}
+
+TEST_CASE("A noexcept(false) copy constructor propagates instead of terminating") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct Bomb {
+    int value;
+    Bomb() { value = 0; }
+    Bomb(const Bomb& other) noexcept(false) {
+        Error error;
+        error.code = other.value;
+        throw error;
+    }
+};
+static void take(Bomb bomb) {
+    bomb.value = 100;
+}
+int main() {
+    Bomb bomb;
+    bomb.value = 3;
+    take(bomb);
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The opt-out is what `noexcept(false)` asks for: the copy constructor is
+    // still a copy constructor (so the caller copies, ADR 0066), but it is
+    // potentially throwing, so its call is not routed to a terminate pad. The
+    // caller has no pad of its own, so the call stays a plain call.
+    CHECK(invoke_to(*generated.module, "Bomb_ctor_1_lvalue") == nullptr);
+    const auto* copy = call_to(*generated.module, "Bomb_ctor_1_lvalue");
+    REQUIRE(copy != nullptr);
+    CHECK(copy->opcode == krc::ir::Opcode::Call);
+}
+
+TEST_CASE("An in-class copy constructor is a non-trivial copy for a call") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner(int v) : value(v) {}
+    Inner(const Inner& other) : value(other.value) {}
+};
+struct Payload {
+    Inner inner;
+    int tail;
+};
+static int take_inner(Inner value) {
+    value.value = value.value + 1;
+    return value.value;
+}
+static int take_payload(Payload value) {
+    value.tail = value.tail + 1;
+    return value.inner.value;
+}
+int main() {
+    Inner inner(1);
+    Payload payload{Inner(2), 0};
+    return take_inner(inner) + take_payload(payload);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // A copy constructor defined in the class is a special member the record
+    // declares, so the record is non-trivial for a call: it travels as a hidden
+    // pointer and the caller copy-constructs the parameter object. The implicit
+    // copy of Payload recurses into the member's copy constructor, so the two
+    // call sites produce two copy-constructor calls.
+    const auto* function_names = &generated.module->functions();
+    const auto parameters_of = [&](std::string_view name) -> krc::ir::TypePtr {
+        for (const auto& function : *function_names) {
+            if (function && function->name == name && function->type &&
+                function->type->kind == krc::ir::TypeKind::Function &&
+                !function->type->parameters.empty()) {
+                return function->type->parameters.front();
+            }
+        }
+        return nullptr;
+    };
+    const auto hidden_pointer = [](krc::ir::TypePtr parameter) {
+        return parameter && parameter->kind == krc::ir::TypeKind::Pointer &&
+               parameter->element &&
+               parameter->element->kind == krc::ir::TypeKind::Struct;
+    };
+    CHECK(hidden_pointer(parameters_of("take_inner")));
+    CHECK(hidden_pointer(parameters_of("take_payload")));
+
+    std::size_t copies = 0;
+    for (const auto& function : *function_names) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (target && target->name == "Inner_ctor_1_lvalue") {
+                    ++copies;
+                }
+            }
+        }
+    }
+    CHECK(copies == 2);
+}
+
+TEST_CASE("A goto out of a block runs the block's destructor before the jump") {
+    const auto generated = generate_cxx(R"SRC(
+struct Guard {
+    int value;
+    ~Guard() { value = 0; }
+};
+int f() {
+    int skipped = 0;
+    {
+        Guard guard;
+        goto after;
+    }
+    skipped = 1;
+after:
+    return skipped;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The jump leaves the block, so its object's destructor runs on the way out:
+    // the forward jump branches through a block that runs it before reaching the
+    // label.
+    const auto* cleanup = block_named(*generated.module, "f", "goto.cleanup");
+    REQUIRE(cleanup != nullptr);
+    CHECK(block_calls(*cleanup, "__krc_member_dtor_Guard"));
+    // The cleanup block ends in the destructor's invoke (a throwing destructor
+    // terminates); its continuation branches to the label.
+    const auto* terminator = cleanup->terminator();
+    REQUIRE(terminator != nullptr);
+    REQUIRE_FALSE(terminator->successors.empty());
+    const auto* continuation = terminator->successors.front();
+    REQUIRE(continuation != nullptr);
+    CHECK(block_branches_to(*continuation, "label.after"));
+}
+
+TEST_CASE("A goto out of a catch handler ends the catch before the jump") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+struct HandlerGuard {
+    int value;
+    ~HandlerGuard() { value = 0; }
+};
+int f() {
+    int seen = 0;
+    try {
+        Error error;
+        error.code = 1;
+        throw error;
+    } catch (Error& error) {
+        HandlerGuard guard;
+        seen = error.code;
+        goto done;
+    }
+done:
+    return seen;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The handler is left, so its object is destroyed and `__cxa_end_catch`
+    // ends the catch (destroying the exception object) before the branch. Both
+    // happen on a path that reaches the label; the destructor is its own block
+    // and the end-catch follows in the next one.
+    bool destroys_handler_object = false;
+    bool ends_catch = false;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "f") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            if (block_calls(*block, "__krc_member_dtor_HandlerGuard")) {
+                destroys_handler_object = true;
+            }
+            if (block_branches_to(*block, "label.done") &&
+                block_calls(*block, "__cxa_end_catch")) {
+                ends_catch = true;
+            }
+        }
+    }
+    CHECK(destroys_handler_object);
+    CHECK(ends_catch);
+}
+
+TEST_CASE("A backward goto within a scope does not destroy the object it includes") {
+    const auto generated = generate_cxx(R"SRC(
+struct Guard {
+    int value;
+    ~Guard() { value = 0; }
+};
+int f() {
+    int i = 0;
+    Guard guard;
+again:
+    i = i + 1;
+    if (i < 3) {
+        goto again;
+    }
+    return guard.value + i;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // The label is inside the guard's scope, so the backward jump leaves no
+    // scope: the object is destroyed once, on the return path. The block that
+    // branches back to the label is not one of the destroyers.
+    std::size_t destroys = 0;
+    bool backward_jump_destroys = false;
+    for (const auto& function : generated.module->functions()) {
+        if (!function || function->name != "f") {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            if (block_calls(*block, "__krc_member_dtor_Guard")) {
+                ++destroys;
+                if (block_branches_to(*block, "label.again")) {
+                    backward_jump_destroys = true;
+                }
+            }
+        }
+    }
+    CHECK(destroys == 1);
+    CHECK_FALSE(backward_jump_destroys);
+}
+
+TEST_CASE("An ordinary implicit copy runs a nested member's and a base's copy constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    int base_value;
+    Base() { base_value = 1; }
+    Base(const Base& other) { base_value = other.base_value; }
+};
+struct Inner {
+    int value;
+    Inner() { value = 0; }
+    Inner(const Inner& other) { value = other.value; }
+};
+struct Outer : Base {
+    Inner inner;
+    int code;
+};
+int main() {
+    Outer original;
+    original.base_value = 3;
+    original.inner.value = 7;
+    original.code = 8;
+    Outer copy = original;
+    return copy.base_value + copy.inner.value + copy.code;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // `Outer copy = original;` has no copy constructor of its own, so the
+    // implicit copy must recurse into `Inner` and copy the `Base` subobject
+    // through Base's copy constructor, exactly as the catch copy does.
+    const auto calls = [&](std::string_view callee) {
+        std::size_t count = 0;
+        for (const auto& function : generated.module->functions()) {
+            if (!function) {
+                continue;
+            }
+            for (const auto& block : function->blocks) {
+                if (!block) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction ||
+                        (instruction->opcode != krc::ir::Opcode::Call &&
+                         instruction->opcode != krc::ir::Opcode::Invoke) ||
+                        instruction->operands.empty() ||
+                        !instruction->operands.front()) {
+                        continue;
+                    }
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == callee) {
+                        ++count;
+                    }
+                }
+            }
+        }
+        return count;
+    };
+    CHECK(calls("Inner_ctor_1_lvalue") == 1);
+    CHECK(calls("Base_ctor_1_lvalue") == 1);
+}
+
+namespace {
+
+// How many calls to `callee` one function emits. Call and invoke count alike: an
+// argument built inside a try is an invoke, and the question is whether the call
+// exists, not which terminator carries it.
+std::size_t calls_in(const krc::ir::Module& module, std::string_view function_name,
+                     std::string_view callee) {
+    std::size_t count = 0;
+    for (const auto& function : module.functions()) {
+        if (!function || function->name != function_name) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() || !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* target =
+                    dynamic_cast<const krc::ir::Function*>(instruction->operands.front());
+                if (target && target->name == callee) {
+                    ++count;
+                }
+            }
+        }
+    }
+    return count;
+}
+
+}  // namespace
+
+TEST_CASE("A by-value aggregate argument copy-constructs the parameter exactly once") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() { value = 1; }
+    Inner(const Inner& other) { value = other.value; }
+    ~Inner() { value = 0; }
+};
+struct Outer {
+    Inner inner;
+    int tail;
+};
+static int take(Outer value) {
+    value.tail = 7;
+    return value.tail;
+}
+int main() {
+    Outer original;
+    return take(original);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // `Outer` declares neither a copy constructor nor a destructor, but its
+    // `Inner` member does, so the record is non-trivial for a call: the parameter
+    // is a hidden pointer to the caller-built object rather than a value.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("@take(ptr<%Outer>") != std::string::npos);
+    // Exactly one copy construction of the parameter object, in the caller, and
+    // none in the callee: the callee works on the object it was handed.
+    CHECK(calls_in(*generated.module, "main", "Inner_ctor_1_lvalue") == 1);
+    CHECK(calls_in(*generated.module, "take", "Inner_ctor_1_lvalue") == 0);
+    // The callee owns the parameter object, so it is the one that destroys it.
+    CHECK(calls_in(*generated.module, "main", "__krc_member_dtor_Outer") >= 1);
+    CHECK(calls_in(*generated.module, "take", "__krc_member_dtor_Outer") >= 1);
+}
+
+TEST_CASE("A constructor and a method taking a record by value copy-construct it once each") {
+    const auto generated = generate_cxx(R"SRC(
+struct Tracker {
+    int value;
+    Tracker() { value = 1; }
+    Tracker(const Tracker& other) { value = other.value; }
+    ~Tracker() { value = 0; }
+};
+struct Consumer {
+    int total;
+    Consumer(Tracker value) { total = value.value; }
+    int add(Tracker value) const { return total + value.value; }
+};
+int main() {
+    Tracker source;
+    Consumer consumer(source);
+    return consumer.add(source);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Both the constructor call and the method call take the record by value, so
+    // each builds one parameter object at the call site in `main`; the callee
+    // bodies only use and destroy the object they were handed.
+    CHECK(calls_in(*generated.module, "main", "Tracker_ctor_1_lvalue") == 2);
+    CHECK(calls_in(*generated.module, "Consumer_ctor_1_value",
+                   "Tracker_ctor_1_lvalue") == 0);
+    CHECK(calls_in(*generated.module, "Consumer_add", "Tracker_ctor_1_lvalue") == 0);
+    CHECK(calls_in(*generated.module, "Consumer_ctor_1_value",
+                   "__krc_member_dtor_Tracker") >= 1);
+    CHECK(calls_in(*generated.module, "Consumer_add", "__krc_member_dtor_Tracker") >= 1);
+}
+
+TEST_CASE("A prvalue aggregate argument is materialised into the parameter object") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() { value = 1; }
+    Inner(const Inner& other) { value = other.value; }
+    ~Inner() { value = 0; }
+};
+struct Outer {
+    Inner inner;
+    int tail;
+};
+static Outer make() {
+    Outer result;
+    result.tail = 2;
+    return result;
+}
+static int take(Outer value) {
+    return value.tail;
+}
+int main() {
+    return take(make());
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // C++17 requires a parameter initialised from a prvalue to be elided, so the
+    // object `make` returns is the parameter object: its copy constructor must
+    // not run anywhere in the module.
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        CHECK(calls_in(*generated.module, function->name, "Inner_ctor_1_lvalue") == 0);
+    }
+    // It is still the callee's object, destroyed when `take` returns.
+    CHECK(calls_in(*generated.module, "take", "__krc_member_dtor_Outer") >= 1);
+}
+
+TEST_CASE("A small non-trivial record is passed by hidden pointer on KR32") {
+    const auto generated = generate_cxx(R"SRC(
+struct Small {
+    int value;
+    Small() { value = 1; }
+    Small(const Small& other) { value = other.value; }
+    ~Small() { value = 0; }
+};
+static int take(Small value) {
+    value.value = 7;
+    return value.value;
+}
+int main() {
+    Small original;
+    return take(original);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    // Four bytes would be the KR32 integer register class for a trivial record;
+    // a copy constructor and a destructor make it memory class instead, so the
+    // constructor and destructor can run (ADR 0066).
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("@take(ptr<%Small>") != std::string::npos);
+    CHECK(calls_in(*generated.module, "main", "Small_ctor_1_lvalue") == 1);
+    CHECK(calls_in(*generated.module, "take", "__krc_member_dtor_Small") >= 1);
+}
+
+TEST_CASE("A catch parameter that is not a class is diagnosed") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+int main() {
+    try {
+        Error error;
+        error.code = 1;
+        throw error;
+    } catch (int value) {
+        return value;
+    }
+    return 0;
+}
+)SRC");
+    CHECK(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+}
+
+TEST_CASE("Alloca promotion refuses a named variable and an escaping temporary") {
+    // `named` is a source variable: its alloca is `<name>.addr` and carries a V
+    // record, so promoting it would leave the debugger pointing at a dead slot.
+    // `&named` also makes the address escape, which is refused independently —
+    // this asserts the count is zero rather than which of the two rules fired.
+    const auto generated = generate(R"SRC(
+int named_local(int a) {
+    int named = a + 1;
+    int *taken = &named;
+    return *taken;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto change = krc::ir::alloca_promotion(*generated.module);
+    CHECK(change.instructions_removed == 0);
+
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    CHECK(verifier.verify(*generated.module, verify_error));
+}
+
+TEST_CASE("Copy propagation never merges two loads of one address") {
+    // `*p + *p` reads the same address twice. Two loads are two reads — a store
+    // could sit between them — so this pass must leave both, and the adds that
+    // consume them are not shareable either because their operands differ.
+    const auto generated = generate(R"SRC(
+int twice(int *pointer) { return *pointer + *pointer; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto change = krc::ir::copy_propagation(*generated.module);
+    CHECK(change.instructions_removed == 0);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Both reads survive: count the i32 loads rather than a generated name.
+    std::size_t loads = 0;
+    for (std::size_t at = text.find("= load i32"); at != std::string::npos;
+         at = text.find("= load i32", at + 1)) {
+        ++loads;
+    }
+    CHECK(loads == 2);
+
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    CHECK(verifier.verify(*generated.module, verify_error));
+}
+
+TEST_CASE("Dead code elimination removes an unused pure value and keeps effects") {
+    const auto generated = generate(R"SRC(
+int unused_then_used(int value) {
+    value + 1;
+    value * 2;
+    return value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto before = [&] {
+        std::size_t total = 0;
+        for (const auto& function : generated.module->functions()) {
+            for (const auto& block : function->blocks) {
+                total += block->instructions.size();
+            }
+        }
+        return total;
+    }();
+    const auto change = krc::ir::dead_code_elimination(*generated.module);
+    // Two discarded expressions, and whatever fed them.
+    CHECK(change.instructions_removed >= 2);
+    std::size_t after = 0;
+    for (const auto& function : generated.module->functions()) {
+        for (const auto& block : function->blocks) {
+            after += block->instructions.size();
+        }
+    }
+    CHECK(after == before - change.instructions_removed);
+    // The store of the parameter and the return are effects, not dead values.
+    std::ostringstream printed;
+    krc::ir::print_module(*generated.module, printed);
+    CHECK(printed.str().find("ret i32") != std::string::npos);
+
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    CHECK(verifier.verify(*generated.module, verify_error));
+}
+
+TEST_CASE("A dereference through a volatile pointer is a volatile access") {
+    // The qualifier is on the declared pointee type, and the IR type carries none,
+    // so IRGen has to read it from the binding. The negative control in the same
+    // test is what makes the assertion mean something: an ordinary pointer's
+    // dereference must stay ordinary.
+    const auto volatile_case = generate(R"SRC(
+int through_volatile(volatile int *counter) {
+    int observed = *counter;
+    *counter = observed + 1;
+    return observed;
+}
+)SRC");
+    CHECK_FALSE(volatile_case.had_errors);
+    REQUIRE(volatile_case.module);
+    CHECK(volatile_case.verifier_error.empty());
+    std::ostringstream volatile_ir;
+    krc::ir::print_module(*volatile_case.module, volatile_ir);
+    const auto text = volatile_ir.str();
+    CHECK(text.find(", volatile") != std::string::npos);
+
+    const auto plain_case = generate(R"SRC(
+int through_plain(int *counter) {
+    int observed = *counter;
+    *counter = observed + 1;
+    return observed;
+}
+)SRC");
+    CHECK_FALSE(plain_case.had_errors);
+    REQUIRE(plain_case.module);
+    CHECK(plain_case.verifier_error.empty());
+    std::ostringstream plain_ir;
+    krc::ir::print_module(*plain_case.module, plain_ir);
+    CHECK(plain_ir.str().find(", volatile") == std::string::npos);
+}
+
+TEST_CASE("Dead code elimination keeps a volatile access") {
+    // The negative test docs/optimize.md §9 tier 1 names: a `volatile` access is
+    // an observable effect, so DCE must not remove it even when nothing reads the
+    // result. It is built by hand rather than from a source string: IRGen does set
+    // the flag for a declared volatile object, a volatile global and a member
+    // reached through a volatile-qualified struct pointer, but **not** for a plain
+    // `*p` through a volatile-qualified pointer, which is the case a source
+    // string would most naturally exercise. That gap is recorded in
+    // implementation.md (2026-11-19T00:55); this test covers the pass's rule.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    const auto pointer = module.types().pointer_type(i32);
+    const auto type = module.types().function_type(i32, std::vector<krc::ir::TypePtr>{pointer});
+    auto* function = module.add_function("touched", type, krc::ir::Linkage::External);
+    auto* counter = function->add_parameter(pointer, "counter");
+    auto* entry = function->add_block("entry");
+
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* loaded = builder.create_load(i32, counter, true, 0, "observed");
+    auto* incremented = builder.create_add(loaded, module.constant_int(i32, 1), "incremented");
+    builder.create_store(incremented, counter, true);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    REQUIRE(verifier.verify(module, verify_error));
+
+    const auto change = krc::ir::dead_code_elimination(module);
+    // Nothing to remove: both accesses are volatile and the add feeds a store.
+    CHECK(change.instructions_removed == 0);
+    CHECK(verifier.verify(module, verify_error));
+
+    std::ostringstream printed;
+    krc::ir::print_module(module, printed);
+    CHECK(printed.str().find("volatile") != std::string::npos);
+}
+
+TEST_CASE("Constant folding folds truncated true and false constants") {
+    const auto generated = generate(R"SRC(
+_Bool take(_Bool);
+_Bool yes(void) { return take(1); }
+_Bool no(void) { return take(0); }
+ )SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto change = krc::ir::constant_folding(*generated.module);
+    CHECK(change.instructions_folded >= 2);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("trunc i32 1 to i1") == std::string::npos);
+    CHECK(text.find("trunc i32 0 to i1") == std::string::npos);
+}
+
+TEST_CASE("Constant folding replaces a folded operation with its value") {
+    const auto generated = generate(R"SRC(
+int folded(int *values) { return (2 + 3) * 4 + values[-1]; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto change = krc::ir::constant_folding(*generated.module);
+    CHECK(change.instructions_folded >= 2);
+    CHECK(change.instructions_removed >= 2);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // The folded add is gone, and the un-folded `sub i32 0, 1` that used to feed
+    // the index became the literal the backend carries in the GEP.
+    CHECK(text.find("add i32 2, 3") == std::string::npos);
+    CHECK(text.find("getelementptr i32, %values.load, -1") != std::string::npos);
+
+    // Rewriting operands is what makes a fold dangerous, so the pass's output is
+    // verified rather than assumed.
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    CHECK(verifier.verify(*generated.module, verify_error));
+}
+
+TEST_CASE("C IRGen lowers mainentry arguments and a for loop") {
+    const auto generated = generate(R"SRC(
+int printf(const char *format, ...);
+
+int main(int argc, char *argv[]) {
+    printf("argc = %d\n", argc);
+    for (int index = 0; index < argc; ++index) {
+        printf("argv[%d] = %s\n", index, argv[index]);
+    }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("declare i32 @printf(ptr<i8>, ...)") != std::string::npos);
+    CHECK(text.find("define i32 @main(i32 %argc, ptr<ptr<i8>> %argv)") != std::string::npos);
+    CHECK(text.find("for.cond") != std::string::npos);
+    CHECK(text.find("getelementptr ptr<i8>") != std::string::npos);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
+                    assemble_error);
+    CHECK_FALSE(assembled.text.empty());
+    CHECK(assembled.relocations.size() >= 12);
+    const auto has_symbol = [&](std::string_view symbol) {
+        return std::any_of(assembled.relocations.begin(), assembled.relocations.end(),
+                           [&](const krc::asmkr32::AssembledRelocation& relocation) {
+                               return relocation.symbol == symbol;
+                           });
+    };
+    CHECK(has_symbol("printf"));
+}
+
+TEST_CASE("A constructor does not address every scalar member") {
+    const auto generated = generate_cxx(R"SRC(
+class S {
+public:
+    int a;
+    int b;
+    int c;
+    int d;
+    int e;
+    int f;
+    int g;
+    int h;
+    S() { a = 1; }
+};
+int main() { S s; return s.a; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto begin = text.find("define weak void @S_ctor_0_value");
+    REQUIRE(begin != std::string::npos);
+    const auto end = text.find("\n}", begin);
+    REQUIRE(end != std::string::npos);
+    const auto body = text.substr(begin, end - begin);
+    std::size_t geps = 0;
+    for (auto at = body.find("getelementptr i8"); at != std::string::npos;
+         at = body.find("getelementptr i8", at + 1)) {
+        ++geps;
+    }
+    // One address for `a = 1`; the other seven scalar members need none.
+    CHECK(geps <= 2);
+}
+
+TEST_CASE("A method loads this once for all member assignments") {
+    const auto generated = generate_cxx(R"SRC(
+class S {
+public:
+    int a;
+    int b;
+    int c;
+    int d;
+    void clear() { a = 0; b = 0; c = 0; d = 0; }
+};
+int main() { S s; s.clear(); return s.a; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto begin = text.find("define weak void @S_clear");
+    REQUIRE(begin != std::string::npos);
+    const auto end = text.find("\n}", begin);
+    REQUIRE(end != std::string::npos);
+    const auto body = text.substr(begin, end - begin);
+    std::size_t loads = 0;
+    for (auto at = body.find("load ptr<%S>, %this.addr"); at != std::string::npos;
+         at = body.find("load ptr<%S>, %this.addr", at + 1)) {
+        ++loads;
+    }
+    CHECK(loads == 1);
+    std::size_t bitcasts = 0;
+    for (auto at = body.find("bitcast ptr<%S>"); at != std::string::npos;
+         at = body.find("bitcast ptr<%S>", at + 1)) {
+        ++bitcasts;
+    }
+    CHECK(bitcasts == 1);
+}
+
+TEST_CASE("alloca load forwarding removes the this slot round trip") {
+    const auto generated = generate_cxx(R"SRC(
+class S {
+public:
+    int a;
+    void clear() { a = 0; }
+};
+int main() { S s; s.clear(); return s.a; }
+)SRC");
+    REQUIRE(generated.module);
+    const auto forwarded = krc::ir::eliminate_redundant_loads(*generated.module);
+    CHECK(forwarded.instructions_removed > 0);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto begin = text.find("define weak void @S_clear");
+    REQUIRE(begin != std::string::npos);
+    const auto end = text.find("\n}", begin);
+    REQUIRE(end != std::string::npos);
+    const auto body = text.substr(begin, end - begin);
+    CHECK(body.find("load ptr<%S>, %this.addr") == std::string::npos);
+    CHECK(body.find("store ptr<%S> %this, %this.addr") != std::string::npos);
+}
+
+TEST_CASE("Redundant load elimination removes the unused reads IRGen emits") {
+    // `while (*pointer == ' ')` lowers the dereference through two loads of the
+    // pointer slot — one the comparison uses and one nothing does. The pass is the
+    // reader that deletes the unused ones while keeping the used reads.
+    const auto generated = generate(R"SRC(
+int first_non_space(const char *pointer) {
+    while (*pointer == ' ') {
+        ++pointer;
+    }
+    return *pointer;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto count_loads = [&] {
+        std::ostringstream printed;
+        krc::ir::print_module(*generated.module, printed);
+        std::size_t loads = 0;
+        for (auto at = printed.str().find("= load"); at != std::string::npos;
+             at = printed.str().find("= load", at + 1)) {
+            ++loads;
+        }
+        return loads;
+    };
+    const auto before = count_loads();
+    const auto change = krc::ir::eliminate_redundant_loads(*generated.module);
+    CHECK(change.instructions_removed > 0);
+    CHECK(count_loads() < before);
+    CHECK(count_loads() > 0);
+
+    krc::ir::Verifier verifier;
+    std::string verify_error;
+    CHECK(verifier.verify(*generated.module, verify_error));
+    CHECK(krc::ir::eliminate_redundant_loads(*generated.module).instructions_removed == 0);
+}
+
+TEST_CASE("a static const char pointer holds the literal's address") {
+    // The address used to be written by a run-time store in this translation
+    // unit's __krc_init_globals, which only runs for the file that defines main;
+    // a pointer in any other file stayed null and the first strcpy faulted.
+    const auto generated = generate_for(
+        "static const char* kEnt = \"<*>\";\n"
+        "const char* entity(void) { return kEnt; }\n",
+        krc::target::TargetId::Kr32, false);
+    REQUIRE(generated.module);
+    const krc::ir::GlobalVariable* pointer = nullptr;
+    for (const auto& global : generated.module->globals()) {
+        if (global->name == "kEnt") {
+            pointer = global.get();
+        }
+    }
+    REQUIRE(pointer != nullptr);
+    REQUIRE(pointer->initializer != nullptr);
+    CHECK(pointer->initializer->kind == krc::ir::ValueKind::ConstantAddressArray);
+    const auto* addresses =
+        static_cast<const krc::ir::ConstantAddressArray*>(pointer->initializer);
+    REQUIRE(addresses->elements.size() == 1);
+    REQUIRE(addresses->elements.front() != nullptr);
+    CHECK(addresses->elements.front()->kind == krc::ir::ValueKind::Global);
+}
+
+TEST_CASE("A class-template body placement-constructs its bound element type") {
+    // `new (storage) T` in a member body is analysed while the instance's `T` is
+    // bound. Lowering the body re-resolves the type-name node, so the type must
+    // come from that analysis: the pattern's `int` stub made the placement new a
+    // pointer bitcast with no constructor call, and a container then destroyed
+    // elements that were never constructed (cpp_vector_objects' `live` counter).
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+};
+template <typename T>
+struct Box {
+    void set(void* storage) { new (storage) T; }
+};
+int main() {
+    char storage[16];
+    Box<Item> box;
+    box.set(storage);
+    return 0;
+}
+)SRC");
+    REQUIRE(generated.module);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("call void @Item_ctor_0_value") != std::string::npos);
+    CHECK(text.find("to ptr<i16>") == std::string::npos);
+}
+
+TEST_CASE("An out-of-line assignment operator is called for a record assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S& operator=(const S& other);
+};
+S& S::operator=(const S& other) {
+    value = other.value + 1;
+    return *this;
+}
+int main() {
+    S first;
+    S second;
+    first = second;
+    return first.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The out-of-line definition used to be invisible to the assignment path,
+    // which copied the record field by field instead of calling the operator.
+    // The symbol carries the operand's value category, so a copy and a move
+    // assignment are two functions rather than one redefined name.
+    CHECK(call_to(*generated.module, "S_op_eq_lvalue") != nullptr);
+}
+
+TEST_CASE("The implicit assignment recurses into a member's assignment operator") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() : value(0) {}
+    Inner& operator=(const Inner& other) {
+        value = other.value + 1;
+        return *this;
+    }
+};
+struct Outer {
+    Inner inner;
+};
+int main() {
+    Outer first;
+    Outer second;
+    first = second;
+    return first.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Outer declares no operator= of its own: the implicit member-wise
+    // assignment must call the member's user operator, not copy its fields.
+    CHECK(call_to(*generated.module, "Inner_op_eq_lvalue") != nullptr);
+}
+
+TEST_CASE("A by-value assignment operator takes a caller-built parameter object") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S(const S& other) : value(other.value) {}
+    S& operator=(S other) {
+        value = other.value;
+        return *this;
+    }
+};
+int main() {
+    S first;
+    S second;
+    first = second;
+    return first.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The by-value record operand travels as a caller-built parameter object
+    // through the ADR 0066 hidden-pointer boundary.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("S_op_eq_value") != std::string::npos);
+}
+
+TEST_CASE("A deleted copy assignment is diagnosed") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S& operator=(const S& other) = delete;
+};
+int main() {
+    S first;
+    S second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // The deleted operator is the one assignment selects, so the assignment is
+    // ill-formed instead of silently copying the record's fields.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("An explicit member copy-initialiser calls the copy constructor through the hidden pointer") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner() : value(1) {}
+    Inner(const Inner& other) : value(other.value + 100) {}
+};
+struct Outer {
+    Inner inner;
+    Outer() {}
+    Outer(const Outer& other) : inner(other.inner) {}
+};
+int main() {
+    Outer source;
+    Outer copy(source);
+    return copy.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The member initialiser is copy-initialisation of `inner` from
+    // `other.inner`, so the copy constructor receives the source object's
+    // address. It used to receive a record value where the hidden pointer
+    // belonged, which the verifier rejected.
+    CHECK(invoke_to(*generated.module, "Inner_ctor_1_lvalue") != nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("argument.copy") == std::string::npos);
+}
+
+TEST_CASE("A member-initialiser's prvalue constructs the member in place") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner(int start) : value(start) {}
+    Inner(const Inner& other) : value(other.value) {}
+};
+struct Outer {
+    Inner inner;
+    Outer() : inner(Inner(5)) {}
+};
+int main() {
+    Outer outer;
+    return outer.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // C++17 elides the prvalue into the member: the one-argument constructor is
+    // called with the member's address, and the copy constructor never runs.
+    CHECK(call_to(*generated.module, "Inner_ctor_1_value") != nullptr);
+    CHECK(invoke_to(*generated.module, "Inner_ctor_1_lvalue") == nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("temporary.record") == std::string::npos);
+    CHECK(text.find("call.temp") == std::string::npos);
+}
+
+TEST_CASE("A member-initialiser's returned prvalue initialises the member in place") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner {
+    int value;
+    Inner(int start) : value(start) {}
+    Inner(const Inner& other) : value(other.value) {}
+};
+Inner make_inner(int start) { return Inner(start); }
+struct Outer {
+    Inner inner;
+    Outer() : inner(make_inner(5)) {}
+};
+int main() {
+    Outer outer;
+    return outer.inner.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // C++17 elides the returned prvalue into the member: the call's result is
+    // written into `inner` and the copy constructor never runs. The lowering
+    // used to probe the call through a temporary and copy-construct from it.
+    CHECK(call_to(*generated.module, "make_inner") != nullptr);
+    CHECK(invoke_to(*generated.module, "Inner_ctor_1_lvalue") == nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("store %Inner %call, %this.member") != std::string::npos);
+    CHECK(text.find("call.temp") == std::string::npos);
+}
+
+TEST_CASE("An out-of-line move assignment is selected for an rvalue") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(0) {}
+    S& operator=(const S& other);
+    S& operator=(S&& other);
+};
+S& S::operator=(const S& other) { value = other.value + 1; return *this; }
+S& S::operator=(S&& other) { value = other.value + 2; return *this; }
+int main() {
+    S first;
+    S second;
+    first = std::move(second);
+    return first.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The copy and the move assignment are two overloads with their own
+    // symbols, and the rvalue selects the move one.
+    CHECK(call_to(*generated.module, "S_op_eq_rvalue") != nullptr);
+    CHECK(call_to(*generated.module, "S_op_eq_lvalue") == nullptr);
+}
+
+TEST_CASE("A user-declared move constructor deletes the implicit copy assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct MoveOnly {
+    int value;
+    MoveOnly() : value(0) {}
+    MoveOnly(MoveOnly&& other) : value(other.value) {}
+};
+int main() {
+    MoveOnly first;
+    MoveOnly second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // [class.copy.assign]: a move constructor suppresses the implicit copy
+    // assignment, so the assignment is ill-formed rather than a field copy.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A defaulted copy assignment is deleted beside a move constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct DefaultedMove {
+    int value;
+    DefaultedMove() : value(0) {}
+    DefaultedMove(DefaultedMove&& other) : value(other.value) {}
+    DefaultedMove& operator=(const DefaultedMove& other) = default;
+};
+int main() {
+    DefaultedMove first;
+    DefaultedMove second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // A copy assignment defaulted on its first declaration is defined as deleted
+    // when the class declares a move constructor ([class.copy.assign]), so it is
+    // diagnosed instead of being lowered member-wise.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A member call selects a same-name overload by argument type") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int f(int value) { return 3; }
+    int f(const char* text) { return 7; }
+};
+int main() {
+    S s;
+    return s.f("x");
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Both overloads are emitted under their own symbols, and the call reaches
+    // the one whose parameter is the argument's type.
+    CHECK(call_to(*generated.module, "S_f__pCc") != nullptr);
+    CHECK(call_to(*generated.module, "S_f__i") == nullptr);
+}
+
+TEST_CASE("A member call selects a same-name overload by argument count") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int f(int value) { return 3; }
+    int f(int first, int second) { return first + second; }
+};
+int main() {
+    S s;
+    return s.f(20, 22);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    CHECK(call_to(*generated.module, "S_f__i_i") != nullptr);
+    CHECK(call_to(*generated.module, "S_f__i") == nullptr);
+}
+
+TEST_CASE("A member call with two equally good overloads is ambiguous") {
+    const auto generated = generate_cxx(R"SRC(
+struct Pick {
+    int choose(long value) { return 1; }
+    int choose(unsigned value) { return 2; }
+};
+int main() {
+    Pick pick;
+    return pick.choose(0);
+}
+)SRC");
+    // [over.match.best]: neither conversion sequence is better, so the call is
+    // ill-formed rather than silently selecting the first declaration.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A class-template instance keeps a same-arity overload's own signature") {
+    const auto generated = generate_cxx(R"SRC(
+template <typename T>
+struct Picker {
+    T stored;
+    int choose(int value) { return value + 1; }
+    int choose(double value) { return static_cast<int>(value * 2); }
+    int forward(double value) { return choose(value); }
+};
+int main() {
+    Picker<int> picker;
+    picker.stored = 0;
+    return picker.choose(1) + picker.choose(21.0) + picker.forward(21.0);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Both overloads keep the instance's own parameter types and are emitted
+    // under their own symbols. Before the substitution matched on the recorded
+    // declaration type, both took the first overload's type, so the second was
+    // never emitted and a call to it lowered to nothing.
+    CHECK(call_to(*generated.module, "Picker__int_choose__i") != nullptr);
+    CHECK(call_to(*generated.module, "Picker__int_choose__d") != nullptr);
+}
+
+TEST_CASE("A virtual overload set has one vtable slot per signature") {
+    const auto generated = generate_cxx(R"SRC(
+struct Dispatch {
+    virtual int select(int value) { return value + 1; }
+    virtual int select(double value) { return static_cast<int>(value * 2); }
+};
+int main() {
+    Dispatch object;
+    Dispatch* pointer = &object;
+    return pointer->select(1) + pointer->select(2.0);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Keying slots by name alone made one null slot for both overloads, and the
+    // call through the vtable jumped to address zero. Each signature owns a slot.
+    CHECK(text.find("@_ZTVDispatch = weak constant [3 x i32] [@_ZTIDispatch, "
+                    "@Dispatch_select__i, @Dispatch_select__d]") != std::string::npos);
+    CHECK(text.find("vfn.ptr") != std::string::npos);
+}
+
+TEST_CASE("A derived same-name non-override does not take the base virtual's slot") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual int select(int value) { return value + 1; }
+};
+struct Derived : Base {
+    int select(double value) { return static_cast<int>(value) * 2; }
+};
+int main() {
+    Derived derived;
+    Base* base = &derived;
+    return base->select(41);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Derived::select(double) hides Base::select(int) for name lookup but is not
+    // an override, so the inherited slot keeps the base body. The name-only slot
+    // finder put Derived's function in the base slot and dispatched with the
+    // wrong signature.
+    CHECK(text.find("@_ZTVDerived = weak constant [2 x i32] [@_ZTIDerived, "
+                    "@Base_select]") != std::string::npos);
+    CHECK(text.find("@_ZTVDerived = weak constant [2 x i32] [@_ZTIDerived, "
+                    "@Derived_select]") == std::string::npos);
+}
+
+TEST_CASE("Overloaded member operators are ranked by argument type") {
+    const auto generated = generate_cxx(R"SRC(
+struct Number {
+    int value;
+    Number() : value(0) {}
+    Number(int start) : value(start) {}
+    Number operator+(const Number& other) const { return Number(value + other.value); }
+    Number operator+(int other) const { return Number(value + other); }
+    int operator-() const { return -value; }
+};
+int main() {
+    Number first(20);
+    Number other(22);
+    return (first + other).value + (first + 1).value + (-first);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The overload a binary or unary expression names is reached by argument
+    // conversion; name-only lookup found no entry for an overload set and fell
+    // through to arithmetic on the record.
+    CHECK(call_to(*generated.module, "Number_op_add__const__rCRNumber") != nullptr);
+    CHECK(call_to(*generated.module, "Number_op_add__const__i") != nullptr);
+    CHECK(call_to(*generated.module, "Number_op_sub") != nullptr);
+}
+
+TEST_CASE("A user-declared move assignment deletes the implicit copy assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct MoveAssignOnly {
+    int value;
+    MoveAssignOnly() : value(0) {}
+    MoveAssignOnly& operator=(MoveAssignOnly&& other) {
+        value = other.value + 1;
+        return *this;
+    }
+};
+int main() {
+    MoveAssignOnly first;
+    MoveAssignOnly second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // [class.copy.assign]: a move assignment suppresses the implicit copy
+    // assignment, so the assignment is ill-formed rather than a field copy.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A defaulted copy assignment is deleted beside a move assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct DefaultedCopyMoveAssign {
+    int value;
+    DefaultedCopyMoveAssign() : value(0) {}
+    DefaultedCopyMoveAssign& operator=(DefaultedCopyMoveAssign&& other) {
+        value = other.value + 1;
+        return *this;
+    }
+    DefaultedCopyMoveAssign& operator=(const DefaultedCopyMoveAssign& other) = default;
+};
+int main() {
+    DefaultedCopyMoveAssign first;
+    DefaultedCopyMoveAssign second;
+    first = second;
+    return 0;
+}
+)SRC");
+    // A copy assignment defaulted on its first declaration is defined as deleted
+    // beside a user-declared move assignment, as it is beside a move constructor.
+    CHECK(generated.had_errors);
+}
+
+TEST_CASE("A string assignment from a literal calls operator=(const char*)") {
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <string>
+int use() {
+    std::string text;
+    text = "hello";
+    return static_cast<int>(text.size());
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Assignment selects copy and move by value category, so the declared
+    // operator=(const char*) used to be unreachable: a literal operand was
+    // handed to the copy assignment's parameter. The ranked operator= names the
+    // const char* overload and the literal is passed to it.
+    std::size_t value_calls = 0;
+    std::size_t lvalue_calls = 0;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() ||
+                    !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* callee = dynamic_cast<const krc::ir::Function*>(
+                    instruction->operands.front());
+                if (callee == nullptr) {
+                    continue;
+                }
+                if (callee->name == "string_op_eq_value") {
+                    ++value_calls;
+                } else if (callee->name == "string_op_eq_lvalue") {
+                    ++lvalue_calls;
+                }
+            }
+        }
+    }
+    CHECK(value_calls == 1);
+    CHECK(lvalue_calls == 0);
+}
+
+TEST_CASE("A virtual call through an inherited member dispatches dynamically") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual int pick(int value) { return value + 1; }
+};
+struct Derived : Base {};
+struct Grand : Derived {
+    int pick(int value) override { return value + 2; }
+};
+int call(Derived& object) { return object.pick(40); }
+int main() {
+    Grand grand;
+    return call(grand);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // `Derived` inherits `pick` rather than declaring it, so the call's selected
+    // function is the inherited clone. The clone carries the declaration type, so
+    // the call names the inherited slot and dispatches to Grand's override; a
+    // clone without it fell back to a static call to the base body.
+    CHECK(text.find("vfn.ptr") != std::string::npos);
+    CHECK(text.find("@_ZTVGrand = weak constant [2 x i32] [@_ZTIGrand, "
+                    "@Grand_pick]") != std::string::npos);
+}
+
+TEST_CASE("The shipped <string> header's overloaded members are reachable") {
+    // The header declares three append forms and two operator+= forms with one
+    // name each. Member overload resolution makes every one of them callable, and
+    // an unqualified call inside operator+= reaches the right append.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <string>
+int use() {
+    std::string a("ab");
+    std::string b("cd");
+    a.append(b);
+    a.append("ef", 2);
+    a += b;
+    return static_cast<int>(a.size());
+}
+)SRC",
+                                                     krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The two operator+= bodies call different append overloads; the names are
+    // the signature-qualified symbols of the header's append family.
+    std::vector<std::string> appends;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction ||
+                    (instruction->opcode != krc::ir::Opcode::Call &&
+                     instruction->opcode != krc::ir::Opcode::Invoke) ||
+                    instruction->operands.empty() ||
+                    !instruction->operands.front()) {
+                    continue;
+                }
+                const auto* callee =
+                    dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                if (callee == nullptr ||
+                    !callee->name.starts_with("string_append__")) {
+                    continue;
+                }
+                if (std::find(appends.begin(), appends.end(), callee->name) ==
+                    appends.end()) {
+                    appends.push_back(callee->name);
+                }
+            }
+        }
+    }
+    CHECK(appends.size() >= 2);
+}
+
+TEST_CASE("An array member's implicit assignment calls each element's assignment") {
+    const auto generated = generate_cxx(R"SRC(
+struct Element {
+    int value;
+    Element& operator=(const Element& other) {
+        value = other.value + 1;
+        return *this;
+    }
+};
+struct Boxed {
+    Element items[2];
+};
+int main() {
+    Boxed first;
+    Boxed second;
+    first = second;
+    return first.items[0].value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::size_t element_calls = 0;
+    for (const auto& function : generated.module->functions()) {
+        if (!function) {
+            continue;
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (instruction &&
+                    (instruction->opcode == krc::ir::Opcode::Call ||
+                     instruction->opcode == krc::ir::Opcode::Invoke) &&
+                    !instruction->operands.empty() &&
+                    instruction->operands.front()) {
+                    const auto* target = dynamic_cast<const krc::ir::Function*>(
+                        instruction->operands.front());
+                    if (target && target->name == "Element_op_eq_lvalue") {
+                        ++element_calls;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(element_calls == 2);
+}
+
+TEST_CASE("A synthesized member destructor owns a noexcept pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Inner { ~Inner() {} };
+struct Outer { Inner inner; };
+int main() {
+    Outer outer;
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The member destructor is synthesized while main is being lowered, but it
+    // is a destructor: its own destructor calls terminate in its own pad rather
+    // than unwinding into whatever function happened to be current (ADR 0068
+    // amendment).
+    const auto* pad =
+        block_named(*generated.module, "__krc_member_dtor_Outer", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+}
+
+TEST_CASE("An indirect call to a statically known noexcept function terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuse() noexcept {
+    Error error;
+    error.code = 1;
+    throw error;
+}
+typedef void (*Hook)();
+int main() {
+    try {
+        ((Hook)refuse)();
+    } catch (...) {
+        return 1;
+    }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The callee value is a bitcast of one function, and that function is
+    // declared noexcept, so the indirect call is an invoke into the terminate
+    // pad (ADR 0068 dated amendment).
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    // `refuse` carries the `noexcept` specification in its function type, so the
+    // cast to the unannotated `Hook` is a real type-changing bitcast and the call
+    // names that cast value (ADR 0068 amendment 2026-12-01).
+    CHECK(out.str().find("invoke void %cast()") != std::string::npos);
+}
+
+TEST_CASE("A file-scope copy initialiser runs the copy constructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(1) {}
+    S(const S& other) : value(other.value + 100) {}
+};
+S source;
+S copy(source);
+int main() {
+    return copy.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // `S copy(source);` is direct-initialisation from a same-type lvalue: the
+    // copy constructor runs with the source object's address. It used to be
+    // lowered as a default construction because the implicit-initialisation
+    // branch claimed the declaration before the initialiser's arguments were
+    // read.
+    CHECK(invoke_to(*generated.module, "S_ctor_1_lvalue") != nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("S_ctor_0_value(ptr<%S> @copy)") == std::string::npos);
+    CHECK(text.find("S_ctor_1_lvalue(ptr<%S> @copy, ptr<%S> @source)") !=
+          std::string::npos);
+}
+
+TEST_CASE("An indirect call whose target is not statically known is not terminated") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuses() noexcept { Error error; error.code = 1; throw error; }
+void accepts() { Error error; error.code = 2; throw error; }
+typedef void (*Hook)();
+Hook pick(Hook first, Hook second, int which) { return which ? first : second; }
+Hook choose() { return accepts; }
+Hook runtime_initialized = choose();
+int main() {
+    Hook dynamic = pick(refuses, accepts, 1);
+    try { dynamic(); } catch (Error& error) { return error.code; }
+    Hook stored = accepts;
+    try { stored(); } catch (Error& error) { return error.code; }
+    try { ((Hook)accepts)(); } catch (Error& error) { return error.code; }
+    try { runtime_initialized(); } catch (Error& error) { return error.code; }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // Neither a dynamic target nor a statically known target that is not
+    // declared noexcept may terminate: terminating every indirect call would
+    // override the target's declared `noexcept(false)`. A file-scope pointer
+    // whose initialiser is not a constant address is a run-time store and is
+    // dynamic for the same reason.
+    CHECK(block_named(*generated.module, "main", "noexcept.pad") == nullptr);
+}
+
+TEST_CASE("A file-scope function pointer with a constant address initialiser is statically known") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuses() noexcept { Error error; error.code = 2; throw error; }
+typedef void (*Hook)();
+Hook handler = refuses;
+Hook direct = &refuses;
+Hook casted = (Hook)refuses;
+int main() {
+    try { handler(); } catch (...) { return 1; }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // A constant function address is link-time data, represented as the
+    // one-element address array a scalar pointer with one constant address
+    // already uses, so each load names `refuses`. The target is implicitly
+    // non-throwing, so the call through `handler` unwinds into the pad that
+    // terminates.
+    for (const auto* name : {"handler", "direct", "casted"}) {
+        const krc::ir::GlobalVariable* global = nullptr;
+        for (const auto& candidate : generated.module->globals()) {
+            if (candidate && candidate->name == name) {
+                global = candidate.get();
+            }
+        }
+        REQUIRE(global != nullptr);
+        CHECK(global->constant);
+        REQUIRE(global->initializer != nullptr);
+        REQUIRE(global->initializer->kind ==
+                krc::ir::ValueKind::ConstantAddressArray);
+        const auto* words = static_cast<const krc::ir::ConstantAddressArray*>(
+            global->initializer);
+        REQUIRE(words->elements.size() == 1);
+        REQUIRE(words->elements.front() != nullptr);
+        CHECK(words->elements.front()->kind == krc::ir::ValueKind::Function);
+        CHECK(words->elements.front()->name == "refuses");
+    }
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("invoke void %handler.load()") != std::string::npos);
+}
+
+TEST_CASE("An indirect call through a declared noexcept pointer type terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void spare() noexcept {}
+void refuse() noexcept {
+    Error error;
+    error.code = 1;
+    throw error;
+}
+typedef void (*Hook)() noexcept;
+typedef void (*LooseHook)();
+
+void via_variable() {
+    Hook hook = spare;
+    hook = refuse;
+    hook();
+}
+void via_parameter(Hook hook) {
+    hook();
+}
+struct Holder { Hook hook; };
+void via_record() {
+    Holder holder;
+    holder.hook = refuse;
+    holder.hook();
+}
+void via_array() {
+    Hook hooks[1];
+    hooks[0] = refuse;
+    hooks[0]();
+}
+void plain() {
+    LooseHook hook = refuse;
+    hook();
+}
+int main() { return 0; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The declared type says the call cannot throw, so the callee value does not
+    // have to be known: every indirect call through this pointer type unwinds
+    // into the function's terminate pad (ADR 0068 amendment 2026-12-01). The
+    // pointer is reassigned first, assigned into a record member and into an
+    // array element, and passed as a parameter; the contract is the type's.
+    for (const auto* function :
+         {"via_variable", "via_parameter", "via_record", "via_array"}) {
+        const auto* pad = block_named(*generated.module, function, "noexcept.pad");
+        REQUIRE(pad != nullptr);
+        CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    }
+    // A pointer whose declared type is unannotated still propagates: terminating
+    // every indirect call would turn a legal `noexcept(false)` target into exit
+    // 134.
+    CHECK(block_named(*generated.module, "plain", "noexcept.pad") == nullptr);
+    // The specification survives the mapping into the pointer-to-function type
+    // and into a record field.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("%Holder = type {ptr<fn(...) noexcept -> void>}") !=
+          std::string::npos);
+}
+
+TEST_CASE("A noexcept(false) pointer type keeps the potentially-throwing rule") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuse() noexcept {
+    Error error;
+    error.code = 1;
+    throw error;
+}
+typedef void (*OptOutHook)() noexcept(false);
+typedef void (*LooseHook)();
+void via_opt_out() {
+    OptOutHook hook = refuse;
+    hook();
+}
+void via_loose() {
+    LooseHook hook = refuse;
+    hook();
+}
+int main() { return 0; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // `noexcept(false)` and an unannotated function type are potentially
+    // throwing, so an escaping exception propagates to the enclosing handler.
+    CHECK(block_named(*generated.module, "via_opt_out", "noexcept.pad") == nullptr);
+    CHECK(block_named(*generated.module, "via_loose", "noexcept.pad") == nullptr);
+}
+
+TEST_CASE("A virtual call to a declared noexcept virtual function terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual void run() noexcept {}
+    virtual ~Base() {}
+};
+struct Derived : Base {
+    void run() noexcept override {}
+};
+int main() {
+    Base* object = new Derived();
+    try {
+        object->run();
+    } catch (...) {
+        return 1;
+    }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The dispatch bitcast names the statically selected declaration's function
+    // type, which carries the specification, so the dynamic call routes into the
+    // terminate pad (ADR 0068 amendment 2026-12-01). [except.spec] requires every
+    // override of a non-throwing virtual to be non-throwing, so a valid program
+    // cannot reach this pad.
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("invoke void %vfn.ptr(") != std::string::npos);
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+}
+
+TEST_CASE("A direct call to an explicitly noexcept function terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Error { int code; };
+void refuse() noexcept { Error error; error.code = 1; throw error; }
+int main() {
+    try { refuse(); } catch (...) { return 1; }
+    return 9;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // An explicit noexcept specification is a contract wherever the call is
+    // written; the direct call is an invoke into the terminate pad.
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+}
+
+TEST_CASE("A virtual destructor call through its slot invokes the terminate pad") {
+    const auto generated = generate_cxx(R"SRC(
+struct Base {
+    virtual ~Base() {}
+};
+struct Derived : Base {
+    ~Derived() {}
+};
+int main() {
+    Base* object = new Derived();
+    delete object;
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The deleting-destructor slot's target is the static type's destructor,
+    // which is implicitly non-throwing, so the indirect call gets a terminate
+    // landing pad (ADR 0068 dated amendment).
+    const auto* pad = block_named(*generated.module, "main", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("delete.dtor.ptr") != std::string::npos);
+}
+
+TEST_CASE("A copy construction inside a lambda body called through a function pointer terminates") {
+    const auto generated = generate_cxx(R"SRC(
+struct Bomb {
+    int value;
+    Bomb() : value(1) {}
+    Bomb(const Bomb& other) : value(other.value) {}
+};
+int main() {
+    auto build = []() {
+        Bomb source;
+        Bomb copy(source);
+        return copy.value;
+    };
+    return build();
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    // The lambda body is its own IR function: its copy-constructor call must
+    // route into that function's terminate pad, not stay a plain call because
+    // the wrapping function owns the noexcept state (ADR 0068 amendment).
+    const auto* pad = block_named(*generated.module, "__lambda_0", "noexcept.pad");
+    REQUIRE(pad != nullptr);
+    CHECK(block_calls(*pad, "__krc_eh_terminate"));
+    CHECK(invoke_to(*generated.module, "Bomb_ctor_1_lvalue") != nullptr);
+}
+
+TEST_CASE("A virtual destructor is emitted once and delete names the derived member destructor") {
+    // A derived class that declares its own destructor must not also receive a
+    // clone of the base destructor: both are mangled `Derived_dtor`, and a target
+    // whose linker keeps the last weak definition made `delete` run the empty
+    // clone instead of the derived body.
+    const auto generated = generate_cxx_kr232(R"SRC(
+struct Base {
+    virtual ~Base() {}
+};
+static int status = 2;
+struct Derived : Base {
+    ~Derived() override { status = 11; }
+};
+int main() {
+    Base *object = new Derived();
+    delete object;
+    return status;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Exactly one definition of the derived destructor, and its body is the one
+    // the class declared.
+    const auto first = text.find("define weak void @Derived_dtor");
+    REQUIRE(first != std::string::npos);
+    CHECK(text.find("define weak void @Derived_dtor", first + 1) == std::string::npos);
+    const auto body_start = text.find('{', first);
+    const auto body_end = text.find("\n}", body_start);
+    REQUIRE(body_end != std::string::npos);
+    CHECK(text.substr(body_start, body_end - body_start).find("@status") !=
+          std::string::npos);
+    // The vtable's destructor slot names the derived member destructor, which
+    // runs the derived body and then the base body.
+    CHECK(text.find("[@_ZTIDerived, @__krc_member_dtor_Derived]") !=
+          std::string::npos);
+}
+
+TEST_CASE("KR232 materialises a lambda function pointer as the function's address") {
+    const auto generated = generate_cxx_kr232(R"SRC(
+int main() {
+    auto f = [] { return 1; };
+    int (*p)() = f;
+    return p() == 1 ? 42 : 1;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto ir = out.str();
+    // The IR names the lambda function as the pointer's value.
+    CHECK(ir.find("define internal i32 @__lambda_0()") != std::string::npos);
+    CHECK(ir.find("bitcast fn() -> i32 @__lambda_0 to ptr<fn() -> i32>") !=
+          std::string::npos);
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly_error.empty());
+    // The pointer store must carry the lambda's symbol. The backend used to fall
+    // through to a slot lookup, find none, and emit `ld r6, #0`, so the indirect
+    // call jumped to address zero.
+    CHECK(assembly->find("#__lambda_0") != std::string::npos);
+    CHECK(assembly->find("__lambda_0:") != std::string::npos);
+}
+
+namespace {
+
+const krc::ir::GlobalVariable* global_named(const krc::ir::Module& module,
+                                            std::string_view name) {
+    for (const auto& global : module.globals()) {
+        if (global->name == name) {
+            return global.get();
+        }
+    }
+    return nullptr;
+}
+
+std::vector<std::uint8_t> global_image(const krc::ir::GlobalVariable& global) {
+    const auto* data =
+        dynamic_cast<const krc::ir::ConstantDataArray*>(global.initializer);
+    if (data == nullptr) {
+        return {};
+    }
+    return data->bytes;
+}
+
+}  // namespace
+
+TEST_CASE("An integer global converts a constant initialiser of another arithmetic type") {
+    // C11 6.3.1.4 truncates a floating constant toward zero and C11 6.3.1.3 takes
+    // the low bits of an out-of-range integer in the target's signedness. The
+    // converted value is the object's data, so a translation unit that never runs
+    // a global initialiser still reads it.
+    const auto generated = generate(
+        "int positive = 1.5;\n"
+        "int negative = -2.75;\n"
+        "char character = 65.9;\n"
+        "char narrowed = 300;\n"
+        "short narrow_short = 1.9;\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto value_of = [&](std::string_view name) {
+        const auto* global = global_named(*generated.module, name);
+        REQUIRE(global != nullptr);
+        const auto* constant =
+            dynamic_cast<const krc::ir::ConstantInt*>(global->initializer);
+        REQUIRE(constant != nullptr);
+        return constant->value;
+    };
+    CHECK(value_of("positive") == 1);
+    CHECK(value_of("negative") == -2);
+    CHECK(value_of("character") == 65);
+    // `char` is signed on KR32, so 300 keeps its low eight bits as 44.
+    CHECK(value_of("narrowed") == 44);
+    CHECK(value_of("narrow_short") == 1);
+}
+
+TEST_CASE("A floating-point global carries the target-width bit pattern") {
+    // 4.5 is 0x4012000000000000 as binary64 and 2.5 is 0x40200000 as binary32;
+    // -2.5 is the same magnitude with the sign bit set. The object's data must
+    // hold those bytes instead of a zero fill (ADR 0072).
+    const std::string source =
+        "double d = 4.5;\n"
+        "float f = -2.5f;\n"
+        "double z = 0;\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        const auto* d = global_named(*generated.module, "d");
+        REQUIRE(d != nullptr);
+        CHECK(global_image(*d) ==
+              std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x12, 0x40});
+
+        const auto* f = global_named(*generated.module, "f");
+        REQUIRE(f != nullptr);
+        CHECK(global_image(*f) ==
+              std::vector<std::uint8_t>{0, 0, 0x20, 0xC0});
+
+        const auto* z = global_named(*generated.module, "z");
+        REQUIRE(z != nullptr);
+        CHECK(global_image(*z) == std::vector<std::uint8_t>(8, 0));
+    }
+
+    // KR232 has one floating format: `float` is stored as binary64, so 2.5f is
+    // eight bytes and -2.5 the same value with the sign bit set.
+    const auto kr232 = generate_for(
+        "float f = 2.5f;\n"
+        "double d = -2.5;\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(kr232.module);
+    CHECK(kr232.verifier_error.empty());
+    const auto* f = global_named(*kr232.module, "f");
+    REQUIRE(f != nullptr);
+    CHECK(global_image(*f) ==
+          std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x04, 0x40});
+    const auto* d = global_named(*kr232.module, "d");
+    REQUIRE(d != nullptr);
+    CHECK(global_image(*d) ==
+          std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x04, 0xC0});
+}
+
+TEST_CASE("A floating aggregate and array are byte images with their padding") {
+    // `struct { float a; double b; }` lays `b` out at offset 8 on KR32, so the
+    // image's four padding bytes stay zero. `{-1.5f, 2.5f}` is two binary32
+    // words.
+    const auto generated = generate(
+        "struct Pair { float a; double b; };\n"
+        "struct Pair pair = { 2.5f, 4.5 };\n"
+        "float arr[2] = { -1.5f, 2.5f };\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto* pair = global_named(*generated.module, "pair");
+    REQUIRE(pair != nullptr);
+    CHECK(global_image(*pair) ==
+          std::vector<std::uint8_t>{0, 0, 0x20, 0x40, 0, 0, 0, 0,
+                                    0, 0, 0, 0, 0, 0, 0x12, 0x40});
+
+    const auto* arr = global_named(*generated.module, "arr");
+    REQUIRE(arr != nullptr);
+    CHECK(global_image(*arr) ==
+          std::vector<std::uint8_t>{0, 0, 0xC0, 0xBF, 0, 0, 0x20, 0x40});
+}
+
+TEST_CASE("A block-scope static floating initialiser is data, not a guarded store") {
+    const auto generated = generate(
+        "int f(void) {\n"
+        "    static double d = 4.5;\n"
+        "    return (int)d;\n"
+        "}\n"
+        "int main(void) { return f(); }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto* d = global_named(*generated.module, "__static_0_d");
+    REQUIRE(d != nullptr);
+    CHECK(global_image(*d) ==
+          std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0x12, 0x40});
+}
+
+TEST_CASE("A non-constant floating global keeps the run-time store") {
+    const auto generated = generate(
+        "double get(void);\n"
+        "double runtime_value = get();\n"
+        "int main(void) { return 0; }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto* value = global_named(*generated.module, "runtime_value");
+    REQUIRE(value != nullptr);
+    CHECK(value->initializer == nullptr);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto begin = text.find("define internal void @__krc_init_globals");
+    REQUIRE(begin != std::string::npos);
+    const auto end = text.find("\n}", begin);
+    REQUIRE(end != std::string::npos);
+    CHECK(text.substr(begin, end - begin).find("store f64") != std::string::npos);
+}
+
+TEST_CASE("A file-scope direct-initialisation calls the matching constructor") {
+    // A class with both a default and a value constructor: `S by_value(5);` and
+    // `S braced{7};` must call the value constructor, while a bare declaration
+    // still calls the default one. Selecting by argument count is what the
+    // default-construction path used to skip.
+    const auto generated = generate_cxx(R"SRC(
+struct S {
+    int value;
+    S() : value(1) {}
+    S(int v) : value(v) {}
+};
+S by_default;
+S by_value(5);
+S braced{ 7 };
+int main() { return by_value.value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("call void @S_ctor_1_value(ptr<%S> @by_value, i32 5)") !=
+          std::string::npos);
+    CHECK(text.find("call void @S_ctor_1_value(ptr<%S> @braced, i32 7)") !=
+          std::string::npos);
+    CHECK(text.find("call void @S_ctor_0_value(ptr<%S> @by_default)") !=
+          std::string::npos);
+    CHECK(text.find("call void @S_ctor_0_value(ptr<%S> @by_value") ==
+          std::string::npos);
+}

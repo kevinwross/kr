@@ -1,0 +1,1 @@
+int onlydata = 1;

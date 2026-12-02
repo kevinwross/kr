@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://krcompiler.invalid/schema/krvm-surface-1.schema.json",
+  "title": "krvm surface 1 CLI schema document",
+  "description": "Structure of the document a kr32, kr16, kr216 or kr232 binary prints for --dump-schema. The contract is docs/vm-cli.md; the bytes are tests/fixtures/vmcli/surface1.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "schema_version",
+    "surface",
+    "grammar",
+    "alias_removal",
+    "devices",
+    "exit_policy",
+    "spellings",
+    "vms"
+  ],
+  "properties": {
+    "schema": { "const": "krvm-surface-1" },
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "surface": { "const": "krvm surface 1" },
+    "grammar": { "const": "<vm> vm <image> [options] [-- guest args]" },
+    "alias_removal": { "type": "string", "minLength": 1 },
+    "devices": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/device" }
+    },
+    "exit_policy": { "$ref": "#/$defs/exitPolicy" },
+    "spellings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/spelling" }
+    },
+    "vms": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "$ref": "#/$defs/vm" }
+    }
+  },
+  "$defs": {
+    "vmId": {
+      "type": "string",
+      "enum": ["kr32", "kr16", "kr216", "kr232"]
+    },
+    "vmList": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/vmId" },
+      "uniqueItems": true
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "text_option", "file_option", "vms", "summary"],
+      "properties": {
+        "id": { "type": "string", "enum": ["console", "display", "keyboard"] },
+        "name": { "type": "string", "minLength": 1 },
+        "text_option": { "type": "string", "pattern": "^--" },
+        "file_option": { "type": "string", "pattern": "^--" },
+        "vms": { "$ref": "#/$defs/vmList" },
+        "summary": { "type": "string", "minLength": 1 }
+      }
+    },
+    "numericValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "max"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["address", "count", "size"] },
+        "max": { "type": "integer", "minimum": 0 },
+        "placeholder": { "type": "string" },
+        "suffix": { "type": "boolean" }
+      }
+    },
+    "otherValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["path", "text", "enum"] },
+        "placeholder": { "type": "string" },
+        "unit": { "type": "string" },
+        "enum": { "type": "string" },
+        "suffix": { "type": "boolean" }
+      }
+    },
+    "optionValue": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/numericValue" },
+        { "$ref": "#/$defs/otherValue" }
+      ]
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "class", "value", "default", "repeatable", "summary"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^-{1,2}[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "class": { "type": "string", "enum": ["core", "extension"] },
+        "value": { "$ref": "#/$defs/optionValue" },
+        "default": { "type": ["string", "null"] },
+        "repeatable": { "type": "boolean" },
+        "summary": { "type": "string", "minLength": 1 }
+      }
+    },
+    "legacyExit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["budget", "host_error", "usage", "trap", "note"],
+      "properties": {
+        "budget": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "host_error": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "usage": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "trap": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "note": { "type": "string", "minLength": 1 }
+      }
+    },
+    "exitPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default", "family", "legacy"],
+      "properties": {
+        "default": { "const": "legacy" },
+        "family": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["guest", "budget", "host_error", "trap"],
+          "properties": {
+            "guest": { "const": "verbatim" },
+            "budget": { "const": 124 },
+            "host_error": { "const": 125 },
+            "trap": { "const": 126 }
+          }
+        },
+        "legacy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kr32", "kr16", "kr216", "kr232"],
+          "properties": {
+            "kr32": { "$ref": "#/$defs/legacyExit" },
+            "kr16": { "$ref": "#/$defs/legacyExit" },
+            "kr216": { "$ref": "#/$defs/legacyExit" },
+            "kr232": { "$ref": "#/$defs/legacyExit" }
+          }
+        }
+      }
+    },
+    "spelling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["spelling", "canonical", "deprecated", "vms", "targets", "note"],
+      "properties": {
+        "spelling": { "type": "string", "pattern": "^-{1,2}[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "canonical": { "type": "string", "pattern": "^--" },
+        "deprecated": { "type": "boolean" },
+        "vms": { "$ref": "#/$defs/vmList" },
+        "targets": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/$defs/vmId" },
+          "additionalProperties": { "type": "string", "pattern": "^--" }
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "vm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "display_name", "image", "budget", "legacy_exit", "options"],
+      "properties": {
+        "id": { "$ref": "#/$defs/vmId" },
+        "display_name": { "type": "string", "minLength": 1 },
+        "image": { "type": "string", "minLength": 1 },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["option", "unit"],
+          "properties": {
+            "option": { "const": "--max-steps" },
+            "unit": { "type": "string", "minLength": 1 }
+          }
+        },
+        "legacy_exit": { "$ref": "#/$defs/legacyExit" },
+        "options": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/option" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,3 @@
+program	target	ticks	exit	status
+bench	kr32	193340	42	ok
+bench	kr16	192758	42	ok

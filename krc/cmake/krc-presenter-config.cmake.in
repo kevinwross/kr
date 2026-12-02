@@ -1,0 +1,35 @@
+@PACKAGE_INIT@
+
+# The shared host presenter (ADR 0074): the neutral event loop, the committed-frame
+# FrameView contract, the dirty-cell text diff, aspect fit and the package's own
+# bitmap font. `krc::display` is a public dependency (the TextDisplay, Surface and
+# GlyphSource interface); the same export set also defines `krc::toolchain`,
+# `krc::debug` and `krc::vmcli`, which this package does not use.
+include("${CMAKE_CURRENT_LIST_DIR}/../krc/krc-targets.cmake")
+
+set(KRC_PRESENTER_BACKEND "@KRC_PRESENTER_BACKEND@")
+set(KRC_PRESENTER_FONTS_DIR "${PACKAGE_PREFIX_DIR}/@KRC_PRESENTER_FONTS_INSTALL_REL@")
+
+# Exactly one platform window backend is compiled into the package. Windows uses
+# the Win32 backend, whose user32/gdi32 imports the toolchain already provides and
+# which ships no SDL2 DLL. A Linux package always carries the SDL2 backend and has
+# to resolve it here before the imported target can link: the export references
+# SDL2::SDL2, from SDL2's own CMake package or, for a system that ships only
+# sdl2.pc, from pkg-config. libsdl2-dev (and pkg-config) is the provisioning
+# requirement (ADR 0074).
+if(KRC_PRESENTER_BACKEND STREQUAL "sdl2")
+    find_package(SDL2 CONFIG QUIET)
+    if(NOT TARGET SDL2::SDL2)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(KRC_PRESENTER_PKG_SDL2 REQUIRED IMPORTED_TARGET sdl2)
+        add_library(SDL2::SDL2 INTERFACE IMPORTED)
+        set_target_properties(SDL2::SDL2 PROPERTIES
+            INTERFACE_LINK_LIBRARIES PkgConfig::KRC_PRESENTER_PKG_SDL2)
+    endif()
+elseif(KRC_PRESENTER_BACKEND STREQUAL "null")
+    message(WARNING
+        "krc-presenter was built without a platform window backend: only the null "
+        "backend is available. The installed Linux package requires SDL2 (ADR 0074).")
+endif()
+
+check_required_components(krc-presenter)

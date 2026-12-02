@@ -1,0 +1,1594 @@
+{
+  "schema": "krvm-surface-1",
+  "schema_version": 1,
+  "surface": "krvm surface 1",
+  "grammar": "<vm> vm <image> [options] [-- guest args]",
+  "alias_removal": "next major release",
+  "devices": [
+    {
+      "id": "console",
+      "name": "console",
+      "text_option": "--console-input",
+      "file_option": "--console-inputfile",
+      "vms": ["kr32", "kr216"],
+      "summary": "the console and debug-serial input device"
+    },
+    {
+      "id": "display",
+      "name": "display",
+      "text_option": "--display-input",
+      "file_option": "--display-inputfile",
+      "vms": ["kr216", "kr232"],
+      "summary": "the display line-editor input device"
+    },
+    {
+      "id": "keyboard",
+      "name": "keyboard",
+      "text_option": "--keyboard-input",
+      "file_option": "--keyboard-inputfile",
+      "vms": ["kr16"],
+      "summary": "the keyboard event device"
+    }
+  ],
+  "exit_policy": {
+    "default": "legacy",
+    "family": {
+      "guest": "verbatim",
+      "budget": 124,
+      "host_error": 125,
+      "trap": 126
+    },
+    "legacy": {
+      "kr32": {
+        "budget": 1,
+        "host_error": 1,
+        "usage": 2,
+        "trap": 1,
+        "note": "budget 1; load and host errors 1; usage 2; faults 1"
+      },
+      "kr16": {
+        "budget": 124,
+        "host_error": 1,
+        "usage": 2,
+        "trap": 1,
+        "note": "budget 124; load and host errors 1; usage 2; faults 1"
+      },
+      "kr216": {
+        "budget": 3,
+        "host_error": 2,
+        "usage": 2,
+        "trap": 4,
+        "note": "budget 3; load and host errors 2; usage 2; faults 4"
+      },
+      "kr232": {
+        "budget": 0,
+        "host_error": 2,
+        "usage": 2,
+        "trap": 1,
+        "note": "budget 0; load and host errors 2; usage 2; traps 1"
+      }
+    }
+  },
+  "spellings": [
+    {
+      "spelling": "--trace",
+      "canonical": "--trace",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr232"],
+      "targets": {"kr32": "--trace", "kr16": "--trace", "kr232": "--trace"},
+      "note": "instruction trace; kr216 has none"
+    },
+    {
+      "spelling": "--break",
+      "canonical": "--break",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--break", "kr16": "--break", "kr216": "--break", "kr232": "--break"},
+      "note": "debug instrument"
+    },
+    {
+      "spelling": "--watch",
+      "canonical": "--watch",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--watch", "kr16": "--watch", "kr216": "--watch", "kr232": "--watch"},
+      "note": "debug instrument"
+    },
+    {
+      "spelling": "--watch-fp",
+      "canonical": "--watch-fp",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--watch-fp", "kr16": "--watch-fp", "kr216": "--watch-fp", "kr232": "--watch-fp"},
+      "note": "debug instrument"
+    },
+    {
+      "spelling": "--watch-page",
+      "canonical": "--watch-page",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--watch-page", "kr16": "--watch-page", "kr216": "--watch-page", "kr232": "--watch-page"},
+      "note": "debug instrument"
+    },
+    {
+      "spelling": "--break-max",
+      "canonical": "--break-max",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--break-max", "kr16": "--break-max", "kr216": "--break-max", "kr232": "--break-max"},
+      "note": "debug instrument"
+    },
+    {
+      "spelling": "--base",
+      "canonical": "--base",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr232"],
+      "targets": {"kr32": "--base", "kr16": "--base", "kr232": "--base"},
+      "note": "loader contract; the meaning stays per-VM"
+    },
+    {
+      "spelling": "--console",
+      "canonical": "--console",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--console", "kr16": "--console", "kr216": "--console", "kr232": "--console"},
+      "note": "console device"
+    },
+    {
+      "spelling": "--symbols",
+      "canonical": "--symbols",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--symbols", "kr16": "--symbols", "kr216": "--symbols", "kr232": "--symbols"},
+      "note": "symbol listing"
+    },
+    {
+      "spelling": "--max-steps",
+      "canonical": "--max-steps",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--max-steps", "kr16": "--max-steps", "kr216": "--max-steps", "kr232": "--max-steps"},
+      "note": "budget; the unit is per-VM"
+    },
+    {
+      "spelling": "--display-input",
+      "canonical": "--display-input",
+      "deprecated": false,
+      "vms": ["kr216", "kr232"],
+      "targets": {"kr216": "--display-input", "kr232": "--display-input"},
+      "note": "display input device"
+    },
+    {
+      "spelling": "--display-inputfile",
+      "canonical": "--display-inputfile",
+      "deprecated": false,
+      "vms": ["kr216", "kr232"],
+      "targets": {"kr216": "--display-inputfile", "kr232": "--display-inputfile"},
+      "note": "display input device"
+    },
+    {
+      "spelling": "--help",
+      "canonical": "--help",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--help", "kr16": "--help", "kr216": "--help", "kr232": "--help"},
+      "note": "generated help"
+    },
+    {
+      "spelling": "--stats",
+      "canonical": "--stats",
+      "deprecated": false,
+      "vms": ["kr32", "kr16"],
+      "targets": {"kr32": "--stats", "kr16": "--stats"},
+      "note": "execution totals"
+    },
+    {
+      "spelling": "--version",
+      "canonical": "--version",
+      "deprecated": false,
+      "vms": ["kr32", "kr16", "kr232"],
+      "targets": {"kr32": "--version", "kr16": "--version", "kr232": "--version"},
+      "note": "version tuple"
+    },
+    {
+      "spelling": "-h",
+      "canonical": "--help",
+      "deprecated": false,
+      "vms": ["kr32", "kr16"],
+      "targets": {"kr32": "--help", "kr16": "--help"},
+      "note": "short form of --help"
+    },
+    {
+      "spelling": "--frame-hash",
+      "canonical": "--kr232.frame-hash",
+      "deprecated": true,
+      "vms": ["kr232"],
+      "targets": {"kr232": "--kr232.frame-hash"},
+      "note": "renamed into the kr232 namespace"
+    },
+    {
+      "spelling": "--transcript",
+      "canonical": "--kr232.transcript",
+      "deprecated": true,
+      "vms": ["kr232"],
+      "targets": {"kr232": "--kr232.transcript"},
+      "note": "renamed into the kr232 namespace"
+    },
+    {
+      "spelling": "--user",
+      "canonical": "--kr232.user",
+      "deprecated": true,
+      "vms": ["kr232"],
+      "targets": {"kr232": "--kr232.user"},
+      "note": "renamed into the kr232 namespace"
+    },
+    {
+      "spelling": "--max-instructions",
+      "canonical": "--max-steps",
+      "deprecated": true,
+      "vms": ["kr216"],
+      "targets": {"kr216": "--max-steps"},
+      "note": "kr216 counts instructions, so the alias is exact"
+    },
+    {
+      "spelling": "--display-dump",
+      "canonical": "--kr216.display-dump",
+      "deprecated": true,
+      "vms": ["kr216"],
+      "targets": {"kr216": "--kr216.display-dump"},
+      "note": "renamed into the kr216 namespace"
+    },
+    {
+      "spelling": "--dump-disassembly",
+      "canonical": "--kr216.dump-disassembly",
+      "deprecated": true,
+      "vms": ["kr216"],
+      "targets": {"kr216": "--kr216.dump-disassembly"},
+      "note": "renamed into the kr216 namespace"
+    },
+    {
+      "spelling": "--raw",
+      "canonical": "--kr16.raw",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.raw"},
+      "note": "loader contract, kr16 namespace"
+    },
+    {
+      "spelling": "--no-bios",
+      "canonical": "--kr16.no-bios",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.no-bios"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--max-cycles",
+      "canonical": "--max-steps",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--max-steps"},
+      "note": "kr16 counts cycles; --max-steps keeps that unit"
+    },
+    {
+      "spelling": "--trace-syscalls",
+      "canonical": "--kr16.trace-syscalls",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.trace-syscalls"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--realtime",
+      "canonical": "--kr16.realtime",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.realtime"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--mhz",
+      "canonical": "--kr16.mhz",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.mhz"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--fs-quota",
+      "canonical": "--kr16.fs-quota",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.fs-quota"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--fs-readonly",
+      "canonical": "--kr16.fs-readonly",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.fs-readonly"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--no-host-fs",
+      "canonical": "--kr16.no-host-fs",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.no-host-fs"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--headless",
+      "canonical": "--kr16.headless",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.headless"},
+      "note": "renamed into the kr16 namespace"
+    },
+    {
+      "spelling": "--line-input",
+      "canonical": "--kr16.headless",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.headless"},
+      "note": "the current parser treats --line-input as --headless"
+    },
+    {
+      "spelling": "-i",
+      "canonical": "--kr16.interactive",
+      "deprecated": true,
+      "vms": ["kr16"],
+      "targets": {"kr16": "--kr16.interactive"},
+      "note": "renamed; the interactive monitor is still unavailable"
+    },
+    {
+      "spelling": "--os",
+      "canonical": "--kr32.os",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.os"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--embedded",
+      "canonical": "--kr32.embedded",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.embedded"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--ram-size",
+      "canonical": "--kr32.ram-size",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.ram-size"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--read-only",
+      "canonical": "--kr32.read-only",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.read-only"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--quota",
+      "canonical": "--kr32.quota",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.quota"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--arg",
+      "canonical": "--kr32.arg",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.arg"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--serial-input",
+      "canonical": "--kr32.serial-input",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.serial-input"},
+      "note": "renamed; the serial tty is a kr32 device"
+    },
+    {
+      "spelling": "--trace-tail",
+      "canonical": "--kr32.trace-tail",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.trace-tail"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--trace-leave",
+      "canonical": "--kr32.trace-leave",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.trace-leave"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--trace-sp",
+      "canonical": "--kr32.trace-sp",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.trace-sp"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--trace-fault",
+      "canonical": "--kr32.trace-fault",
+      "deprecated": true,
+      "vms": ["kr32"],
+      "targets": {"kr32": "--kr32.trace-fault"},
+      "note": "renamed into the kr32 namespace"
+    },
+    {
+      "spelling": "--input",
+      "canonical": "--console-input",
+      "deprecated": true,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--console-input", "kr16": "--keyboard-inputfile", "kr216": "--console-input", "kr232": "--display-input"},
+      "note": "kr32 console text; kr16 keyboard file; kr216 console text; kr232 display text"
+    },
+    {
+      "spelling": "--inputfile",
+      "canonical": "--console-inputfile",
+      "deprecated": true,
+      "vms": ["kr32", "kr16", "kr216", "kr232"],
+      "targets": {"kr32": "--console-inputfile", "kr16": "--keyboard-inputfile", "kr216": "--console-inputfile", "kr232": "--display-inputfile"},
+      "note": "the file form follows the per-VM --input device"
+    },
+    {
+      "spelling": "--bios",
+      "canonical": "--kr32.bios",
+      "deprecated": true,
+      "vms": ["kr32", "kr16"],
+      "targets": {"kr32": "--kr32.bios", "kr16": "--kr16.bios"},
+      "note": "loader contract, per-VM namespace"
+    },
+    {
+      "spelling": "--fs-root",
+      "canonical": "--kr32.fs-root",
+      "deprecated": true,
+      "vms": ["kr32", "kr16"],
+      "targets": {"kr32": "--kr32.fs-root", "kr16": "--kr16.fs-root"},
+      "note": "the sandbox root, per-VM namespace"
+    }
+  ],
+  "vms": [
+    {
+      "id": "kr32",
+      "display_name": "KR32",
+      "image": "a flat binary or a .kr32 container",
+      "budget": {
+        "option": "--max-steps",
+        "unit": "instructions"
+      },
+      "legacy_exit": {
+        "budget": 1,
+        "host_error": 1,
+        "usage": 2,
+        "trap": 1,
+        "note": "budget 1; load and host errors 1; usage 2; faults 1"
+      },
+      "options":       [
+        {
+          "name": "--help",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the generated help and exit"
+        },
+        {
+          "name": "--version",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the version tuple and exit"
+        },
+        {
+          "name": "--dump-schema",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the surface-1 schema document and exit"
+        },
+        {
+          "name": "--base",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": "0x10000",
+          "repeatable": false,
+          "summary": "load a flat image at this address"
+        },
+        {
+          "name": "--max-steps",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 18446744073709551615
+          },
+          "default": "0",
+          "repeatable": false,
+          "summary": "stop after this many units; 0 means no limit"
+        },
+        {
+          "name": "--console",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "use stdin and stdout as the guest console and stop at end of input"
+        },
+        {
+          "name": "--symbols",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "label a trap report from a `krc --dump-symbols` listing"
+        },
+        {
+          "name": "--trace",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print an instruction trace"
+        },
+        {
+          "name": "--stats",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the execution totals when the run stops"
+        },
+        {
+          "name": "--watch",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write to a word at this address"
+        },
+        {
+          "name": "--break",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "dump state when the PC reaches this address"
+        },
+        {
+          "name": "--break-max",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 4294967295
+          },
+          "default": "1",
+          "repeatable": false,
+          "summary": "stop after this many --break hits"
+        },
+        {
+          "name": "--watch-page",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write inside the page containing this address"
+        },
+        {
+          "name": "--watch-fp",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "report every frame-pointer change"
+        },
+        {
+          "name": "--console-input",
+          "class": "core",
+          "value": {
+            "kind": "text",
+            "placeholder": "<text>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue text on the console input device"
+        },
+        {
+          "name": "--console-inputfile",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue a file's bytes on the console input device"
+        },
+        {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
+        },
+        {
+          "name": "--exit-policy",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<legacy|family>",
+            "enum": "legacy|family"
+          },
+          "default": "legacy",
+          "repeatable": false,
+          "summary": "choose the exit-status policy; legacy is the default"
+        },
+        {
+          "name": "--kr32.os",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "boot KR32OS instead of a single image"
+        },
+        {
+          "name": "--kr32.embedded",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "use the embedded kernel and BIOS (requires --kr32.os)"
+        },
+        {
+          "name": "--kr32.bios",
+          "class": "extension",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "load a BIOS ROM"
+        },
+        {
+          "name": "--kr32.ram-size",
+          "class": "extension",
+          "value": {
+            "kind": "size",
+            "placeholder": "<bytes>",
+            "max": 4294967295
+          },
+          "default": "134217728",
+          "repeatable": false,
+          "summary": "machine RAM in bytes"
+        },
+        {
+          "name": "--kr32.fs-root",
+          "class": "extension",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": ".",
+          "repeatable": false,
+          "summary": "host filesystem sandbox root"
+        },
+        {
+          "name": "--kr32.read-only",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "deny host filesystem writes"
+        },
+        {
+          "name": "--kr32.quota",
+          "class": "extension",
+          "value": {
+            "kind": "size",
+            "placeholder": "<bytes>",
+            "max": 4294967295
+          },
+          "default": "1048576",
+          "repeatable": false,
+          "summary": "filesystem quota in bytes"
+        },
+        {
+          "name": "--kr32.arg",
+          "class": "extension",
+          "value": {
+            "kind": "text",
+            "placeholder": "<text>"
+          },
+          "default": null,
+          "repeatable": true,
+          "summary": "append one guest argument (repeatable)"
+        },
+        {
+          "name": "--kr32.serial-input",
+          "class": "extension",
+          "value": {
+            "kind": "text",
+            "placeholder": "<text>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue text on the serial tty device"
+        },
+        {
+          "name": "--kr32.trace-tail",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "keep the most recent program counters for the stop report"
+        },
+        {
+          "name": "--kr32.trace-leave",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "report a return that leaves the loaded image"
+        },
+        {
+          "name": "--kr32.trace-sp",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "report a stack pointer that leaves RAM"
+        },
+        {
+          "name": "--kr32.trace-fault",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "report every delivered fault"
+        }
+      ]
+    },
+    {
+      "id": "kr16",
+      "display_name": "KR16",
+      "image": "a .kr16 container or a flat binary",
+      "budget": {
+        "option": "--max-steps",
+        "unit": "cycles"
+      },
+      "legacy_exit": {
+        "budget": 124,
+        "host_error": 1,
+        "usage": 2,
+        "trap": 1,
+        "note": "budget 124; load and host errors 1; usage 2; faults 1"
+      },
+      "options":       [
+        {
+          "name": "--help",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the generated help and exit"
+        },
+        {
+          "name": "--version",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the version tuple and exit"
+        },
+        {
+          "name": "--dump-schema",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the surface-1 schema document and exit"
+        },
+        {
+          "name": "--base",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": "0x0100",
+          "repeatable": false,
+          "summary": "load a flat image at this address"
+        },
+        {
+          "name": "--max-steps",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 18446744073709551615
+          },
+          "default": "0",
+          "repeatable": false,
+          "summary": "stop after this many units; 0 means no limit"
+        },
+        {
+          "name": "--console",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "use stdin and stdout as the guest console and stop at end of input"
+        },
+        {
+          "name": "--symbols",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "label a trap report from a `krc --dump-symbols` listing"
+        },
+        {
+          "name": "--trace",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print an instruction trace"
+        },
+        {
+          "name": "--stats",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the execution totals when the run stops"
+        },
+        {
+          "name": "--watch",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write to a word at this address"
+        },
+        {
+          "name": "--break",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "dump state when the PC reaches this address"
+        },
+        {
+          "name": "--break-max",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 4294967295
+          },
+          "default": "1",
+          "repeatable": false,
+          "summary": "stop after this many --break hits"
+        },
+        {
+          "name": "--watch-page",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write inside the page containing this address"
+        },
+        {
+          "name": "--watch-fp",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "report every frame-pointer change"
+        },
+        {
+          "name": "--keyboard-input",
+          "class": "core",
+          "value": {
+            "kind": "text",
+            "placeholder": "<text>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue text on the keyboard input device"
+        },
+        {
+          "name": "--keyboard-inputfile",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue a file's bytes on the keyboard input device"
+        },
+        {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
+        },
+        {
+          "name": "--exit-policy",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<legacy|family>",
+            "enum": "legacy|family"
+          },
+          "default": "legacy",
+          "repeatable": false,
+          "summary": "choose the exit-status policy; legacy is the default"
+        },
+        {
+          "name": "--kr16.raw",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "treat the image as a flat binary"
+        },
+        {
+          "name": "--kr16.bios",
+          "class": "extension",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "load a 3.75 KiB BIOS ROM"
+        },
+        {
+          "name": "--kr16.no-bios",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "start at the image entry point without the BIOS"
+        },
+        {
+          "name": "--kr16.realtime",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "pace execution to the requested clock rate"
+        },
+        {
+          "name": "--kr16.mhz",
+          "class": "extension",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 4294967295
+          },
+          "default": "1",
+          "repeatable": false,
+          "summary": "real-time clock rate in MHz"
+        },
+        {
+          "name": "--kr16.fs-root",
+          "class": "extension",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": "sandbox",
+          "repeatable": false,
+          "summary": "host filesystem sandbox root"
+        },
+        {
+          "name": "--kr16.fs-quota",
+          "class": "extension",
+          "value": {
+            "kind": "size",
+            "placeholder": "<bytes>",
+            "max": 4294967295,
+            "suffix": true
+          },
+          "default": "5M",
+          "repeatable": false,
+          "summary": "recursive quota over the sandbox root"
+        },
+        {
+          "name": "--kr16.fs-readonly",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "deny host filesystem writes"
+        },
+        {
+          "name": "--kr16.no-host-fs",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "disable host filesystem services"
+        },
+        {
+          "name": "--kr16.headless",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "run without a display"
+        },
+        {
+          "name": "--kr16.trace-syscalls",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print host syscall calls"
+        },
+        {
+          "name": "--kr16.interactive",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "interactive monitor (unavailable until kr16 implements it)"
+        }
+      ]
+    },
+    {
+      "id": "kr216",
+      "display_name": "KR216",
+      "image": "a .kr216 container",
+      "budget": {
+        "option": "--max-steps",
+        "unit": "instructions"
+      },
+      "legacy_exit": {
+        "budget": 3,
+        "host_error": 2,
+        "usage": 2,
+        "trap": 4,
+        "note": "budget 3; load and host errors 2; usage 2; faults 4"
+      },
+      "options":       [
+        {
+          "name": "--help",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the generated help and exit"
+        },
+        {
+          "name": "--version",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the version tuple and exit"
+        },
+        {
+          "name": "--dump-schema",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the surface-1 schema document and exit"
+        },
+        {
+          "name": "--max-steps",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 18446744073709551615
+          },
+          "default": "0",
+          "repeatable": false,
+          "summary": "stop after this many units; 0 means no limit"
+        },
+        {
+          "name": "--console",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "use stdin and stdout as the guest console and stop at end of input"
+        },
+        {
+          "name": "--symbols",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "label a trap report from a `krc --dump-symbols` listing"
+        },
+        {
+          "name": "--watch",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write to a word at this address"
+        },
+        {
+          "name": "--break",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "dump state when the PC reaches this address"
+        },
+        {
+          "name": "--break-max",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 4294967295
+          },
+          "default": "1",
+          "repeatable": false,
+          "summary": "stop after this many --break hits"
+        },
+        {
+          "name": "--watch-page",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write inside the page containing this address"
+        },
+        {
+          "name": "--watch-fp",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "report every frame-pointer change"
+        },
+        {
+          "name": "--console-input",
+          "class": "core",
+          "value": {
+            "kind": "text",
+            "placeholder": "<text>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue text on the console input device"
+        },
+        {
+          "name": "--console-inputfile",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue a file's bytes on the console input device"
+        },
+        {
+          "name": "--display-input",
+          "class": "core",
+          "value": {
+            "kind": "text",
+            "placeholder": "<text>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue text on the display line-editor input device"
+        },
+        {
+          "name": "--display-inputfile",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue a file's bytes on the display input device"
+        },
+        {
+          "name": "--display",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<auto|window|headless|null>",
+            "enum": "auto|window|headless|null"
+          },
+          "default": "window",
+          "repeatable": false,
+          "summary": "present the guest display; auto is the compiled backend; headless/null is the null backend"
+        },
+        {
+          "name": "--screenshot",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "write the presented image as a binary PPM when the run stops"
+        },
+        {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
+        },
+        {
+          "name": "--exit-policy",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<legacy|family>",
+            "enum": "legacy|family"
+          },
+          "default": "legacy",
+          "repeatable": false,
+          "summary": "choose the exit-status policy; legacy is the default"
+        },
+        {
+          "name": "--kr216.display-dump",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the console bytes and the display grid after the run"
+        },
+        {
+          "name": "--kr216.dump-disassembly",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the executable section's instructions before the run"
+        }
+      ]
+    },
+    {
+      "id": "kr232",
+      "display_name": "KR232",
+      "image": "a flat binary or a .kr232 image",
+      "budget": {
+        "option": "--max-steps",
+        "unit": "instructions"
+      },
+      "legacy_exit": {
+        "budget": 0,
+        "host_error": 2,
+        "usage": 2,
+        "trap": 1,
+        "note": "budget 0; load and host errors 2; usage 2; traps 1"
+      },
+      "options":       [
+        {
+          "name": "--help",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the generated help and exit"
+        },
+        {
+          "name": "--version",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the version tuple and exit"
+        },
+        {
+          "name": "--dump-schema",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the surface-1 schema document and exit"
+        },
+        {
+          "name": "--base",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": "0",
+          "repeatable": false,
+          "summary": "load a flat image at this address"
+        },
+        {
+          "name": "--max-steps",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 18446744073709551615
+          },
+          "default": "0",
+          "repeatable": false,
+          "summary": "stop after this many units; 0 means no limit"
+        },
+        {
+          "name": "--console",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "use stdin and stdout as the guest console and stop at end of input"
+        },
+        {
+          "name": "--symbols",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "label a trap report from a `krc --dump-symbols` listing"
+        },
+        {
+          "name": "--trace",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print an instruction trace"
+        },
+        {
+          "name": "--stats",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the execution totals when the run stops"
+        },
+        {
+          "name": "--watch",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write to a word at this address"
+        },
+        {
+          "name": "--break",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "dump state when the PC reaches this address"
+        },
+        {
+          "name": "--break-max",
+          "class": "core",
+          "value": {
+            "kind": "count",
+            "placeholder": "<n>",
+            "max": 4294967295
+          },
+          "default": "1",
+          "repeatable": false,
+          "summary": "stop after this many --break hits"
+        },
+        {
+          "name": "--watch-page",
+          "class": "core",
+          "value": {
+            "kind": "address",
+            "placeholder": "<addr>",
+            "max": 4294967295
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "report every write inside the page containing this address"
+        },
+        {
+          "name": "--watch-fp",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "report every frame-pointer change"
+        },
+        {
+          "name": "--display-input",
+          "class": "core",
+          "value": {
+            "kind": "text",
+            "placeholder": "<text>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue text on the display line-editor input device"
+        },
+        {
+          "name": "--display-inputfile",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "queue a file's bytes on the display input device"
+        },
+        {
+          "name": "--display",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<auto|window|headless|null>",
+            "enum": "auto|window|headless|null"
+          },
+          "default": "window",
+          "repeatable": false,
+          "summary": "present the guest display; auto is the compiled backend; headless/null is the null backend"
+        },
+        {
+          "name": "--display-source",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<auto|framebuffer|text>",
+            "enum": "auto|framebuffer|text"
+          },
+          "default": "auto",
+          "repeatable": false,
+          "summary": "what the display presents: the committed frame or the terminal grid"
+        },
+        {
+          "name": "--screenshot",
+          "class": "core",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "write the presented image as a binary PPM when the run stops"
+        },
+        {
+          "name": "--quiet",
+          "class": "core",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "suppress deprecation warnings on stderr"
+        },
+        {
+          "name": "--exit-policy",
+          "class": "core",
+          "value": {
+            "kind": "enum",
+            "placeholder": "<legacy|family>",
+            "enum": "legacy|family"
+          },
+          "default": "legacy",
+          "repeatable": false,
+          "summary": "choose the exit-status policy; legacy is the default"
+        },
+        {
+          "name": "--kr232.frame-hash",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the committed frame's hash"
+        },
+        {
+          "name": "--kr232.transcript",
+          "class": "extension",
+          "value": null,
+          "default": null,
+          "repeatable": false,
+          "summary": "print the console bytes and the display grid after the run"
+        },
+        {
+          "name": "--kr232.user",
+          "class": "extension",
+          "value": {
+            "kind": "path",
+            "placeholder": "<path>"
+          },
+          "default": null,
+          "repeatable": false,
+          "summary": "preload a user image for the kernel to enter"
+        }
+      ]
+    }
+  ]
+}

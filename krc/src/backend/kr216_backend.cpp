@@ -1,0 +1,3213 @@
+#include "backend/kr216_backend.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace krc::backend {
+
+namespace {
+
+constexpr std::uint32_t kSlotSize = 2;
+
+std::string label_for(const ir::BasicBlock& block) {
+    return ".L" + block.parent->name + "." + block.name;
+}
+
+// A scalar's alignment is its width, capped at the strictest alignment the
+// machine gives a field, which is what Sema's `align_of` reports as
+// `min(size_of, 8)` and IRGen's `ir_align_of` as the width in bytes. A wider
+// integer must not be rounded down to the two-byte word: `long` is 32 bits here,
+// so `struct { char c; long l; }` has `l` at 4 and the record is eight bytes, and
+// the front end's `sizeof`/`offsetof` and the back end's field offset have to
+// name the same bytes.
+std::uint32_t type_alignment(const ir::TypePtr& type) {
+    if (!type) return 1;
+    switch (type->kind) {
+    case ir::TypeKind::Integer:
+        return std::min<std::uint32_t>(
+            std::max<std::uint32_t>(1, type->bits / 8), 8);
+    case ir::TypeKind::Float:
+        return type->bits <= 32 ? 4 : 8;
+    case ir::TypeKind::Pointer:
+        return 2;
+    case ir::TypeKind::Array:
+        return type_alignment(type->element);
+    case ir::TypeKind::Struct:
+    case ir::TypeKind::Union: {
+        std::uint32_t alignment = 1;
+        for (const auto& field : type->fields) {
+            alignment = std::max(alignment, type_alignment(field));
+        }
+        return alignment;
+    }
+    default:
+        return 2;
+    }
+}
+
+std::uint32_t round_up(std::uint32_t value, std::uint32_t alignment) {
+    return alignment == 0 ? value : (value + alignment - 1) / alignment * alignment;
+}
+
+std::uint32_t type_size(const ir::TypePtr& type) {
+    if (!type) return 0;
+    switch (type->kind) {
+    case ir::TypeKind::Void:
+        return 0;
+    case ir::TypeKind::Integer:
+        return static_cast<std::uint32_t>(std::max<std::uint64_t>(1, type->bits / 8));
+    case ir::TypeKind::Float:
+        return static_cast<std::uint32_t>(std::max<std::uint64_t>(4, type->bits / 8));
+    case ir::TypeKind::Pointer:
+        return 2;
+    case ir::TypeKind::Array:
+        return type_size(type->element) * static_cast<std::uint32_t>(type->count);
+    case ir::TypeKind::Struct: {
+        std::uint32_t size = 0;
+        std::uint32_t alignment = 1;
+        for (const auto& field : type->fields) {
+            const auto field_alignment = type_alignment(field);
+            alignment = std::max(alignment, field_alignment);
+            size = round_up(size, field_alignment);
+            size += type_size(field);
+        }
+        return round_up(size, alignment);
+    }
+    case ir::TypeKind::Union: {
+        std::uint32_t size = 0;
+        for (const auto& field : type->fields) {
+            size = std::max(size, type_size(field));
+        }
+        return size;
+    }
+    default:
+        return 2;
+    }
+}
+
+bool is_aggregate(const ir::TypePtr& type) {
+    return type && (type->kind == ir::TypeKind::Struct ||
+                    type->kind == ir::TypeKind::Union);
+}
+
+bool is_wide(const ir::TypePtr& type) {
+    return type && type->kind == ir::TypeKind::Integer && type->bits > 16;
+}
+
+std::uint32_t word_count(const ir::TypePtr& type) {
+    if (is_aggregate(type)) return 1;  // a hidden pointer
+    return (type_size(type) + 1) / 2;
+}
+
+std::string debug_type_name(const ir::TypePtr& type) {
+    auto name = ir::type_to_string(type);
+    name.erase(std::remove(name.begin(), name.end(), '%'), name.end());
+    std::replace(name.begin(), name.end(), ' ', '_');
+    return name;
+}
+
+bool returns_aggregate(const ir::Function& function) {
+    return function.type && !function.type->variadic &&
+           is_aggregate(function.type->return_type);
+}
+
+// The byte offset of a record's field. Each field starts at the next multiple of
+// its own alignment, the rule `type_size` lays the record out with; summing the
+// preceding fields' sizes alone puts a field that follows a narrower one at the
+// wrong byte on a padded layout.
+std::uint32_t field_offset(const ir::TypePtr& record, std::size_t index) {
+    std::uint32_t offset = 0;
+    for (std::size_t field = 0; field < index; ++field) {
+        offset = round_up(offset, type_alignment(record->fields[field]));
+        offset += type_size(record->fields[field]);
+    }
+    return round_up(offset, type_alignment(record->fields[index]));
+}
+
+struct ArgClass {
+    const ir::Value* value = nullptr;
+    std::uint32_t words = 1;
+    std::uint32_t first_register = 0;
+    std::uint32_t first_stack_word = 0;
+    std::uint32_t fp_register = 0;
+    bool on_stack = false;
+    bool aggregate = false;
+    bool floating = false;
+};
+
+std::vector<ArgClass> classify_arguments(const std::vector<const ir::Value*>& values,
+                                         bool variadic) {
+    std::vector<ArgClass> result;
+    result.reserve(values.size());
+    std::uint32_t registers = 0;
+    std::uint32_t stack_words = 0;
+    std::uint32_t fp_registers = 0;
+    bool spilled = variadic;
+    for (const auto* value : values) {
+        ArgClass argument;
+        argument.value = value;
+        argument.aggregate = value && is_aggregate(value->type);
+        argument.words = value ? word_count(value->type) : 1;
+        if (value && ir::is_float(value->type)) {
+            if (!spilled && fp_registers < 2) {
+                argument.floating = true;
+                argument.fp_register = fp_registers++;
+                result.push_back(argument);
+                continue;
+            }
+            argument.floating = true;
+            argument.on_stack = true;
+            argument.words = 4;
+            argument.first_stack_word = stack_words;
+            stack_words += 4;
+            result.push_back(argument);
+            continue;
+        }
+        if (!spilled && registers + argument.words <= 4) {
+            argument.first_register = registers;
+            registers += argument.words;
+        } else {
+            spilled = true;
+            argument.on_stack = true;
+            argument.first_stack_word = stack_words;
+            stack_words += argument.words;
+        }
+        result.push_back(argument);
+    }
+    return result;
+}
+
+struct ByteSlotPlan {
+    std::unordered_map<const ir::Instruction*, std::uint32_t> slots;
+    std::uint32_t next_offset = 0;
+};
+
+// A store whose address is a constant-offset GEP with one use is emitted as a
+// memory operand off the GEP's base, and the GEP itself is never materialized.
+// The base's value therefore has to stay live until the store.
+using FoldedGeps = std::unordered_map<const ir::Instruction*,
+                                      std::pair<const ir::Value*, std::int64_t>>;
+
+FoldedGeps collect_folded_geps(const ir::Function& function) {
+    std::unordered_map<const ir::Value*, std::size_t> address_uses;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            for (const auto* operand : instruction->operands) {
+                if (operand) {
+                    ++address_uses[operand];
+                }
+            }
+        }
+    }
+    FoldedGeps folded;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Store) {
+                continue;
+            }
+            const auto* type = instruction->operands[0]->type;
+            if (!type || ir::is_float(type) || is_aggregate(type) ||
+                type_size(type) > 4) {
+                continue;
+            }
+            const auto* gep = dynamic_cast<const ir::Instruction*>(
+                instruction->operands[1]);
+            if (!gep || gep->opcode != ir::Opcode::GetElementPtr ||
+                gep->operands.size() != 2 || !gep->source_type ||
+                address_uses[gep] != 1) {
+                continue;
+            }
+            const auto* index =
+                dynamic_cast<const ir::ConstantInt*>(gep->operands[1]);
+            if (!index || type_size(gep->source_type) != 1) {
+                continue;
+            }
+            const auto offset = static_cast<std::int64_t>(index->value);
+            if (offset < -32768 || offset > 32767) {
+                continue;
+            }
+            folded.emplace(gep, std::make_pair(gep->operands[0], offset));
+        }
+    }
+    return folded;
+}
+
+ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
+                                       std::uint32_t base,
+                                       const FoldedGeps& folded) {
+    std::unordered_map<const ir::Value*, std::size_t> first;
+    std::unordered_map<const ir::Value*, std::size_t> last;
+    std::size_t position = 0;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Alloca &&
+                instruction->type && !ir::is_void(instruction->type)) {
+                first[instruction.get()] = position;
+                last[instruction.get()] = position;
+            }
+            for (const auto* operand : instruction->operands) {
+                if (operand == nullptr) {
+                    continue;
+                }
+                const auto inserted = first.emplace(operand, position);
+                if (inserted.second) {
+                    last[operand] = position;
+                } else {
+                    last[operand] = std::max(last[operand], position);
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first == nullptr) {
+                    continue;
+                }
+                const auto inserted = first.emplace(incoming.first, position);
+                if (inserted.second) {
+                    last[incoming.first] = position;
+                } else {
+                    last[incoming.first] =
+                        std::max(last[incoming.first], position);
+                }
+            }
+            ++position;
+        }
+    }
+
+    // A folded store reads its base value at the store's position, so the base is
+    // live until then even though no operand names it at that point.
+    position = 0;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode == ir::Opcode::Store &&
+                instruction->operands.size() > 1) {
+                const auto* address = dynamic_cast<const ir::Instruction*>(
+                    instruction->operands[1]);
+                const auto it = address != nullptr ? folded.find(address)
+                                                   : folded.end();
+                if (it != folded.end()) {
+                    const auto live = last.find(it->second.first);
+                    if (live != last.end()) {
+                        live->second = std::max(live->second, position);
+                    }
+                }
+            }
+            ++position;
+        }
+    }
+
+    struct Interval {
+        const ir::Instruction* instruction;
+        std::size_t block;
+        std::size_t first;
+        std::size_t last;
+    };
+    std::vector<Interval> intervals;
+    for (std::size_t block_index = 0; block_index < function.blocks.size();
+         ++block_index) {
+        for (const auto& instruction : function.blocks[block_index]->instructions) {
+            if (instruction->opcode == ir::Opcode::Alloca ||
+                !instruction->type || ir::is_void(instruction->type) ||
+                type_size(instruction->type) != kSlotSize) {
+                continue;
+            }
+            intervals.push_back(
+                Interval{instruction.get(), block_index, first[instruction.get()],
+                         last[instruction.get()]});
+        }
+    }
+    std::stable_sort(intervals.begin(), intervals.end(),
+                     [](const Interval& left, const Interval& right) {
+                         return left.first < right.first;
+                     });
+
+    ByteSlotPlan plan;
+    plan.next_offset = base;
+    std::vector<std::size_t> expiry;
+    std::vector<std::size_t> slot_block;
+    for (const auto& interval : intervals) {
+        std::uint32_t assigned = plan.next_offset;
+        for (std::size_t slot = 0; slot < expiry.size(); ++slot) {
+            if (slot_block[slot] == interval.block &&
+                expiry[slot] < interval.first) {
+                assigned = base + static_cast<std::uint32_t>(slot * kSlotSize);
+                expiry[slot] = interval.last;
+                break;
+            }
+        }
+        if (assigned == plan.next_offset) {
+            expiry.push_back(interval.last);
+            slot_block.push_back(interval.block);
+            plan.next_offset =
+                base + static_cast<std::uint32_t>(expiry.size() * kSlotSize);
+        }
+        plan.slots[interval.instruction] = assigned;
+    }
+    return plan;
+}
+
+}  // namespace
+
+bool kr216_gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
+                      std::string& error) {
+    offset = 0;
+    ir::TypePtr current = instruction.source_type;
+    for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
+        const auto* constant =
+            dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
+        if (!constant) {
+            error = "kr216 dynamic GEP indices are not implemented";
+            return false;
+        }
+        const auto element = constant->value;
+        if (index == 1) {
+            offset += static_cast<std::uint32_t>(element *
+                                                 static_cast<std::int64_t>(type_size(current)));
+            continue;
+        }
+        if (current && current->kind == ir::TypeKind::Array) {
+            offset += static_cast<std::uint32_t>(
+                element * static_cast<std::int64_t>(type_size(current->element)));
+            current = current->element;
+            continue;
+        }
+        if (current && current->kind == ir::TypeKind::Struct) {
+            if (element < 0 || static_cast<std::size_t>(element) >= current->fields.size()) {
+                error = "kr216 GEP struct index is out of range";
+                return false;
+            }
+            offset += field_offset(current, static_cast<std::size_t>(element));
+            current = current->fields[static_cast<std::size_t>(element)];
+            continue;
+        }
+        error = "kr216 GEP index does not select an aggregate element";
+        return false;
+    }
+    return true;
+}
+
+Kr216Backend::Kr216Backend(const ir::Module& module, const target::TargetProfile& profile,
+                           OptimizationLevel level, std::string source_name)
+    : module_(module),
+      profile_(profile),
+      level_(level),
+      source_name_(std::move(source_name)) {}
+
+std::string Kr216Backend::make_debug_label_prefix() const {
+    // The linker resolves every bridge label through one name-keyed map where the
+    // first definition wins (linker.cpp attach_kdbg), so a label that can appear
+    // in more than one object must be unique per object. The prefix is an FNV-1a
+    // hash of this translation unit's identity: its recorded source name and the
+    // names and linkages of every function and global it lowers. Two units that
+    // both define an internal `helper` or `counter` therefore get different
+    // labels, and their records resolve to their own addresses. Compiled text is
+    // deterministic, so this is too.
+    //
+    // A translation unit compiled twice from identical text gets the same prefix:
+    // nothing in the object can tell those two apart, and linking the same input
+    // twice is already an error for its external symbols.
+    std::uint32_t hash = 2166136261u;
+    const auto mix = [&hash](std::string_view text) {
+        for (const char character : text) {
+            hash ^= static_cast<std::uint8_t>(character);
+            hash *= 16777619u;
+        }
+        hash ^= 0xFFu;
+        hash *= 16777619u;
+    };
+    mix(source_name_);
+    for (const auto& function : module_.functions()) {
+        if (!function) continue;
+        mix(function->name);
+        mix(function->linkage == ir::Linkage::Internal ? "i" : "e");
+        if (function->definition.valid()) mix(function->definition.file);
+    }
+    for (const auto& global : module_.globals()) {
+        if (!global) continue;
+        mix(global->name);
+        mix(global->internal ? "i" : "e");
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string prefix(8, '0');
+    for (std::size_t index = prefix.size(); index > 0; --index) {
+        prefix[index - 1] = kHex[hash & 0xFu];
+        hash >>= 4;
+    }
+    return prefix;
+}
+
+Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& function,
+                                                        std::string& error) const {
+    FrameLayout layout;
+    std::uint32_t offset = 0;
+    if (returns_aggregate(function)) {
+        offset = round_up(offset, 2);
+        layout.return_pointer = offset;
+        layout.has_return_pointer = true;
+        offset += kSlotSize;
+    }
+    const bool has_landing_pad = std::any_of(
+        function.blocks.begin(), function.blocks.end(),
+        [](const std::unique_ptr<ir::BasicBlock>& block) {
+            return std::any_of(
+                block->instructions.begin(), block->instructions.end(),
+                [](const std::unique_ptr<ir::Instruction>& instruction) {
+                    return instruction->opcode == ir::Opcode::LandingPad;
+                });
+        });
+    if (has_landing_pad) {
+        offset = round_up(offset, 2);
+        layout.eh_scratch = offset;
+        layout.has_eh_scratch = true;
+        offset += 8;
+    }
+    for (const auto& parameter : function.parameters) {
+        offset = round_up(offset, 2);
+        layout.slots[parameter.get()] = offset;
+        offset += std::max<std::uint32_t>(kSlotSize, type_size(parameter->type));
+    }
+    const auto folded_geps = collect_folded_geps(function);
+    const auto plan = plan_two_byte_value_slots(function, offset, folded_geps);
+    for (const auto& [instruction, slot] : plan.slots) {
+        layout.slots[instruction] = slot;
+    }
+    offset = plan.next_offset;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode == ir::Opcode::Alloca ||
+                !instruction->type || ir::is_void(instruction->type) ||
+                type_size(instruction->type) == kSlotSize) {
+                continue;
+            }
+            offset = round_up(offset, 2);
+            layout.slots[instruction.get()] = offset;
+            offset += std::max<std::uint32_t>(kSlotSize,
+                                              type_size(instruction->type));
+        }
+    }
+    // Alloca storage is last: arrays and records are colder than parameters
+    // and SSA values, so keeping the scalar slots low avoids the R7 address
+    // sequence for every scalar access.
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Alloca) {
+                continue;
+            }
+            const auto size = std::max<std::uint32_t>(
+                kSlotSize, type_size(instruction->allocated_type));
+            offset = round_up(offset, 2);
+            layout.allocas[instruction.get()] = offset;
+            layout.slots[instruction.get()] = offset;
+            offset += size;
+        }
+    }
+    layout.frame_size = round_up(offset, 2);
+    if (layout.frame_size > 0xFFFE) {
+        error = "kr216 frame exceeds the ENTER range";
+    }
+    return layout;
+}
+
+std::uint32_t Kr216Backend::frame_bytes(const ir::Function& function) const {
+    std::string error;
+    return layout_function(function, error).frame_size;
+}
+
+std::uint32_t Kr216Backend::inline_slot_bytes(
+    const ir::Instruction& instruction) const {
+    // A cloned value takes one two-byte slot of the caller's frame. A wider value
+    // or an alloca takes its rounded size, and at most one slot of alignment slack
+    // separates it from the next one; both are charged so the estimate stays an
+    // upper bound on what the layout can add.
+    std::uint32_t size = 0;
+    if (instruction.opcode == ir::Opcode::Alloca) {
+        size = type_size(instruction.allocated_type);
+    } else if (instruction.type && !ir::is_void(instruction.type)) {
+        size = type_size(instruction.type);
+    }
+    if (size <= kSlotSize) {
+        return kSlotSize;
+    }
+    return round_up(size, kSlotSize) + kSlotSize;
+}
+
+void Kr216Backend::add_debug_type(ir::TypePtr type) const {
+    if (!type || ir::is_void(type)) return;
+    const auto name = debug_type_name(type);
+    if (!debug_types_.insert(name).second) return;
+    const auto size = type_size(type);
+    debug_info_ += "T " + name + " " + std::to_string(size) + std::string(1, '\0');
+    if (type->kind == ir::TypeKind::Struct) {
+        debug_info_ += "C " + name + " " + std::to_string(size) + " -" +
+                       std::string(1, '\0');
+        std::uint32_t offset = 0;
+        for (std::size_t index = 0; index < type->fields.size(); ++index) {
+            const auto& field = type->fields[index];
+            offset = round_up(offset, type_alignment(field));
+            const auto field_size = type_size(field);
+            const auto field_name = index < type->field_names.size()
+                                        ? type->field_names[index]
+                                        : std::to_string(index);
+            debug_info_ += "M " + name + " " + field_name + " " +
+                           std::to_string(offset) + " " + debug_type_name(field) +
+                           " " + std::to_string(field_size) + std::string(1, '\0');
+            add_debug_type(field);
+            offset += field_size;
+        }
+    } else if (type->kind == ir::TypeKind::Array) {
+        add_debug_type(type->element);
+        debug_info_ += "A " + name + " " + debug_type_name(type->element) + " " +
+                       std::to_string(type->count) + std::string(1, '\0');
+    } else if (type->kind == ir::TypeKind::Pointer) {
+        add_debug_type(type->element);
+        debug_info_ += "R " + name + " " + debug_type_name(type->element) +
+                       std::string(1, '\0');
+    }
+}
+
+void Kr216Backend::add_debug_line(const std::string& label,
+                                  const ir::DebugLocation& location) const {
+    auto source = debug_sources_.find(location.file);
+    if (source == debug_sources_.end()) {
+        const auto id = next_debug_source_++;
+        source = debug_sources_.emplace(location.file, id).first;
+        debug_info_ += "S " + std::to_string(id) + " " + location.file +
+                       std::string(1, '\0');
+    }
+    debug_info_ += "L " + label + " " + std::to_string(source->second) + " " +
+                   std::to_string(location.line) + " " +
+                   std::to_string(location.column) + std::string(1, '\0');
+}
+
+void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
+                                 const FrameLayout& layout,
+                                 std::size_t debug_function_index,
+                                 std::string& error) const {
+    eh_regions_.clear();
+    // Every label the bridge resolves is per object: the linker's name-keyed map
+    // keeps the first definition, so a bare `.Lhelper.ret` from a second unit
+    // would resolve to the first unit's body. The `.Ldbg.` spelling is kept
+    // because the text passes skip line labels by that prefix.
+    const std::string debug_function_id =
+        debug_label_prefix_ + ".fn" + std::to_string(debug_function_index);
+    const std::string begin_label = ".L" + debug_function_id + ".begin";
+    const std::string ret_label = ".L" + debug_function_id + ".ret";
+    const auto slot = [&](const ir::Value* value) -> std::uint32_t {
+        const auto found = layout.slots.find(value);
+        if (found == layout.slots.end()) {
+            error = "kr216 value '" + value->name + "' kind " +
+                    std::to_string(static_cast<int>(value->kind)) + " bits " +
+                    std::to_string(value->type ? value->type->bits : 0) + " in " +
+                    function.name + " has no frame slot";
+            return 0;
+        }
+        return found->second;
+    };
+    const auto add_immediate = [&](std::string_view reg, std::int32_t value) {
+        if (value == 0) return;
+        if (value >= -128 && value <= 127) {
+            out += "    ADD " + std::string(reg) + ", #" + std::to_string(value) + "\n";
+        } else {
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    LD " + scratch + ", #" +
+                   std::to_string(static_cast<std::uint16_t>(value)) + "\n";
+            out += "    ADD " + std::string(reg) + ", " + scratch + "\n";
+        }
+    };
+    // A value is loaded low word first. `adjust` compensates for bytes pushed
+    // below SP after the frame was laid out.
+    const auto frame_store = [&](std::uint32_t offset, std::string_view reg) {
+        if (offset <= 127) {
+            out += "    ST [SP+" + std::to_string(offset) + "], " + std::string(reg) +
+                   "\n";
+        } else {
+            // Use R7 as the address scratch so a parameter in R2-R5 is not
+            // clobbered before the prologue stores it. Storing R7 itself uses
+            // R6, which is free once the aggregate destination has been saved.
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    LD " + scratch + ", #" + std::to_string(offset) + "\n";
+            out += "    ADD " + scratch + ", SP\n";
+            out += "    ST [" + scratch + "], " + std::string(reg) + "\n";
+        }
+    };
+    const auto load_address = [&](const ir::Value* value, std::string_view reg,
+                                  std::uint32_t adjust = 0) {
+        const auto offset = slot(value) + adjust;
+        out += "    MOV " + std::string(reg) + ", SP\n";
+        if (offset <= 127) {
+            add_immediate(reg, static_cast<std::int32_t>(offset));
+        } else {
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    LD " + scratch + ", #" + std::to_string(offset) + "\n";
+            out += "    ADD " + std::string(reg) + ", " + scratch + "\n";
+        }
+    };
+    const auto load_fp = [&](const ir::Value* value, std::string_view reg,
+                             std::uint32_t width) {
+        if (value && value->kind == ir::ValueKind::ConstantFloat) {
+            const auto* floating = static_cast<const ir::ConstantFloat*>(value);
+            std::uint64_t bits = 0;
+            if (width == 4) {
+                const float narrowed = static_cast<float>(floating->value);
+                std::memcpy(&bits, &narrowed, sizeof(narrowed));
+            } else {
+                std::memcpy(&bits, &floating->value, sizeof(floating->value));
+            }
+            for (std::uint32_t offset = width; offset > 0; offset -= 2) {
+                out += "    LD R2, #" +
+                       std::to_string(static_cast<std::uint16_t>(
+                           (bits >> ((offset - 2) * 8)) & 0xFFFF)) +
+                       "\n";
+                out += "    PUSH R2\n";
+            }
+            out += "    MOV R2, SP\n";
+            out += width == 8 ? "    FLD " + std::string(reg) + ", [R2]\n"
+                              : "    FLDS " + std::string(reg) + ", [R2]\n";
+            out += "    ADD SP, #" + std::to_string(width) + "\n";
+            return;
+        }
+        load_address(value, "R2");
+        out += width == 8 ? "    FLD " + std::string(reg) + ", [R2]\n"
+                          : "    FLDS " + std::string(reg) + ", [R2]\n";
+    };
+    const auto load_word_at = [&](const ir::Value* value, std::string_view reg,
+                                  std::uint32_t word_index, std::uint32_t adjust = 0) {
+        if (!value) {
+            out += "    LD " + std::string(reg) + ", #0\n";
+            return;
+        }
+        if (value->kind == ir::ValueKind::ConstantInt) {
+            const auto constant = static_cast<const ir::ConstantInt*>(value)->value;
+            const auto word = static_cast<std::uint16_t>(
+                (static_cast<std::uint64_t>(constant) >> (word_index * 16)) & 0xFFFF);
+            out += "    LD " + std::string(reg) + ", #" + std::to_string(word) + "\n";
+            return;
+        }
+        if (value->kind == ir::ValueKind::ConstantNull ||
+            value->kind == ir::ValueKind::ConstantUndef) {
+            out += "    LD " + std::string(reg) + ", #0\n";
+            return;
+        }
+        if (value->kind == ir::ValueKind::Global) {
+            out += "    LD " + std::string(reg) + ", #" + value->name + "\n";
+            return;
+        }
+        if (value->kind == ir::ValueKind::Instruction) {
+            const auto* instruction = static_cast<const ir::Instruction*>(value);
+            if (instruction->opcode == ir::Opcode::Alloca) {
+                const auto offset = slot(value);
+                out += "    MOV " + std::string(reg) + ", SP\n";
+                if (offset + adjust <= 127) {
+                    add_immediate(reg, static_cast<std::int32_t>(offset + adjust));
+                } else {
+                    const std::string scratch = reg == "R7" ? "R6" : "R7";
+                    out += "    LD " + scratch + ", #" +
+                           std::to_string(static_cast<std::uint16_t>(offset + adjust)) + "\n";
+                    out += "    ADD " + std::string(reg) + ", " + scratch + "\n";
+                }
+                return;
+            }
+        }
+        const auto offset = slot(value) + word_index * 2 + adjust;
+        if (offset <= 127) {
+            out += "    LD " + std::string(reg) + ", [SP+" + std::to_string(offset) +
+                   "]\n";
+        } else {
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    MOV " + scratch + ", SP\n";
+            add_immediate(scratch, static_cast<std::int32_t>(offset));
+            out += "    LD " + std::string(reg) + ", [" + scratch + "]\n";
+        }
+    };
+    const auto load_word = [&](const ir::Value* value, std::string_view reg,
+                               bool high = false, std::uint32_t adjust = 0) {
+        load_word_at(value, reg, high ? 1u : 0u, adjust);
+    };
+    const auto store_word_at = [&](const ir::Instruction& instruction, std::string_view reg,
+                                   std::uint32_t word_index,
+                                   std::uint32_t adjust = 0) {
+        const auto offset = slot(&instruction) + word_index * 2 + adjust;
+        if (offset <= 127) {
+            out += "    ST [SP+" + std::to_string(offset) + "], " + std::string(reg) +
+                   "\n";
+        } else {
+            out += "    MOV R7, SP\n";
+            add_immediate("R7", static_cast<std::int32_t>(offset));
+            out += "    ST [R7], " + std::string(reg) + "\n";
+        }
+    };
+    const auto store_word = [&](const ir::Instruction& instruction, std::string_view reg,
+                                bool high = false, std::uint32_t adjust = 0) {
+        store_word_at(instruction, reg, high ? 1u : 0u, adjust);
+    };
+    const auto copy_from_pointer = [&](std::string_view pointer, std::uint32_t destination,
+                                       std::uint32_t size) {
+        // R0 and R1 are the architectural constants, not scratch registers; using
+        // them here discarded every copied word.
+        for (std::uint32_t offset = 0; offset < size; offset += kSlotSize) {
+            out += "    LD R6, [" + std::string(pointer) + "+" + std::to_string(offset) + "]\n";
+            frame_store(destination + offset, "R6");
+        }
+    };
+
+    if (function.linkage == ir::Linkage::External ||
+        function.linkage == ir::Linkage::Weak) {
+        out += ".global " + function.name + "\n";
+    }
+    out += function.name + ":\n";
+    // The entry label precedes the prologue so a breakpoint on the definition's
+    // line stops before the frame is created (ADR 0061). `.L<symbol>.begin` is
+    // the readable spelling the other backends use and shares this address; the
+    // bridge resolves the per-object label below instead so two units that define
+    // the same internal name keep separate records.
+    out += ".L" + function.name + ".begin:\n";
+    out += begin_label + ":\n";
+    if (function.definition.valid()) {
+        add_debug_line(begin_label, function.definition);
+    }
+    out += "    ENTER #" + std::to_string(layout.frame_size) + ", #0\n";
+    if (layout.has_return_pointer) {
+        out += "    ST [SP+" + std::to_string(layout.return_pointer) + "], R6\n";
+    }
+
+    std::vector<const ir::Value*> parameter_values;
+    parameter_values.reserve(function.parameters.size());
+    for (const auto& parameter : function.parameters) parameter_values.push_back(parameter.get());
+    const bool variadic = function.type && function.type->variadic;
+    const auto parameters = classify_arguments(parameter_values, variadic);
+    for (const auto& argument : parameters) {
+        const auto destination = slot(argument.value);
+        if (argument.floating) {
+            const auto width = type_size(argument.value->type);
+            if (argument.on_stack) {
+                const auto base = 4u + 2u * argument.first_stack_word;
+                out += "    MOV R7, FP\n";
+                add_immediate("R7", static_cast<std::int32_t>(base));
+                out += width == 8 ? "    FLD F2, [R7]\n" : "    FLDS F2, [R7]\n";
+                out += "    MOV R7, SP\n";
+                add_immediate("R7", static_cast<std::int32_t>(destination));
+                out += width == 8 ? "    FST F2, [R7]\n" : "    FSTS F2, [R7]\n";
+                continue;
+            }
+            out += "    MOV R7, SP\n";
+            add_immediate("R7", static_cast<std::int32_t>(destination));
+            out += width == 8
+                       ? "    FST F" + std::to_string(argument.fp_register) + ", [R7]\n"
+                       : "    FSTS F" + std::to_string(argument.fp_register) + ", [R7]\n";
+            continue;
+        }
+        if (argument.on_stack) {
+            const auto base = 4u + 2u * argument.first_stack_word;
+            out += "    LD R7, [FP+" + std::to_string(base) + "]\n";
+            if (argument.aggregate) {
+                copy_from_pointer("R7", destination, type_size(argument.value->type));
+            } else {
+                for (std::uint32_t word = 0; word < argument.words; ++word) {
+                    out += "    LD R7, [FP+" + std::to_string(base + 2 * word) + "]\n";
+                    frame_store(destination + 2 * word, "R7");
+                }
+            }
+        } else {
+            const auto first = static_cast<std::uint32_t>(2 + argument.first_register);
+            if (argument.aggregate) {
+                out += "    MOV R7, R" + std::to_string(first) + "\n";
+                copy_from_pointer("R7", destination, type_size(argument.value->type));
+            } else {
+                for (std::uint32_t word = 0; word < argument.words; ++word) {
+                    frame_store(destination + 2 * word,
+                                "R" + std::to_string(first + word));
+                }
+            }
+        }
+    }
+
+    const auto folded_geps = collect_folded_geps(function);
+    const auto memory_operand = [](std::string_view reg, std::int64_t offset) {
+        std::string address = "[";
+        address += reg;
+        if (offset != 0) {
+            address += offset > 0 ? "+" : "";
+            address += std::to_string(offset);
+        }
+        address += "]";
+        return address;
+    };
+    std::size_t synthetic_label = 0;
+    std::size_t debug_label_counter = 0;
+    for (const auto& block : function.blocks) {
+        out += label_for(*block) + ":\n";
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Alloca && instruction->debug.valid()) {
+                const auto label = ".Ldbg." + debug_function_id + "." +
+                                   std::to_string(debug_label_counter++);
+                out += label + ":\n";
+                add_debug_line(label, instruction->debug);
+            }
+            switch (instruction->opcode) {
+            case ir::Opcode::Alloca:
+                break;
+            case ir::Opcode::VaStart: {
+                // A variadic call passes every argument on the stack; the first
+                // variable one follows the named parameters at FP+4.
+                const auto fixed = function.parameters.size();
+                out += "    MOV R2, FP\n";
+                add_immediate("R2", static_cast<std::int32_t>(4 + 2 * fixed));
+                store_word(*instruction, "R2");
+                break;
+            }
+            case ir::Opcode::Load: {
+                const auto size = type_size(instruction->type);
+                if (is_aggregate(instruction->type)) {
+                    load_word(instruction->operands[0], "R7");
+                    copy_from_pointer("R7", slot(instruction.get()), size);
+                    break;
+                }
+                load_word(instruction->operands[0], "R3");
+                if (size == 1) {
+                    out += (instruction->type && instruction->type->is_signed
+                                ? "    LDBS R2, [R3]\n"
+                                : "    LDBU R2, [R3]\n");
+                    store_word(*instruction, "R2");
+                } else {
+                    out += "    LD R2, [R3]\n";
+                    store_word(*instruction, "R2");
+                    for (std::uint32_t offset = 2; offset < size; offset += 2) {
+                        out += "    LD R2, [R3+" + std::to_string(offset) + "]\n";
+                        if (offset == 2) {
+                            store_word(*instruction, "R2", true);
+                        } else {
+                            frame_store(slot(instruction.get()) + offset, "R2");
+                        }
+                    }
+                }
+                break;
+            }
+            case ir::Opcode::Store: {
+                const auto size = type_size(
+                    instruction->operands[0] ? instruction->operands[0]->type : nullptr);
+                int address_offset = 0;
+                if (const auto* address =
+                        dynamic_cast<const ir::Instruction*>(
+                            instruction->operands[1])) {
+                    const auto folded = folded_geps.find(address);
+                    if (folded != folded_geps.end()) {
+                        load_word(folded->second.first, "R3");
+                        address_offset =
+                            static_cast<int>(folded->second.second);
+                    } else {
+                        load_word(instruction->operands[1], "R3");
+                    }
+                } else {
+                    load_word(instruction->operands[1], "R3");
+                }
+                const auto r3_address = [&](std::uint32_t extra) {
+                    return memory_operand("R3", address_offset + extra);
+                };
+                if (const auto* floating =
+                        dynamic_cast<const ir::ConstantFloat*>(instruction->operands[0])) {
+                    std::uint64_t bits = 0;
+                    if (size == 4) {
+                        const float narrowed = static_cast<float>(floating->value);
+                        std::memcpy(&bits, &narrowed, sizeof(narrowed));
+                    } else {
+                        std::memcpy(&bits, &floating->value, sizeof(floating->value));
+                    }
+                    for (std::uint32_t offset = 0; offset < size; offset += 2) {
+                        out += "    LD R2, #" +
+                               std::to_string(static_cast<std::uint16_t>(
+                                   (bits >> (offset * 8)) & 0xFFFF)) +
+                               "\n";
+                        out += "    ST " + r3_address(offset) + ", R2\n";
+                    }
+                    break;
+                }
+                if (const auto* integer =
+                        dynamic_cast<const ir::ConstantInt*>(instruction->operands[0]);
+                    integer && size > 2) {
+                    const auto bits = static_cast<std::uint64_t>(integer->value);
+                    for (std::uint32_t offset = 0; offset < size; offset += 2) {
+                        out += "    LD R2, #" +
+                               std::to_string(static_cast<std::uint16_t>(
+                                   (bits >> (offset * 8)) & 0xFFFF)) +
+                               "\n";
+                        out += "    ST " + r3_address(offset) + ", R2\n";
+                    }
+                    break;
+                }
+                if (is_aggregate(instruction->operands[0] ? instruction->operands[0]->type
+                                                          : nullptr)) {
+                    const auto source = slot(instruction->operands[0]);
+                    for (std::uint32_t offset = 0; offset < size; offset += kSlotSize) {
+                        out += "    LD R6, [SP+" + std::to_string(source + offset) + "]\n";
+                        out += "    ST " + r3_address(offset) + ", R6\n";
+                    }
+                    break;
+                }
+                if (size == 1) {
+                    load_word(instruction->operands[0], "R2");
+                    out += "    STB " + r3_address(0) + ", R2\n";
+                    break;
+                }
+                const auto* source = instruction->operands[0];
+                if (size <= 2) {
+                    load_word(source, "R2");
+                    out += size == 1 ? "    STB " + r3_address(0) + ", R2\n" : "    ST " + r3_address(0) + ", R2\n";
+                    break;
+                }
+                const bool has_slot =
+                    source && (source->kind == ir::ValueKind::Instruction ||
+                               source->kind == ir::ValueKind::Parameter);
+                if (has_slot) {
+                    load_address(source, "R6");
+                    for (std::uint32_t offset = 0; offset < size; offset += 2) {
+                        out += "    LD R2, [R6+" + std::to_string(offset) + "]\n";
+                        out += "    ST " + r3_address(offset) + ", R2\n";
+                    }
+                } else {
+                    load_word(source, "R2");
+                    out += "    ST " + r3_address(0) + ", R2\n";
+                    if (size > 2) {
+                        load_word(source, "R2", true);
+                        out += "    ST " + r3_address(2) + ", R2\n";
+                    }
+                }
+                break;
+            }
+            case ir::Opcode::FAdd:
+            case ir::Opcode::FSub:
+            case ir::Opcode::FMul:
+            case ir::Opcode::FDiv: {
+                if (!instruction->type || !ir::is_float(instruction->type)) {
+                    error = "kr216 floating-point opcode has a non-floating type";
+                    return;
+                }
+                const auto width = type_size(instruction->type);
+                const auto mnemonic = instruction->opcode == ir::Opcode::FAdd
+                                          ? "FADD"
+                                          : instruction->opcode == ir::Opcode::FSub
+                                                ? "FSUB"
+                                                : instruction->opcode == ir::Opcode::FMul
+                                                      ? "FMUL"
+                                                      : "FDIV";
+                load_fp(instruction->operands[0], "F0", width);
+                load_fp(instruction->operands[1], "F1", width);
+                out += "    " + std::string(mnemonic) + " F0, F1\n";
+                if (width == 4) out += "    FRND F0\n";
+                load_address(instruction.get(), "R2");
+                out += width == 8 ? "    FST F0, [R2]\n" : "    FSTS F0, [R2]\n";
+                break;
+            }
+            case ir::Opcode::Add:
+            case ir::Opcode::Sub:
+            case ir::Opcode::And:
+            case ir::Opcode::Or:
+            case ir::Opcode::Xor: {
+                const auto words = word_count(instruction->type);
+                const auto mnemonic = instruction->opcode == ir::Opcode::Add
+                                          ? "ADD"
+                                          : instruction->opcode == ir::Opcode::Sub
+                                                ? "SUB"
+                                                : instruction->opcode == ir::Opcode::And
+                                                      ? "AND"
+                                                      : instruction->opcode == ir::Opcode::Or
+                                                            ? "OR"
+                                                            : "XOR";
+                const auto carry = instruction->opcode == ir::Opcode::Add
+                                       ? "ADDC"
+                                       : instruction->opcode == ir::Opcode::Sub
+                                             ? "SUBB"
+                                             : mnemonic;
+                for (std::uint32_t word = 0; word < words; ++word) {
+                    if (instruction->opcode == ir::Opcode::Sub && word != 0) {
+                        const auto suffix = "." + function.name + "." +
+                                            std::to_string(synthetic_label) + "." +
+                                            std::to_string(word);
+                        const auto borrow_label = ".Lsub.borrow" + suffix;
+                        const auto done_label = ".Lsub.done" + suffix;
+                        ++synthetic_label;
+                        out += "    BCC " + borrow_label + "\n";
+                        load_word_at(instruction->operands[0], "R2", word);
+                        load_word_at(instruction->operands[1], "R3", word);
+                        out += "    SUB R2, R3\n";
+                        out += "    JMP " + done_label + "\n";
+                        out += borrow_label + ":\n";
+                        load_word_at(instruction->operands[0], "R2", word);
+                        load_word_at(instruction->operands[1], "R3", word);
+                        out += "    SUB R2, R3\n";
+                        out += "    LD R3, #1\n";
+                        out += "    SUB R2, R3\n";
+                        out += done_label + ":\n";
+                    } else {
+                        load_word_at(instruction->operands[0], "R2", word);
+                        load_word_at(instruction->operands[1], "R3", word);
+                        out += "    " + std::string(word == 0 ? mnemonic : carry) +
+                               " R2, R3\n";
+                    }
+                    store_word_at(*instruction, "R2", word);
+                }
+                break;
+            }
+            case ir::Opcode::Mul:
+            case ir::Opcode::SDiv:
+            case ir::Opcode::UDiv:
+            case ir::Opcode::SRem:
+            case ir::Opcode::URem: {
+                if (is_wide(instruction->type)) {
+                    if (word_count(instruction->type) > 2) {
+                        std::uint32_t pushed = 0;
+                        const auto push_value = [&](const ir::Value* value) {
+                            for (std::uint32_t word = 4; word > 0; --word) {
+                                load_word_at(value, "R2", word - 1, pushed);
+                                out += "    PUSH R2\n";
+                                pushed += 2;
+                            }
+                        };
+                        push_value(instruction->operands[0]);
+                        push_value(instruction->operands[1]);
+                        out += "    MOV R2, SP\n";
+                        out += "    ADD R2, #8\n";
+                        out += "    MOV R3, SP\n";
+                        load_address(instruction.get(), "R4", 16);
+                        const char* helper = "__krc_mul64";
+                        if (instruction->opcode == ir::Opcode::UDiv) {
+                            helper = "__krc_udiv64";
+                        } else if (instruction->opcode == ir::Opcode::SDiv) {
+                            helper = "__krc_sdiv64";
+                        } else if (instruction->opcode == ir::Opcode::URem) {
+                            helper = "__krc_urem64";
+                        } else if (instruction->opcode == ir::Opcode::SRem) {
+                            helper = "__krc_srem64";
+                        }
+                        out += "    CALL " + std::string(helper) + "\n";
+                        out += "    ADD SP, #16\n";
+                        break;
+                    }
+                    if (instruction->opcode == ir::Opcode::SDiv ||
+                        instruction->opcode == ir::Opcode::UDiv ||
+                        instruction->opcode == ir::Opcode::SRem ||
+                        instruction->opcode == ir::Opcode::URem) {
+                        const char* helper = "__krc_udiv32";
+                        if (instruction->opcode == ir::Opcode::SDiv) helper = "__krc_sdiv32";
+                        if (instruction->opcode == ir::Opcode::SRem) helper = "__krc_srem32";
+                        if (instruction->opcode == ir::Opcode::URem) helper = "__krc_urem32";
+                        load_word(instruction->operands[0], "R2");
+                        load_word(instruction->operands[0], "R3", true);
+                        load_word(instruction->operands[1], "R4");
+                        load_word(instruction->operands[1], "R5", true);
+                        out += "    CALL " + std::string(helper) + "\n";
+                        store_word(*instruction, "R2");
+                        store_word(*instruction, "R3", true);
+                        break;
+                    }
+                    if (instruction->opcode != ir::Opcode::Mul) {
+                        error = "kr216 32-bit arithmetic is not implemented";
+                        return;
+                    }
+                    load_word(instruction->operands[0], "R2");
+                    load_word(instruction->operands[0], "R3", true);
+                    load_word(instruction->operands[1], "R4");
+                    load_word(instruction->operands[1], "R5", true);
+                    // Low 32 bits of a 32x32 signed product from 16-bit limbs:
+                    // p00 + ((a0*b1 + a1*b0) << 16). Only the low words of the
+                    // cross terms reach the high result. MULH is signed, so the
+                    // unsigned high word of a0*b0 needs the ISA 10.2 correction.
+                    out += "    MOV R6, R2\n";
+                    out += "    MUL R6, R5\n";
+                    out += "    MUL R3, R4\n";
+                    out += "    MOV R5, R2\n";
+                    out += "    MUL R2, R4\n";
+                    out += "    MOV R7, R5\n";
+                    out += "    MULH R7, R4\n";
+                    const auto skip_a = ".Lmul.a." + function.name + "." +
+                                        std::to_string(synthetic_label);
+                    const auto skip_b = ".Lmul.b." + function.name + "." +
+                                        std::to_string(synthetic_label);
+                    ++synthetic_label;
+                    out += "    CMP R5, #0\n";
+                    out += "    BGE " + skip_a + "\n";
+                    out += "    ADD R7, R4\n";
+                    out += skip_a + ":\n";
+                    out += "    CMP R4, #0\n";
+                    out += "    BGE " + skip_b + "\n";
+                    out += "    ADD R7, R5\n";
+                    out += skip_b + ":\n";
+                    out += "    ADD R7, R6\n";
+                    out += "    ADD R7, R3\n";
+                    store_word(*instruction, "R2");
+                    store_word(*instruction, "R7", true);
+                    break;
+                }
+                load_word(instruction->operands[0], "R2");
+                load_word(instruction->operands[1], "R3");
+                if (instruction->opcode == ir::Opcode::Mul) {
+                    out += "    MUL R2, R3\n";
+                    store_word(*instruction, "R2");
+                } else if (instruction->opcode == ir::Opcode::SDiv ||
+                           instruction->opcode == ir::Opcode::UDiv) {
+                    out += instruction->opcode == ir::Opcode::SDiv ? "    DIVS R2, R3\n"
+                                                                    : "    DIV R2, R3\n";
+                    store_word(*instruction, "R2");
+                } else {
+                    out += "    MOV R4, R2\n";
+                    out += instruction->opcode == ir::Opcode::SRem ? "    DIVS R2, R3\n"
+                                                                    : "    DIV R2, R3\n";
+                    out += "    MUL R2, R3\n";
+                    out += "    SUB R4, R2\n";
+                    store_word(*instruction, "R4");
+                }
+                break;
+            }
+            case ir::Opcode::Shl:
+            case ir::Opcode::LShr:
+            case ir::Opcode::AShr: {
+                if (is_wide(instruction->type)) {
+                    const auto* literal = [&]() -> const ir::ConstantInt* {
+                        const auto* value = instruction->operands[1];
+                        if (value && value->kind == ir::ValueKind::ConstantInt) {
+                            return static_cast<const ir::ConstantInt*>(value);
+                        }
+                        if (value && value->kind == ir::ValueKind::Instruction) {
+                            const auto* cast = static_cast<const ir::Instruction*>(value);
+                            if (!cast->operands.empty() && cast->operands[0] &&
+                                cast->operands[0]->kind == ir::ValueKind::ConstantInt) {
+                                return static_cast<const ir::ConstantInt*>(cast->operands[0]);
+                            }
+                        }
+                        return nullptr;
+                    }();
+                    if (word_count(instruction->type) > 2) {
+                        if (!literal || literal->value < 0 || literal->value > 63) {
+                            for (std::uint32_t word = 0; word < 4; ++word) {
+                                load_word_at(instruction->operands[0], "R2", word);
+                                store_word_at(*instruction, "R2", word);
+                            }
+                            const char* helper = "__krc_shl64";
+                            if (instruction->opcode == ir::Opcode::LShr) helper = "__krc_shr64";
+                            if (instruction->opcode == ir::Opcode::AShr) helper = "__krc_sar64";
+                            load_address(instruction.get(), "R2");
+                            load_word(instruction->operands[1], "R3");
+                            out += "    CALL " + std::string(helper) + "\n";
+                            break;
+                        }
+                        const auto count = static_cast<std::uint32_t>(literal->value);
+                        const auto word_shift = count / 16;
+                        const auto bit_shift = count % 16;
+                        const bool left = instruction->opcode == ir::Opcode::Shl;
+                        const bool arithmetic = instruction->opcode == ir::Opcode::AShr;
+                        if (arithmetic) {
+                            load_word_at(instruction->operands[0], "R4", 3);
+                            out += "    SAR R4, #15\n";
+                        }
+                        for (std::uint32_t word = 0; word < 4; ++word) {
+                            const auto source = left ? static_cast<int>(word) -
+                                                           static_cast<int>(word_shift)
+                                                     : static_cast<int>(word) +
+                                                           static_cast<int>(word_shift);
+                            if (source < 0 || source >= 4) {
+                                if (arithmetic) {
+                                    out += "    MOV R2, R4\n";
+                                } else {
+                                    out += "    LD R2, #0\n";
+                                }
+                                store_word_at(*instruction, "R2", word);
+                                continue;
+                            }
+                            load_word_at(instruction->operands[0], "R2",
+                                         static_cast<std::uint32_t>(source));
+                            if (bit_shift != 0) {
+                                out += std::string(left ? "    SHL R2, #" : "    SHR R2, #") +
+                                       std::to_string(bit_shift) + "\n";
+                                const auto next = left ? source - 1 : source + 1;
+                                if (next >= 0 && next < 4) {
+                                    load_word_at(instruction->operands[0], "R3",
+                                                 static_cast<std::uint32_t>(next));
+                                } else if (arithmetic) {
+                                    out += "    MOV R3, R4\n";
+                                } else {
+                                    out += "    LD R3, #0\n";
+                                }
+                                out += std::string(left ? "    SHR R3, #" : "    SHL R3, #") +
+                                       std::to_string(16 - bit_shift) + "\n";
+                                out += "    OR R2, R3\n";
+                            }
+                            store_word_at(*instruction, "R2", word);
+                        }
+                        break;
+                    }
+                    if (!literal || literal->value < 0 || literal->value > 31) {
+                        const char* helper = "__krc_shl32";
+                        if (instruction->opcode == ir::Opcode::LShr) helper = "__krc_shr32";
+                        if (instruction->opcode == ir::Opcode::AShr) helper = "__krc_sar32";
+                        load_word(instruction->operands[0], "R2");
+                        load_word(instruction->operands[0], "R3", true);
+                        load_word(instruction->operands[1], "R4");
+                        out += "    CALL " + std::string(helper) + "\n";
+                        store_word(*instruction, "R2");
+                        store_word(*instruction, "R3", true);
+                        break;
+                    }
+                    const auto count = static_cast<int>(literal->value);
+                    load_word(instruction->operands[0], "R2");
+                    load_word(instruction->operands[0], "R3", true);
+                    if (count == 0) {
+                        store_word(*instruction, "R2");
+                        store_word(*instruction, "R3", true);
+                        break;
+                    }
+                    if (instruction->opcode == ir::Opcode::Shl) {
+                        if (count < 16) {
+                            out += "    MOV R4, R2\n";
+                            out += "    SHL R2, #" + std::to_string(count) + "\n";
+                            out += "    SHL R3, #" + std::to_string(count) + "\n";
+                            out += "    SHR R4, #" + std::to_string(16 - count) + "\n";
+                            out += "    OR R3, R4\n";
+                        } else if (count == 16) {
+                            out += "    MOV R3, R2\n";
+                            out += "    LD R2, #0\n";
+                        } else {
+                            out += "    SHL R2, #" + std::to_string(count - 16) + "\n";
+                            out += "    MOV R3, R2\n";
+                            out += "    LD R2, #0\n";
+                        }
+                    } else if (instruction->opcode == ir::Opcode::LShr) {
+                        if (count < 16) {
+                            out += "    MOV R4, R2\n";
+                            out += "    SHR R2, #" + std::to_string(count) + "\n";
+                            out += "    SHL R4, #" + std::to_string(16 - count) + "\n";
+                            out += "    OR R2, R4\n";
+                            out += "    SHR R3, #" + std::to_string(count) + "\n";
+                        } else if (count == 16) {
+                            out += "    MOV R2, R3\n";
+                            out += "    LD R3, #0\n";
+                        } else {
+                            out += "    MOV R2, R3\n";
+                            out += "    SHR R2, #" + std::to_string(count - 16) + "\n";
+                            out += "    LD R3, #0\n";
+                        }
+                    } else {
+                        if (count < 16) {
+                            out += "    MOV R4, R2\n";
+                            out += "    SHR R2, #" + std::to_string(count) + "\n";
+                            out += "    SHL R4, #" + std::to_string(16 - count) + "\n";
+                            out += "    OR R2, R4\n";
+                            out += "    SAR R3, #" + std::to_string(count) + "\n";
+                        } else if (count == 16) {
+                            out += "    MOV R2, R3\n";
+                            out += "    SAR R3, #15\n";
+                        } else {
+                            out += "    MOV R2, R3\n";
+                            out += "    SAR R2, #" + std::to_string(count - 16) + "\n";
+                            out += "    SAR R3, #15\n";
+                        }
+                    }
+                    store_word(*instruction, "R2");
+                    store_word(*instruction, "R3", true);
+                    break;
+                }
+                const auto mnemonic = instruction->opcode == ir::Opcode::Shl
+                                          ? "SHL"
+                                          : instruction->opcode == ir::Opcode::LShr ? "SHR"
+                                                                                     : "SAR";
+                load_word(instruction->operands[0], "R2");
+                if (const auto* literal =
+                        dynamic_cast<const ir::ConstantInt*>(instruction->operands[1]);
+                    literal && literal->value >= 0 && literal->value <= 15) {
+                    out += "    " + std::string(mnemonic) + " R2, #" +
+                           std::to_string(literal->value) + "\n";
+                } else {
+                    load_word(instruction->operands[1], "R3");
+                    out += "    " + std::string(mnemonic) + " R2, R3\n";
+                }
+                store_word(*instruction, "R2");
+                break;
+            }
+            case ir::Opcode::FCmp: {
+                const auto width = type_size(instruction->operands[0]->type);
+                load_fp(instruction->operands[0], "F0", width);
+                load_fp(instruction->operands[1], "F1", width);
+                out += "    FCMP F0, F1\n";
+                const auto suffix = "." + function.name + "." + std::to_string(synthetic_label);
+                ++synthetic_label;
+                const auto true_label = ".Lfcmp.true" + suffix;
+                const auto false_label = ".Lfcmp.false" + suffix;
+                const auto done_label = ".Lfcmp.done" + suffix;
+                const auto jump = [&](std::string_view condition, const std::string& label) {
+                    out += "    " + std::string(condition) + " " + label + "\n";
+                };
+                switch (instruction->fcmp_predicate) {
+                case ir::FCmpPredicate::False:
+                    jump("JMP", false_label);
+                    break;
+                case ir::FCmpPredicate::True:
+                    jump("JMP", true_label);
+                    break;
+                case ir::FCmpPredicate::Uno:
+                    jump("BVS", true_label);
+                    jump("JMP", false_label);
+                    break;
+                case ir::FCmpPredicate::Ord:
+                    jump("BVS", false_label);
+                    jump("JMP", true_label);
+                    break;
+                case ir::FCmpPredicate::Oeq:
+                    jump("BVS", false_label);
+                    jump("BEQ", true_label);
+                    jump("JMP", false_label);
+                    break;
+                case ir::FCmpPredicate::One:
+                    jump("BVS", true_label);
+                    jump("BNE", true_label);
+                    jump("JMP", false_label);
+                    break;
+                case ir::FCmpPredicate::Olt:
+                    jump("BVS", false_label);
+                    jump("BMI", true_label);
+                    jump("JMP", false_label);
+                    break;
+                case ir::FCmpPredicate::Ole:
+                    jump("BVS", false_label);
+                    jump("BEQ", true_label);
+                    jump("BMI", true_label);
+                    jump("JMP", false_label);
+                    break;
+                case ir::FCmpPredicate::Ogt:
+                    jump("BVS", false_label);
+                    jump("BEQ", false_label);
+                    jump("BMI", false_label);
+                    jump("JMP", true_label);
+                    break;
+                case ir::FCmpPredicate::Oge:
+                    jump("BVS", false_label);
+                    jump("BMI", false_label);
+                    jump("JMP", true_label);
+                    break;
+                }
+                out += true_label + ":\n";
+                out += "    LD R2, #1\n";
+                out += "    JMP " + done_label + "\n";
+                out += false_label + ":\n";
+                out += "    LD R2, #0\n";
+                out += done_label + ":\n";
+                store_word(*instruction, "R2");
+                break;
+            }
+            case ir::Opcode::ICmp: {
+                if (is_wide(instruction->operands[0]->type)) {
+                    if (instruction->icmp_predicate != ir::ICmpPredicate::Eq &&
+                        instruction->icmp_predicate != ir::ICmpPredicate::Ne) {
+                        const auto words = word_count(instruction->operands[0]->type);
+                        const bool is_signed =
+                            instruction->icmp_predicate == ir::ICmpPredicate::Slt ||
+                            instruction->icmp_predicate == ir::ICmpPredicate::Sle ||
+                            instruction->icmp_predicate == ir::ICmpPredicate::Sgt ||
+                            instruction->icmp_predicate == ir::ICmpPredicate::Sge;
+                        const auto predicate = instruction->icmp_predicate;
+                        const auto suffix = "." + function.name + "." +
+                                            std::to_string(synthetic_label);
+                        ++synthetic_label;
+                        const auto greater_label = ".Lcmp.greater" + suffix;
+                        const auto less_label = ".Lcmp.less" + suffix;
+                        const auto done_label = ".Lcmp.ordered.done" + suffix;
+                        for (std::uint32_t word = words; word > 1; --word) {
+                            load_word_at(instruction->operands[0], "R2", word - 1);
+                            load_word_at(instruction->operands[1], "R3", word - 1);
+                            out += "    CMP R2, R3\n";
+                            const bool high_signed = is_signed && word == words;
+                            out += std::string(high_signed ? "    BGT " : "    BHI ") +
+                                   greater_label + "\n";
+                            out += std::string(high_signed ? "    BLT " : "    BCC ") +
+                                   less_label + "\n";
+                        }
+                        load_word_at(instruction->operands[0], "R2", 0);
+                        load_word_at(instruction->operands[1], "R3", 0);
+                        out += "    CMP R2, R3\n";
+                        out += "    BHI " + greater_label + "\n";
+                        out += "    BCC " + less_label + "\n";
+                        const bool equal_true =
+                            predicate == ir::ICmpPredicate::Uge ||
+                            predicate == ir::ICmpPredicate::Sge ||
+                            predicate == ir::ICmpPredicate::Ule ||
+                            predicate == ir::ICmpPredicate::Sle;
+                        const bool greater_true =
+                            predicate == ir::ICmpPredicate::Ugt ||
+                            predicate == ir::ICmpPredicate::Sgt ||
+                            predicate == ir::ICmpPredicate::Uge ||
+                            predicate == ir::ICmpPredicate::Sge;
+                        const bool less_true =
+                            predicate == ir::ICmpPredicate::Ult ||
+                            predicate == ir::ICmpPredicate::Slt ||
+                            predicate == ir::ICmpPredicate::Ule ||
+                            predicate == ir::ICmpPredicate::Sle;
+                        out += std::string("    LD R2, #") + (equal_true ? "1\n" : "0\n");
+                        out += "    JMP " + done_label + "\n";
+                        out += greater_label + ":\n";
+                        out += std::string("    LD R2, #") +
+                               (greater_true ? "1\n" : "0\n");
+                        out += "    JMP " + done_label + "\n";
+                        out += less_label + ":\n";
+                        out += std::string("    LD R2, #") +
+                               (less_true ? "1\n" : "0\n");
+                        out += done_label + ":\n";
+                        store_word(*instruction, "R2");
+                        break;
+                    }
+                    const bool equality =
+                        instruction->icmp_predicate == ir::ICmpPredicate::Eq;
+                    const auto branch_label = ".Lcmp.branch." + function.name + "." +
+                                              std::to_string(synthetic_label);
+                    const auto done_label = ".Lcmp.done." + function.name + "." +
+                                            std::to_string(synthetic_label);
+                    ++synthetic_label;
+                    const auto words = word_count(instruction->operands[0]->type);
+                    for (std::uint32_t word = 0; word < words; ++word) {
+                        load_word_at(instruction->operands[0], "R2", word);
+                        load_word_at(instruction->operands[1], "R3", word);
+                        out += "    CMP R2, R3\n";
+                        out += "    BNE " + branch_label + "\n";
+                    }
+                    out += std::string("    LD R2, #") + (equality ? "1\n" : "0\n");
+                    out += "    JMP " + done_label + "\n";
+                    out += branch_label + ":\n";
+                    out += std::string("    LD R2, #") + (equality ? "0\n" : "1\n");
+                    out += done_label + ":\n";
+                    store_word(*instruction, "R2");
+                    break;
+                }
+                load_word(instruction->operands[0], "R2");
+                load_word(instruction->operands[1], "R3");
+                out += "    CMP R2, R3\n";
+                const auto true_label = ".Lcmp.true." + function.name + "." +
+                                        std::to_string(synthetic_label);
+                const auto end_label = ".Lcmp.end." + function.name + "." +
+                                       std::to_string(synthetic_label);
+                ++synthetic_label;
+                std::string condition = "BEQ";
+                switch (instruction->icmp_predicate) {
+                case ir::ICmpPredicate::Eq: condition = "BEQ"; break;
+                case ir::ICmpPredicate::Ne: condition = "BNE"; break;
+                case ir::ICmpPredicate::Ult: condition = "BCC"; break;
+                case ir::ICmpPredicate::Ule: condition = "BLS"; break;
+                case ir::ICmpPredicate::Ugt: condition = "BHI"; break;
+                case ir::ICmpPredicate::Uge: condition = "BCS"; break;
+                case ir::ICmpPredicate::Slt: condition = "BLT"; break;
+                case ir::ICmpPredicate::Sle: condition = "BLE"; break;
+                case ir::ICmpPredicate::Sgt: condition = "BGT"; break;
+                case ir::ICmpPredicate::Sge: condition = "BGE"; break;
+                }
+                out += "    " + condition + " " + true_label + "\n";
+                out += "    LD R2, #0\n";
+                out += "    JMP " + end_label + "\n";
+                out += true_label + ":\n";
+                out += "    LD R2, #1\n";
+                out += end_label + ":\n";
+                store_word(*instruction, "R2");
+                break;
+            }
+            case ir::Opcode::SIToFP:
+            case ir::Opcode::UIToFP: {
+                const auto source_bits = instruction->operands[0]->type->bits;
+                const bool signed_source = instruction->opcode == ir::Opcode::SIToFP;
+                if (source_bits <= 16) {
+                    load_word(instruction->operands[0], "R2");
+                    out += signed_source ? "    I2F F0, R2\n" : "    U2F F0, R2\n";
+                } else if (source_bits == 32) {
+                    load_word(instruction->operands[0], "R2");
+                    load_word(instruction->operands[0], "R3", true);
+                    out += std::string("    CALL ") +
+                           (signed_source ? "__krc_i32_to_f64\n" : "__krc_u32_to_f64\n");
+                } else {
+                    for (std::uint32_t word = 0; word < 4; ++word) {
+                        load_word_at(instruction->operands[0],
+                                     "R" + std::to_string(2 + word), word);
+                    }
+                    out += std::string("    CALL ") +
+                           (signed_source ? "__krc_i64_to_f64\n" : "__krc_u64_to_f64\n");
+                }
+                const auto width = type_size(instruction->type);
+                if (width == 4) out += "    FRND F0\n";
+                load_address(instruction.get(), "R2");
+                out += width == 8 ? "    FST F0, [R2]\n" : "    FSTS F0, [R2]\n";
+                break;
+            }
+            case ir::Opcode::FPTrunc:
+            case ir::Opcode::FPExt: {
+                // load_fp materialises a ConstantFloat operand. A constant has no
+                // frame slot, and optimisation forwards a float local's initialiser
+                // to its first use, so `float x = 2.5f; return x;` reaches this
+                // case with `fpext f32 2.5 to f64` (load_address would diagnose
+                // "has no frame slot"). The integer conversions below take the
+                // same path for the same reason; KR32's load_fp is the model.
+                const auto source_width = type_size(instruction->operands[0]->type);
+                load_fp(instruction->operands[0], "F0", source_width);
+                if (instruction->opcode == ir::Opcode::FPTrunc) out += "    FRND F0\n";
+                const auto width = type_size(instruction->type);
+                load_address(instruction.get(), "R2");
+                out += width == 8 ? "    FST F0, [R2]\n" : "    FSTS F0, [R2]\n";
+                break;
+            }
+            case ir::Opcode::FPToSI:
+            case ir::Opcode::FPToUI: {
+                const auto width = type_size(instruction->operands[0]->type);
+                load_fp(instruction->operands[0], "F0", width);
+                const auto target_bits = instruction->type->bits;
+                const bool signed_target = instruction->opcode == ir::Opcode::FPToSI;
+                if (target_bits <= 16) {
+                    out += instruction->opcode == ir::Opcode::FPToSI
+                               ? "    F2I R2, F0\n"
+                               : "    F2U R2, F0\n";
+                    store_word(*instruction, "R2");
+                } else if (target_bits == 32) {
+                    out += std::string("    CALL ") +
+                           (signed_target ? "__krc_f64_to_i32\n"
+                                          : "__krc_f64_to_u32\n");
+                    store_word(*instruction, "R2");
+                    store_word(*instruction, "R3", true);
+                } else {
+                    out += std::string("    CALL ") +
+                           (signed_target ? "__krc_f64_to_i64\n"
+                                          : "__krc_f64_to_u64\n");
+                    for (std::uint32_t word = 0; word < 4; ++word) {
+                        store_word_at(*instruction, "R" + std::to_string(2 + word),
+                                      word);
+                    }
+                }
+                break;
+            }
+            case ir::Opcode::BitCast:
+            case ir::Opcode::PtrToInt:
+            case ir::Opcode::IntToPtr:
+            case ir::Opcode::ZExt:
+            case ir::Opcode::SExt:
+            case ir::Opcode::Trunc: {
+                if (instruction->opcode == ir::Opcode::SExt ||
+                    instruction->opcode == ir::Opcode::ZExt) {
+                    const auto source_words = word_count(instruction->operands[0]->type);
+                    const auto target_words = word_count(instruction->type);
+                    if (instruction->opcode == ir::Opcode::SExt) {
+                        load_word_at(instruction->operands[0], "R3", source_words - 1);
+                        out += "    SAR R3, #15\n";
+                    } else {
+                        out += "    LD R3, #0\n";
+                    }
+                    for (std::uint32_t word = 0; word < target_words; ++word) {
+                        if (word < source_words) {
+                            load_word_at(instruction->operands[0], "R2", word);
+                        } else {
+                            out += "    MOV R2, R3\n";
+                        }
+                        store_word_at(*instruction, "R2", word);
+                    }
+                    break;
+                }
+                if (instruction->opcode == ir::Opcode::BitCast &&
+                    (instruction->operands[0]->kind == ir::ValueKind::Function ||
+                     instruction->operands[0]->kind == ir::ValueKind::Global)) {
+                    out += "    LD R2, #" + instruction->operands[0]->name + "\n";
+                    store_word(*instruction, "R2");
+                    break;
+                }
+                const auto source_words = word_count(instruction->operands[0]->type);
+                const auto target_words = word_count(instruction->type);
+                for (std::uint32_t word = 0; word < target_words; ++word) {
+                    if (word < source_words) {
+                        load_word_at(instruction->operands[0], "R2", word);
+                    } else {
+                        out += "    LD R2, #0\n";
+                    }
+                    store_word_at(*instruction, "R2", word);
+                }
+                break;
+            }
+            case ir::Opcode::GetElementPtr: {
+                if (folded_geps.count(instruction.get()) != 0) {
+                    break;
+                }
+                const bool dynamic_index =
+                    instruction->operands.size() > 1 &&
+                    dynamic_cast<const ir::ConstantInt*>(instruction->operands[1]) == nullptr;
+                std::uint32_t offset = 0;
+                if (!dynamic_index) {
+                    if (!kr216_gep_offset(*instruction, offset, error)) return;
+                } else if (instruction->operands.size() != 2) {
+                    error = "kr216 dynamic GEP with more than one index is not implemented";
+                    return;
+                }
+                load_word(instruction->operands[0], "R2");
+                if (dynamic_index) {
+                    load_word(instruction->operands[1], "R3");
+                    const auto size = type_size(instruction->source_type);
+                    if (size == 2) {
+                        out += "    ADD R3, R3\n";
+                    } else if (size == 4) {
+                        out += "    SHL R3, #2\n";
+                    } else if (size == 8) {
+                        out += "    SHL R3, #3\n";
+                    } else if (size != 1) {
+                        out += "    LD R4, #" + std::to_string(size) + "\n";
+                        out += "    MUL R3, R4\n";
+                    }
+                    out += "    ADD R2, R3\n";
+                }
+                if (offset != 0) add_immediate("R2", static_cast<std::int32_t>(offset));
+                store_word(*instruction, "R2");
+                break;
+            }
+            case ir::Opcode::Br:
+                if (instruction->successors.empty()) {
+                    error = "kr216 branch has no destination";
+                    return;
+                }
+                out += "    JMP " + label_for(*instruction->successors[0]) + "\n";
+                break;
+            case ir::Opcode::CondBr:
+                if (instruction->successors.size() < 2) {
+                    error = "kr216 conditional branch needs two destinations";
+                    return;
+                }
+                load_word(instruction->operands[0], "R2");
+                out += "    CMP R2, #0\n";
+                {
+                    const auto false_label = ".Lcond.false." + function.name + "." +
+                                             std::to_string(synthetic_label++);
+                    out += "    BEQ " + false_label + "\n";
+                    out += "    JMP " + label_for(*instruction->successors[0]) + "\n";
+                    out += false_label + ":\n";
+                    out += "    JMP " + label_for(*instruction->successors[1]) + "\n";
+                }
+                break;
+            case ir::Opcode::Call:
+            case ir::Opcode::Invoke: {
+                const bool invoke = instruction->opcode == ir::Opcode::Invoke;
+                const auto* callee = instruction->operands[0];
+                std::vector<const ir::Value*> values;
+                for (std::size_t index = 1; index < instruction->operands.size(); ++index) {
+                    values.push_back(instruction->operands[index]);
+                }
+                const auto* callee_type = [&]() -> const ir::Type* {
+                    if (!callee || !callee->type) return nullptr;
+                    if (callee->type->kind == ir::TypeKind::Function) return callee->type;
+                    if (callee->type->kind == ir::TypeKind::Pointer && callee->type->element &&
+                        callee->type->element->kind == ir::TypeKind::Function) {
+                        return callee->type->element;
+                    }
+                    return nullptr;
+                }();
+                // An unprototyped callee takes the all-stack path too: its type has no
+        // parameter list to place arguments from (docs/abi-kr216.md, audit A9).
+        const bool variadic_call =
+            callee_type && (callee_type->variadic || callee_type->unprototyped);
+                const auto arguments = classify_arguments(values, variadic_call);
+                for (const auto& argument : arguments) {
+                    if (argument.on_stack) continue;
+                    if (argument.floating) {
+                        const auto width = type_size(argument.value->type);
+                        const bool constant =
+                            argument.value->kind == ir::ValueKind::ConstantFloat;
+                        if (constant) {
+                            const auto* floating =
+                                static_cast<const ir::ConstantFloat*>(argument.value);
+                            std::uint64_t bits = 0;
+                            if (width == 4) {
+                                const float narrowed = static_cast<float>(floating->value);
+                                std::memcpy(&bits, &narrowed, sizeof(narrowed));
+                            } else {
+                                std::memcpy(&bits, &floating->value, sizeof(floating->value));
+                            }
+                            for (std::uint32_t offset = width; offset > 0; offset -= 2) {
+                                out += "    LD R7, #" +
+                                       std::to_string(static_cast<std::uint16_t>(
+                                           (bits >> ((offset - 2) * 8)) & 0xFFFF)) +
+                                       "\n";
+                                out += "    PUSH R7\n";
+                            }
+                            out += "    MOV R7, SP\n";
+                        } else {
+                            load_address(argument.value, "R7");
+                        }
+                        out += width == 8
+                                   ? "    FLD F" +
+                                         std::to_string(argument.fp_register) + ", [R7]\n"
+                                   : "    FLDS F" +
+                                         std::to_string(argument.fp_register) + ", [R7]\n";
+                        if (constant) {
+                            out += "    ADD SP, #" + std::to_string(width) + "\n";
+                        }
+                        continue;
+                    }
+                    const auto first = static_cast<std::uint32_t>(2 + argument.first_register);
+                    if (argument.aggregate) {
+                        load_address(argument.value, "R" + std::to_string(first));
+                    } else {
+                        for (std::uint32_t word = 0; word < argument.words; ++word) {
+                            load_word_at(argument.value,
+                                         "R" + std::to_string(first + word), word);
+                        }
+                    }
+                }
+                std::uint32_t pushed_words = 0;
+                for (std::size_t index = arguments.size(); index > 0; --index) {
+                    const auto& argument = arguments[index - 1];
+                    if (!argument.on_stack) continue;
+                    // Stage through R7, not R2: the register arguments already
+                    // occupy R2-R5 and loading a stack argument into R2 would
+                    // destroy argument 0 before the call.
+                    if (argument.aggregate) {
+                        load_address(argument.value, "R7",
+                                     static_cast<std::uint32_t>(2 * pushed_words));
+                        out += "    PUSH R7\n";
+                        ++pushed_words;
+                        continue;
+                    }
+                    if (argument.floating) {
+                        const auto words = type_size(argument.value->type) / 2;
+                        std::uint64_t bits = 0;
+                        const auto* floating =
+                            argument.value->kind == ir::ValueKind::ConstantFloat
+                                ? static_cast<const ir::ConstantFloat*>(argument.value)
+                                : nullptr;
+                        if (floating) {
+                            if (words == 2) {
+                                const float narrowed = static_cast<float>(floating->value);
+                                std::memcpy(&bits, &narrowed, sizeof(narrowed));
+                            } else {
+                                std::memcpy(&bits, &floating->value, sizeof(floating->value));
+                            }
+                        }
+                        for (std::uint32_t word = 4; word > 0; --word) {
+                            if (word <= words) {
+                                if (floating) {
+                                    out += "    LD R7, #" +
+                                           std::to_string(static_cast<std::uint16_t>(
+                                               (bits >> ((word - 1) * 16)) & 0xFFFF)) +
+                                           "\n";
+                                } else {
+                                    load_word_at(argument.value, "R7", word - 1,
+                                                 static_cast<std::uint32_t>(
+                                                     2 * pushed_words));
+                                }
+                            } else {
+                                out += "    LD R7, #0\n";
+                            }
+                            out += "    PUSH R7\n";
+                            ++pushed_words;
+                        }
+                        continue;
+                    }
+                    for (std::uint32_t word = argument.words; word > 0; --word) {
+                        load_word_at(argument.value, "R7", word - 1,
+                                     static_cast<std::uint32_t>(2 * pushed_words));
+                        out += "    PUSH R7\n";
+                        ++pushed_words;
+                    }
+                }
+                const bool aggregate_return = is_aggregate(instruction->type);
+                if (aggregate_return) {
+                    const auto destination = slot(instruction.get()) + pushed_words * 2;
+                    if (destination > 127) {
+                        error = "kr216 aggregate destination offset is too large";
+                        return;
+                    }
+                    out += "    MOV R6, SP\n";
+                    add_immediate("R6", static_cast<std::int32_t>(destination));
+                }
+                std::string region_start;
+                if (invoke) {
+                    region_start = ".Linvoke." + function.name + "." +
+                                   std::to_string(eh_regions_.size());
+                    out += region_start + ":\n";
+                }
+                if (callee && callee->kind == ir::ValueKind::Function) {
+                    out += "    CALL " + callee->name + "\n";
+                } else {
+                    load_word(callee, "R7", false, pushed_words * 2);
+                    out += "    CALL R7\n";
+                }
+                if (invoke) {
+                    const std::string region_end = region_start + ".end";
+                    out += region_end + ":\n";
+                    if (instruction->successors.size() >= 2 &&
+                        instruction->successors[1]) {
+                        // A cleanup pad that resumes into itself must not be a
+                        // protected region: the unwinder would re-enter the pad
+                        // instead of continuing in the caller.
+                        const bool self_resume =
+                            callee != nullptr &&
+                            callee->kind == ir::ValueKind::Function &&
+                            callee->name == "_Unwind_Resume" &&
+                            instruction->successors[1] == block.get();
+                        if (!self_resume) {
+                            eh_regions_.push_back(
+                                {region_start, region_end,
+                                 label_for(*instruction->successors[1])});
+                        }
+                    }
+                }
+                if (pushed_words > 0) add_immediate("SP", static_cast<std::int32_t>(pushed_words * 2));
+                if (!aggregate_return && instruction->type && !ir::is_void(instruction->type)) {
+                    if (ir::is_float(instruction->type)) {
+                        const auto width = type_size(instruction->type);
+                        load_address(instruction.get(), "R2");
+                        out += width == 8 ? "    FST F0, [R2]\n" : "    FSTS F0, [R2]\n";
+                    } else {
+                        const auto words = word_count(instruction->type);
+                        for (std::uint32_t word = 0; word < words; ++word) {
+                            store_word_at(*instruction, "R" + std::to_string(2 + word),
+                                          word);
+                        }
+                    }
+                }
+                if (invoke && !instruction->successors.empty() &&
+                    instruction->successors[0]) {
+                    out += "    JMP " + label_for(*instruction->successors[0]) + "\n";
+                }
+                break;
+            }
+            case ir::Opcode::LandingPad: {
+                if (!layout.has_eh_scratch) {
+                    error = "kr216 landing pad has no frame scratch";
+                    return;
+                }
+                frame_store(layout.eh_scratch, "R2");
+                frame_store(layout.eh_scratch + 4, "R3");
+                out += "    MOV R2, SP\n";
+                add_immediate("R2", static_cast<std::int32_t>(layout.eh_scratch));
+                store_word(*instruction, "R2");
+                break;
+            }
+            case ir::Opcode::Resume:
+                load_word(instruction->operands[0], "R2");
+                out += "    CALL _Unwind_Resume\n";
+                out += "    HALT\n";
+                break;
+            case ir::Opcode::Ret:
+                if (!instruction->operands.empty() && instruction->operands[0]) {
+                    const auto& value = instruction->operands[0];
+                    if (is_aggregate(value->type)) {
+                        if (!layout.has_return_pointer) {
+                            error = "kr216 aggregate return has no destination";
+                            return;
+                        }
+                        const auto size = type_size(value->type);
+                        out += "    LD R7, [SP+" + std::to_string(layout.return_pointer) + "]\n";
+                        const auto source = slot(value);
+                        for (std::uint32_t offset = 0; offset < size; offset += kSlotSize) {
+                            out += "    LD R6, [SP+" + std::to_string(source + offset) + "]\n";
+                            out += "    ST [R7+" + std::to_string(offset) + "], R6\n";
+                        }
+                    } else if (ir::is_float(value->type)) {
+                        load_fp(value, "F0", type_size(value->type));
+                    } else {
+                        const auto words = word_count(value->type);
+                        for (std::uint32_t word = 0; word < words; ++word) {
+                            load_word_at(value, "R" + std::to_string(2 + word), word);
+                        }
+                    }
+                }
+                out += "    JMP " + ret_label + "\n";
+                break;
+            case ir::Opcode::Unreachable:
+                out += "    JMP " + ret_label + "\n";
+                break;
+            default:
+                error = "kr216 backend does not support opcode " +
+                        std::string(ir::opcode_name(instruction->opcode));
+                return;
+            }
+        }
+    }
+    const auto& display_name =
+        function.debug_name.empty() ? function.name : function.debug_name;
+    // The F range is [begin label, ret label): the ret label sits before the
+    // epilogue, so a pc in the epilogue names no function (KR32/KR16's policy) and
+    // every call site's return address stays inside the caller's range. The
+    // second F token is the start label, no longer the bare symbol, so two
+    // translation units with the same internal name keep their own ranges; the
+    // display name is the first token and is what a debugger shows.
+    debug_info_ += "F " + display_name + " " + begin_label + " " + ret_label + " " +
+                   std::to_string(layout.frame_size) + " " +
+                   debug_type_name(function.type ? function.type->return_type : nullptr) +
+                   std::string(1, '\0');
+    debug_info_ += "K " + function.name + " " + function.name + " - " + begin_label +
+                   " " + ret_label + std::string(1, '\0');
+    const auto frame_offset = [&](std::uint32_t slot_offset) {
+        return layout.frame_size >= slot_offset ? layout.frame_size - slot_offset : 0u;
+    };
+    std::unordered_set<std::string> debug_variable_names;
+    std::unordered_set<std::string> parameter_names;
+    for (const auto& parameter : function.parameters) {
+        parameter_names.insert(parameter->name);
+        const auto found = layout.slots.find(parameter.get());
+        if (found == layout.slots.end() || !parameter->type) continue;
+        if (!debug_variable_names.insert(function.name + "." + parameter->name).second) {
+            continue;
+        }
+        // A by-value record parameter's hidden pointer is spilled by IRGen to a
+        // `<parameter>.indirect` slot; record it as an indirect variable (v1.2,
+        // ADR 0067) so the debugger dereferences the slot and shows the live
+        // object. The marker distinguishes it from an ordinary pointer parameter.
+        const ir::Instruction* indirect_home = nullptr;
+        for (const auto& block : function.blocks) {
+            for (const auto& member : block->instructions) {
+                if (member && member->opcode == ir::Opcode::Alloca &&
+                    member->allocated_type == parameter->type &&
+                    member->name == parameter->name + ".indirect") {
+                    indirect_home = member.get();
+                }
+            }
+        }
+        if (indirect_home != nullptr && indirect_home->allocated_type->element) {
+            const auto home = layout.allocas.find(indirect_home);
+            const auto element = indirect_home->allocated_type->element;
+            if (home != layout.allocas.end()) {
+                add_debug_type(element);
+                debug_info_ += "I " + display_name + " " + parameter->name + " " +
+                               std::to_string(frame_offset(home->second)) + " " +
+                               debug_type_name(element) + " " +
+                               std::to_string(type_size(element)) +
+                               std::string(1, '\0');
+                debug_info_ += "W " + display_name + " " + parameter->name +
+                               " param " + display_name + " 0x0" +
+                               std::string(1, '\0');
+                continue;
+            }
+        }
+        add_debug_type(parameter->type);
+        debug_info_ += "V " + display_name + " " + parameter->name + " " +
+                       std::to_string(frame_offset(found->second)) + " " +
+                       debug_type_name(parameter->type) + " " +
+                       std::to_string(type_size(parameter->type)) +
+                       std::string(1, '\0');
+        debug_info_ += "W " + display_name + " " + parameter->name + " param " +
+                       display_name + " 0x0" + std::string(1, '\0');
+    }
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Alloca ||
+                !instruction->allocated_type) {
+                continue;
+            }
+            auto name = instruction->name;
+            // `x.addr` is the source variable `x`; a shadowed declaration's alloca
+            // carries a numeric suffix after the marker (`x.addr.12`), which stays
+            // in the display name so the two records stay distinguishable while
+            // the marker itself is removed. Anything else named `.addr` (or with a
+            // non-numeric tail) is a compiler temporary and gets no record.
+            const std::string marker = ".addr";
+            const auto at = name.find(marker);
+            if (at == std::string::npos) {
+                continue;
+            }
+            const std::string tail = name.substr(at + marker.size());
+            const bool trailing_suffix =
+                !tail.empty() && tail.front() == '.' && tail.size() > 1 &&
+                std::all_of(tail.begin() + 1, tail.end(), [](char character) {
+                    return std::isdigit(static_cast<unsigned char>(character)) != 0;
+                });
+            if (!tail.empty() && !trailing_suffix) {
+                continue;
+            }
+            name.erase(at, marker.size());
+            if (parameter_names.contains(name)) continue;
+            const auto found = layout.allocas.find(instruction.get());
+            if (found == layout.allocas.end()) continue;
+            if (!debug_variable_names.insert(function.name + "." + name).second) continue;
+            add_debug_type(instruction->allocated_type);
+            debug_info_ += "V " + display_name + " " + name + " " +
+                           std::to_string(frame_offset(found->second)) + " " +
+                           debug_type_name(instruction->allocated_type) + " " +
+                           std::to_string(type_size(instruction->allocated_type)) +
+                           std::string(1, '\0');
+            debug_info_ += "W " + display_name + " " + name + " local " +
+                           display_name + " 0x0" + std::string(1, '\0');
+        }
+    }
+
+    out += ret_label + ":\n";
+    out += "    LEAVE #0\n";
+    out += "    RET\n";
+    if (!eh_regions_.empty()) {
+        out += ".section .cpp_except\n";
+        out += ".align 2\n";
+        out += ".word 0xE216\n";
+        out += ".word " + function.name + "\n";
+        out += ".word " + ret_label + "\n";
+        out += ".word " + std::to_string(layout.frame_size) + "\n";
+        out += ".word " + std::to_string(eh_regions_.size()) + "\n";
+        for (const auto& region : eh_regions_) {
+            out += ".word " + region.start + "\n";
+            out += ".word " + region.end + "\n";
+            out += ".word " + region.pad + "\n";
+        }
+        out += ".text\n";
+    }
+}
+
+std::string fold_frame_addresses(std::string_view assembly);
+std::string reuse_frame_addresses(std::string_view assembly);
+std::string fold_stack_self_address(std::string_view assembly);
+std::string fold_bool_stores(std::string_view assembly);
+std::string eliminate_kr216_dead_stores(std::string_view assembly);
+std::string coalesce_store_values(std::string_view assembly);
+std::string invert_branch_diamonds(std::string_view assembly);
+std::string remove_kr216_redundant_jumps(std::string_view assembly);
+
+std::optional<std::string> Kr216Backend::emit(std::string& error) const {
+    static_cast<void>(profile_);
+    static_cast<void>(level_);
+    std::string out = "; KR216 assembly generated by krc\n";
+    debug_info_.clear();
+    debug_sources_.clear();
+    debug_types_.clear();
+    next_debug_source_ = 0;
+    debug_label_prefix_ = make_debug_label_prefix();
+    out += ".text\n";
+    out += ".extern __krc_udiv32\n";
+    out += ".extern __krc_urem32\n";
+    out += ".extern __krc_sdiv32\n";
+    out += ".extern __krc_srem32\n";
+
+    out += ".extern __krc_shl32\n";
+    out += ".extern __krc_shr32\n";
+    out += ".extern __krc_sar32\n";
+    out += ".extern __krc_shl64\n";
+    out += ".extern __krc_shr64\n";
+    out += ".extern __krc_sar64\n";
+    out += ".extern __krc_mul64\n";
+    out += ".extern __krc_udiv64\n";
+    out += ".extern __krc_urem64\n";
+    out += ".extern __krc_sdiv64\n";
+    out += ".extern __krc_srem64\n";
+    out += ".extern __krc_i32_to_f64\n";
+    out += ".extern __krc_u32_to_f64\n";
+    out += ".extern __krc_i64_to_f64\n";
+    out += ".extern __krc_u64_to_f64\n";
+    out += ".extern __krc_f64_to_i32\n";
+    out += ".extern __krc_f64_to_u32\n";
+    out += ".extern __krc_f64_to_i64\n";
+    out += ".extern __krc_f64_to_u64\n";
+    out += ".extern _Unwind_Resume\n";
+    std::size_t debug_function_index = 0;
+    for (const auto& function : module_.functions()) {
+        if (function->declaration) {
+            out += ".extern " + function->name + "\n";
+            continue;
+        }
+        for (const auto& parameter : function->parameters) {
+            if (!parameter->type) continue;
+
+        }
+        const auto layout = layout_function(*function, error);
+        if (!error.empty()) return std::nullopt;
+        out += ".section .text." + function->name + "\n";
+        emit_function(out, *function, layout, debug_function_index, error);
+        if (!error.empty()) return std::nullopt;
+        ++debug_function_index;
+    }
+    // An internal-linkage object's bridge label is per object: the linker's
+    // name-keyed map keeps the first definition, so a bare `counter` from a
+    // second unit would resolve to the first unit's storage. External and weak
+    // definitions keep their bare symbol, whose name is already link-unique (a
+    // weak definition that another object also has is one object after the link,
+    // and one G record should describe it).
+    std::unordered_map<const ir::GlobalVariable*, std::string> debug_global_labels;
+    std::size_t debug_global_index = 0;
+    for (const auto& global : module_.globals()) {
+        if (global->external) {
+            out += ".extern " + global->name + "\n";
+            continue;
+        }
+        const auto size = type_size(global->element_type);
+        const auto* data =
+            dynamic_cast<const ir::ConstantDataArray*>(global->initializer);
+        const auto* constant =
+            dynamic_cast<const ir::ConstantInt*>(global->initializer);
+        const bool zero_initialized =
+            global->initializer == nullptr ||
+            (constant != nullptr && constant->value == 0) ||
+            (data != nullptr &&
+             std::all_of(data->bytes.begin(), data->bytes.end(),
+                         [](std::uint8_t byte) { return byte == 0; }));
+        if (global->name.starts_with(".str.")) {
+            out += ".rodata\n";
+        } else {
+            out += zero_initialized ? ".bss\n" : ".data\n";
+        }
+        // The IR global carries the declaration's alignment (its natural type
+        // alignment, raised by `alignas`). Emitting it keeps a `double` at an
+        // eight-byte offset and raises the section's own alignment in the
+        // assembler, so the linker places the section base at the same boundary.
+        const auto natural =
+            std::min<std::uint32_t>(type_alignment(global->element_type), 8);
+        const auto alignment =
+            std::max<std::uint32_t>(global->alignment, natural);
+        out += "    .align " + std::to_string(alignment) + "\n";
+        if (!global->internal) out += ".global " + global->name + "\n";
+        out += global->name + ":\n";
+        if (global->internal) {
+            const std::string label = ".L" + debug_label_prefix_ + ".glb" +
+                                      std::to_string(debug_global_index);
+            out += label + ":\n";
+            debug_global_labels.emplace(global.get(), label);
+        }
+        ++debug_global_index;
+        if (zero_initialized) {
+            out += "    .space " + std::to_string(size) + "\n";
+            continue;
+        }
+        if (const auto* addresses =
+                dynamic_cast<const ir::ConstantAddressArray*>(global->initializer)) {
+            for (const auto* element : addresses->elements) {
+                if (element && (element->kind == ir::ValueKind::Function ||
+                                element->kind == ir::ValueKind::Global)) {
+                    out += "    .word " + element->name + "\n";
+                } else {
+                    out += "    .word 0\n";
+                }
+            }
+            continue;
+        }
+        if (data != nullptr) {
+            out += "    .byte ";
+            for (std::size_t index = 0; index < data->bytes.size(); ++index) {
+                if (index != 0) out += ", ";
+                out += std::to_string(data->bytes[index]);
+            }
+            out += "\n";
+            if (data->bytes.size() % 2 != 0) out += "    .byte 0\n";
+            continue;
+        }
+        if (constant != nullptr) {
+            for (std::uint32_t offset = 0; offset < size; offset += 2) {
+                out += "    .word " +
+                       std::to_string(static_cast<std::uint16_t>(
+                           (static_cast<std::uint64_t>(constant->value) >> (offset * 8)) &
+                           0xFFFF)) +
+                       "\n";
+            }
+            continue;
+        }
+        for (std::uint32_t offset = 0; offset < size; offset += 2) out += "    .word 0\n";
+    }
+    for (const auto& global : module_.globals()) {
+        if (global->external) continue;
+        add_debug_type(global->element_type);
+        std::string label = global->name;
+        const auto found = debug_global_labels.find(global.get());
+        if (found != debug_global_labels.end()) {
+            label = found->second;
+        }
+        debug_info_ += "G " + global->name + " " + label + " " +
+                       debug_type_name(global->element_type) + " " +
+                       std::to_string(type_size(global->element_type)) +
+                       std::string(1, '\0');
+    }
+    // The Register class carries a 16-bit immediate in three bytes, but R0/R1
+    // already hold 0/1. An immediate 0 or 1 is a two-byte MOV, and it is the
+    // most common constant in lowered address and condition code.
+    for (int reg = 2; reg <= 10; ++reg) {
+        const std::string name = "R" + std::to_string(reg);
+        const auto replace_all = [&](const std::string& from,
+                                     const std::string& to) {
+            std::size_t position = 0;
+            while ((position = out.find(from, position)) != std::string::npos) {
+                out.replace(position, from.size(), to);
+                position += to.size();
+            }
+        };
+        replace_all("    LD " + name + ", #0\n", "    MOV " + name + ", R0\n");
+        replace_all("    LD " + name + ", #1\n", "    MOV " + name + ", R1\n");
+        replace_all("    ADD " + name + ", #0\n", "");
+    }
+    if (optimizes(level_)) {
+        const int passes = is_aggressive(level_) ? 2 : 1;
+        for (int pass = 0; pass < passes; ++pass) {
+            const auto before = out;
+            out = fold_frame_addresses(out);
+            out = reuse_frame_addresses(out);
+            out = fold_stack_self_address(out);
+            out = coalesce_store_values(out);
+            out = fold_bool_stores(out);
+            out = eliminate_kr216_dead_stores(out);
+            out = invert_branch_diamonds(out);
+            out = remove_kr216_redundant_jumps(out);
+            if (pass > 0 && out.size() >= before.size()) {
+                out = before;
+            }
+        }
+    }
+    return out;
+}
+
+std::string coalesce_store_values(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto move = trim(lines[index]);
+        if (move.rfind("MOV ", 0) != 0) {
+            continue;
+        }
+        const auto move_comma = move.find(',');
+        if (move_comma == std::string_view::npos) {
+            continue;
+        }
+        const auto destination = trim(move.substr(4, move_comma - 4));
+        const auto source = trim(move.substr(move_comma + 1));
+        if (destination.empty() || source.empty()) {
+            continue;
+        }
+        std::size_t store = index + 1;
+        while (store < lines.size()) {
+            const auto candidate = trim(lines[store]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++store;
+                continue;
+            }
+            break;
+        }
+        if (store >= lines.size()) {
+            continue;
+        }
+        const auto store_text = trim(lines[store]);
+        const auto space = store_text.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            continue;
+        }
+        const auto mnemonic = store_text.substr(0, space);
+        if (mnemonic != "ST" && mnemonic != "STB" && mnemonic != "STW") {
+            continue;
+        }
+        const auto comma = store_text.find(',');
+        if (comma == std::string_view::npos) {
+            continue;
+        }
+        const auto address = trim(store_text.substr(
+            mnemonic.size(), comma - mnemonic.size()));
+        const auto value = trim(store_text.substr(comma + 1));
+        if (value != destination || address.empty() || address.front() != '[') {
+            continue;
+        }
+        bool safe = false;
+        for (std::size_t after = store + 1; after < lines.size(); ++after) {
+            const auto candidate = trim(lines[after]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                continue;
+            }
+            if (candidate.back() == ':') {
+                break;
+            }
+            const auto candidate_space = candidate.find_first_of(" \t");
+            const auto candidate_mnemonic =
+                candidate_space == std::string_view::npos
+                    ? candidate
+                    : candidate.substr(0, candidate_space);
+            if (candidate_mnemonic == "RET" || candidate_mnemonic == "HLT") {
+                safe = true;
+                break;
+            }
+            if (candidate_mnemonic == "CALL" || candidate_mnemonic == "JMP" ||
+                (candidate_mnemonic.size() > 1 &&
+                 candidate_mnemonic[0] == 'B')) {
+                break;
+            }
+            if (candidate.find(destination) == std::string_view::npos) {
+                continue;
+            }
+            const auto candidate_comma = candidate.find(',');
+            const auto first = trim(candidate.substr(
+                candidate_mnemonic.size(),
+                candidate_comma == std::string_view::npos
+                    ? std::string_view::npos
+                    : candidate_comma - candidate_mnemonic.size()));
+            safe = first == destination;
+            break;
+        }
+        if (safe) {
+            dead[index] = true;
+        }
+        replacements[store] = "    " + std::string(mnemonic) + " " +
+                              std::string(address) + ", " + std::string(source);
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string invert_branch_diamonds(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto inverse = [](std::string_view condition) -> std::string_view {
+        if (condition == "BEQ") return "BNE";
+        if (condition == "BNE") return "BEQ";
+        if (condition == "BLT") return "BGE";
+        if (condition == "BGE") return "BLT";
+        if (condition == "BGT") return "BLE";
+        if (condition == "BLE") return "BGT";
+        if (condition == "BCS") return "BCC";
+        if (condition == "BCC") return "BCS";
+        if (condition == "BMI") return "BPL";
+        if (condition == "BPL") return "BMI";
+        if (condition == "BVS") return "BVC";
+        if (condition == "BVC") return "BVS";
+        if (condition == "BHI") return "BLS";
+        if (condition == "BLS") return "BHI";
+        return {};
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto branch = trim(lines[index]);
+        const auto space = branch.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            continue;
+        }
+        const auto condition = branch.substr(0, space);
+        const auto inverted = inverse(condition);
+        if (inverted.empty()) {
+            continue;
+        }
+        const auto target = trim(branch.substr(space));
+        std::size_t jump = index + 1;
+        while (jump < lines.size()) {
+            const auto candidate = trim(lines[jump]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++jump;
+                continue;
+            }
+            break;
+        }
+        if (jump >= lines.size()) {
+            continue;
+        }
+        const auto jump_text = trim(lines[jump]);
+        if (jump_text.rfind("JMP ", 0) != 0) {
+            continue;
+        }
+        const auto body = trim(jump_text.substr(4));
+        std::size_t label = jump + 1;
+        while (label < lines.size()) {
+            const auto candidate = trim(lines[label]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++label;
+                continue;
+            }
+            break;
+        }
+        if (label >= lines.size()) {
+            continue;
+        }
+        const auto label_text = trim(lines[label]);
+        if (label_text.back() != ':' ||
+            label_text.substr(0, label_text.size() - 1) != target) {
+            continue;
+        }
+        replacements[index] =
+            "    " + std::string(inverted) + " " + std::string(body);
+        dead[jump] = true;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string remove_kr216_redundant_jumps(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto text = trim(lines[index]);
+        if (text.rfind("JMP ", 0) != 0) {
+            continue;
+        }
+        const auto target = trim(text.substr(4));
+        std::size_t next = index + 1;
+        while (next < lines.size()) {
+            const auto candidate = trim(lines[next]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++next;
+                continue;
+            }
+            break;
+        }
+        if (next >= lines.size()) {
+            continue;
+        }
+        const auto candidate = trim(lines[next]);
+        if (candidate.back() != ':' || candidate.size() <= target.size()) {
+            continue;
+        }
+        if (candidate.substr(0, candidate.size() - 1) == target) {
+            dead[index] = true;
+        }
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string eliminate_kr216_dead_stores(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto frame_address = [&](std::string_view text, std::string& slot) {
+        text = trim(text);
+        if (text.rfind("[SP+", 0) != 0 || text.back() != ']') {
+            return false;
+        }
+        slot = std::string(text.substr(4, text.size() - 5));
+        return true;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto text = trim(lines[index]);
+        const auto space = text.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            continue;
+        }
+        const auto mnemonic = text.substr(0, space);
+        if (mnemonic != "ST" && mnemonic != "STB" && mnemonic != "STW") {
+            continue;
+        }
+        const auto comma = text.find(',');
+        if (comma == std::string_view::npos) {
+            continue;
+        }
+        std::string slot;
+        if (!frame_address(text.substr(mnemonic.size(),
+                                       comma - mnemonic.size()),
+                           slot)) {
+            continue;
+        }
+        for (std::size_t next = index + 1; next < lines.size(); ++next) {
+            const auto candidate = trim(lines[next]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                continue;
+            }
+            if (candidate.back() == ':') {
+                break;
+            }
+            const auto next_space = candidate.find_first_of(" \t");
+            const auto next_mnemonic =
+                next_space == std::string_view::npos
+                    ? candidate
+                    : candidate.substr(0, next_space);
+            if (next_mnemonic == "CALL" || next_mnemonic == "JMP" ||
+                next_mnemonic == "RET" || next_mnemonic == "HLT" ||
+                (next_mnemonic.size() > 1 && next_mnemonic.front() == 'B')) {
+                break;
+            }
+            if (next_mnemonic == "ST" || next_mnemonic == "STB" ||
+                next_mnemonic == "STW") {
+                const auto next_comma = candidate.find(',');
+                std::string next_slot;
+                if (next_comma != std::string_view::npos &&
+                    frame_address(candidate.substr(
+                                      next_mnemonic.size(),
+                                      next_comma - next_mnemonic.size()),
+                                  next_slot)) {
+                    if (next_slot == slot) {
+                        dead[index] = true;
+                    }
+                    break;
+                }
+                break;  // a store through a pointer may alias the frame slot
+            }
+            if (next_mnemonic == "LD" || next_mnemonic == "LDB" ||
+                next_mnemonic == "LDW" || next_mnemonic == "LDBU" ||
+                next_mnemonic == "LDBS") {
+                const auto next_comma = candidate.find(',');
+                std::string next_slot;
+                if (next_comma != std::string_view::npos &&
+                    frame_address(candidate.substr(
+                                      next_comma + 1),
+                                  next_slot)) {
+                    if (next_slot == slot) {
+                        break;
+                    }
+                    continue;
+                }
+                break;  // a pointer load may observe the frame slot
+            }
+        }
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string reuse_frame_addresses(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trim(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    const auto parse_offset = [](std::string_view text) -> int {
+        const auto hash = text.rfind('#');
+        if (hash == std::string_view::npos || hash + 1 >= text.size()) {
+            return -1;
+        }
+        int value = 0;
+        for (std::size_t index = hash + 1; index < text.size(); ++index) {
+            if (text[index] < '0' || text[index] > '9') {
+                return -1;
+            }
+            value = value * 10 + (text[index] - '0');
+            if (value > 0x7FFF) {
+                return -1;
+            }
+        }
+        return value;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    std::optional<int> active;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto text = trim(lines[index]);
+        if (text.empty() || text.front() == ';' ||
+            (text.back() == ':' && text.rfind(".Ldbg.", 0) == 0)) {
+            continue;
+        }
+        if (text == "MOV R7, SP") {
+            const auto load = next_instruction(index + 1);
+            if (load < lines.size() &&
+                trim(lines[load]).rfind("LD R6, #", 0) == 0) {
+                const auto add = next_instruction(load + 1);
+                if (add < lines.size() &&
+                    trim(lines[add]) == "ADD R7, R6") {
+                    const int offset = parse_offset(trim(lines[load]));
+                    if (offset < 0) {
+                        active.reset();
+                        index = add;
+                        continue;
+                    }
+                    if (active) {
+                        const int delta = offset - *active;
+                        if (delta == 0) {
+                            dead[index] = true;
+                            dead[load] = true;
+                            dead[add] = true;
+                        } else if (delta > 0 && delta <= 127) {
+                            dead[index] = true;
+                            dead[load] = true;
+                            replacements[add] = "    ADD R7, #" +
+                                                std::to_string(delta);
+                        } else if (delta < 0 && -delta <= 127) {
+                            dead[index] = true;
+                            dead[load] = true;
+                            replacements[add] = "    SUB R7, #" +
+                                                std::to_string(-delta);
+                        }
+                    }
+                    active = offset;
+                    index = add;
+                    continue;
+                }
+            }
+        }
+        if (!active) {
+            continue;
+        }
+        if (text.back() == ':') {
+            active.reset();
+            continue;
+        }
+        const auto space = text.find_first_of(" \t");
+        const auto mnemonic =
+            space == std::string_view::npos ? text : text.substr(0, space);
+        if (mnemonic == "CALL" || mnemonic == "RET" || mnemonic == "HLT" ||
+            mnemonic == "ENTER" || mnemonic == "LEAVE" ||
+            mnemonic == "JMP" || mnemonic == "BRA" ||
+            (mnemonic.size() > 1 && mnemonic.front() == 'B')) {
+            active.reset();
+            continue;
+        }
+        if (text.find("R7") == std::string_view::npos) {
+            continue;
+        }
+        const auto comma = text.find(',');
+        const auto first = trim(text.substr(
+            mnemonic.size(), comma == std::string_view::npos
+                                  ? std::string_view::npos
+                                  : comma - mnemonic.size()));
+        const bool access = text.find("[R7") != std::string_view::npos;
+        if (!access || first == "R7") {
+            active.reset();
+        }
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string fold_stack_self_address(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trim(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (trim(lines[index]) != "MOV R3, SP") {
+            continue;
+        }
+        const auto access = next_instruction(index + 1);
+        if (access >= lines.size()) {
+            continue;
+        }
+        const auto text = trim(lines[access]);
+        const auto space = text.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            continue;
+        }
+        const auto mnemonic = text.substr(0, space);
+        const bool is_load = mnemonic == "LD" || mnemonic == "LDB" ||
+                             mnemonic == "LDW" || mnemonic == "LDBU" ||
+                             mnemonic == "LDBS";
+        const bool is_store = mnemonic == "ST" || mnemonic == "STB" ||
+                              mnemonic == "STW";
+        if (!is_load && !is_store) {
+            continue;
+        }
+        const auto comma = text.find(',');
+        if (comma == std::string_view::npos) {
+            continue;
+        }
+        std::string load_destination;
+        std::string store_value;
+        auto address = trim(text.substr(comma + 1));
+        if (is_load) {
+            load_destination =
+                std::string(trim(text.substr(mnemonic.size(),
+                                             comma - mnemonic.size())));
+        } else {
+            address = trim(text.substr(mnemonic.size(),
+                                       comma - mnemonic.size()));
+            store_value = std::string(trim(text.substr(comma + 1)));
+        }
+        if (address != "[R3]") {
+            continue;
+        }
+        bool safe = false;
+        for (auto after = next_instruction(access + 1); after < lines.size();
+             after = next_instruction(after + 1)) {
+            const auto candidate = trim(lines[after]);
+            if (candidate.back() == ':') {
+                continue;
+            }
+            const auto candidate_space = candidate.find_first_of(" \t");
+            const auto candidate_mnemonic =
+                candidate_space == std::string_view::npos
+                    ? candidate
+                    : candidate.substr(0, candidate_space);
+            if (candidate_mnemonic == "RET" || candidate_mnemonic == "HLT") {
+                safe = true;
+                break;
+            }
+            if (candidate_mnemonic == "CALL" || candidate_mnemonic == "JMP" ||
+                (candidate_mnemonic.size() > 1 &&
+                 candidate_mnemonic.front() == 'B')) {
+                break;
+            }
+            if (candidate.find("R3") == std::string_view::npos) {
+                continue;
+            }
+            const auto candidate_comma = candidate.find(',');
+            const auto first = trim(candidate.substr(
+                candidate_mnemonic.size(),
+                candidate_comma == std::string_view::npos
+                    ? std::string_view::npos
+                    : candidate_comma - candidate_mnemonic.size()));
+            safe = first == "R3";
+            break;
+        }
+        if (!safe) {
+            continue;
+        }
+        replacements[access] =
+            is_load ? "    " + std::string(mnemonic) + " " + load_destination +
+                          ", [SP]"
+                    : "    " + std::string(mnemonic) + " [SP], " +
+                          store_value;
+        dead[index] = true;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string fold_bool_stores(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trim(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (trim(lines[index]) != "MOV R2, R0") {
+            continue;
+        }
+        const auto jump = index + 1;
+        if (jump >= lines.size() ||
+            trim(lines[jump]).rfind("JMP ", 0) != 0) {
+            continue;
+        }
+        const auto end_label = std::string(trim(trim(lines[jump]).substr(4)));
+        const auto true_label = next_instruction(jump + 1);
+        if (true_label >= lines.size()) {
+            continue;
+        }
+        const auto true_text = trim(lines[true_label]);
+        if (true_text.back() != ':') {
+            continue;
+        }
+        const auto one = next_instruction(true_label + 1);
+        if (one >= lines.size() || trim(lines[one]) != "MOV R2, R1") {
+            continue;
+        }
+        const auto end = next_instruction(one + 1);
+        if (end >= lines.size()) {
+            continue;
+        }
+        const auto end_text = trim(lines[end]);
+        if (end_text.back() != ':' ||
+            end_text.substr(0, end_text.size() - 1) != end_label) {
+            continue;
+        }
+        const auto store = next_instruction(end + 1);
+        if (store >= lines.size()) {
+            continue;
+        }
+        const auto store_text = trim(lines[store]);
+        if (store_text.rfind("ST [", 0) != 0) {
+            continue;
+        }
+        const auto comma = store_text.find(',');
+        if (comma == std::string_view::npos ||
+            trim(store_text.substr(comma + 1)) != "R2") {
+            continue;
+        }
+        const auto address = trim(store_text.substr(
+            3, comma - 3));
+        if (address.find("R2") != std::string_view::npos) {
+            continue;
+        }
+        bool r2_live = false;
+        for (auto after = next_instruction(store + 1); after < lines.size();
+             after = next_instruction(after + 1)) {
+            const auto candidate = trim(lines[after]);
+            if (candidate.back() == ':') {
+                r2_live = true;
+                break;
+            }
+            const auto space = candidate.find_first_of(" \t");
+            const auto mnemonic =
+                space == std::string_view::npos ? candidate
+                                                : candidate.substr(0, space);
+            if (mnemonic == "RET" || mnemonic == "HLT" ||
+                mnemonic == "CALL" || mnemonic == "JMP" ||
+                (mnemonic.size() > 1 && mnemonic.front() == 'B')) {
+                r2_live = true;
+                break;
+            }
+            if (candidate.find("R2") == std::string_view::npos) {
+                continue;
+            }
+            const auto candidate_comma = candidate.find(',');
+            const auto first = trim(candidate.substr(
+                mnemonic.size(), candidate_comma == std::string_view::npos
+                                      ? std::string_view::npos
+                                      : candidate_comma - mnemonic.size()));
+            r2_live = first != "R2";
+            break;
+        }
+        if (r2_live) {
+            continue;
+        }
+        replacements[index] = "    ST " + std::string(address) + ", R0";
+        replacements[one] = "    ST " + std::string(address) + ", R1";
+        dead[store] = true;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string fold_frame_addresses(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trim(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    const auto mentions_r3 = [](std::string_view text) {
+        for (auto at = text.find("R3"); at != std::string_view::npos;
+             at = text.find("R3", at + 2)) {
+            const auto after = at + 2;
+            if (after >= text.size() ||
+                !(text[after] >= '0' && text[after] <= '9')) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (trim(lines[index]) != "MOV R3, SP") {
+            continue;
+        }
+        const auto arithmetic = next_instruction(index + 1);
+        if (arithmetic >= lines.size()) {
+            continue;
+        }
+        const auto arithmetic_text = trim(lines[arithmetic]);
+        if (arithmetic_text.rfind("ADD R3, #", 0) != 0) {
+            continue;
+        }
+        char* stop = nullptr;
+        const std::string immediate(arithmetic_text.substr(9));
+        const long offset = std::strtol(immediate.c_str(), &stop, 0);
+        if (stop == nullptr || *stop != '\0') {
+            continue;
+        }
+        const auto access = next_instruction(arithmetic + 1);
+        if (access >= lines.size()) {
+            continue;
+        }
+        const auto access_text = trim(lines[access]);
+        const auto space = access_text.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            continue;
+        }
+        const auto mnemonic = access_text.substr(0, space);
+        const bool is_load = mnemonic == "LD" || mnemonic == "LDB" ||
+                             mnemonic == "LDW" || mnemonic == "LDBU" ||
+                             mnemonic == "LDBS";
+        const bool is_store = mnemonic == "ST" || mnemonic == "STB" ||
+                              mnemonic == "STW";
+        if (!is_load && !is_store) {
+            continue;
+        }
+        const auto comma = access_text.find(',');
+        if (comma == std::string_view::npos) {
+            continue;
+        }
+        std::string load_destination;
+        std::string store_value;
+        auto address = trim(access_text.substr(comma + 1));
+        if (is_load) {
+            load_destination = std::string(trim(access_text.substr(
+                mnemonic.size(), comma - mnemonic.size())));
+        } else {
+            address = trim(access_text.substr(
+                mnemonic.size(), comma - mnemonic.size()));
+            store_value = std::string(trim(access_text.substr(comma + 1)));
+        }
+        if (address != "[R3]") {
+            continue;
+        }
+        bool safe = true;
+        for (std::size_t after = next_instruction(access + 1);
+             after < lines.size(); after = next_instruction(after + 1)) {
+            const auto candidate = trim(lines[after]);
+            if (candidate.back() == ':') {
+                continue;
+            }
+            const auto candidate_space = candidate.find_first_of(" \t");
+            const auto candidate_mnemonic =
+                candidate_space == std::string_view::npos
+                    ? candidate
+                    : candidate.substr(0, candidate_space);
+            if (candidate_mnemonic == "RET" || candidate_mnemonic == "HLT") {
+                safe = true;
+                break;
+            }
+            if (candidate_mnemonic == "CALL") {
+                // A call clobbers the caller-saved argument registers; any
+                // setup that reads R3 would have been seen before this line.
+                safe = true;
+                break;
+            }
+            if (candidate_mnemonic == "JMP" ||
+                (candidate_mnemonic.size() > 1 &&
+                 candidate_mnemonic[0] == 'B')) {
+                safe = false;
+                break;
+            }
+            if (!mentions_r3(candidate)) {
+                continue;
+            }
+            const auto comma_pos = candidate.find(',');
+            const auto first = trim(candidate.substr(
+                candidate_mnemonic.size(),
+                comma_pos == std::string_view::npos
+                    ? std::string_view::npos
+                    : comma_pos - candidate_mnemonic.size()));
+            safe = first == "R3";
+            break;
+        }
+        if (!safe) {
+            continue;
+        }
+        const auto frame_address =
+            "[SP+" + std::to_string(offset) + "]";
+        replacements[access] =
+            is_load ? "    " + std::string(mnemonic) + " " + load_destination +
+                          ", " + frame_address
+                    : "    " + std::string(mnemonic) + " " + frame_address +
+                          ", " + store_value;
+        dead[index] = true;
+        dead[arithmetic] = true;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+}  // namespace krc::backend

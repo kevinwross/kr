@@ -1,0 +1,44 @@
+# Build outputs
+/build/
+/out/
+/install/
+/dist/
+/build-*/
+
+# IDE state
+.vs/
+.vscode/
+*.user
+*.suo
+CMakeUserPresets.json
+
+# Local tooling
+compile_commands.json
+.cache/
+node_modules/
+*.vsix
+__pycache__/
+*.pyc
+
+# Test and example artifacts
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.k32
+*.kex
+*.st16
+*.bin
+*.lst
+
+# Private VM copies for the executed tests (see Arm64-readme.md). Kept outside
+# build/ so a clean gate does not delete them, and never committed: they are
+# ~50 MB of binaries that belong to the sibling repositories.
+/vm/
+
+# Keep extracted fixtures and expected-output files under tests/fixtures.
+!tests/fixtures/**
+
+# Handoff mailbox from the sibling VM repository
+/inbox/
