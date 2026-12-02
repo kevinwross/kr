@@ -57,28 +57,13 @@ set(KRC_STAGE_RUNTIME_KR232 "${KRC_STAGE_SYSROOT}/kr232/lib")
 set(KRC_TEST_OUTPUT_DIR "${KRC_STAGE_DIR}/tests")
 file(MAKE_DIRECTORY "${KRC_TEST_OUTPUT_DIR}")
 
-include(cmake/CompilerWarnings.cmake)
-include(cmake/Sanitizers.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CompilerWarnings.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/Sanitizers.cmake)
 include(cmake/Determinism.cmake)
 
 option(KRC_BUILD_TESTS "Build the KRCompiler test suite" ON)
 option(KRC_BUILD_TOOLS "Build krc, krld, and the fixture extractor" ON)
 option(KRC_BUILD_TARGET_RUNTIME "Build target runtime objects with krc" ON)
-
-# The presenter's platform window backend (ADR 0074). The null backend is always
-# built; exactly one platform backend is added. Windows uses Win32 and ships no
-# SDL2 DLL, so the option is forced off there. The installed Linux package always
-# carries the SDL2 backend: turning the option off there produces a headless-only
-# source build and no krc-presenter install, because that combination would not
-# be the decided package.
-if(WIN32)
-    set(_krc_presenter_sdl2_default OFF)
-else()
-    set(_krc_presenter_sdl2_default ON)
-endif()
-option(KRC_PRESENTER_SDL2
-       "Build the SDL2 presenter window backend (required by the Linux install)"
-       ${_krc_presenter_sdl2_default})
 
 # The cross-host build gate (ADR 0020). A build that names its sources by
 # absolute path records that path in every staged runtime object and in every
@@ -274,114 +259,6 @@ target_compile_features(krc_debug PUBLIC cxx_std_20)
 krc_apply_warnings(krc_debug)
 krc_apply_sanitizers(krc_debug)
 
-# `krc::display` is the shared host display device and framebuffer core
-# (docs/display-abi.md). It depends only on the standard library, so a VM or a
-# debugger links it without the compiler. The guest side of the same ABI lives
-# in the target runtimes and the common sysroot header.
-add_library(krc_display STATIC
-    src/display/display_service.cpp
-    src/display/surface.cpp
-    src/display/text_display.cpp
-)
-add_library(krc::display ALIAS krc_display)
-set_target_properties(krc_display PROPERTIES
-    OUTPUT_NAME krc-display
-    EXPORT_NAME display
-)
-target_include_directories(krc_display PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-)
-target_compile_features(krc_display PUBLIC cxx_std_20)
-krc_apply_warnings(krc_display)
-krc_apply_sanitizers(krc_display)
-
-# `krc::presenter` is the shared host presenter (ADR 0074): a neutral event loop
-# over one window, presenting either a VM's committed frame through a FrameView
-# or a krc::display::TextDisplay, with the dirty-cell diff, aspect fit and the
-# package's own bitmap font. The null window is always built; exactly one platform
-# backend is added, Win32 on Windows and SDL2 on Linux, where the installed package
-# always carries it. SDL2 is required at configure time on Linux: the decision
-# names it as a system package and a headless-only configure has to say so.
-set(KRC_PRESENTER_BACKEND null)
-set(_krc_presenter_sources
-    src/presenter/content.cpp
-    src/presenter/frame.cpp
-    src/presenter/glyphs.cpp
-    src/presenter/presenter.cpp
-    src/presenter/window.cpp
-    src/presenter/window_null.cpp)
-set(_krc_presenter_link_libraries krc::display)
-set(_krc_presenter_installable OFF)
-if(WIN32)
-    if(KRC_PRESENTER_SDL2)
-        message(FATAL_ERROR
-            "KRC_PRESENTER_SDL2=ON is not supported on Windows: the presenter uses "
-            "the Win32 backend and ships no SDL2 DLL (ADR 0074). Configure with "
-            "-DKRC_PRESENTER_SDL2=OFF.")
-    endif()
-    list(APPEND _krc_presenter_sources src/presenter/window_win32.cpp)
-    list(APPEND _krc_presenter_link_libraries user32 gdi32)
-    set(KRC_PRESENTER_BACKEND win32)
-    set(_krc_presenter_installable ON)
-elseif(KRC_PRESENTER_SDL2)
-    # libsdl2-dev ships an SDL2 CMake package; pkg-config is the fallback for a
-    # system that ships only sdl2.pc. Both produce the SDL2::SDL2 target the
-    # installed export references.
-    find_package(SDL2 CONFIG QUIET)
-    if(NOT TARGET SDL2::SDL2)
-        find_package(PkgConfig REQUIRED)
-        pkg_check_modules(KRC_PRESENTER_PKG_SDL2 REQUIRED IMPORTED_TARGET sdl2)
-        add_library(SDL2::SDL2 INTERFACE IMPORTED)
-        set_target_properties(SDL2::SDL2 PROPERTIES
-            INTERFACE_LINK_LIBRARIES PkgConfig::KRC_PRESENTER_PKG_SDL2)
-    endif()
-    list(APPEND _krc_presenter_sources src/presenter/window_sdl2.cpp)
-    list(APPEND _krc_presenter_link_libraries SDL2::SDL2)
-    set(KRC_PRESENTER_BACKEND sdl2)
-    set(_krc_presenter_installable ON)
-else()
-    message(STATUS
-        "KRC_PRESENTER_SDL2=OFF: krc-presenter is null-only and is not installed. "
-        "The installed Linux package always carries the SDL2 backend (ADR 0074); "
-        "install libsdl2-dev to build it.")
-endif()
-
-add_library(krc_presenter STATIC ${_krc_presenter_sources})
-add_library(krc::presenter ALIAS krc_presenter)
-set_target_properties(krc_presenter PROPERTIES
-    OUTPUT_NAME krc-presenter
-    EXPORT_NAME presenter
-)
-target_include_directories(krc_presenter PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-)
-target_link_libraries(krc_presenter PUBLIC ${_krc_presenter_link_libraries})
-target_compile_features(krc_presenter PUBLIC cxx_std_20)
-if(WIN32)
-    target_compile_definitions(krc_presenter PRIVATE KRC_PRESENTER_HAS_WIN32=1)
-elseif(KRC_PRESENTER_SDL2)
-    target_compile_definitions(krc_presenter PRIVATE KRC_PRESENTER_HAS_SDL2=1)
-endif()
-krc_apply_warnings(krc_presenter)
-krc_apply_sanitizers(krc_presenter)
-message(STATUS "krc-presenter: ${KRC_PRESENTER_BACKEND} window backend")
-
-# `krc::vmcli` is the header-only `krvm surface 1` model (ADR 0074): the option
-# tables, the strict parser, the generated help and the schema document. A VM
-# links it to get the contract, the parser and the diagnostics; krdbg links it
-# to read the schema. It has no source files and no dependency beyond the
-# standard library.
-add_library(krc_vmcli INTERFACE)
-add_library(krc::vmcli ALIAS krc_vmcli)
-set_target_properties(krc_vmcli PROPERTIES EXPORT_NAME vmcli)
-target_include_directories(krc_vmcli INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-)
-target_compile_features(krc_vmcli INTERFACE cxx_std_20)
-
 # `krc::toolchain` is the public build facade. Its archive carries the compiler
 # implementation, so a host links one static library and gets compile, assemble
 # and link without a subprocess or a second entry point.
@@ -520,15 +397,11 @@ if(KRC_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-# The exported package. Consumers see five targets — `krc::toolchain`,
-# `krc::debug`, `krc::display`, `krc::presenter` and `krc::vmcli` — and the
-# headers under include/krc. The compiler implementation is compiled into
-# krc-toolchain's archive and never exported as a target. `krc::presenter` is
-# absent only from a headless-only build (KRC_PRESENTER_SDL2=OFF on Linux).
-set(KRC_INSTALL_TARGETS krc_toolchain krc_debug krc_display krc_vmcli)
-if(_krc_presenter_installable)
-    list(APPEND KRC_INSTALL_TARGETS krc_presenter)
-endif()
+# The exported package. Consumers see two targets — `krc::toolchain` and
+# `krc::debug` — and the headers under include/krc. The compiler implementation
+# is compiled into krc-toolchain's archive and never exported as a target. The
+# host layer (display, presenter, vmcli) is the separate krcm package.
+set(KRC_INSTALL_TARGETS krc_toolchain krc_debug)
 install(TARGETS ${KRC_INSTALL_TARGETS}
     EXPORT krcTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -539,21 +412,7 @@ install(TARGETS ${KRC_INSTALL_TARGETS}
 # rasterised from, its SIL OFL 1.1 licence text, and the provenance/regeneration
 # notes. They ship because the licence and the origin must travel with the glyph
 # data (ADR 0074); the embedded bitmap itself is compiled into the library.
-set(KRC_PRESENTER_FONTS_INSTALL_REL "${CMAKE_INSTALL_DATADIR}/krc/presenter/fonts")
-if(_krc_presenter_installable)
-    install(DIRECTORY src/presenter/fonts/
-        DESTINATION "${KRC_PRESENTER_FONTS_INSTALL_REL}"
-        PATTERN "__pycache__" EXCLUDE
-        PATTERN "*.pyc" EXCLUDE)
-endif()
-if(_krc_presenter_installable)
-    install(DIRECTORY include/krc DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-else()
-    # A null-only source build installs no presenter target, so it must not ship
-    # the presenter headers either.
-    install(DIRECTORY include/krc DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-        PATTERN "presenter" EXCLUDE)
-endif()
+install(DIRECTORY include/krc DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(EXPORT krcTargets
     NAMESPACE krc::
     FILE krc-targets.cmake
@@ -597,10 +456,7 @@ else()
         "KRC_BUILD_TOOLS=OFF: the installed package carries no target sysroot or runtime")
 endif()
 
-set(KRC_PACKAGE_CONFIGS krc-toolchain krc-debug krc-display krc-vmcli)
-if(_krc_presenter_installable)
-    list(APPEND KRC_PACKAGE_CONFIGS krc-presenter)
-endif()
+set(KRC_PACKAGE_CONFIGS krc-toolchain krc-debug)
 foreach(package IN LISTS KRC_PACKAGE_CONFIGS)
     configure_package_config_file(
         "cmake/${package}-config.cmake.in"

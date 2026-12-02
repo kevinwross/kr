@@ -619,8 +619,11 @@ The override invocation, which points the three VMs at the old trees' copies:
       -DKRC_KR216_VM=C:/Users/kevin/repos/krcompiler/vm/kr216.exe `
       -DKRC_KR232_DIS=C:/Users/kevin/repos/krcompiler/vm/kr232-dis.exe
 
-Remaining in P1: the `krcm` split, the top-level scaffold, the Release row, the WSL gate
-from the mirror, and the two-package install.
+The `krcm` split landed as its own project (display, presenter, vmcli; one `krcm` package
+with three targets): krc is **1003/1003** (the 7 host-layer rows left with their code) and
+krcm is **8/8** on Windows Debug, including the three installed-package consumers. Remaining
+in P1: the top-level scaffold, the Release row, the WSL gate from the mirror, and the
+two-package install proved together at the top level.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

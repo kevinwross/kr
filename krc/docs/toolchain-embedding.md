@@ -27,13 +27,13 @@ find_package(krc-debug CONFIG REQUIRED)
 target_link_libraries(my_reader PRIVATE krc::debug)
 ```
 
-`krc-display` provides `krc::display`, the shared host display device and
+`krcm` provides `krcm::display`, the shared host display device and
 framebuffer core of [display-abi.md](display-abi.md), for a VM front end or a
 debugger surface:
 
 ```cmake
-find_package(krc-display CONFIG REQUIRED)
-target_link_libraries(my_surface PRIVATE krc::display)
+find_package(krcm CONFIG REQUIRED)
+target_link_libraries(my_surface PRIVATE krcm::display)
 ```
 
 Configure with `-DCMAKE_PREFIX_PATH=<install prefix>`. The installed interface

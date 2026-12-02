@@ -1,0 +1,31 @@
+@PACKAGE_INIT@
+
+# The krcm host layer (ADR 0074): the shared display device (`krcm::display`),
+# the presenter (`krcm::presenter`, absent only from a headless-only source build)
+# and the header-only `krvm surface 1` model (`krcm::vmcli`).
+include("${CMAKE_CURRENT_LIST_DIR}/krcm-targets.cmake")
+
+set(KRC_PRESENTER_BACKEND "@KRC_PRESENTER_BACKEND@")
+set(KRC_PRESENTER_FONTS_DIR "${PACKAGE_PREFIX_DIR}/@KRC_PRESENTER_FONTS_INSTALL_REL@")
+
+# Exactly one platform window backend is compiled into the package. Windows uses
+# the Win32 backend, which ships no SDL2 DLL. A Linux package always carries the
+# SDL2 backend and has to resolve it here before the imported target can link:
+# the export references SDL2::SDL2, from SDL2's own CMake package or, for a
+# system that ships only sdl2.pc, from pkg-config (ADR 0074).
+if(KRC_PRESENTER_BACKEND STREQUAL "sdl2")
+    find_package(SDL2 CONFIG QUIET)
+    if(NOT TARGET SDL2::SDL2)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(KRC_PRESENTER_PKG_SDL2 REQUIRED IMPORTED_TARGET sdl2)
+        add_library(SDL2::SDL2 INTERFACE IMPORTED)
+        set_target_properties(SDL2::SDL2 PROPERTIES
+            INTERFACE_LINK_LIBRARIES PkgConfig::KRC_PRESENTER_PKG_SDL2)
+    endif()
+elseif(KRC_PRESENTER_BACKEND STREQUAL "null")
+    message(WARNING
+        "krcm was built without a platform window backend: only the null backend "
+        "is available. The installed Linux package requires SDL2 (ADR 0074).")
+endif()
+
+check_required_components(krcm)

@@ -34,7 +34,7 @@ Cargo.lock         text eol=lf
 
 # The `--dump-schema` golden is compared byte for byte and is generated with LF.
 # A CRLF checkout would fail the golden on Windows, where core.autocrlf is true.
-tests/fixtures/vmcli/*.json  text eol=lf
+../../krcm/tests/fixtures/vmcli/*.json  text eol=lf
 
 # Guest headers and runtime sources are copied into the staged sysroot and are
 # hashed into objects and images. Keep them LF in every checkout so a Windows

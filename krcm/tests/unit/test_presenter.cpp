@@ -1,0 +1,583 @@
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "doctest.h"
+#include "krcm/display/display_abi.h"
+#include "krcm/display/text_display.h"
+#include "krcm/presenter/content.h"
+#include "krcm/presenter/event.h"
+#include "krcm/presenter/frame.h"
+#include "krcm/presenter/presenter.h"
+#include "krcm/presenter/window.h"
+
+namespace {
+
+using krcm::display::TextDisplay;
+using krcm::presenter::Backend;
+using krcm::presenter::Content;
+using krcm::presenter::EmbeddedGlyphSource;
+using krcm::presenter::Event;
+using krcm::presenter::EventType;
+using krcm::presenter::FrameAccessor;
+using krcm::presenter::FrameView;
+using krcm::presenter::Key;
+using krcm::presenter::MouseButton;
+using krcm::presenter::Presenter;
+using krcm::presenter::PresenterConfig;
+using krcm::presenter::TextDiff;
+using krcm::presenter::TextSnapshot;
+using krcm::presenter::RunOptions;
+
+constexpr std::uint32_t kWhite = 0xFFFFFFFFu;
+constexpr std::uint32_t kBlack = 0xFF000000u;
+constexpr std::uint32_t kBlue = 0xFF0000FFu;
+
+[[nodiscard]] std::filesystem::path unique_screenshot_path(std::string_view stem) {
+    // The unit binary can run as the whole-suite row and as the presenter-only row
+    // at the same time, so the name carries the clock and a per-process address.
+    static std::uint64_t counter = 0;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto address = reinterpret_cast<std::uintptr_t>(&counter);
+    const std::string name =
+        std::string(stem) + "-" + std::to_string(static_cast<long long>(stamp)) + "-" +
+        std::to_string(static_cast<unsigned long long>(address)) + "-" +
+        std::to_string(++counter) + ".ppm";
+    // The preprocessor tests' convention: the current directory is the build tree
+    // under ctest and is writable, so the test never depends on a system temp dir.
+    return std::filesystem::current_path() / name;
+}
+
+[[nodiscard]] std::vector<char> read_bytes(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    REQUIRE_MESSAGE(file.good(), "cannot open " << path.string());
+    return std::vector<char>(std::istreambuf_iterator<char>(file),
+                             std::istreambuf_iterator<char>());
+}
+
+[[nodiscard]] std::string read_text(const std::filesystem::path& path) {
+    const std::vector<char> bytes = read_bytes(path);
+    return std::string(bytes.begin(), bytes.end());
+}
+
+// A committed frame the test owns, with an optional commit counter.
+class MemoryFrame final : public FrameAccessor {
+public:
+    MemoryFrame(std::uint32_t width, std::uint32_t height)
+        : width_(width), height_(height), pixels_(static_cast<std::size_t>(width) * height) {}
+
+    [[nodiscard]] std::uint32_t frame_width() const noexcept override { return width_; }
+    [[nodiscard]] std::uint32_t frame_height() const noexcept override { return height_; }
+    [[nodiscard]] std::uint32_t frame_stride() const noexcept override { return width_; }
+    [[nodiscard]] const std::uint32_t* frame_pixels() const noexcept override {
+        return pixels_.data();
+    }
+    [[nodiscard]] std::uint64_t frame_number() const noexcept override { return number; }
+
+    void set(std::size_t index, std::uint32_t value) { pixels_[index] = value; }
+    std::uint64_t number = 0;
+
+private:
+    std::uint32_t width_;
+    std::uint32_t height_;
+    std::vector<std::uint32_t> pixels_;
+};
+
+// Splits a binary PPM's header from its pixels and checks the header is P6.
+struct Ppm {
+    std::size_t header_bytes = 0;
+    int width = 0;
+    int height = 0;
+    int maxval = 0;
+    bool well_formed = false;
+};
+
+[[nodiscard]] Ppm parse_ppm(const std::vector<char>& bytes) {
+    Ppm ppm;
+    std::size_t newlines = 0;
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
+        if (bytes[index] == '\n') {
+            ++newlines;
+            // "P6\n<width> <height>\n255\n": three newlines, then raw pixels.
+            if (newlines == 3) {
+                ppm.header_bytes = index + 1;
+                break;
+            }
+        }
+    }
+    if (ppm.header_bytes == 0) return ppm;
+    const std::string header(bytes.begin(),
+                             bytes.begin() + static_cast<std::ptrdiff_t>(ppm.header_bytes));
+    const std::string magic = header.substr(0, 2);
+    if (magic != "P6") return ppm;
+    int width = 0;
+    int height = 0;
+    int maxval = 0;
+    for (std::size_t index = 2; index < header.size();) {
+        if (header[index] == '#') {
+            while (index < header.size() && header[index] != '\n') ++index;
+            continue;
+        }
+        if (header[index] < '0' || header[index] > '9') {
+            ++index;
+            continue;
+        }
+        int value = 0;
+        while (index < header.size() && header[index] >= '0' && header[index] <= '9') {
+            value = value * 10 + (header[index] - '0');
+            ++index;
+        }
+        if (width == 0) {
+            width = value;
+        } else if (height == 0) {
+            height = value;
+        } else {
+            maxval = value;
+        }
+    }
+    if (width <= 0 || height <= 0 || maxval != 255) return ppm;
+    ppm.width = width;
+    ppm.height = height;
+    ppm.maxval = maxval;
+    ppm.well_formed = true;
+    return ppm;
+}
+
+}  // namespace
+
+TEST_CASE("presenter: win32 virtual keys map to neutral keys") {
+    CHECK(krcm::presenter::key_from_win32_virtual(0x08) == Key::Backspace);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x09) == Key::Tab);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x0D) == Key::Enter);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x1B) == Key::Escape);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x25) == Key::Left);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x26) == Key::Up);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x27) == Key::Right);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x28) == Key::Down);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x24) == Key::Home);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x23) == Key::End);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x21) == Key::PageUp);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x22) == Key::PageDown);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x2D) == Key::Insert);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x2E) == Key::Delete);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x70) == Key::F1);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x7B) == Key::F12);
+    // Printable keys arrive as text input; an unknown virtual key maps to nothing.
+    CHECK(krcm::presenter::key_from_win32_virtual(0x41) == Key::None);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x30) == Key::None);
+    CHECK(krcm::presenter::key_from_win32_virtual(0x00) == Key::None);
+}
+
+TEST_CASE("presenter: SDL2 keycodes map to the same neutral keys") {
+    CHECK(krcm::presenter::key_from_sdl_keycode(8) == Key::Backspace);
+    CHECK(krcm::presenter::key_from_sdl_keycode(9) == Key::Tab);
+    CHECK(krcm::presenter::key_from_sdl_keycode(13) == Key::Enter);
+    CHECK(krcm::presenter::key_from_sdl_keycode(27) == Key::Escape);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x40000050) == Key::Left);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x40000052) == Key::Up);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x4000004F) == Key::Right);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x40000051) == Key::Down);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x4000004A) == Key::Home);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x4000004D) == Key::End);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x4000004B) == Key::PageUp);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x4000004E) == Key::PageDown);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x40000049) == Key::Insert);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x4000004C) == Key::Delete);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x4000003A) == Key::F1);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x40000045) == Key::F12);
+    CHECK(krcm::presenter::key_from_sdl_keycode('a') == Key::None);
+    CHECK(krcm::presenter::key_from_sdl_keycode(0x40000000) == Key::None);
+
+    CHECK(krcm::presenter::key_name(Key::Escape) == "escape");
+    CHECK(krcm::presenter::key_name(Key::PageDown) == "page-down");
+    Event event;
+    CHECK_FALSE(event.is_key());
+    event.type = EventType::KeyDown;
+    CHECK(event.is_key());
+}
+
+TEST_CASE("presenter: neutral keys carry the display ABI codes that exist") {
+    // Left and Right are the display ABI's own values, so a VM forwards them
+    // without a second table.
+    CHECK(Key::Left == static_cast<Key>(krcm::display::kKeyLeft));
+    CHECK(Key::Right == static_cast<Key>(krcm::display::kKeyRight));
+    CHECK(krcm::presenter::display_key_code(Key::Backspace) == krcm::display::kKeyBackspace);
+    CHECK(krcm::presenter::display_key_code(Key::Tab) == krcm::display::kKeyTab);
+    CHECK(krcm::presenter::display_key_code(Key::Enter) == krcm::display::kKeyEnter);
+    CHECK(krcm::presenter::display_key_code(Key::Escape) == krcm::display::kKeyEscape);
+    CHECK(krcm::presenter::display_key_code(Key::Left) == krcm::display::kKeyLeft);
+    CHECK(krcm::presenter::display_key_code(Key::Right) == krcm::display::kKeyRight);
+    // The ABI has no code for the other keys, so a caller keeps them local.
+    CHECK(krcm::presenter::display_key_code(Key::Up) == 0);
+    CHECK(krcm::presenter::display_key_code(Key::F1) == 0);
+    CHECK(krcm::presenter::display_button_mask(MouseButton::Left) ==
+          krcm::display::kButtonLeft);
+    CHECK(krcm::presenter::display_button_mask(MouseButton::Right) ==
+          krcm::display::kButtonRight);
+    CHECK(krcm::presenter::display_button_mask(MouseButton::Middle) ==
+          krcm::display::kButtonMiddle);
+    CHECK(krcm::presenter::display_button_mask(MouseButton::None) == 0);
+}
+
+TEST_CASE("presenter: fit preserves the aspect and centres the image") {
+    using krcm::presenter::fit_rect;
+    using krcm::presenter::Rect;
+
+    const Rect exact = fit_rect(640, 480, 800, 600);
+    CHECK(exact.x == 0);
+    CHECK(exact.y == 0);
+    CHECK(exact.width == 800);
+    CHECK(exact.height == 600);
+
+    // 640x480 into 1000x400 is height-limited: 400 * 640/480 = 533.33 -> 533.
+    const Rect wide = fit_rect(640, 480, 1000, 400);
+    CHECK(wide.width == 533);
+    CHECK(wide.height == 400);
+    CHECK(wide.x == 233);  // (1000 - 533) / 2
+    CHECK(wide.y == 0);
+
+    // 100x100 into 50x100 is width-limited and centred vertically.
+    const Rect narrow = fit_rect(100, 100, 50, 100);
+    CHECK(narrow.width == 50);
+    CHECK(narrow.height == 50);
+    CHECK(narrow.x == 0);
+    CHECK(narrow.y == 25);
+
+    // 3x2 into a 10x10 box scales by 10/3 and rounds the height to 7.
+    const Rect rounded = fit_rect(3, 2, 10, 10);
+    CHECK(rounded.width == 10);
+    CHECK(rounded.height == 7);
+    CHECK(rounded.x == 0);
+    CHECK(rounded.y == 1);
+
+    CHECK(fit_rect(0, 10, 10, 10).empty());
+    CHECK(fit_rect(10, 10, 0, 10).empty());
+    CHECK(fit_rect(10, 10, 10, -1).empty());
+}
+
+TEST_CASE("presenter: the text diff repaints only changed cells") {
+    TextDisplay display(4, 4, kWhite, kBlack);
+    const TextSnapshot empty = krcm::presenter::snapshot_text(display);
+    REQUIRE(empty.valid());
+    CHECK(empty.cells.size() == 16);
+    CHECK(empty.cursor_visible);
+
+    const TextDiff unchanged = krcm::presenter::diff_text(empty, empty);
+    CHECK_FALSE(unchanged.changed);
+    CHECK_FALSE(unchanged.geometry_changed);
+    CHECK_FALSE(unchanged.cursor_changed);
+    CHECK(unchanged.cells.empty());
+
+    // One cell changes while the cursor returns to where it was: one repaint.
+    display.set_cursor(2, 2);
+    display.put('B');
+    display.set_cursor(0, 0);
+    const TextSnapshot one_cell = krcm::presenter::snapshot_text(display);
+    const TextDiff changed = krcm::presenter::diff_text(empty, one_cell);
+    CHECK(changed.changed);
+    CHECK_FALSE(changed.geometry_changed);
+    CHECK_FALSE(changed.cursor_changed);
+    REQUIRE(changed.cells.size() == 1);
+    CHECK(changed.cells[0] == 2 * 4 + 2);
+
+    // A visible cursor move repaints the old cell and the new one.
+    TextDisplay cursor_display(4, 4, kWhite, kBlack);
+    const TextSnapshot cursor_home = krcm::presenter::snapshot_text(cursor_display);
+    cursor_display.set_cursor(1, 1);
+    const TextDiff moved =
+        krcm::presenter::diff_text(cursor_home, krcm::presenter::snapshot_text(cursor_display));
+    CHECK(moved.changed);
+    CHECK(moved.cursor_changed);
+    REQUIRE(moved.cells.size() == 2);
+    CHECK(moved.cells[0] == 0);
+    CHECK(moved.cells[1] == 1 * 4 + 1);
+
+    // Hiding the cursor repaints the block it occupied.
+    const TextSnapshot cursor_visible_at_1_1 =
+        krcm::presenter::snapshot_text(cursor_display);
+    cursor_display.set_cursor_visible(false);
+    const TextDiff hidden =
+        krcm::presenter::diff_text(cursor_visible_at_1_1, cursor_display);
+    CHECK(hidden.changed);
+    CHECK(hidden.cursor_changed);
+    REQUIRE(hidden.cells.size() == 1);
+    CHECK(hidden.cells[0] == 1 * 4 + 1);
+
+    // A hidden cursor moving is not a repaint.
+    TextDisplay hidden_display(4, 4, kWhite, kBlack);
+    hidden_display.set_cursor_visible(false);
+    const TextSnapshot hidden_snapshot = krcm::presenter::snapshot_text(hidden_display);
+    hidden_display.set_cursor(3, 3);
+    const TextDiff hidden_move =
+        krcm::presenter::diff_text(hidden_snapshot, hidden_display);
+    CHECK_FALSE(hidden_move.changed);
+    CHECK(hidden_move.cursor_changed);
+    CHECK(hidden_move.cells.empty());
+
+    // Geometry change asks for a full repaint and no cell list.
+    TextDisplay larger(5, 5, kWhite, kBlack);
+    const TextDiff geometry =
+        krcm::presenter::diff_text(empty, krcm::presenter::snapshot_text(larger));
+    CHECK(geometry.changed);
+    CHECK(geometry.geometry_changed);
+    CHECK(geometry.cells.empty());
+}
+
+TEST_CASE("presenter: the frame gate presents only committed frames") {
+    MemoryFrame frame(2, 2);
+    frame.set(0, 0x00112233u);
+
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    config.show_cursor = false;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    CHECK(presenter.backend() == Backend::Null);
+
+    presenter.set_content(Content::of_frame(frame));
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 1);
+    CHECK(presenter.stats().frame_changes == 1);
+    CHECK(presenter.presentation_width() == 2);
+    CHECK(presenter.presentation_height() == 2);
+    const std::uint64_t first_hash = presenter.presentation_hash();
+    CHECK(first_hash != 0);
+
+    // The commit counter and the pixels are unchanged: no second present.
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 1);
+
+    // A frame that reports no counter is gated by its content hash.
+    frame.set(1, 0x00445566u);
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 2);
+    CHECK(presenter.presentation_hash() != first_hash);
+
+    // With a real commit counter, the counter alone is authoritative.
+    frame.number = 7;
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 3);
+    frame.set(2, 0x00667788u);
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 3);
+    frame.number = 8;
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 4);
+}
+
+TEST_CASE("presenter: a headless run presents and screenshots deterministically") {
+    TextDisplay display(2, 3, kWhite, kBlack);
+    display.put_string("Hi");
+    display.set_cursor(1, 0);
+
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    CHECK(presenter.window_width() == 640);
+    CHECK(presenter.window_height() == 480);
+    CHECK_FALSE(presenter.screenshot_ppm(unique_screenshot_path("empty").string()));
+
+    presenter.set_content(Content::of_text(display));
+    CHECK(presenter.run(RunOptions{1, 0}) == 1);
+    CHECK(presenter.stats().presents == 1);
+    CHECK(presenter.stats().full_repaints == 1);
+    CHECK(presenter.presentation_width() == 3 * EmbeddedGlyphSource::kCellWidth);
+    CHECK(presenter.presentation_height() == 2 * EmbeddedGlyphSource::kCellHeight);
+    const std::uint64_t hash = presenter.presentation_hash();
+
+    const std::filesystem::path first = unique_screenshot_path("presenter-screenshot");
+    const std::filesystem::path second = unique_screenshot_path("presenter-screenshot");
+    REQUIRE(presenter.screenshot_ppm(first.string()));
+    REQUIRE(presenter.screenshot_ppm(second.string()));
+    const std::vector<char> bytes = read_bytes(first);
+    CHECK(bytes == read_bytes(second));
+    const Ppm ppm = parse_ppm(bytes);
+    REQUIRE(ppm.well_formed);
+    CHECK(ppm.width == 24);
+    CHECK(ppm.height == 32);
+    CHECK(bytes.size() - ppm.header_bytes ==
+          static_cast<std::size_t>(ppm.width) * static_cast<std::size_t>(ppm.height) * 3u);
+
+    // The scene's white text on black background: both colours are present.
+    std::size_t white = 0;
+    std::size_t black = 0;
+    for (std::size_t offset = ppm.header_bytes; offset + 2 < bytes.size(); offset += 3) {
+        const auto red = static_cast<unsigned char>(bytes[offset]);
+        const auto green = static_cast<unsigned char>(bytes[offset + 1]);
+        const auto blue = static_cast<unsigned char>(bytes[offset + 2]);
+        if (red == 0xFF && green == 0xFF && blue == 0xFF) ++white;
+        if (red == 0 && green == 0 && blue == 0) ++black;
+    }
+    CHECK(white > 0);
+    CHECK(black > 0);
+
+    // No content changed, so a second pump presents nothing and keeps the hash.
+    CHECK(presenter.pump());
+    CHECK(presenter.stats().presents == 1);
+    CHECK(presenter.presentation_hash() == hash);
+
+    std::filesystem::remove(first);
+    std::filesystem::remove(second);
+}
+
+TEST_CASE("presenter: run and post_event drive the loop without a window") {
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+
+    // An idle presenter stops at the idle limit rather than spinning forever.
+    CHECK(presenter.run(RunOptions{0, 2}) == 2);
+    CHECK(presenter.stats().pumps == 2);
+
+    Presenter second(config);
+    REQUIRE(second.valid());
+    Event key;
+    key.type = EventType::KeyDown;
+    key.key = Key::Enter;
+    second.post_event(key);
+    CHECK(second.pump());
+    Event delivered;
+    REQUIRE(second.poll_event(delivered));
+    CHECK(delivered.type == EventType::KeyDown);
+    CHECK(delivered.key == Key::Enter);
+    CHECK_FALSE(second.poll_event(delivered));
+
+    Event quit;
+    quit.type = EventType::Quit;
+    second.post_event(quit);
+    CHECK_FALSE(second.pump());
+    CHECK_FALSE(second.pump());
+    CHECK(second.run() == 0);
+}
+
+TEST_CASE("presenter: an unbuilt backend and an invalid size are rejected") {
+    const Backend other =
+        krcm::presenter::compiled_backend() == Backend::Win32 ? Backend::Sdl2 : Backend::Win32;
+    if (!krcm::presenter::backend_available(other)) {
+        PresenterConfig config;
+        config.backend = other;
+        CHECK_THROWS_AS(Presenter{config}, std::invalid_argument);
+    }
+    PresenterConfig zero;
+    zero.backend = Backend::Null;
+    zero.window.width = 0;
+    CHECK_THROWS_AS(Presenter{zero}, std::invalid_argument);
+}
+
+TEST_CASE("presenter: the embedded font is the shipped JetBrains Mono asset") {
+    CHECK(EmbeddedGlyphSource::kCellWidth == 8);
+    CHECK(EmbeddedGlyphSource::kCellHeight == 16);
+    CHECK(EmbeddedGlyphSource::kFirstCode == 32);
+    CHECK(EmbeddedGlyphSource::kLastCode == 126);
+    CHECK(krcm::presenter::embedded_glyphs().cell_width() == 8);
+    CHECK(EmbeddedGlyphSource::font_name() == "JetBrains Mono Regular");
+    CHECK(EmbeddedGlyphSource::font_licence() == "SIL Open Font License 1.1");
+    CHECK(EmbeddedGlyphSource::font_copyright().find("JetBrains Mono Project Authors") !=
+          std::string_view::npos);
+
+    const std::uint8_t* space = EmbeddedGlyphSource::glyph_bitmap(' ');
+    REQUIRE(space != nullptr);
+    std::size_t space_ink = 0;
+    for (std::size_t index = 0; index < 8 * 16; ++index) {
+        if (space[index] != 0) ++space_ink;
+    }
+    CHECK(space_ink == 0);
+
+    const std::uint8_t* letter = EmbeddedGlyphSource::glyph_bitmap('A');
+    REQUIRE(letter != nullptr);
+    std::size_t letter_ink = 0;
+    for (std::size_t index = 0; index < 8 * 16; ++index) {
+        if (letter[index] != 0) ++letter_ink;
+    }
+    CHECK(letter_ink > 0);
+    CHECK(EmbeddedGlyphSource::glyph_bitmap(0) == nullptr);
+    CHECK(EmbeddedGlyphSource::glyph_bitmap(200) == nullptr);
+
+    const std::filesystem::path root = KRC_SOURCE_DIR;
+    for (const char* relative : {
+             "src/presenter/fonts/JetBrainsMono-Regular-Subset.ttf",
+             "src/presenter/fonts/OFL-JetBrainsMono.txt",
+             "src/presenter/fonts/README.md",
+             "src/presenter/fonts/embed_glyphs.py",
+             "src/presenter/glyphs.h",
+             "src/presenter/glyphs.cpp",
+         }) {
+        CAPTURE(relative);
+        CHECK(std::filesystem::exists(root / relative));
+    }
+    const std::string licence =
+        read_text(root / "src/presenter/fonts/OFL-JetBrainsMono.txt");
+    CHECK(licence.find("SIL OPEN FONT LICENSE Version 1.1") != std::string::npos);
+    CHECK(licence.find("JetBrains Mono") != std::string::npos);
+    const std::string provenance = read_text(root / "src/presenter/fonts/README.md");
+    CHECK(provenance.find("JetBrainsMono-Regular-Subset.ttf") != std::string::npos);
+    CHECK(provenance.find("OFL-JetBrainsMono.txt") != std::string::npos);
+    CHECK(provenance.find("embed_glyphs.py") != std::string::npos);
+    const std::string generated = read_text(root / "src/presenter/glyphs.cpp");
+    CHECK(generated.find("Generated by src/presenter/fonts/embed_glyphs.py") !=
+          std::string::npos);
+    CHECK(generated.find("JetBrainsMono-Regular-Subset.ttf") != std::string::npos);
+}
+
+TEST_CASE("presenter: paint_text_cell fills the background and draws the glyph") {
+    krcm::display::Surface surface;
+    REQUIRE(surface.set_mode(8, 16));
+    const EmbeddedGlyphSource glyphs;
+    krcm::display::Cell space;
+    space.code = ' ';
+    space.foreground = kWhite;
+    space.background = kBlue;
+    krcm::presenter::paint_text_cell(surface, glyphs, space, 0, 0, false);
+    for (std::uint32_t index = 0; index < 8 * 16; ++index) {
+        CHECK(surface.back()[index] == 0x000000FFu);
+    }
+
+    krcm::display::Cell letter;
+    letter.code = 'A';
+    letter.foreground = kWhite;
+    letter.background = kBlue;
+    krcm::presenter::paint_text_cell(surface, glyphs, letter, 0, 0, false);
+    std::size_t ink = 0;
+    for (std::uint32_t index = 0; index < 8 * 16; ++index) {
+        const std::uint32_t pixel = surface.back()[index];
+        if (pixel != 0x000000FFu) ++ink;
+    }
+    CHECK(ink > 0);
+
+    // Inverted (the cursor block): the background becomes the foreground colour.
+    krcm::presenter::paint_text_cell(surface, glyphs, space, 0, 0, true);
+    for (std::uint32_t index = 0; index < 8 * 16; ++index) {
+        CHECK(surface.back()[index] == 0x00FFFFFFu);
+    }
+}
+
+TEST_CASE("presenter: frame views validate geometry and hash pixels") {
+    std::vector<std::uint32_t> pixels(6, 0);
+    FrameView empty;
+    CHECK_FALSE(empty.valid());
+    FrameView zero_width(0, 2, 4, pixels.data());
+    CHECK_FALSE(zero_width.valid());
+    FrameView short_stride(4, 2, 3, pixels.data());
+    CHECK_FALSE(short_stride.valid());
+    FrameView valid(2, 3, 2, pixels.data(), 4);
+    CHECK(valid.valid());
+    CHECK(valid.frame_number() == 4);
+
+    const std::uint64_t first = valid.hash();
+    pixels[1] = 0x00FF0000u;
+    CHECK(valid.hash() != first);
+    // The high byte is not interpreted by the frame contract.
+    std::vector<std::uint32_t> masked = pixels;
+    pixels[1] = 0xABFF0000u;
+    masked[1] = 0x00FF0000u;
+    CHECK(valid.hash() == FrameView(2, 3, 2, masked.data()).hash());
+}

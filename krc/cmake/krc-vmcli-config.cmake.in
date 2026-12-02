@@ -1,9 +1,0 @@
-@PACKAGE_INIT@
-
-# The header-only `krvm surface 1` model and parser (docs/vm-cli.md). It depends
-# only on the C++20 standard library; the export set also defines
-# `krc::toolchain`, `krc::debug` and `krc::display`, which this package does not
-# use.
-include("${CMAKE_CURRENT_LIST_DIR}/../krc/krc-targets.cmake")
-
-check_required_components(krc-vmcli)

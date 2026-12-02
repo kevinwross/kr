@@ -22,14 +22,14 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 
 - [stdlib.md](stdlib.md) — the shipped C++ standard-library subset: each header's reachable declarations, the element requirements, the declarations that are present but not reachable, and what is absent.
 - [toolchain-embedding.md](toolchain-embedding.md) — `krc::toolchain` and `krc::debug`: package, call sequence, ownership, errors, and listing.
-- [vm-cli.md](vm-cli.md) — the `krvm surface 1` CLI contract: grammar, common core, the display presentation group, per-VM namespaced extensions, the 49-spelling map, strict numeric validation, exit codes, `--dump-schema` and migration phases. Its schema document is described by [vm-cli.schema.json](vm-cli.schema.json).
+- [vm-cli.md](../../krcm/docs/vm-cli.md) — the `krvm surface 1` CLI contract: grammar, common core, the display presentation group, per-VM namespaced extensions, the 49-spelling map, strict numeric validation, exit codes, `--dump-schema` and migration phases. Its schema document is described by [vm-cli.schema.json](../../krcm/docs/vm-cli.schema.json).
 - [abi.md](abi.md) — C/C++ ABI, data models, calling conventions, mangling, EH and RTTI. The KR32 C ABI is frozen by [ADR 0001](decisions/0001-kr32-c-abi-freeze.md); the C++/EH sections are draft.
 - [abi-kr16.md](abi-kr16.md) — KR16 IP16 scalar ABI, frame layout, and link rules. Draft.
 - [abi-kr216.md](abi-kr216.md) — KR216 `Ip16Long32` ABI: registers, frames, aggregates, object rules. Accepted 2026-11-22; [ADR 0056](decisions/0056-kr216-64-bit-calling-convention.md) adds the 64-bit convention.
 - [abi-kr232.md](abi-kr232.md) — KR232 `Ilp32` without a 64-bit type, the R6 aggregate destination, frames, vtables, and `.kr232` image rules. Accepted with [ADR 0057](decisions/0057-kr232-target-profile.md).
 - [host-services.md](host-services.md) — KR32 host-service wrappers, errno, flags, and the sandbox.
-- [display-abi.md](display-abi.md) — the common display command set, canonical block and 16-bit marshalling, the `krc::display` package and the `<krc/display.h>` guest API. Proposed, version 1.
-- [presenter.md](presenter.md) — `krc::presenter`, the shared host presenter (ADR 0074): backends and font ownership, the committed-frame contract, the neutral event loop and the deterministic headless loop.
+- [display-abi.md](../../krcm/docs/display-abi.md) — the common display command set, canonical block and 16-bit marshalling, the `krcm::display` package of the krcm tree and the `<krc/display.h>` guest API. Proposed, version 1.
+- [presenter.md](../../krcm/docs/presenter.md) — `krcm::presenter`, the shared host presenter (ADR 0074): backends and font ownership, the committed-frame contract, the neutral event loop and the deterministic headless loop.
 - [object.md](object.md) — the `KRO` object and executable container. Frozen v1.0 by [ADR 0005](decisions/0005-kro-object-format-freeze.md).
 - [symbols.md](symbols.md) — the `KDBG` symbol and debug format. v1 is frozen by [ADR 0009](decisions/0009-kdbg-v1-freeze.md); v1.1 adds records additively.
 - [ir.md](ir.md) — the typed SSA intermediate representation. The v1.0 core is frozen by [ADR 0003](decisions/0003-ir-core-freeze.md); EH, RTTI, and v1.1 metadata remain draft.
