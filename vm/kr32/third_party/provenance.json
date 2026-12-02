@@ -36,11 +36,7 @@
       "path": "third_party/README.md",
       "sha256": "8d017ca1e4999c92d8bb1b18f31c32a77f031ab67667f0a40efc23f230cfb91c",
       "source": "recorded in this repository; origin not written down"
-    },
-    {
-      "path": "third_party/stb/stb_truetype.h",
-      "sha256": "ecd30b05e0dd4fea3a13c26810dd9e1992dc379049482c393d5a19e6b5090aab",
-      "source": "stb_truetype v1.26, https://github.com/nothings/stb (public domain)"
     }
+
   ]
 }

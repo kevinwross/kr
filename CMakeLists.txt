@@ -73,6 +73,14 @@ if(TARGET kr32 AND TARGET kr216 AND TARGET kr232)
     set_tests_properties(family_uniformity PROPERTIES LABELS "integration")
 endif()
 
+# The surviving vendored copies must not drift (gaps.md G-202): the components keep
+# standalone-build copies, this row keeps them one version.
+add_test(NAME third_party_consistency
+    COMMAND ${CMAKE_COMMAND}
+            -DSOURCE=${CMAKE_SOURCE_DIR}
+            -P "${KR_ROOT_DIR}/cmake/CheckThirdPartyConsistency.cmake")
+set_tests_properties(third_party_consistency PROPERTIES LABELS "integration")
+
 # The default presets fill their collection: Release -> bin/, Debug -> bin/debug/.
 # Check builds (clang, sanitizer) set KR_BIN_COLLECT=OFF so they never overwrite it.
 option(KR_BIN_COLLECT "Copy the shipped executables into the tree bin/ collections" ON)
