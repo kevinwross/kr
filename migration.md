@@ -535,7 +535,7 @@ The gate asserts these rows; the measurement is in [`p0/baseline.md`](p0/baselin
 | `krc` + `krld` | **1003** (1002 + 1) | **745** (744 + 1) | the compiler rows the VM overrides allow; the Linux gap is still VM-gated until P2.3 imports kr32 |
 | `krcm` | **10** | **10** | display, presenter, vmcli, surface2, app, assets, screenshot, three package consumers |
 | `vm/kr232` | **24** | **24** | surface 2; the P0 count of 42 included the surface-1 alias/exit-policy/diagnostic rows, replaced by the in-process conformance cases and the four named diagnostics |
-| `vm/kr32` | - | - | P2.3 |
+| `vm/kr32` | **38** | **38** | plain import: UI, DAP and platform removed; surface 2 replaces this set next |
 | `vm/kr216` | **81** | **81** | surface 2; the plain-import set was 85 rows, of which 17 surface-1 contract rows were replaced by 13 conformance/command rows |
 | `debugger` | - | - | P3 |
 
@@ -734,6 +734,19 @@ and there is no `find_package(krc-*)` or surface-1 row left. The component has
 `project(VERSION 0.1.0)`, the `find_dependency` defect is gone with the package path,
 and the bundled `-dis` tool is retired. The declared gaps stay declared: G-003 (trace),
 G-004 (stats) and G-021 (host filesystem). Next: P2.3, kr32.
+
+**P2.3 progress (2026-12-02):** kr32 is imported under `vm/kr32` and registered
+with `kr32os` as a guest root. The SDL2 windowed debugger, the DAP server and the
+platform layer are removed with their sources, headers, resources and rows; the
+UI check scripts and the provenance row leave with them, and `fault_report` stays
+because the trap rows get their labels and unwinding from it. The OS images build
+from the **in-tree krc** (the build scripts take `$<TARGET_FILE:krc>`), the
+test-image tool links `krc::toolchain`, and the staged KR32 runtime now carries
+`fileio.s`/`eh.s` beside `libkrcrt.kro` so an in-tree consumer needs no install.
+The CLI is still the hand-rolled one minus the removed verbs; the `debug` module
+is retained only until the surface-2 CLI replaces the code that parses its symbol
+list. Measured: full suite **1156/1156** (38 kr32 rows). Next: the surface-2 front
+end with the `os` command, then the batch gate.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

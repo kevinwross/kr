@@ -54,6 +54,10 @@ set(KRC_STAGE_DIR "${PROJECT_BINARY_DIR}/stage")
 set(KRC_STAGE_SYSROOT "${KRC_STAGE_DIR}/sysroot")
 set(KRC_STAGE_RUNTIME "${KRC_STAGE_SYSROOT}/kr32/lib")
 set(KRC_STAGE_RUNTIME_KR232 "${KRC_STAGE_SYSROOT}/kr232/lib")
+# The VM components in the merged configure read these; the installed package
+# exports the same two values (KRC_SYSROOT_CACHE_MARKER).
+set(KRC_SYSROOT "${KRC_STAGE_SYSROOT}" CACHE PATH "The staged target sysroot")
+set(KRC_KR32_RUNTIME_DIR "${KRC_STAGE_RUNTIME}" CACHE PATH "The staged kr32 runtime")
 set(KRC_TEST_OUTPUT_DIR "${KRC_STAGE_DIR}/tests")
 file(MAKE_DIRECTORY "${KRC_TEST_OUTPUT_DIR}")
 
@@ -355,6 +359,12 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated")
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/crt0.s"
                     "${KRC_STAGE_RUNTIME}/crt0.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/fileio.s"
+                    "${KRC_STAGE_RUNTIME}/fileio.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/eh.s"
+                    "${KRC_STAGE_RUNTIME}/eh.s"
             COMMENT "Building the staged KR32 runtime"
             VERBATIM)
         add_dependencies(krc_target_runtime_kr32 krc krc_stage_sysroot)
