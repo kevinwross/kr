@@ -21,9 +21,6 @@
 #if defined(KRDBG_HAVE_KR32)
 #include "kr32_adapter.h"
 #endif
-#if defined(KRDBG_HAVE_KR16)
-#include "kr16_adapter.h"
-#endif
 #if defined(KRDBG_HAVE_KR216)
 #include "kr216_adapter.h"
 #endif
@@ -723,7 +720,6 @@ struct Options {
     std::string screenshot;
     std::string kr32_image;
     bool kr32_os = false;
-    std::string kr16_image;
     std::string kr216_image;
     std::string kr232_image;
     std::string kr232_kernel_path;
@@ -750,7 +746,6 @@ void print_usage() {
         "                         tooltip, variables, com, no-com, or no-video\n"
         "  --kr32 FILE            Load a KR32 image\n"
         "  --kr32-os              Load the embedded KR32 OS image\n"
-        "  --kr16 FILE            Load a KR16 image\n"
         "  --kr216 FILE           Load a KR216 image\n"
         "  --kr232 FILE           Load a KR232 image\n"
         "  --kr232-kernel FILE    With --kr232-program, load a kr232 kernel\n"
@@ -761,7 +756,7 @@ void print_usage() {
         "                         (default: KRDBG_KRC_PREFIX)\n"
         "  --target NAME          Build target for a source loaded with --load\n"
         "                         (also selects the settings target section):\n"
-        "                         kr32, kr16, kr216, or kr232 (default kr32)\n"
+        "                         kr32, kr216, or kr232 (default kr32)\n"
         "  --source-root DIR      Root for source paths in debug information\n"
         "  --kernel               Load the embedded KR32 OS kernel\n"
         "  --reset                Reset the loaded program after it is loaded\n"
@@ -805,8 +800,6 @@ bool parse_options(int argc, char** argv, Options& options) {
             options.reset = true;
         } else if (argument == "--version") {
             options.version = true;
-        } else if (argument == "--kr16" && index + 1 < argc) {
-            options.kr16_image = argv[++index];
         } else if (argument == "--kr216" && index + 1 < argc) {
             options.kr216_image = argv[++index];
         } else if (argument == "--load" && index + 1 < argc) {
@@ -978,8 +971,6 @@ int main(int argc, char** argv) {
         project_seed = options.kr232_image;
     } else if (!options.kr216_image.empty()) {
         project_seed = options.kr216_image;
-    } else if (!options.kr16_image.empty()) {
-        project_seed = options.kr16_image;
     } else if (!options.kr32_image.empty()) {
         project_seed = options.kr32_image;
     } else if (options.source_root_set) {
@@ -1000,9 +991,6 @@ int main(int argc, char** argv) {
         }
         if (!options.kr216_image.empty()) {
             return "kr216";
-        }
-        if (!options.kr16_image.empty()) {
-            return "kr16";
         }
         if (options.kr32_os || !options.kr32_image.empty()) {
             return "kr32";
@@ -1152,32 +1140,6 @@ int main(int argc, char** argv) {
             pending_initial_stop =
             stop_at_main_enabled() ? first_line_of_main(session->info()) : 0;
         }
-    }
-#endif
-#if defined(KRDBG_HAVE_KR16)
-    if (!session && !options.kr16_image.empty()) {
-        if (!activate_for_load("kr16", options.kr16_image)) {
-            return 1;
-        }
-        krdbg::kr16adapter::LoadedProgram loaded;
-        krdbg::kr16adapter::Options adapter_options;
-        adapter_options.source_roots = configured_source_roots();
-        std::string error;
-        if (!krdbg::kr16adapter::load_image(options.kr16_image,
-                                            adapter_options, loaded, error)) {
-            std::fprintf(stderr, "krdbg: KR16 load failed: %s\n", error.c_str());
-            return 1;
-        }
-        const std::string name =
-            std::filesystem::path(options.kr16_image).filename().string();
-        loaded_image = options.kr16_image;
-        real_program = krdbg::ProgramInfo{
-            options.kr16_image, name, loaded.target->pc(), true};
-        session = std::make_unique<krdbg::DebugSession>(
-            std::move(loaded.target), loaded.info,
-            std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
-        pending_initial_stop =
-            stop_at_main_enabled() ? first_line_of_main(session->info()) : 0;
     }
 #endif
 #if defined(KRDBG_HAVE_KR216)
@@ -1343,7 +1305,7 @@ int main(int argc, char** argv) {
         surface.set_program_info(krdbg::ProgramInfo{path, name, entry, true});
         surface.resize(surface.width(), surface.height());
     };
-#if defined(KRDBG_HAVE_KR16) || defined(KRDBG_HAVE_KR32) || defined(KRDBG_HAVE_KR216) || \
+#if defined(KRDBG_HAVE_KR32) || defined(KRDBG_HAVE_KR216) || \
     defined(KRDBG_HAVE_KR232)
     const auto load_any = [&](const std::string& path, std::string& error) {
         namespace fs = std::filesystem;
@@ -1454,21 +1416,7 @@ int main(int argc, char** argv) {
             image_path = built.image.string();
         }
 
-        if (target_name == "kr16") {
-#if defined(KRDBG_HAVE_KR16)
-            krdbg::kr16adapter::LoadedProgram loaded;
-            krdbg::kr16adapter::Options adapter_options;
-            adapter_options.source_roots = source_roots;
-            if (!krdbg::kr16adapter::load_image(image_path, adapter_options,
-                                                 loaded, error)) {
-                return false;
-            }
-            session->replace_target(std::move(loaded.target), loaded.info);
-#else
-            error = "this build has no KR16 adapter";
-            return false;
-#endif
-        } else if (target_name == "kr32") {
+        if (target_name == "kr32") {
 #if defined(KRDBG_HAVE_KR32)
             krdbg::kr32adapter::LoadedProgram loaded;
             krdbg::kr32adapter::Options adapter_options;

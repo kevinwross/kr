@@ -13,6 +13,12 @@ and KDBG as the debug format.
 
 Latest release: `0.2.0`.
 
+**Quarantined documentation.** This README and `docs/` were imported with the
+debugger from the pre-merge repository. Paths, sibling checkouts and family-gate
+instructions in them describe the layout before the merge; the merged tree's
+canonical documents are the root `README.md`, `migration.md` and
+`cli-contract.md`. kr16 is out of scope: the adapter and its code path are gone.
+
 Status: release 0.2.0 completed M0–M6 with the KR32 and KR16 adapters, and
 provided the Windows x64 zip, Linux x64 tarball and tester-built ARM64 tarball.
 `main` adds the unreleased kr216 and kr232 adapters; [implementation.md](implementation.md)

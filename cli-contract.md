@@ -73,8 +73,8 @@ Toolchain properties (target, sysroot, optimisation) are `krc`'s, not the VM's.
 | `os` | kr32 | optional kernel | boot KR32OS (embedded or BIOS+kernel); shares the machine path the old `--os` flag set | `kr32 os`, `kr32 vm --os` |
 
 `dis` and `size` becoming commands deletes two shipped executables (`kr232-dis.exe`,
-`kr216-dis`); the compiler's test harness currently invokes `kr232-dis.exe` for its
-round-trip rows (`KRC_KR232_DIS`) and becomes `kr232 dis` in the same phase (migration P4).
+`kr216-dis`). The compiler's round-trip rows run `kr232 dis`, so no separate
+disassembler variable exists.
 
 There is **no `shell` command** (decided 2026-12-01): a REPL over the command table is a
 surface nobody asked for, and in a shared driver it would become a generic line editor with

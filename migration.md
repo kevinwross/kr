@@ -872,8 +872,45 @@ applies the executable bit it recorded. **Archives are not committed** (Q13):
 byte-identical (`sha256 47013e27…` class), the unpacked archive runs all three VMs and
 a compiled-and-run guest, and the Linux archive and verifier do the same
 (`sha256 1a3895f2…`). The standalone `krc`/`krcm` packages remain, with their
-install-and-consume rows green in every gated configuration. Next: P7, cleanup and
-retirement.
+install-and-consume rows green in every gated configuration. Next: P7, cleanup and retirement.
+
+**P7 progress (2026-12-02):** the tree documents itself as one repository.
+`docs/README.md` is the index: the root documents are canonical, and `krc/docs/`
+and `debugger/docs/` are quarantined as imported history — their sibling
+checkouts and family-gate instructions describe the pre-merge layout; where they
+disagree with the root documents, the root documents win (recorded in the debugger
+README too). Stale standing instructions were corrected rather than preserved:
+`krc/AGENTS.local.md` no longer describes binary copies, `build/vm/` fallbacks,
+`KRC_KR232_DIS` or sibling trees, `krc/Arm64-readme.md` is rewritten around the
+suspended ARM64 policy and the in-tree VMs, and the CLI contract states that the
+round-trip rows run `kr232 dis`. **kr16:** no target, adapter, demo option, help
+text or guarded load path remains; only the removal ADR, the contracts'
+out-of-scope statements and historical documentation mention it. **The parity
+harness is retained** (a recorded deviation from P7's wording): it is not part of
+the build or the gate, it costs nothing, and it is the only way to re-prove the
+frozen corpus; `p0/parity-corpus.tsv` is untouched. The old repositories are
+untouched and unused: no build file, script or test reads them, and the Linux gate
+builds from the ext4 mirror with them absent from the build path.
+
+**P7 exit is met (2026-12-02).** The old trees are untouched but unused; this
+tree's gate is the only gate; the documentation index and the quarantine are in
+place.
+
+**Final certification gates after the P7 cleanup (2026-12-02):**
+
+| Gate | Rows |
+|---|---|
+| Windows Debug | 1186/1186 |
+| Windows Release | 1186/1186 |
+| Linux gcc Debug (mirror) | 1186/1186 |
+| Linux gcc Release (mirror) | 1186/1186 |
+| Linux clang Debug (mirror) | 1186/1186 |
+| Linux ASan/UBSan (mirror) | 1184/1184 |
+| Frozen parity corpus | 216/216 byte-identical |
+| Release archive (build twice, compare, unpack, run) | PASS on Windows and Linux |
+
+The row-count table in `scripts/row-counts.tsv` is asserted by every gate; the
+sanitizer row's two-row difference is the two release path-hygiene rows.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 
