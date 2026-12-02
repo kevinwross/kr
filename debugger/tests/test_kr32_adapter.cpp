@@ -53,6 +53,10 @@ KRDBG_TEST(kr32_adapter_loads_the_kdbg_fixture) {
     CHECK(!info.functions.empty());
     CHECK(std::filesystem::exists(source_path(info)));
     CHECK_EQ(program.target->layout(1).address_bits, 32U);
+    // KR32 instructions can be 8 bytes; the surface advances by the decoded
+    // length, otherwise extension words appear as instructions.
+    CHECK_EQ(program.target->layout(1).instruction_alignment, 4U);
+    CHECK(program.target->layout(1).variable_instruction_length);
     CHECK_EQ(program.target->contexts().size(), 1U);
     CHECK(program.target->com_port() != nullptr);
     CHECK(program.target->video() == nullptr);
@@ -356,4 +360,28 @@ KRDBG_TEST(kr32_ui_loaded_state_matches_the_committed_golden) {
     std::string expected;
     std::getline(input, expected);
     CHECK_EQ(std::string(hash), expected);
+}
+KRDBG_TEST(kr32_adapter_reports_extended_instruction_lengths) {
+    krdbg::kr32adapter::LoadedProgram program;
+    std::string error;
+    CHECK(krdbg::kr32adapter::load_standalone(KRDBG_KR32_FIXTURE,
+                                              fixture_options(), program, error));
+    std::unique_ptr<krdbg::IDebugTarget> target = std::move(program.target);
+    const krdbg::TargetLayout& layout = target->layout(target->current_context());
+    std::uint64_t writable = 0;
+    for (const krdbg::MemoryRegion& region : layout.memory) {
+        if (region.writable && region.size >= 8) {
+            writable = region.base;
+            break;
+        }
+    }
+    CHECK(writable != 0U);
+    // MOV R1, #0x00000400 is the two-word form: 0x00201c00 then the literal.
+    const std::array<std::uint8_t, 8> extended{0x00, 0x1C, 0x20, 0x00,
+                                               0x00, 0x04, 0x00, 0x00};
+    CHECK(target->write_memory(writable, extended));
+    krdbg::InstructionView instruction;
+    CHECK(target->disassemble(writable, instruction));
+    CHECK_EQ(instruction.length, 8U);
+    CHECK(instruction.operands.find("0x00000400") != std::string::npos);
 }

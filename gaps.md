@@ -124,6 +124,7 @@ the host filesystem behind the family SYS surface and behave like kr32.
 | G-211 | Guest paths were recorded against the old component root. | The staged builds pass `--source-root`/`--root-map`; the parity corpus and path rows are green. | **fixed 2026-12-02 (P4)** | — |
 | G-213 | The krdbg settings panel edited and persisted values, but the presentation preferences did no useful work: the surface never read them. | Fixed by reading `ui.com_scrollback`, `ui.com_input_cap`, `ui.video_popout_width/height`, `ui.video_fit` and the new `ui.font_scale` at surface startup and after APPLY; the hard-coded 5000/4096/640x480 constants and local `video_fit` are gone. `vm.env` was retired (no guest environment exists). | **fixed 2026-12-02 (workstream D)** - the presentation provider row, the canvas font-scale row and the golden/screenshot rows cover the pipeline | — |
 | G-214 | The krdbg UI font was too small: the four canvas faces were fixed at UI 14, UI bold 14, mono 15, mono small 13 px with no setting. | Fixed with the `ui.font_scale` presentation setting (default 115%, range 100-160%) read by the canvas; layout metrics (rows, status bar, settings dialog footer/list) now follow the text metrics so the larger type does not collide. | **fixed 2026-12-02 (workstream D)** - settings dialog and main surface re-rendered at 1440x900 and checked; screenshot goldens re-recorded | — |
+| G-215 | At `-O2` KR32 loop-carried named locals keep their frame homes, so simple loops emit store/load round trips and one frame slot per SSA value; `setup_user_pages` in the kernel carries a 120-byte frame for four local variables. | `krc/src/ir/mem2reg.cpp:319` (`promote_cross_block_allocas` excludes recorded allocas unconditionally), `krc/src/ir/passes.cpp:349` (`is_promotable` requires every load/store in the alloca's defining block); `user.c:44-48` at `-O2` keeps `%index.addr`; `krc --dump-stats` reports 57 instructions, 8 blocks, 120-byte frame. Also `%retype = bitcast i32 0 to i32` survives the optimiser and costs one more frame temp. | open | Give KDBG a register-location record so recorded allocas can be promoted across blocks, or add a recorded-slot load/store forwarding pass that keeps the debug home while removing the loop round trips. Close when `setup_user_pages` emits no `index` frame round trip and the krc/debugger gates stay green. |
 
 ---
 
@@ -184,6 +185,8 @@ Still open or explicitly not closed:
 - **G-208 — ARM64 gate.** Deferred at the owner's suspension (2026-12-01).
 - **G-213, G-214 — krdbg settings usefulness and font size.** Registered 2026-12-02 from
   the owner's review; workstream D, next steps in their rows.
+- **G-215 — KR32 loop-carried named locals at -O2.** The kernel paging loop keeps its
+  `index` slot and per-value temporaries; see the row for evidence and the closure path.
 
 Evidence of closure: six gate configurations green at 1211 default / 1209 sanitizer rows
 (Windows Debug/Release, Linux gcc Debug/Release, clang Debug, ASan/UBSan), the release

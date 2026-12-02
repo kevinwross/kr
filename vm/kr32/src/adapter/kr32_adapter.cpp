@@ -577,6 +577,9 @@ private:
         layout_.address_bits = 32;
         layout_.pointer_bits = 32;
         layout_.instruction_alignment = 4;
+        // KR32 instructions are 4 bytes, or 8 when an extension word carries a
+        // 32-bit immediate/target. The disassembler reports the decoded length.
+        layout_.variable_instruction_length = true;
         layout_.little_endian = true;
         layout_.step_unit = "instructions";
         layout_.has_com_port = true;
