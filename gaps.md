@@ -161,3 +161,29 @@ printf-to-file) was deliberately not attempted: the fit risk was the reason the 
 the gap, and adding it would eat the remaining space for a feature the file API already
 covers. The decision and the SYS surface are recorded in `vm/kr216/kr216-isa.md` §13.1 and
 its deferred list; a later slice can add stdio if it proves the fit.
+
+---
+
+## 6. Closure summary (2026-12-02)
+
+The gap-closure run that followed the owner's uniformity principle closed the following
+rows: G-002, G-003, G-004, G-005, G-006, G-008, G-009, G-010, G-011, G-012, G-014, G-017,
+G-019, G-020, G-021 (file API; stdio deferred in §5), G-106 (partly), G-107, G-108, G-109,
+G-110, G-111, G-112, G-113, G-114, G-115, G-116, G-117, G-118, G-119, G-201, G-202, G-203,
+G-204, G-205, G-206, G-207, G-209, G-210, G-211, G-212.
+
+Still open or explicitly not closed:
+
+- **G-022 — kr232 block device and host filesystem.** Not implemented; the full design is
+  in §5 for review. It is a machine project of its own (SYS surface, device page, kernel
+  dispatch, sandbox, six rows).
+- **G-021 — guest stdio.** The kr216 file API ships; stdio is deferred because of the
+  64 KiB address space, recorded in §5 and `vm/kr216/kr216-isa.md` §13.1.
+- **G-106 — kr32 dead code.** No provably-dead artifact remains; `tools/font8x16` and the
+  remaining examples are cited by docs/P0, so they stay until those citations change.
+- **G-208 — ARM64 gate.** Deferred at the owner's suspension (2026-12-01).
+
+Evidence of closure: six gate configurations green at 1207 default / 1205 sanitizer rows
+(Windows Debug/Release, Linux gcc Debug/Release, clang Debug, ASan/UBSan), the release
+archive rebuilt and `verify-release` passes on the packaged tools, and `cli-contract.md`
+§4/§9 records the current surface and the intended machine differences.
