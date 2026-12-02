@@ -43,8 +43,6 @@ vm::FileDialogCallback platform_file_dialog() {
 }
 #endif
 
-constexpr std::uint32_t kDefaultBase = 0x0001'0000;
-constexpr std::uint64_t kDefaultMaxSteps = 1'000'000;
 
 
 bool read_file(const std::string& path, std::vector<std::uint8_t>& bytes, std::string& error) {

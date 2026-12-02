@@ -476,16 +476,20 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
     set_tests_properties(kr232_budget_stop PROPERTIES LABELS "unit")
 
-    add_test(NAME kr232_path_hygiene
-        COMMAND ${CMAKE_COMMAND}
-            "-DBINARY=$<TARGET_FILE:kr232>"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckPathHygiene.cmake")
-    set_tests_properties(kr232_path_hygiene PROPERTIES LABELS "hygiene")
-    add_test(NAME kr232_path_hygiene_selftest
-        COMMAND ${CMAKE_COMMAND} -DSELFTEST=ON
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckPathHygiene.cmake")
-    set_tests_properties(kr232_path_hygiene_selftest PROPERTIES
-        WILL_FAIL TRUE LABELS "hygiene")
+    # ASan/UBSan instrumented binaries embed runtime paths; the release
+    # artifacts are what this check describes.
+    if(NOT KRC_SANITIZE)
+        add_test(NAME kr232_path_hygiene
+            COMMAND ${CMAKE_COMMAND}
+                "-DBINARY=$<TARGET_FILE:kr232>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckPathHygiene.cmake")
+        set_tests_properties(kr232_path_hygiene PROPERTIES LABELS "hygiene")
+        add_test(NAME kr232_path_hygiene_selftest
+            COMMAND ${CMAKE_COMMAND} -DSELFTEST=ON
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckPathHygiene.cmake")
+        set_tests_properties(kr232_path_hygiene_selftest PROPERTIES
+            WILL_FAIL TRUE LABELS "hygiene")
+    endif()
 endif()
 
 # The kernel is guest code: it is built by krc from the prefix, never by the host

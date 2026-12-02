@@ -19,9 +19,6 @@ constexpr std::uint16_t kNullPageEnd = 0x00FF;
 constexpr std::uint16_t kIoBase = 0xFF00;
 constexpr std::uint16_t kReservedBase = 0xFF80;
 
-constexpr std::uint16_t kConsoleOut = 0xFF00;
-constexpr std::uint16_t kConsoleIn = 0xFF02;
-constexpr std::uint16_t kConsoleStatus = 0xFF04;
 constexpr std::uint16_t kTimerCounter = 0xFF10;
 constexpr std::uint16_t kTimerCompare = 0xFF12;
 constexpr std::uint16_t kTimerControl = 0xFF14;
@@ -840,7 +837,7 @@ bool Machine::execute(const Instruction& instruction) {
     };
     // Resolves a jump or call target: register, absolute address, relative displacement, or
     // a memory operand holding the address.
-    const auto target_of = [this, &set_pc](const Operand& operand, std::uint16_t& target) -> bool {
+    const auto target_of = [this](const Operand& operand, std::uint16_t& target) -> bool {
         switch (operand.kind) {
         case OperandKind::Register:
             target = reg_read(operand.reg);

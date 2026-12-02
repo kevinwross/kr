@@ -15,10 +15,6 @@ constexpr std::uint16_t kAbiVersion = 1;
 constexpr std::uint16_t kTypeProgbits = 1;
 constexpr std::uint16_t kTypeNobits = 8;
 
-constexpr std::uint16_t kFlagAlloc = 0x0001;
-constexpr std::uint16_t kFlagWrite = 0x0002;
-constexpr std::uint16_t kFlagExec = 0x0004;
-constexpr std::uint16_t kFlagDebug = 0x0008;
 
 // Allocated sections must stay out of the null page and the I/O and reserved windows.
 constexpr std::uint32_t kFirstUsable = 0x0100;

@@ -18,6 +18,10 @@ target_compile_definitions(krcm_tests PRIVATE
     KRC_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_features(krcm_tests PRIVATE cxx_std_20)
 krc_apply_warnings(krcm_tests)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # doctest 2.4.11 includes <ciso646>; libstdc++ 15 warns about it.
+    target_compile_options(krcm_tests PRIVATE "-Wno-error=#warnings")
+endif()
 krc_apply_sanitizers(krcm_tests)
 
 add_test(NAME krcm_tests COMMAND krcm_tests)
@@ -54,6 +58,7 @@ add_test(NAME krcm_display_package_consumer
             -DBUILD_DIR=${PROJECT_BINARY_DIR}
             -DWORK=${KRC_TEST_OUTPUT_DIR}/krcm_display_package
             "-DCONFIG=$<CONFIG>"
+            -DSANITIZE=${KRC_SANITIZE}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayPackage.cmake)
 add_test(NAME krcm_presenter_package_consumer
     COMMAND ${CMAKE_COMMAND}
@@ -61,6 +66,7 @@ add_test(NAME krcm_presenter_package_consumer
             -DWORK=${KRC_TEST_OUTPUT_DIR}/krcm_presenter_package
             "-DCONFIG=$<CONFIG>"
             -DEXPECT_BACKEND=${KRC_PRESENTER_BACKEND}
+            -DSANITIZE=${KRC_SANITIZE}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckPresenterPackage.cmake)
 add_test(NAME krcm_vmcli_package_consumer
     COMMAND ${CMAKE_COMMAND}

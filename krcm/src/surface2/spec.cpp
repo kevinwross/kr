@@ -40,7 +40,6 @@ constexpr std::string_view kGapTraceNote = "G-003";
 constexpr std::string_view kGapStatsNote = "G-004";
 constexpr std::string_view kGapDisplayNote = "G-002";
 constexpr std::string_view kGapKeyboardNote = "G-020";
-constexpr std::string_view kGapConsoleNote = "G-008";
 constexpr std::string_view kGapFsKr216Note = "G-021";
 constexpr std::string_view kGapFsKr232Note = "G-022";
 

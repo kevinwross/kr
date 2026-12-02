@@ -1,0 +1,29 @@
+# The row-count table both gates assert (migration.md §7.2). A phase that adds or
+# removes rows updates this file and the prose table in the same commit, so a
+# silently shrinking suite cannot pass.
+#
+# Sections are selected by preset: the sanitizer row runs without the two release
+# path-hygiene rows (an instrumented binary embeds runtime paths by design), so
+# its total is two lower and the difference is recorded here, not hidden.
+
+[default]
+krc_	998
+krld_	1
+krcm_	10
+kr216_	81
+kr232_	24
+kr32_	48
+krdbg_	23
+other	1
+total	1186
+
+[sanitize]
+krc_	998
+krld_	1
+krcm_	10
+kr216_	81
+kr232_	22
+kr32_	48
+krdbg_	23
+other	1
+total	1184

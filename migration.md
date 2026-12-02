@@ -809,7 +809,42 @@ concurrently.
 
 **P4 exit is met (2026-12-02).** All three in-tree VMs register their executed rows
 unconditionally, deleting one fails the configure, no conditional VM runner is
-left, and the row count is a property of the source tree. Next: P5, one gate.
+left, and the row count is a property of the source tree.
+
+**Parity checkpoint after P4 (2026-12-02):** `scripts/parity.ps1 -Verify` reports
+**216/216 compiler cases byte-identical** to the frozen reference compiler
+(assembly text, KRO objects and IR dumps for the three targets at two levels). The
+corpus is unchanged since P0; no phase so far has moved a recorded byte. Next: P5, one gate.
+
+**P5 progress (2026-12-02):** the gate is one command per platform. Both entry
+points run `scripts/doctor` first, then configure/batch-configure, build, test and
+**assert the row-count table** in `scripts/row-counts.tsv` (by component prefix and
+total); a vanished row now fails the gate instead of greening the suite. The
+`gate-linux.sh` build step branched on `tail`'s status, so a failed build could
+run a stale suite — it now captures the log and branches on the build command
+itself. The sanitizer preset is a whole-configure switch (global ASan/UBSan
+compile and link flags), because instrumented static libraries need the runtime at
+every link, including the installed-package consumers, which receive the flags
+from their check scripts. Clang's stricter warnings found and fixed real defects:
+unused/shadowed constants in `krcm::surface2`, the kr216 loader and machine, tests
+and the kr32 CLI defaults; the doctest `<ciso646>` warning is demoted for the
+clang test targets, as the compiler's own suite already did.
+
+**Milestone gates (2026-12-02), all green:**
+
+| Gate | Rows |
+|---|---|
+| Windows Debug | 1186/1186 |
+| Windows Release | 1186/1186 |
+| Linux gcc Debug (mirror) | 1186/1186 |
+| Linux gcc Release (mirror) | 1186/1186 |
+| Linux clang Debug (mirror) | 1186/1186 |
+| Linux ASan/UBSan (mirror) | 1184/1184 (the two release path-hygiene rows do not run) |
+
+**P5 exit is met (2026-12-02).** One command, one summary and one exit code per
+platform; the row-count table is asserted on every gate; the sanitizer and clang
+rows are green. ARM64 was not exercised: no such host is attached to this
+workspace, and the preset exists but is unproven. Next: P6, release packaging.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

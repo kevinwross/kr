@@ -60,6 +60,11 @@ int main() {
 
 set(configure_command "${CMAKE_COMMAND}" -S "${WORK}/consumer" -B "${WORK}/build"
     "-DCMAKE_PREFIX_PATH=${prefix}")
+if(SANITIZE)
+    list(APPEND configure_command
+         "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer -g"
+         "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined")
+endif()
 if(DEFINED CONFIG AND NOT CONFIG STREQUAL "")
     list(APPEND configure_command "-DCMAKE_BUILD_TYPE=${CONFIG}")
 endif()

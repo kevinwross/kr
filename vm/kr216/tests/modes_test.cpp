@@ -17,7 +17,7 @@ int failures = 0;
 
 constexpr std::uint16_t kBase = 0x4000;
 constexpr std::uint16_t kData = 0x5000;  // the value written by a store
-constexpr std::uint16_t kPattern = 0x4100;
+
 
 void check(bool ok, const char* what, const char* mode, int reg, int size, bool load) {
     if (!ok) {

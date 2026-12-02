@@ -50,7 +50,7 @@ using krdbg::StopResult;
 using krdbg::VariableView;
 
 constexpr const char* kFixtureDir = KRDBG_SOURCE_ROOT "/tests/fixtures/kr232/";
-constexpr const char* kSourceDir = "tests/fixtures/kr232/src/";
+
 
 struct Loaded {
     krdbg::kr232adapter::LoadedProgram program;

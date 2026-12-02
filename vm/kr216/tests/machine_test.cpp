@@ -26,7 +26,7 @@ constexpr std::uint16_t kN = 0x0002;
 constexpr std::uint16_t kC = 0x0004;
 constexpr std::uint16_t kV = 0x0008;
 constexpr std::uint16_t kI = 0x0010;
-constexpr std::uint16_t kT = 0x0020;
+
 
 struct Fixture {
     kr216::Machine machine;

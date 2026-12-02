@@ -9,6 +9,18 @@ project(kr VERSION 0.2.0 LANGUAGES CXX)
 include(CTest)
 include(cmake/KrLayout.cmake)
 
+# ASan/UBSan is a whole-configure switch: the instrumented static libraries need
+# the instrumented runtime at every link, including the links of targets whose
+# component did not opt in itself. The flags are global here and duplicated by
+# krc_apply_sanitizers(), which is harmless.
+if(KRC_SANITIZE)
+    if(MSVC)
+        message(FATAL_ERROR "KRC_SANITIZE is supported on GCC/Clang only")
+    endif()
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 # The compiler's executed rows run the in-tree VM executables. The entries are
 # generator expressions, resolved when the tests are generated; the krc suite
 # treats a non-path entry as configured (KRC_VMS_ARE_TARGETS).

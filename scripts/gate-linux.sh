@@ -52,17 +52,26 @@ fi
 
 PRESETS="linux-gcc-debug"
 SKIP_TESTS=0
+SKIP_DOCTOR=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --preset) shift; PRESETS="${1:-}";;
         --preset=*) PRESETS="${1#--preset=}";;
         --skip-tests) SKIP_TESTS=1;;
+        --skip-doctor) SKIP_DOCTOR=1;;
         --sanitize) PRESETS="$PRESETS linux-sanitize";;
         --in-place) ;;
         *) echo "gate-linux: unknown option '$1'" >&2; exit 2;;
     esac
     shift
 done
+
+if [ "$SKIP_DOCTOR" = "0" ]; then
+    if ! sh "$ROOT/scripts/doctor.sh"; then
+        echo "gate-linux: doctor failed" >&2
+        exit 1
+    fi
+fi
 
 FAILED=0
 for preset in $PRESETS; do
@@ -72,14 +81,24 @@ for preset in $PRESETS; do
         FAILED=1
         continue
     fi
-    if ! cmake --build --preset "$preset" -- -j "$JOBS" 2>&1 | tail -5; then
+    build_log="$(mktemp)"
+    if ! cmake --build --preset "$preset" -- -j "$JOBS" >"$build_log" 2>&1; then
         echo "gate-linux: build failed for $preset" >&2
+        tail -20 "$build_log" >&2
+        rm -f "$build_log"
         FAILED=1
         continue
     fi
+    tail -3 "$build_log"
+    rm -f "$build_log"
     if [ "$SKIP_TESTS" = "0" ]; then
         if ! ctest --preset "$preset"; then
             echo "gate-linux: tests failed for $preset" >&2
+            FAILED=1
+            continue
+        fi
+        if ! sh "$ROOT/scripts/assert-rows.sh" "$preset"; then
+            echo "gate-linux: row counts differ from scripts/row-counts.tsv" >&2
             FAILED=1
             continue
         fi
