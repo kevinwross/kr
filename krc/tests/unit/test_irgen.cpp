@@ -157,6 +157,43 @@ long f(void) {
     CHECK(printed.find("sext i16 32768") == std::string::npos);
 }
 
+TEST_CASE("sizeof an array member keeps the array type") {
+    const auto generated = generate_cxx_kr232(R"SRC(
+struct Person {
+    char first[16];
+    char last[16];
+};
+int main() {
+    Person person = {};
+    int first_size = (int)sizeof(person.first);
+    int whole_size = (int)sizeof(person);
+    return first_size * 100 + whole_size;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("bitcast i32 16") != std::string::npos);
+    CHECK(text.find("bitcast i32 32") != std::string::npos);
+
+    const auto c_generated = generate(R"SRC(
+struct Person {
+    char first[16];
+};
+int main(void) {
+    struct Person person = {};
+    return (int)sizeof(person.first);
+}
+)SRC");
+    REQUIRE(c_generated.module);
+    CHECK_FALSE(c_generated.had_errors);
+    std::ostringstream c_out;
+    krc::ir::print_module(*c_generated.module, c_out);
+    CHECK(c_out.str().find("bitcast i32 16") != std::string::npos);
+}
+
 TEST_CASE("C IRGen lowers a scalar function") {
     const auto generated = generate(R"SRC(
 int add(int left, int right) {

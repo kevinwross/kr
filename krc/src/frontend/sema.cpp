@@ -5253,7 +5253,13 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             if (operand->kind == AstKind::TypeName) {
                 static_cast<void>(analyze_type_name(*operand));
             } else {
-                static_cast<void>(analyze_expression(*operand));
+                // Keep the operand's un-decayed type for code generation. An array
+                // member measured by sizeof must stay an array here; IRGen cannot
+                // re-analyze the expression after local scopes have been popped.
+                const auto operand_type = analyze_expression(*operand);
+                if (operand_type) {
+                    expression_types_[operand] = operand_type;
+                }
             }
         }
         return size_type_;
@@ -5794,6 +5800,7 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
         if (!type) {
             return false;
         }
+        expression_types_[operand] = type;
         value = expression.kind == AstKind::SizeofExpression
                     ? static_cast<long long>(size_of(*type))
                     : static_cast<long long>(align_of(*type));
