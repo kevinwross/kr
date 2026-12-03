@@ -301,6 +301,34 @@ TEST_CASE("KR32 emits a global's declared alignment") {
     CHECK(assembled.data_alignment == 8);
 }
 
+TEST_CASE("KR232 uses the constant registers for zero and one") {
+    const auto generated = generate_for(
+        "int main(void) { int zero = 0; int one = 1; return zero + one; }\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly->find("mov r6, r0") != std::string::npos);
+    CHECK(assembly->find("mov r6, r1") != std::string::npos);
+    CHECK(assembly->find("ld r6, #0") == std::string::npos);
+}
+
+TEST_CASE("KR232 folds a sole comparison into its conditional branch") {
+    const auto generated = generate_for(
+        "int f(int x) { if (x == 0) { return 1; } return 0; }\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly->find("cmp r6, r7\n  beq") != std::string::npos);
+}
+
 TEST_CASE("KR232 emits a global's declared alignment") {
     const auto generated = generate_for(
         "char narrow = 1;\n"

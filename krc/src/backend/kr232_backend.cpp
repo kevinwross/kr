@@ -7,6 +7,7 @@
 #include <cstring>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace krc::backend {
@@ -2060,13 +2061,59 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         for (std::size_t i = 0; i < function->blocks.size(); ++i) {
             block_index.emplace(function->blocks[i].get(), i);
         }
+        // A comparison whose only reader is a conditional branch does not need a
+        // materialized boolean. Emit the compare and branch in the CondBr itself
+        // and skip the dead ICmp; this removes the false/true move pairs and the
+        // short jump around them.
+        std::unordered_map<const ir::Value*, std::size_t> use_count;
+        for (const auto& block : function->blocks) {
+            if (!block) continue;
+            for (const auto& instruction : block->instructions) {
+                if (!instruction) continue;
+                for (const ir::Value* operand_value : instruction->operands) {
+                    if (operand_value != nullptr) ++use_count[operand_value];
+                }
+            }
+        }
+        std::unordered_set<const ir::Instruction*> direct_icmp;
+        for (const auto& block : function->blocks) {
+            if (!block) continue;
+            for (const auto& instruction : block->instructions) {
+                if (!instruction || instruction->opcode != ir::Opcode::CondBr ||
+                    instruction->operands.empty()) {
+                    continue;
+                }
+                const auto* condition =
+                    dynamic_cast<const ir::Instruction*>(instruction->operands[0]);
+                if (condition != nullptr && condition->opcode == ir::Opcode::ICmp &&
+                    condition->operands.size() >= 2 && use_count[condition] == 1) {
+                    direct_icmp.insert(condition);
+                }
+            }
+        }
+        const auto zero_into = [&](unsigned reg) {
+            if (reg != 0) {
+                out << "  mov r" << reg << ", r0\n";
+            }
+        };
+        const auto one_into = [&](unsigned reg) {
+            if (reg != 0) {
+                out << "  mov r" << reg << ", r1\n";
+            }
+        };
         const auto materialize = [&](const ir::Value* value, unsigned reg) {
             if (value == nullptr) {
-                out << "  ld r" << reg << ", #0\n";
+                zero_into(reg);
                 return;
             }
             if (const auto* constant = dynamic_cast<const ir::ConstantInt*>(value)) {
-                out << "  ld r" << reg << ", #" << constant->value << "\n";
+                if (constant->value == 0) {
+                    zero_into(reg);
+                } else if (constant->value == 1) {
+                    one_into(reg);
+                } else {
+                    out << "  ld r" << reg << ", #" << constant->value << "\n";
+                }
                 return;
             }
             if (const auto* global = dynamic_cast<const ir::GlobalVariable*>(value)) {
@@ -2098,7 +2145,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
             const auto slot = slot_of.find(value);
             if (slot == slot_of.end()) {
-                out << "  ld r" << reg << ", #0\n";
+                zero_into(reg);
                 return;
             }
             frame_load("ld", slot->second, "r" + std::to_string(reg));
@@ -2138,7 +2185,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
             const auto slot = slot_of.find(value);
             if (slot == slot_of.end()) {
-                out << "  ld r" << kAddressReg << ", #0\n";
+                zero_into(kAddressReg);
                 out << "  fld f" << fregister << ", [r" << kAddressReg << "]\n";
                 return;
             }
@@ -2629,8 +2676,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         const auto predicate = instruction->fcmp_predicate;
                         if (predicate == ir::FCmpPredicate::False ||
                             predicate == ir::FCmpPredicate::True) {
-                            out << "  ld r" << kValueReg << ", #"
-                                << (predicate == ir::FCmpPredicate::True ? 1 : 0) << "\n";
+                            if (predicate == ir::FCmpPredicate::True) {
+                                one_into(kValueReg);
+                            } else {
+                                zero_into(kValueReg);
+                            }
                             store_result(instruction.get(), kValueReg);
                             break;
                         }
@@ -2646,15 +2696,19 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::FCmpPredicate::Uno: branch = "bvs"; break;
                             default: break;
                         }
-                        out << "  ld r" << kValueReg << ", #0\n";
+                        zero_into(kValueReg);
                         out << "  " << branch << " " << tail << "\n";
                         out << "  bra " << tail << "end\n";
                         out << tail << ":\n";
-                        out << "  ld r" << kValueReg << ", #1\n";
+                        one_into(kValueReg);
                         out << tail << "end:\n";
                         store_result(instruction.get(), kValueReg);
                         break;
                     }                    case ir::Opcode::ICmp: {
+                        if (direct_icmp.count(instruction.get()) != 0) {
+                            // The CondBr emits this comparison directly.
+                            break;
+                        }
                         if (instruction->operands.size() < 2) {
                             error = "kr232 backend: comparison without two operands";
                             return std::nullopt;
@@ -2676,11 +2730,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::ICmpPredicate::Sle: branch = "ble"; break;
                         }
                         out << "  cmp r" << kValueReg << ", r" << kSecondReg << "\n";
-                        out << "  ld r" << kValueReg << ", #0\n";
+                        zero_into(kValueReg);
                         out << "  " << branch << " " << tail << "\n";
                         out << "  bra " << tail << "end\n";
                         out << tail << ":\n";
-                        out << "  ld r" << kValueReg << ", #1\n";
+                        one_into(kValueReg);
                         out << tail << "end:\n";
                         store_result(instruction.get(), kValueReg);
                         break;
@@ -2698,8 +2752,33 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: conditional branch without a condition";
                             return std::nullopt;
                         }
+                        const auto* condition =
+                            dynamic_cast<const ir::Instruction*>(instruction->operands[0]);
+                        if (condition != nullptr && direct_icmp.count(condition) != 0) {
+                            materialize(condition->operands[0], kValueReg);
+                            materialize(condition->operands[1], kSecondReg);
+                            const char* branch = "beq";
+                            switch (condition->icmp_predicate) {
+                                case ir::ICmpPredicate::Eq: branch = "beq"; break;
+                                case ir::ICmpPredicate::Ne: branch = "bne"; break;
+                                case ir::ICmpPredicate::Ugt: branch = "bhi"; break;
+                                case ir::ICmpPredicate::Uge: branch = "bcs"; break;
+                                case ir::ICmpPredicate::Ult: branch = "bcc"; break;
+                                case ir::ICmpPredicate::Ule: branch = "bls"; break;
+                                case ir::ICmpPredicate::Sgt: branch = "bgt"; break;
+                                case ir::ICmpPredicate::Sge: branch = "bge"; break;
+                                case ir::ICmpPredicate::Slt: branch = "blt"; break;
+                                case ir::ICmpPredicate::Sle: branch = "ble"; break;
+                            }
+                            out << "  cmp r" << kValueReg << ", r" << kSecondReg << "\n";
+                            out << "  " << branch << " " << label_tag << "bb"
+                                << block_index[instruction->successors[0]] << "\n";
+                            out << "  bra " << label_tag << "bb"
+                                << block_index[instruction->successors[1]] << "\n";
+                            break;
+                        }
                         operand(0, kValueReg);
-                        out << "  ld r" << kSecondReg << ", #0\n";
+                        zero_into(kSecondReg);
                         out << "  cmp r" << kValueReg << ", r" << kSecondReg << "\n";
                         out << "  bne " << label_tag << "bb" << block_index[instruction->successors[0]] << "\n";
                         out << "  bra " << label_tag << "bb" << block_index[instruction->successors[1]] << "\n";
@@ -2845,7 +2924,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     out << "  fst f0, [r15]\n";
                                 } else {
                                     out << "  st [r15], r" << kValueReg << "\n";
-                                    out << "  ld r" << kSecondReg << ", #0\n";
+                                    zero_into(kSecondReg);
                                     out << "  st [r15+4], r" << kSecondReg << "\n";
                                 }
                             }
@@ -2941,7 +3020,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         break;
                     case ir::Opcode::Ret: {
                         if (instruction->operands.empty()) {
-                            out << "  ld r2, #0\n";
+                            zero_into(2);
                         } else if (function->type != nullptr &&
                                    function->type->return_type != nullptr &&
                                    function->type->return_type->kind == ir::TypeKind::Float) {
