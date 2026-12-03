@@ -1249,6 +1249,104 @@ std::string fold_frame_addresses(std::string_view assembly) {
     return result;
 }
 
+std::string fold_frame_arithmetic_to_lea(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trim_text(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                candidate.rfind(".debug_", 0) == 0 ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto move = trim_text(lines[index]);
+        const auto move_comma = move.find(',');
+        if (move.rfind("mov ", 0) != 0 || move_comma == std::string::npos) {
+            continue;
+        }
+        unsigned destination = 0;
+        unsigned source = 0;
+        if (!parse_register(move.substr(4, move_comma - 4), destination) ||
+            !parse_register(move.substr(move_comma + 1), source) || source != 13 ||
+            destination == 0 || destination == 13 || destination == 14 ||
+            destination == 15) {
+            continue;
+        }
+        const auto arithmetic_index = next_instruction(index + 1);
+        if (arithmetic_index >= lines.size()) {
+            continue;
+        }
+        const auto arithmetic = trim_text(lines[arithmetic_index]);
+        const auto space = arithmetic.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            continue;
+        }
+        const auto mnemonic = arithmetic.substr(0, space);
+        if (mnemonic != "add" && mnemonic != "sub") {
+            continue;
+        }
+        const auto comma = arithmetic.find(',');
+        if (comma == std::string_view::npos) {
+            continue;
+        }
+        unsigned arithmetic_destination = 0;
+        if (!parse_register(arithmetic.substr(space, comma - space),
+                            arithmetic_destination) ||
+            arithmetic_destination != destination) {
+            continue;
+        }
+        const auto immediate_text = trim_text(arithmetic.substr(comma + 1));
+        if (immediate_text.empty() || immediate_text.front() != '#') {
+            continue;
+        }
+        char* stop = nullptr;
+        const std::string immediate_value(immediate_text.substr(1));
+        const long value = std::strtol(immediate_value.c_str(), &stop, 0);
+        if (stop == nullptr || *stop != '\0') {
+            continue;
+        }
+        const long offset = mnemonic == "sub" ? -value : value;
+        std::string address = "[r13";
+        if (offset != 0) {
+            address += offset > 0 ? "+" : "-";
+            address += std::to_string(offset > 0 ? offset : -offset);
+        }
+        address += "]";
+        replacements[arithmetic_index] =
+            "  lea r" + std::to_string(destination) + ", " + address;
+        dead[index] = true;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
 std::string coalesce_address_moves(std::string_view assembly) {
     std::istringstream input{std::string(assembly)};
     std::string line;
@@ -2061,6 +2159,74 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         for (std::size_t i = 0; i < function->blocks.size(); ++i) {
             block_index.emplace(function->blocks[i].get(), i);
         }
+        // A block whose only instruction is `br` is a trampoline. Redirect every
+        // branch through it and omit it, so a condition can branch straight to the
+        // real successor instead of `bne trampoline; bra next; trampoline: bra real`.
+        std::unordered_map<const ir::BasicBlock*, const ir::BasicBlock*> block_alias;
+        for (const auto& block : function->blocks) {
+            if (!block || block->instructions.size() != 1 ||
+                block->instructions.front() == nullptr ||
+                block->instructions.front()->opcode != ir::Opcode::Br ||
+                block->instructions.front()->successors.size() != 1) {
+                continue;
+            }
+            const ir::BasicBlock* target =
+                block->instructions.front()->successors.front();
+            if (target != nullptr && target != block.get()) {
+                block_alias.emplace(block.get(), target);
+            }
+        }
+        std::unordered_set<const ir::BasicBlock*> block_alias_cycle;
+        for (const auto& [source, target] : block_alias) {
+            std::unordered_set<const ir::BasicBlock*> seen;
+            const ir::BasicBlock* at = target;
+            bool cycle = false;
+            while (at != nullptr) {
+                if (at == source || !seen.insert(at).second) {
+                    cycle = true;
+                    break;
+                }
+                const auto next = block_alias.find(at);
+                if (next == block_alias.end()) {
+                    break;
+                }
+                at = next->second;
+            }
+            if (cycle) {
+                block_alias_cycle.insert(source);
+            }
+        }
+        for (const auto* cycle : block_alias_cycle) {
+            block_alias.erase(cycle);
+        }
+        const auto resolved_block = [&](const ir::BasicBlock* block) {
+            const ir::BasicBlock* at = block;
+            while (at != nullptr) {
+                const auto alias = block_alias.find(at);
+                if (alias == block_alias.end()) {
+                    break;
+                }
+                at = alias->second;
+            }
+            return at;
+        };
+        const auto block_label = [&](const ir::BasicBlock* block) {
+            return label_tag + "bb" +
+                   std::to_string(block_index[resolved_block(block)]);
+        };
+        std::unordered_set<const ir::BasicBlock*> skipped_blocks;
+        for (const auto& [source, target] : block_alias) {
+            skipped_blocks.insert(source);
+        }
+        const auto next_emitted_block = [&](std::size_t index)
+            -> std::optional<std::size_t> {
+            for (++index; index < function->blocks.size(); ++index) {
+                if (!skipped_blocks.count(function->blocks[index].get())) {
+                    return index;
+                }
+            }
+            return std::nullopt;
+        };
         // A comparison whose only reader is a conditional branch does not need a
         // materialized boolean. Emit the compare and branch in the CondBr itself
         // and skip the dead ICmp; this removes the false/true move pairs and the
@@ -2149,6 +2315,20 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 return;
             }
             frame_load("ld", slot->second, "r" + std::to_string(reg));
+        };
+        // CMP can name a constant register directly. Without this, `x != 0`
+        // materialized R0 into R7 and compared against R7, paying a move for the
+        // most common comparison in the generated code.
+        const auto compare_second_register = [&](const ir::Value* value) -> unsigned {
+            if (value != nullptr && value->kind == ir::ValueKind::ConstantNull) {
+                return 0;
+            }
+            if (const auto* constant = dynamic_cast<const ir::ConstantInt*>(value);
+                constant != nullptr && (constant->value == 0 || constant->value == 1)) {
+                return static_cast<unsigned>(constant->value);
+            }
+            materialize(value, kSecondReg);
+            return kSecondReg;
         };
         // A load or store address: FP-relative for an alloca, R8 for a computed
         // pointer. Naming R8 keeps the address out of the value register.
@@ -2261,6 +2441,12 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
         }
         for (const auto& block : function->blocks) {
+            if (skipped_blocks.count(block.get()) != 0) {
+                continue;
+            }
+            const std::size_t current_block_index = block_index[block.get()];
+            const std::optional<std::size_t> following_block =
+                next_emitted_block(current_block_index);
             out << label_tag << "bb" << block_index[block.get()] << ":\n";
             for (const auto& instruction : block->instructions) {
                 // A directive per change of source file or line. The file matters
@@ -2714,7 +2900,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             return std::nullopt;
                         }
                         operand(0, kValueReg);
-                        operand(1, kSecondReg);
+                        const unsigned compared =
+                            compare_second_register(instruction->operands[1]);
                         const std::string tail = label_tag + "cmp" + std::to_string(next_compare++);
                         const char* branch = "beq";
                         switch (instruction->icmp_predicate) {
@@ -2729,7 +2916,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::ICmpPredicate::Slt: branch = "blt"; break;
                             case ir::ICmpPredicate::Sle: branch = "ble"; break;
                         }
-                        out << "  cmp r" << kValueReg << ", r" << kSecondReg << "\n";
+                        out << "  cmp r" << kValueReg << ", r" << compared << "\n";
                         zero_into(kValueReg);
                         out << "  " << branch << " " << tail << "\n";
                         out << "  bra " << tail << "end\n";
@@ -2744,7 +2931,12 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: branch without a target";
                             return std::nullopt;
                         }
-                        out << "  bra " << label_tag << "bb" << block_index[instruction->successors[0]] << "\n";
+                        const auto* target = resolved_block(instruction->successors[0]);
+                        const auto target_index = block_index[target];
+                        if (!following_block.has_value() ||
+                            *following_block != target_index) {
+                            out << "  bra " << block_label(target) << "\n";
+                        }
                         break;
                     }
                     case ir::Opcode::CondBr: {
@@ -2752,36 +2944,68 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: conditional branch without a condition";
                             return std::nullopt;
                         }
+                        const auto* true_target =
+                            resolved_block(instruction->successors[0]);
+                        const auto* false_target =
+                            resolved_block(instruction->successors[1]);
+                        const std::size_t true_index = block_index[true_target];
+                        const std::size_t false_index = block_index[false_target];
+                        const bool true_is_next =
+                            following_block.has_value() &&
+                            *following_block == true_index;
+                        const bool false_is_next =
+                            following_block.has_value() &&
+                            *following_block == false_index;
+                        if (true_index == false_index) {
+                            if (!true_is_next) {
+                                out << "  bra " << block_label(true_target) << "\n";
+                            }
+                            break;
+                        }
                         const auto* condition =
                             dynamic_cast<const ir::Instruction*>(instruction->operands[0]);
                         if (condition != nullptr && direct_icmp.count(condition) != 0) {
                             materialize(condition->operands[0], kValueReg);
-                            materialize(condition->operands[1], kSecondReg);
+                            const unsigned compared = compare_second_register(
+                                condition->operands[1]);
                             const char* branch = "beq";
+                            const char* inverse = "bne";
                             switch (condition->icmp_predicate) {
-                                case ir::ICmpPredicate::Eq: branch = "beq"; break;
-                                case ir::ICmpPredicate::Ne: branch = "bne"; break;
-                                case ir::ICmpPredicate::Ugt: branch = "bhi"; break;
-                                case ir::ICmpPredicate::Uge: branch = "bcs"; break;
-                                case ir::ICmpPredicate::Ult: branch = "bcc"; break;
-                                case ir::ICmpPredicate::Ule: branch = "bls"; break;
-                                case ir::ICmpPredicate::Sgt: branch = "bgt"; break;
-                                case ir::ICmpPredicate::Sge: branch = "bge"; break;
-                                case ir::ICmpPredicate::Slt: branch = "blt"; break;
-                                case ir::ICmpPredicate::Sle: branch = "ble"; break;
+                                case ir::ICmpPredicate::Eq: branch = "beq"; inverse = "bne"; break;
+                                case ir::ICmpPredicate::Ne: branch = "bne"; inverse = "beq"; break;
+                                case ir::ICmpPredicate::Ugt: branch = "bhi"; inverse = "bls"; break;
+                                case ir::ICmpPredicate::Uge: branch = "bcs"; inverse = "bcc"; break;
+                                case ir::ICmpPredicate::Ult: branch = "bcc"; inverse = "bcs"; break;
+                                case ir::ICmpPredicate::Ule: branch = "bls"; inverse = "bhi"; break;
+                                case ir::ICmpPredicate::Sgt: branch = "bgt"; inverse = "ble"; break;
+                                case ir::ICmpPredicate::Sge: branch = "bge"; inverse = "blt"; break;
+                                case ir::ICmpPredicate::Slt: branch = "blt"; inverse = "bge"; break;
+                                case ir::ICmpPredicate::Sle: branch = "ble"; inverse = "bgt"; break;
                             }
-                            out << "  cmp r" << kValueReg << ", r" << kSecondReg << "\n";
-                            out << "  " << branch << " " << label_tag << "bb"
-                                << block_index[instruction->successors[0]] << "\n";
-                            out << "  bra " << label_tag << "bb"
-                                << block_index[instruction->successors[1]] << "\n";
+                            out << "  cmp r" << kValueReg << ", r" << compared << "\n";
+                            if (false_is_next) {
+                                out << "  " << branch << " " << block_label(true_target)
+                                    << "\n";
+                            } else if (true_is_next) {
+                                out << "  " << inverse << " "
+                                    << block_label(false_target) << "\n";
+                            } else {
+                                out << "  " << branch << " " << block_label(true_target)
+                                    << "\n";
+                                out << "  bra " << block_label(false_target) << "\n";
+                            }
                             break;
                         }
                         operand(0, kValueReg);
-                        zero_into(kSecondReg);
-                        out << "  cmp r" << kValueReg << ", r" << kSecondReg << "\n";
-                        out << "  bne " << label_tag << "bb" << block_index[instruction->successors[0]] << "\n";
-                        out << "  bra " << label_tag << "bb" << block_index[instruction->successors[1]] << "\n";
+                        out << "  cmp r" << kValueReg << ", r0\n";
+                        if (false_is_next) {
+                            out << "  bne " << block_label(true_target) << "\n";
+                        } else if (true_is_next) {
+                            out << "  beq " << block_label(false_target) << "\n";
+                        } else {
+                            out << "  bne " << block_label(true_target) << "\n";
+                            out << "  bra " << block_label(false_target) << "\n";
+                        }
                         break;
                     }
                     case ir::Opcode::VaStart: {
@@ -2828,15 +3052,15 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 eh_regions.push_back(
                                     {region_start, region_start + ".end",
                                      label_tag + "bb" +
-                                         std::to_string(block_index
-                                                            [instruction->successors[1]])});
+                                         std::to_string(block_index[resolved_block(
+                                             instruction->successors[1])])});
                             }
                         };
                         const auto emit_normal_edge = [&]() {
                             if (invoke && !instruction->successors.empty() &&
                                 instruction->successors[0]) {
-                                out << "  bra " << label_tag << "bb"
-                                    << block_index[instruction->successors[0]] << "\n";
+                                out << "  bra "
+                                    << block_label(instruction->successors[0]) << "\n";
                             }
                         };
                         const auto* callee =
@@ -3114,6 +3338,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             text = reuse_frame_addresses(text);
             text = reuse_frame_addresses_across_blocks(text);
             text = fold_frame_addresses_to_lea(text);
+            text = fold_frame_arithmetic_to_lea(text);
             text = coalesce_argument_moves(text);
             text = coalesce_address_moves(text);
             text = forward_frame_loads_across_blocks(text);

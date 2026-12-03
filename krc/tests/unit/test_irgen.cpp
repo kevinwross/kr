@@ -326,7 +326,22 @@ TEST_CASE("KR232 folds a sole comparison into its conditional branch") {
     std::string assembly_error;
     const auto assembly = backend.emit(assembly_error);
     REQUIRE_MESSAGE(assembly, assembly_error);
-    CHECK(assembly->find("cmp r6, r7\n  beq") != std::string::npos);
+    CHECK(assembly->find("cmp r6, r0\n  b") != std::string::npos);
+}
+
+TEST_CASE("KR232 folds frame address arithmetic into LEA") {
+    const auto generated = generate_for(
+        "int main(void) { int value = 3; int *p = &value; return *p; }\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O2);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly->find("lea r6, [r13-12]") != std::string::npos);
+    CHECK(assembly->find("mov r6, r13\n  sub r6") == std::string::npos);
 }
 
 TEST_CASE("KR232 emits a global's declared alignment") {

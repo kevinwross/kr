@@ -83,11 +83,19 @@ namespace {
 // because the wider form moves everything after it. Sites are identified by their
 // ordinal: the instruction sequence is the same on every pass, only the widths
 // change.
+//
+// Conditional branches use the same multi-pass idea in the other direction. A
+// label branch starts as `b<inverse> skip; jmp label` so a relocation can reach any
+// distance. Once the local layout is known, a target that fits the nine-bit compact
+// form shrinks to one `b<cond> label`, and the next pass lays the file out again.
 struct Relaxation {
     std::set<std::size_t> far;                            // ordinals to widen
     std::map<std::uint32_t, std::size_t> site_of_offset;  // relocation -> ordinal
     std::set<std::size_t> too_far;                        // found this pass
     std::size_t next_site = 0;
+    std::size_t next_branch_site = 0;
+    std::map<std::size_t, std::pair<std::uint32_t, std::string>> branch_sites;
+    std::set<std::size_t> to_compact;                     // found this pass
 };
 
 // The object's section order. A label, a `.word`/`.byte` or a relocation names
@@ -112,7 +120,8 @@ std::string_view section_name(std::uint32_t section) {
 }
 
 bool assemble_once(std::string_view source, std::string_view file_name,
-                   const std::set<std::size_t>& far, Relaxation& relaxation,
+                   const std::set<std::size_t>& far,
+                   const std::set<std::size_t>& compact, Relaxation& relaxation,
                    AssembledProgram& out, std::string& error) {
     out = AssembledProgram{};
     out.program.sections.push_back(
@@ -524,15 +533,33 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                         return false;
                     }
                 }
-                // A label branch always uses the rel16 form, which the linker can
-                // reach at any distance. Only `bra`, `jmp` and `call` have that
-                // form directly; a conditional branch reaches it through a skip
-                // over the `bra`, because its own form is nine bits and a spilled
-                // function is easily longer than that.
+                // A label branch starts with the inverse compact branch and a
+                // rel16 jmp so the linker can reach any distance. Once the local
+                // layout is known, a target in compact range shrinks to a single
+                // direct conditional branch on the next pass.
                 const std::uint32_t offset =
                     static_cast<std::uint32_t>(out.program.sections[0].bytes.size());
-                if (mnemonic == "bra" || mnemonic == "call" || mnemonic == "jmp") {
+                const bool direct_unconditional =
+                    mnemonic == "bra" || mnemonic == "call" || mnemonic == "jmp";
+                std::size_t branch_site = 0;
+                if (!direct_unconditional) {
+                    branch_site = relaxation.next_branch_site++;
+                    relaxation.branch_sites[branch_site] = {offset, operand};
+                }
+                if (direct_unconditional) {
                     out.program.sections[0].bytes.push_back(mnemonic == "call" ? 0xD0 : 0xCF);
+                } else if (compact.count(branch_site) != 0) {
+                    const auto direct = encode_compact_branch(code, 0, encode_error);
+                    if (!direct.has_value()) {
+                        error = encode_error;
+                        return false;
+                    }
+                    out.program.sections[0].bytes.push_back(direct->bytes[0]);
+                    out.program.sections[0].bytes.push_back(direct->bytes[1]);
+                    fixups.push_back(
+                        Fixup{offset, operand, static_cast<unsigned>(line_number)});
+                    record_line(offset);
+                    continue;
                 } else {
                     const unsigned inverse = code ^ 1u;  // eq/ne, cs/cc, mi/pl, ...
                     const auto skip = encode_compact_branch(inverse, 3, encode_error);
@@ -626,6 +653,26 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         out.program.sections[0].bytes[fixup.offset] =
             static_cast<std::uint8_t>(0xA0u | (condition << 1) | ((bits >> 8) & 1u));
         out.program.sections[0].bytes[fixup.offset + 1] = static_cast<std::uint8_t>(bits & 0xFF);
+    }
+
+    // A conditional label branch that fits the nine-bit form can lose its
+    // trampoline. The displaced position assumes this site shrinks by three bytes:
+    // a target after it moves back by the same amount, a target before it does not.
+    for (const auto& [site, placed] : relaxation.branch_sites) {
+        if (compact.count(site) != 0) {
+            continue;
+        }
+        const auto found = labels.find(placed.second);
+        if (found == labels.end()) {
+            continue;
+        }
+        const std::int64_t offset = placed.first;
+        const std::int64_t target = found->second;
+        const std::int64_t direct =
+            target > offset ? target - offset - 5 : target - (offset + 2);
+        if (direct >= -256 && direct <= 255) {
+            relaxation.to_compact.insert(site);
+        }
     }
 
     // A call or jmp to a label defined in this same object is patched here: the
@@ -914,11 +961,13 @@ bool assemble_once(std::string_view source, std::string_view file_name,
 bool assemble(std::string_view source, std::string_view file_name, AssembledProgram& out,
               std::string& error, bool far_calls) {
     std::set<std::size_t> far;
+    std::set<std::size_t> compact;
     for (int pass = 0; pass < 6; ++pass) {
         Relaxation relaxation;
         AssembledProgram candidate;
         std::string pass_error;
-        if (!assemble_once(source, file_name, far, relaxation, candidate, pass_error)) {
+        if (!assemble_once(source, file_name, far, compact, relaxation, candidate,
+                           pass_error)) {
             error = pass_error;
             return false;
         }
@@ -930,7 +979,7 @@ bool assemble(std::string_view source, std::string_view file_name, AssembledProg
             }
             continue;
         }
-        if (relaxation.too_far.empty()) {
+        if (relaxation.too_far.empty() && relaxation.to_compact.empty()) {
             out = std::move(candidate);
             // The listing is built here because this is the only place the source and
             // the final offsets are both in hand: `lines` gives each statement's
@@ -973,6 +1022,7 @@ bool assemble(std::string_view source, std::string_view file_name, AssembledProg
             return true;
         }
         far.insert(relaxation.too_far.begin(), relaxation.too_far.end());
+        compact.insert(relaxation.to_compact.begin(), relaxation.to_compact.end());
     }
     error = "a call is out of range and could not be widened";
     return false;
