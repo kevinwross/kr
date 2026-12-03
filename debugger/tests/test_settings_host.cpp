@@ -398,8 +398,13 @@ KRDBG_TEST(settings_tool_fields_render_in_the_existing_dialog) {
     char hash[24] = {};
     std::snprintf(hash, sizeof(hash), "%016llX",
                   static_cast<unsigned long long>(canvas.hash()));
+#if defined(__linux__)
+    const std::string path =
+        std::string(KRDBG_GOLDEN_DIR) + "/tool-settings-linux.hash";
+#else
     const std::string path =
         std::string(KRDBG_GOLDEN_DIR) + "/tool-settings.hash";
+#endif
     if (krdbg::test::update_goldens()) {
         krdbg::test::write_golden(path, std::string(hash));
         return;
