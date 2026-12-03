@@ -71,6 +71,13 @@ void draw_field(int row, const char* label, const char* value) {
     (void)draw_at(row, kFieldColumn, value);
 }
 
+void clear_status_row() {
+    const struct display_cursor_info cursor = {
+        static_cast<uint16_t>(kStatusRow), 0, 0};
+    (void)display_cursor(&cursor);
+    (void)display_clear_to_eol();
+}
+
 void draw_form(const Person& person) {
     (void)display_clear();
     (void)draw_at(kTitleRow, 0, "Person record - edit the three fields");
@@ -139,6 +146,7 @@ int main() {
 
     // Restore the caret the caller had before editing, then show the saved record.
     (void)display_cursor(&saved);
+    clear_status_row();
     (void)draw_at(kStatusRow, 0, "Saved:");
     (void)draw_at(kStatusRow, 7, person.first);
     (void)draw_at(kStatusRow, 8 + text_length(person.first), person.last);
