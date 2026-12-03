@@ -758,7 +758,7 @@ KRDBG_TEST(kr232_adapter_unwinds_two_frames) {
             local_offset = variable.location.frame_offset;
         }
     }
-    CHECK_EQ(local_offset, -12);
+    CHECK_EQ(local_offset, -4);
     if (local_offset != 0) {
         const std::uint64_t address =
             static_cast<std::uint64_t>(static_cast<std::int64_t>(frames[0].frame_base) +
@@ -868,7 +868,8 @@ KRDBG_TEST(kr232_adapter_reads_a_local_through_the_frame) {
     if (!loaded.info.has_value()) {
         return;
     }
-    // One local, `x`, at -12 from the frame base: the slot the backend gave it.
+    // One local, `x`, at -4 from the frame base: the parameter alloca coalesced
+    // onto the ABI parameter home.
     CHECK(!loaded.info->variables.empty());
     bool saw_local = false;
     for (const krdbg::VariableInfo& variable : loaded.info->variables) {
@@ -876,7 +877,7 @@ KRDBG_TEST(kr232_adapter_reads_a_local_through_the_frame) {
             continue;
         }
         saw_local = true;
-        CHECK(variable.location.frame_offset == -12);
+        CHECK(variable.location.frame_offset == -4);
         CHECK(variable.size == 4U);
         CHECK_EQ(variable.name, std::string("x"));
     }
@@ -901,7 +902,7 @@ KRDBG_TEST(kr232_adapter_reads_a_local_through_the_frame) {
                 break;
             }
             if (instruction.has_frame_offset &&
-                instruction.frame_offset == -12 &&
+                instruction.frame_offset == -4 &&
                 krdbg::instruction_comment(*loaded.info, instruction) == "x") {
                 saw_label = true;
                 break;
