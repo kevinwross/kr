@@ -75,7 +75,9 @@ rows. The source file dropdown widens to the longest path that fits the window
 and elides the left of an overlong path, keeping the file name visible. The
 disassembly pane covers at least 512 bytes around the current function and has a
 scrollbar; while following, the current instruction stays between 20% and 80% of
-the pane's height.
+the pane's height. Branch and call operands show the resolved absolute address in
+hex, and immediate operands use hex (`ld r6, #0x1d70`); memory displacements keep
+their decimal spelling.
 
 ## Kernel and user program
 

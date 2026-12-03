@@ -401,7 +401,10 @@ KRDBG_TEST(kr232_adapter_exposes_com_and_video) {
     // The fixture says one byte on the console, draws and flips, then exits 7.
     (void)loaded.target->run(1000000);
     CHECK(loaded.target->halted());
-    CHECK(loaded.target->instructions_executed() > 1000U);
+    // The regenerated session runs 970 instructions after the zero/one and
+    // direct-branch codegen changes; 500 still proves the loops ran rather than
+    // stopping at the entry.
+    CHECK(loaded.target->instructions_executed() > 500U);
 
     const krdbg::TargetLayout& layout = loaded.target->layout(0);
     CHECK(layout.has_com_port);
