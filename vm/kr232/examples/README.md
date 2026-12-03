@@ -15,13 +15,16 @@ first line of `main`, so the source appears in the SOURCE panel.
   and `printf`. It loads and runs from source: the debugger chain links the package
   set first and retries with the staged full runtime (`libc_full.c`/`fileio_full.s`)
   when the program needs `malloc`, `printf` or stdio.
+- `formtest.cpp` -- a three-line person form (first name, last name, birthday) using
+  the v3 display API: `display_get_grid`, `display_get_cursor`, `display_clear_cells`,
+  `display_clear_to_eol` and the prefilled `display_read_line`.
 - `mandelbrot.cpp` -- plots the Mandelbrot set into the framebuffer with a full RGB
   colour wheel, presents it with `gfx_present()`, and waits for `q` on the display
   key queue or keyboard page. It is kernel-mode C++ and needs `gfx.c`, the display
   package (`display.c` and `display_call.s`) and `input.c`; build it by hand.
 
-`squares.c`, `letters.c` and `balanced-tree.cpp` load and run from source.
-`mandelbrot.cpp` still needs the hand-built kernel-mode recipe above.
+`squares.c`, `letters.c`, `balanced-tree.cpp` and `formtest.cpp` load and run from
+source. `mandelbrot.cpp` still needs the hand-built kernel-mode recipe above.
 
 ## Load one
 
