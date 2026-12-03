@@ -834,17 +834,18 @@ clang test targets, as the compiler's own suite already did.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1217/1217 |
-| Windows Release | 1217/1217 |
-| Linux gcc Debug (mirror) | 1217/1217 |
-| Linux gcc Release (mirror) | 1217/1217 |
-| Linux clang Debug (mirror) | 1217/1217 |
-| Linux ASan/UBSan (mirror) | 1215/1215 (the two release path-hygiene rows do not run) |
+| Windows Debug | 1220/1220 |
+| Windows Release | 1220/1220 |
+| Linux gcc Debug (mirror) | 1220/1220 |
+| Linux gcc Release (mirror) | 1220/1220 |
+| Linux clang Debug (mirror) | 1220/1220 |
+| Linux ASan/UBSan (mirror) | 1218/1218 (the two release path-hygiene rows do not run) |
 
 **P5 exit is met (2026-12-02).** One command, one summary and one exit code per
 platform; the row-count table is asserted on every gate; the sanitizer and clang
-rows are green. ARM64 was not exercised: no such host is attached to this workspace, and the
-preset exists but is unproven.
+rows are green. ARM64 was exercised natively on BitWhiz at `94e72d2` (1210/1211,
+then the one harness failure fixed); the post-fix current-tip run is pending because
+the owner disabled ARM64 testing while away from the host.
 
 **P6 progress (2026-12-02):** the Release install carries all five executables
 (`kr32`, `kr216`, `kr232`, `krc`, `krld`), the `krcm`/`krc` CMake packages, headers,
@@ -900,12 +901,12 @@ place.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1217/1217 |
-| Windows Release | 1217/1217 |
-| Linux gcc Debug (mirror) | 1217/1217 |
-| Linux gcc Release (mirror) | 1217/1217 |
-| Linux clang Debug (mirror) | 1217/1217 |
-| Linux ASan/UBSan (mirror) | 1215/1215 |
+| Windows Debug | 1220/1220 |
+| Windows Release | 1220/1220 |
+| Linux gcc Debug (mirror) | 1220/1220 |
+| Linux gcc Release (mirror) | 1220/1220 |
+| Linux clang Debug (mirror) | 1220/1220 |
+| Linux ASan/UBSan (mirror) | 1218/1218 |
 | Frozen parity corpus | 216/216 byte-identical |
 | Release archive (build twice, compare, unpack, run) | PASS on Windows and Linux |
 

@@ -7,7 +7,7 @@
 # its total is two lower and the difference is recorded here, not hidden.
 
 [default]
-krc_	999
+krc_	1002
 krld_	1
 krcm_	10
 kr216_	89
@@ -15,10 +15,10 @@ kr232_	33
 kr32_	59
 krdbg_	23
 other	3
-total	1217
+total	1220
 
 [sanitize]
-krc_	999
+krc_	1002
 krld_	1
 krcm_	10
 kr216_	89
@@ -26,4 +26,4 @@ kr232_	31
 kr32_	59
 krdbg_	23
 other	3
-total	1215
+total	1218
