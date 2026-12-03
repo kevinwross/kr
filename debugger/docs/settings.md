@@ -155,6 +155,8 @@ cap 4096 bytes (candidate, low confidence, owner to confirm), video pop-out
 window 640x480, video fit `fit`, and font scale 115% (the base pixel set is the
 canvas's built-in 14/14/15/13 px; the scale is clamped to 100-160%).
 
+The DISPLAY pop-out opens at its natural grid size (cols × cell width, ows × cell height) and is aspect-locked after that, so raising the font scale also enlarges the terminal window instead of fitting it back into a fixed 640x480 frame.
+
 `vm.env` was retired in the same change: there is no guest environment in these
 machines, and no consumer ever passed the stored map anywhere.
 

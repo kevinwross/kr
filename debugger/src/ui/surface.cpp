@@ -3257,8 +3257,21 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 if (!display_window) {
                     display_window = platform::create_video_window();
                 }
+                // Open at the grid's natural size, not a fixed 640x480: the
+                // cell metrics follow ui.font_scale, so a fixed window makes
+                // the font-scale setting invisible here by fitting the larger
+                // grid back down. The window is aspect-locked after this.
+                int popout_width = 640;
+                int popout_height = 480;
+                if (display_rows > 0 && display_cols > 0) {
+                    popout_width = std::max(
+                        320, display_cols * display_cell_width());
+                    popout_height = std::max(
+                        240, display_rows * display_cell_height());
+                }
                 if (display_window &&
-                    display_window->create("krdbg display", 640, 480)) {
+                    display_window->create("krdbg display", popout_width,
+                                           popout_height)) {
                     display_popped = true;
                     // The pop-out opens on the current frame even if the next
                     // tick would find the display unchanged.
