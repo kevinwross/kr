@@ -84,6 +84,7 @@ public:
 class IVideoWindow {
 public:
     virtual ~IVideoWindow() = default;
+    // width and height are the client area, not the outer window size.
     virtual bool create(std::string_view title, int width, int height) = 0;
     virtual void destroy() = 0;
     [[nodiscard]] virtual bool valid() const = 0;

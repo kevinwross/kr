@@ -5,13 +5,13 @@
 
 // Aspect-ratio helpers shared by the two window presenters. Only the popped-out
 // VIDEO/DISPLAY window uses them; the main debugger window stays freely
-// resizable. The pop-out frame is a fixed geometry from the guest (640x480 for the
-// shared 80x30 text display), so the window's client area is kept at that aspect
-// and the presenter letterboxes into it.
+// resizable. The presented frame is the guest's natural pixel grid, so the
+// window's client area keeps that aspect and snaps to whole frames on resize.
 namespace krdbg::platform {
 
-// The shared display's natural frame before the first real frame arrives: the
-// default 80x30 grid at 8x16 pixels is 640x480.
+// The aspect before the first real frame arrives. The common text display is
+// 80x30, but the frame's actual pixels and aspect arrive with the first
+// present() and replace this value.
 inline constexpr double kDefaultPopoutAspect = 4.0 / 3.0;
 
 // Adjusts a client size to `aspect`, keeping the smaller dimension and widening
@@ -39,6 +39,22 @@ inline ClientSize lock_client_aspect(int width, int height, double aspect) {
             1, static_cast<int>(std::lround(locked.width / aspect)));
     }
     return locked;
+}
+
+// Pins a resized pop-out client to a whole multiple of the presented frame.
+// The frame is the guest's natural pixel grid, so an integer multiple is an
+// exact nearest-neighbour enlargement: no glyph edge falls between pixels and
+// the presenter never applies a fractional scale.
+inline ClientSize snap_client_to_whole_frames(ClientSize size, int frame_width,
+                                              int frame_height) {
+    if (frame_width <= 0 || frame_height <= 0) {
+        return size;
+    }
+    const double scale = std::max(
+        static_cast<double>(size.width) / static_cast<double>(frame_width),
+        static_cast<double>(size.height) / static_cast<double>(frame_height));
+    const int multiple = std::max(1, static_cast<int>(std::lround(scale)));
+    return ClientSize{frame_width * multiple, frame_height * multiple};
 }
 
 } // namespace krdbg::platform

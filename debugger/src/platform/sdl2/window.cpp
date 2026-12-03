@@ -452,11 +452,13 @@ private:
         const double aspect = static_cast<double>(frame_width_) /
                               static_cast<double>(frame_height_);
         const ClientSize locked = lock_client_aspect(width, height, aspect);
-        if (locked.width == width && locked.height == height) {
+        const ClientSize snapped =
+            snap_client_to_whole_frames(locked, frame_width_, frame_height_);
+        if (snapped.width == width && snapped.height == height) {
             return;
         }
         resizing_ = true;
-        SDL_SetWindowSize(window_, locked.width, locked.height);
+        SDL_SetWindowSize(window_, snapped.width, snapped.height);
         resizing_ = false;
     }
 

@@ -189,3 +189,30 @@ KRDBG_TEST(aspect_lock_handles_rounding_and_a_bad_aspect) {
     CHECK_EQ(invalid.width, 500);
     CHECK_EQ(invalid.height, 500);
 }
+
+KRDBG_TEST(pop_out_resize_snaps_to_whole_frames) {
+    // At 150% the 80x30 text display is 960x780; a one-to-one resize is a
+    // whole frame, and a drag below it clamps to one frame rather than a
+    // fractional scale.
+    const krdbg::platform::ClientSize one =
+        krdbg::platform::snap_client_to_whole_frames({960, 780}, 960, 780);
+    CHECK_EQ(one.width, 960);
+    CHECK_EQ(one.height, 780);
+    const krdbg::platform::ClientSize small =
+        krdbg::platform::snap_client_to_whole_frames({400, 300}, 960, 780);
+    CHECK_EQ(small.width, 960);
+    CHECK_EQ(small.height, 780);
+
+    // Past the half-way point the next whole multiple is chosen, so 2x is
+    // exactly 1920x1560 rather than a scaled frame with cut glyph edges.
+    const krdbg::platform::ClientSize two =
+        krdbg::platform::snap_client_to_whole_frames({1450, 780}, 960, 780);
+    CHECK_EQ(two.width, 1920);
+    CHECK_EQ(two.height, 1560);
+
+    // No frame yet: leave the proposed size alone.
+    const krdbg::platform::ClientSize pending =
+        krdbg::platform::snap_client_to_whole_frames({800, 600}, 0, 0);
+    CHECK_EQ(pending.width, 800);
+    CHECK_EQ(pending.height, 600);
+}

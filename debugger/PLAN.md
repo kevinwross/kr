@@ -1467,7 +1467,9 @@ bottom-right, tabbed with the COM port, and to a separate video window.
     the terminal has guest focus (clicking its content), and a `POP OUT` window can
     show the grid at its natural size. The panel scales the grid to fit; the
     pop-out opens at the grid's natural size (columns × cell width, rows × cell
-    height, so it follows `ui.font_scale`) and is aspect-locked thereafter.
+    height, so it follows `ui.font_scale`) as its client area, is aspect-locked
+    thereafter, and snaps resizes to whole-frame multiples so no glyph edge is
+    split by a fractional scale.
   - COM tab title: `IComPort::name()` (for example `COM1`, `UART0`), default
     `COM1`; this is the debug serial byte stream, not the terminal.
   - Video tab title: `VIDEO`. Without a display, the initial tab is `VIDEO` when

@@ -415,9 +415,16 @@ public:
         window_class.lpszClassName = L"KrdbgVideoWindow";
         RegisterClassExW(&window_class);
         const std::wstring wide(title.begin(), title.end());
+        // CreateWindowExW takes the outer size; the caller names the client
+        // area so a natural-size frame is not scaled down by the border.
+        const DWORD style = WS_OVERLAPPEDWINDOW;
+        RECT frame{0, 0, width, height};
+        AdjustWindowRectEx(&frame, style, FALSE, 0);
         hwnd_ = CreateWindowExW(0, L"KrdbgVideoWindow", wide.c_str(),
-                                WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                                width, height, nullptr, nullptr, instance, this);
+                                style, CW_USEDEFAULT, CW_USEDEFAULT,
+                                frame.right - frame.left,
+                                frame.bottom - frame.top, nullptr, nullptr,
+                                instance, this);
         if (hwnd_ == nullptr) {
             return false;
         }
@@ -588,8 +595,10 @@ private:
             static_cast<int>(std::max(1L, height - border_y_));
         const ClientSize locked =
             lock_client_aspect(client_width, client_height, aspect_);
-        const LONG window_width = locked.width + border_x_;
-        const LONG window_height = locked.height + border_y_;
+        const ClientSize snapped =
+            snap_client_to_whole_frames(locked, width_, height_);
+        const LONG window_width = snapped.width + border_x_;
+        const LONG window_height = snapped.height + border_y_;
         const bool moves_left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT ||
                                 edge == WMSZ_BOTTOMLEFT;
         const bool moves_top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT ||
