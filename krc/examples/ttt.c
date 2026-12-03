@@ -77,7 +77,7 @@ static void write_char_at(int row, int col, int code, uint32_t colour) {
     if (row < 0 || row >= screen_rows || col < 0 || col >= screen_cols) {
         return;
     }
-    display_cursor(row, col, 0);
+    display_cursor(&(struct display_cursor_info){row, col, 0});
     display_set_color(colour, COLOR_BG);
     display_putc(code);
 }
@@ -86,7 +86,7 @@ static void write_at(int row, int col, const char *text, uint32_t colour) {
     if (row < 0 || row >= screen_rows || col < 0 || col >= screen_cols) {
         return;
     }
-    display_cursor(row, col, 0);
+    display_cursor(&(struct display_cursor_info){row, col, 0});
     display_set_color(colour, COLOR_BG);
     display_puts(text);
 }
@@ -104,7 +104,7 @@ static void clear_row(int row) {
     if (row < 0 || row >= screen_rows) {
         return;
     }
-    display_cursor(row, 0, 0);
+    display_cursor(&(struct display_cursor_info){row, 0, 0});
     display_set_color(COLOR_BG, COLOR_BG);
     for (int col = 0; col < screen_cols; ++col) {
         display_putc(' ');
@@ -215,7 +215,7 @@ static void draw_message(const char *message) {
 static void draw_prompt(void) {
     clear_row(prompt_row);
     write_at(prompt_row, board_left, "Your move (1-9): ", COLOR_TEXT);
-    display_cursor(prompt_row, board_left + 17, 1);
+    display_cursor(&(struct display_cursor_info){prompt_row, board_left + 17, 1});
 }
 
 static void clear_board(void) {
@@ -392,14 +392,14 @@ int main(void) {
 
     for (;;) {
         if (!play_round()) {
-            display_cursor(message_row, 0, 0);
+            display_cursor(&(struct display_cursor_info){message_row, 0, 0});
             draw_message("Input ended. Thanks for playing.");
             break;
         }
         int replay = 1;
         for (;;) {
             write_at(prompt_row, board_left, "Play again? (y/n): ", COLOR_TEXT);
-            display_cursor(prompt_row, board_left + 19, 1);
+            display_cursor(&(struct display_cursor_info){prompt_row, board_left + 19, 1});
             const int key = read_key();
             clear_row(prompt_row);
             if (key < 0) {
@@ -420,6 +420,6 @@ int main(void) {
             break;
         }
     }
-    display_cursor(0, 0, 0);
+    display_cursor(&(struct display_cursor_info){0, 0, 0});
     return 0;
 }

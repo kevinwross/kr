@@ -67,11 +67,15 @@ TEST_CASE("the canonical word counts are fixed") {
     CHECK(DisplayService::required_words(Command::ReadLine) == 2);
     CHECK(DisplayService::required_words(Command::GetKey) == 0);
     CHECK(DisplayService::required_words(Command::GetClick) == 3);
+    CHECK(DisplayService::required_words(Command::SetGrid) == 3);
+    CHECK(DisplayService::required_words(Command::ClearCells) == 1);
+    CHECK(DisplayService::required_words(Command::ClearToEol) == 0);
+    CHECK(DisplayService::required_words(Command::GetCursor) == 3);
 }
 
 TEST_CASE("an unknown command or a wrong block size is a status") {
     Fixture fixture;
-    CHECK(fixture.call(static_cast<Command>(10), 0) == kStatusUnknownCommand);
+    CHECK(fixture.call(static_cast<Command>(15), 0) == kStatusUnknownCommand);
     CHECK(fixture.call(Command::Info, 3) == kStatusBadArgument);
     CHECK(fixture.call(Command::Clear, 1) == kStatusBadArgument);
     CHECK(fixture.call(Command::GetKey, 1) == kStatusBadArgument);
@@ -80,7 +84,7 @@ TEST_CASE("an unknown command or a wrong block size is a status") {
 TEST_CASE("INFO answers the abi version and geometry") {
     Fixture fixture;
     CHECK(fixture.call(Command::Info, 4) == kStatusOk);
-    CHECK(krcm::display::kAbiVersion == 2);
+    CHECK(krcm::display::kAbiVersion == 3);
     CHECK(fixture.block[0] == krcm::display::kAbiVersion);
     CHECK(fixture.block[1] == 30);
     CHECK(fixture.block[2] == 80);
@@ -147,6 +151,113 @@ TEST_CASE("CURSOR validates its arguments") {
     fixture.block[1] = 0;
     fixture.block[2] = 2;
     CHECK(fixture.call(Command::Cursor, 3) == kStatusBadArgument);
+}
+
+TEST_CASE("SET_GRID resizes, preserves the lock state and rejects bad geometry") {
+    Fixture fixture;
+    fixture.block[0] = 10;
+    fixture.block[1] = 20;
+    fixture.block[2] = 1;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusOk);
+    CHECK(fixture.display.rows() == 10);
+    CHECK(fixture.display.cols() == 20);
+    CHECK(fixture.display.grid_locked());
+
+    fixture.display.put_string("keep");
+    fixture.block[0] = 12;
+    fixture.block[1] = 24;
+    fixture.block[2] = 0;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusOk);
+    CHECK(fixture.display.rows() == 12);
+    CHECK(fixture.display.cols() == 24);
+    CHECK_FALSE(fixture.display.grid_locked());
+    CHECK(fixture.display.cell(0, 0).code == 'k');
+
+    fixture.block[0] = 0;
+    fixture.block[1] = 24;
+    fixture.block[2] = 0;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusBadArgument);
+    fixture.block[0] = 12;
+    fixture.block[1] = 24;
+    fixture.block[2] = 2;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusBadArgument);
+}
+
+TEST_CASE("CLEAR_CELLS and CLEAR_TO_EOL blank the span without moving the cursor") {
+    Fixture fixture;
+    fixture.display.set_color(0x00FFFFFFu, 0x000000FFu);
+    fixture.display.put_string("abcdef");
+    fixture.display.set_cursor(1, 2);
+    fixture.block[0] = 3;
+    CHECK(fixture.call(Command::ClearCells, 1) == kStatusOk);
+    CHECK(fixture.display.cell(1, 2).code == 0);
+    CHECK(fixture.display.cell(1, 4).code == 0);
+    CHECK(fixture.display.cell(1, 2).background == 0x000000FFu);
+    CHECK(fixture.display.cursor_row() == 1);
+    CHECK(fixture.display.cursor_col() == 2);
+
+    fixture.display.set_cursor(1, 75);
+    CHECK(fixture.call(Command::ClearToEol, 0) == kStatusOk);
+    for (std::uint16_t col = 75; col < 80; ++col) {
+        CHECK(fixture.display.cell(1, col).code == 0);
+    }
+    CHECK(fixture.display.cursor_col() == 75);
+}
+
+TEST_CASE("GET_CURSOR returns the row, column and visibility") {
+    Fixture fixture;
+    fixture.block[0] = 4;
+    fixture.block[1] = 9;
+    fixture.block[2] = 0;
+    CHECK(fixture.call(Command::Cursor, 3) == kStatusOk);
+    CHECK(fixture.call(Command::GetCursor, 3) == kStatusOk);
+    CHECK(fixture.block[0] == 4);
+    CHECK(fixture.block[1] == 9);
+    CHECK(fixture.block[2] == 0);
+}
+
+TEST_CASE("READ_LINE_PREFILL seeds the editor and delivers the edited line") {
+    Fixture fixture;
+    const char prefill[] = "record";
+    for (std::size_t index = 0; index < sizeof prefill; ++index) {
+        fixture.memory.bytes[0x200 + index] = static_cast<std::uint8_t>(prefill[index]);
+    }
+    fixture.block[0] = 0x300;
+    fixture.block[1] = 8;
+    fixture.block[2] = 0x200;
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusNotReady);
+    CHECK(fixture.display.editor_active());
+    CHECK(fixture.display.cell(0, 0).code == 'r');
+    CHECK(fixture.display.cell(0, 5).code == 'd');
+    CHECK(fixture.display.cursor_col() == 6);
+
+    fixture.display.push_text("x\n");
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == 7);
+    CHECK(fixture.memory.bytes[0x300] == 'r');
+    CHECK(fixture.memory.bytes[0x306] == 'x');
+    CHECK(fixture.memory.bytes[0x307] == 0);
+}
+
+TEST_CASE("READ_LINE_PREFILL rejects a full buffer and malformed text") {
+    Fixture fixture;
+    for (int index = 0; index < 8; ++index) {
+        fixture.memory.bytes[0x200 + static_cast<std::size_t>(index)] =
+            static_cast<std::uint8_t>('0' + index);
+    }
+    fixture.block[0] = 0x300;
+    fixture.block[1] = 8;
+    fixture.block[2] = 0x200;
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusBadArgument);
+    CHECK_FALSE(fixture.display.editor_active());
+
+    fixture.memory.bytes[0x200] = static_cast<std::uint8_t>('\n');
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusBadArgument);
+    CHECK_FALSE(fixture.display.editor_active());
+
+    fixture.memory.bytes[0x200] = 0;
+    fixture.block[2] = 0;
+    fixture.block[1] = 0;
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusBadArgument);
 }
 
 TEST_CASE("READ_LINE arms, polls and copies the completed line") {

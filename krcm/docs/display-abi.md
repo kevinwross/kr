@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| Status | **Proposed, version 2** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216` |
+| Status | **Proposed, version 3** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216` |
 | Date | 2026-11-27T21:56:53-08:00 |
-| Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. |
+| Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. Version 3 adds the grid request/lock, cell erase, cursor query and prefilled line-editor commands. |
 | Applies to | KRCompiler's `krcm::display` host library and `<krc/display.h>` guest header, each VM that binds the display family to a hypercall, and the debugger surfaces that render it |
 | Related | `../kr216/kr216-display.md` records the kr216 binding and its ISA 1.x extension proposal |
 
@@ -64,15 +64,20 @@ number of words it carries; a block of any other length is `-1`. All values are 
 | `READ_LINE` | 7 | 2 | guest buffer address, capacity | result length, `-2` or `-4` |
 | `GET_KEY` | 8 | 0 | — | result key code, `-2` or `-4` |
 | `GET_CLICK` | 9 | 3 | — | row, column, button mask |
+| `SET_GRID` | 10 | 3 | rows, cols, locked (0/1) | — |
+| `CLEAR_CELLS` | 11 | 1 | count | — |
+| `CLEAR_TO_EOL` | 12 | 0 | — | — |
+| `GET_CURSOR` | 13 | 3 | — | row, column, visible (0/1) |
+| `READ_LINE_PREFILL` | 14 | 3 | buffer address, capacity, prefill address (0 = none) | result length, `-2` or `-4` |
 
 Canonical block, word by word:
 
-| Word | `INFO` | `SET_COLOR` / `GET_COLOR` | `PUT_STRING` | `CURSOR` | `READ_LINE` | `GET_CLICK` |
-|---:|---|---|---|---|---|---|
-| 0 | abi version | foreground | address | row | buffer | row |
-| 1 | rows | background | byte count | column | capacity | column |
-| 2 | cols | | | visible | | buttons |
-| 3 | reserved (0) | | | | | |
+| Word | `INFO` | `SET_COLOR` / `GET_COLOR` | `PUT_STRING` | `CURSOR` / `GET_CURSOR` | `READ_LINE` | `READ_LINE_PREFILL` | `GET_CLICK` | `SET_GRID` | `CLEAR_CELLS` |
+|---:|---|---|---|---|---|---|---|---|---|
+| 0 | abi version | foreground | address | row | buffer | buffer | row | rows | count |
+| 1 | rows | background | byte count | column | capacity | capacity | column | cols | |
+| 2 | cols | | | visible | | prefill address | buttons | locked | |
+| 3 | reserved (0) | | | | | | | | |
 
 `PUT_CHAR` word 0 is the cell code. `CLEAR` and `GET_KEY` carry no block; the VM ignores its
 block registers for them.
@@ -86,6 +91,7 @@ block registers for them.
 | `DISPLAY_NOT_READY` | -2 | no key/click is queued, or a line is still being edited |
 | `DISPLAY_UNKNOWN_COMMAND` | -3 | the binding does not know the command number |
 | `DISPLAY_END_OF_INPUT` | -4 | `READ_LINE`/`GET_KEY` only: the host input source is closed and nothing more will arrive |
+| `DISPLAY_GRID_FIXED` | -5 | `SET_GRID` only: the host grid policy refused the request |
 
 `READ_LINE` and `GET_KEY` return a non-negative result instead of `0`; only `-2` means
 "nothing yet" while the source is open, and only `-4` means "nothing ever again". An unknown
@@ -228,6 +234,47 @@ Closing the source:
 device reset. A front end that never closes keeps the version 1 behaviour: `-2` means "nothing
 yet" forever.
 
+### 6.12 `SET_GRID`
+
+Requests a geometry and a lock. The block is `rows, cols, locked`; rows and cols must be
+non-zero and fit the host limit, and locked must be 0 or 1. The host applies the request
+only if it can satisfy it; otherwise the answer is `-1` and the display is unchanged. A
+host whose window policy is fixed may refuse with `-5`. The lock is advisory to the host's
+window policy: a guest can always unlock by sending `locked = 0`. The actual geometry is
+read back with `INFO`.
+
+Resizing preserves the overlapping top-left cells, blanks the newly exposed cells with the
+current colours, and clamps the cursor and an active line editor into the new grid. It
+cancels an active line editor so the echo cannot be left outside the new cells.
+
+### 6.13 `CLEAR_CELLS`
+
+Erases up to `count` cells starting at the cursor, in the current row only. A blank is code
+0 with the current foreground and background. The cursor does not move and nothing wraps or
+scrolls. A count past the right edge clips at the last cell; count 0 is a no-op.
+
+### 6.14 `CLEAR_TO_EOL`
+
+Erases from the cursor through the last column of the current row, with the same blank and
+cursor rules as `CLEAR_CELLS`. At the last column it clears that one cell.
+
+### 6.15 `GET_CURSOR`
+
+Returns the current row, column and visibility (0/1) in the three block words. The visibility
+is the stored device flag, not a claim that the cursor is inside the visible window.
+
+### 6.16 `READ_LINE_PREFILL`
+
+The prefilled form of `READ_LINE`: the block is `buffer address, capacity, prefill
+address`. A prefill address of 0 means an empty line. Otherwise the host reads a
+NUL-terminated string at the prefill address, bounded by `capacity`, and requires it to be
+printable ASCII, shorter than `capacity`, and no wider than the columns left on the current
+row. The string is read only on the arming call and becomes the editor's initial content;
+the caret starts after its last character. The output buffer is untouched until a line is
+delivered and is NUL-terminated like `READ_LINE`. A prefill of length `capacity` (no room
+for the terminator), a missing NUL, a non-printable byte, or a prefill wider than the row is
+`-1` and does not arm the editor.
+
 ## 7. Host library: `krcm::display`
 
 KRCompiler exports the host side as `krc-display` (`krcm::display`), a standard-library-only
@@ -247,7 +294,7 @@ target_link_libraries(my_target PRIVATE krcm::display)
 | Header | Contents |
 |---|---|
 | `krcm/display/display_abi.h` | command numbers, statuses, key/button codes, `Cell`, `Click`, `Info`, defaults |
-| `krcm/display/text_display.h` | `TextDisplay`: cells, colours, cursor, line editor, key/click queues, polled results, `close_input()` |
+| `krcm/display/text_display.h` | `TextDisplay`: cells, colours, cursor, line editor, key/click queues, polled results, `close_input()`, `resize`/`set_grid`, `clear_cells`/`clear_to_eol` |
 | `krcm/display/display_service.h` | `DisplayMemory` (the VM's memory view) and `DisplayService::execute`, which implements the whole command set |
 | `krcm/display/surface.h` | `Surface`: XRGB8888 back/front buffers, mode validation, clipping, flip, frame hash, text overlay composition through a consumer-supplied `GlyphSource` |
 
@@ -271,15 +318,23 @@ licence and its provenance; the no-font rule here still holds for `krcm::display
 ```c
 #include <krc/display.h>
 
+struct display_grid { uint16_t rows; uint16_t cols; };
+struct display_cursor_info { uint16_t row; uint16_t col; uint16_t visible; };
+
 int display_clear(void);
 int display_rows(void);
 int display_cols(void);
+int display_get_grid(struct display_grid *grid);
+int display_set_grid(uint16_t rows, uint16_t cols, int locked);
 int display_set_color(uint32_t foreground, uint32_t background);
 int display_get_color(uint32_t *foreground, uint32_t *background);
 int display_putc(int code);
 int display_puts(const char *text);
-int display_cursor(int row, int col, int visible);
-int display_read_line(char *buffer, int capacity);
+int display_cursor(const struct display_cursor_info *cursor);
+int display_get_cursor(struct display_cursor_info *cursor);
+int display_clear_cells(int count);
+int display_clear_to_eol(void);
+int display_read_line(char *buffer, int capacity, const char *prefill);
 int display_get_key(void);
 int display_get_click(int *row, int *col, int *buttons);
 ```
@@ -292,7 +347,7 @@ names and statuses.
 
 ## 9. Capability and compatibility
 
-Version 2 is additive for every VM that adopts it:
+Version 3 is additive for every VM that adopts it:
 
 - **Old guest, new host.** A program that never calls the display is unaffected. A program
   that reads input and only knows version 1 sees `-4` where version 1 documented only `-2`;
@@ -300,7 +355,7 @@ Version 2 is additive for every VM that adopts it:
   version before reading.
 - **New guest, old host.** The VM's display hypercall is reserved there and traps; a guest
   probes with `INFO`/`display_rows()` and treats a failure as "no display".
-- **Version field.** `INFO` word 0 is the ABI version, 2 for this document. A guest compares
+- **Version field.** `INFO` word 0 is the ABI version, 3 for this document. A guest compares
   it before using a layout or status it does not know. A host that never closes its input
   source answers exactly as version 1 did apart from the version number.
 

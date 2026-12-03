@@ -36,9 +36,30 @@ struct display_cursor_block {
     uint32_t visible;
 };
 
+struct display_grid_block {
+    uint32_t rows;
+    uint32_t cols;
+};
+
+struct display_set_grid_block {
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t locked;
+};
+
+struct display_cells_block {
+    uint32_t count;
+};
+
 struct display_line_block {
     char *buffer;
     uint32_t capacity;
+};
+
+struct display_line_prefill_block {
+    char *buffer;
+    uint32_t capacity;
+    const char *prefill;
 };
 
 struct display_click_block {
@@ -71,6 +92,29 @@ int display_cols(void) {
         return status;
     }
     return (int)info.cols;
+}
+
+int display_get_grid(struct display_grid *grid) {
+    struct display_info_block info;
+    int status;
+    if (grid == 0) {
+        return DISPLAY_BAD_ARGUMENT;
+    }
+    status = display_info(&info);
+    if (status != DISPLAY_OK) {
+        return status;
+    }
+    grid->rows = (uint16_t)info.rows;
+    grid->cols = (uint16_t)info.cols;
+    return DISPLAY_OK;
+}
+
+int display_set_grid(uint16_t rows, uint16_t cols, int locked) {
+    struct display_set_grid_block block;
+    block.rows = (uint32_t)rows;
+    block.cols = (uint32_t)cols;
+    block.locked = (locked != 0) ? 1u : 0u;
+    return __krc_display(DISPLAY_CMD_SET_GRID, &block, sizeof block);
 }
 
 int display_set_color(uint32_t foreground, uint32_t background) {
@@ -115,23 +159,56 @@ int display_puts(const char *text) {
     return __krc_display(DISPLAY_CMD_PUT_STRING, &block, sizeof block);
 }
 
-int display_cursor(int row, int col, int visible) {
+int display_cursor(const struct display_cursor_info *cursor) {
     struct display_cursor_block block;
-    block.row = (uint32_t)row;
-    block.column = (uint32_t)col;
-    block.visible = (visible != 0) ? 1u : 0u;
+    if (cursor == 0) {
+        return DISPLAY_BAD_ARGUMENT;
+    }
+    block.row = (uint32_t)cursor->row;
+    block.column = (uint32_t)cursor->col;
+    block.visible = (cursor->visible != 0) ? 1u : 0u;
     return __krc_display(DISPLAY_CMD_CURSOR, &block, sizeof block);
 }
 
-int display_read_line(char *buffer, int capacity) {
-    struct display_line_block block;
+int display_get_cursor(struct display_cursor_info *cursor) {
+    struct display_cursor_block block;
+    int status;
+    if (cursor == 0) {
+        return DISPLAY_BAD_ARGUMENT;
+    }
+    status = __krc_display(DISPLAY_CMD_GET_CURSOR, &block, sizeof block);
+    if (status != DISPLAY_OK) {
+        return status;
+    }
+    cursor->row = (uint16_t)block.row;
+    cursor->col = (uint16_t)block.column;
+    cursor->visible = (uint16_t)block.visible;
+    return DISPLAY_OK;
+}
+
+int display_clear_cells(int count) {
+    struct display_cells_block block;
+    if (count < 0) {
+        return DISPLAY_BAD_ARGUMENT;
+    }
+    block.count = (uint32_t)count;
+    return __krc_display(DISPLAY_CMD_CLEAR_CELLS, &block, sizeof block);
+}
+
+int display_clear_to_eol(void) {
+    return __krc_display(DISPLAY_CMD_CLEAR_TO_EOL, 0, 0);
+}
+
+int display_read_line(char *buffer, int capacity, const char *prefill) {
+    struct display_line_prefill_block block;
     int status;
     if (capacity <= 0) {
         return DISPLAY_BAD_ARGUMENT;
     }
     block.buffer = buffer;
     block.capacity = (uint32_t)capacity;
-    status = __krc_display(DISPLAY_CMD_READ_LINE, &block, sizeof block);
+    block.prefill = prefill;
+    status = __krc_display(DISPLAY_CMD_READ_LINE_PREFILL, &block, sizeof block);
     if (status >= 0 && status < capacity) {
         buffer[status] = 0;
     }

@@ -671,6 +671,7 @@ StepResult Machine::execute(const Decoded& d) {
                             // A host input source gets a chance to queue a line/key
                             // before READ_LINE/GET_KEY run; the callback guards itself.
                             if (command == krcm::display::Command::ReadLine ||
+                                command == krcm::display::Command::ReadLinePrefill ||
                                 command == krcm::display::Command::GetKey) {
                                 devices_.poll_terminal_input();
                             }

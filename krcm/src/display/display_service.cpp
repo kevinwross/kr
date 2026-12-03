@@ -35,6 +35,16 @@ std::uint32_t DisplayService::required_words(Command command) noexcept {
         return 0;
     case Command::GetClick:
         return 3;
+    case Command::SetGrid:
+        return 3;
+    case Command::ClearCells:
+        return 1;
+    case Command::ClearToEol:
+        return 0;
+    case Command::GetCursor:
+        return 3;
+    case Command::ReadLinePrefill:
+        return 3;
     }
     return 0;
 }
@@ -121,6 +131,48 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         }
         return static_cast<std::int32_t>(line->size());
     }
+    case Command::ReadLinePrefill: {
+        const std::uint32_t buffer = block[0];
+        const std::uint32_t capacity = block[1];
+        const std::uint32_t prefill_address = block[2];
+        if (capacity == 0 || capacity > kMaximumTransfer) return kStatusBadArgument;
+        if (!memory.valid_range(buffer, capacity)) return kStatusBadArgument;
+        if (!display.line_ready()) {
+            if (display.input_closed()) return kStatusEndOfInput;
+            std::string prefill;
+            if (prefill_address != 0 && !display.editor_active()) {
+                // The prefill must be a NUL-terminated printable-ASCII line that leaves room
+                // for the output terminator and fits the remaining columns.
+                for (std::uint32_t offset = 0; offset < capacity; ++offset) {
+                    if (offset > memory.size() ||
+                        prefill_address > memory.size() - offset) {
+                        return kStatusBadArgument;
+                    }
+                    std::uint8_t byte = 0;
+                    if (!memory.read(prefill_address + offset, &byte, 1)) {
+                        return kStatusBadArgument;
+                    }
+                    if (byte == 0) break;
+                    if (byte < 0x20u || byte > 0x7Eu) return kStatusBadArgument;
+                    prefill.push_back(static_cast<char>(byte));
+                }
+                if (prefill.size() >= capacity) return kStatusBadArgument;
+                if (prefill.size() >
+                    static_cast<std::size_t>(display.cols()) - display.cursor_col()) {
+                    return kStatusBadArgument;
+                }
+            }
+            display.arm_line_editor(static_cast<std::uint16_t>(capacity), prefill);
+            return kStatusNotReady;
+        }
+        if (display.pending_line_length() > capacity) return kStatusBadArgument;
+        const std::optional<std::string> line = display.take_line();
+        if (!memory.write(buffer, reinterpret_cast<const std::uint8_t*>(line->data()),
+                          static_cast<std::uint32_t>(line->size()))) {
+            return kStatusBadArgument;
+        }
+        return static_cast<std::int32_t>(line->size());
+    }
     case Command::GetKey: {
         const int key = display.get_key();
         if (key == kStatusNotReady && display.input_closed()) return kStatusEndOfInput;
@@ -135,6 +187,31 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         block[2] = click.buttons;
         return kStatusOk;
     }
+    case Command::SetGrid: {
+        const std::uint32_t rows = block[0];
+        const std::uint32_t cols = block[1];
+        const std::uint32_t locked = block[2];
+        if (rows > 0xFFFFu || cols > 0xFFFFu || rows == 0 || cols == 0 ||
+            locked > 1) {
+            return kStatusBadArgument;
+        }
+        if (!display.set_grid(static_cast<std::uint16_t>(rows),
+                              static_cast<std::uint16_t>(cols), locked != 0)) {
+            return kStatusBadArgument;
+        }
+        return kStatusOk;
+    }
+    case Command::ClearCells:
+        display.clear_cells(block[0]);
+        return kStatusOk;
+    case Command::ClearToEol:
+        display.clear_to_eol();
+        return kStatusOk;
+    case Command::GetCursor:
+        block[0] = display.cursor_row();
+        block[1] = display.cursor_col();
+        block[2] = display.cursor_visible() ? 1u : 0u;
+        return kStatusOk;
     }
     return kStatusUnknownCommand;
 }

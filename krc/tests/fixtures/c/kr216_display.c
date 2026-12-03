@@ -27,16 +27,28 @@ int main(void) {
     if (foreground != 0x11223344UL || background != 0x55667788UL) return 6;
     if (display_putc('A') != DISPLAY_OK) return 7;
     if (display_puts("hello") != DISPLAY_OK) return 8;
-    if (display_cursor(1, 2, 1) != DISPLAY_OK) return 9;
-    if (display_get_key() != DISPLAY_NOT_READY) return 10;
-    if (display_get_click(&row, &column, &buttons) != DISPLAY_NOT_READY) return 11;
-    if (display_read_line(line, (int)sizeof line) != DISPLAY_NOT_READY) return 12;
+    if (display_cursor(&(struct display_cursor_info){1, 2, 1}) != DISPLAY_OK) return 9;
+    {
+        struct display_grid grid;
+        struct display_cursor_info current;
+        if (display_get_grid(&grid) != DISPLAY_OK) return 10;
+        if (grid.rows != 30 || grid.cols != 80) return 11;
+        if (display_get_cursor(&current) != DISPLAY_OK) return 12;
+        if (current.row != 1 || current.col != 2 || current.visible != 1) return 13;
+        if (display_clear_cells(2) != DISPLAY_OK) return 14;
+        if (display_clear_to_eol() != DISPLAY_OK) return 15;
+        if (display_set_grid(20, 40, 1) != DISPLAY_OK) return 16;
+        if (display_set_grid(30, 80, 0) != DISPLAY_OK) return 17;
+    }
+    if (display_get_key() != DISPLAY_NOT_READY) return 18;
+    if (display_get_click(&row, &column, &buttons) != DISPLAY_NOT_READY) return 19;
+    if (display_read_line(line, (int)sizeof line, 0) != DISPLAY_NOT_READY) return 20;
 
     /* stdio and the PRNG: the runtime defines these beside the display wrappers. The branch is
        unreachable while the input source is open, so this fixture stays a link check. */
     srand(1);
     if (display_get_key() == DISPLAY_END_OF_INPUT) {
-        if (rand() == getchar()) return 13;
+        if (rand() == getchar()) return 21;
     }
     return 42;
 }

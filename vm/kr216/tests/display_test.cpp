@@ -278,6 +278,70 @@ void test_cursor() {
           "CURSOR rejects a visibility other than 0 or 1");
 }
 
+void test_grid_erase_and_cursor_query() {
+    Harness h;
+    h.words(kBlock, {10, 20, 1});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::SetGrid), kBlock, 6) == 0,
+          "SET_GRID succeeds");
+    check(h.machine.display().rows() == 10 && h.machine.display().cols() == 20,
+          "SET_GRID sets the geometry");
+    check(h.machine.display().grid_locked(), "SET_GRID carries the lock");
+
+    h.machine.display().set_color(0x00112233u, 0x00445566u);
+    h.machine.display().put_string("abc");
+    h.words(kBlock, {1, 2, 1});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::Cursor), kBlock, 6) == 0,
+          "CURSOR succeeds on the resized grid");
+    h.words(kBlock, {2});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::ClearCells), kBlock, 2) == 0,
+          "CLEAR_CELLS succeeds");
+    check(h.code(1, 2) == 0 && h.code(1, 3) == 0, "CLEAR_CELLS blanks the span");
+    check(h.machine.display().cell(1, 2).background == 0x00445566u,
+          "CLEAR_CELLS uses the current background");
+    check(h.machine.display().cursor_row() == 1 && h.machine.display().cursor_col() == 2,
+          "CLEAR_CELLS leaves the cursor alone");
+
+    h.words(kBlock, {1, 18, 1});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::Cursor), kBlock, 6) == 0,
+          "CURSOR moves to the end of the row");
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::ClearToEol), 0, 0) == 0,
+          "CLEAR_TO_EOL succeeds");
+    check(h.code(1, 18) == 0 && h.code(1, 19) == 0, "CLEAR_TO_EOL clears the remaining cells");
+
+    h.words(kBlock, {0, 0, 0});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::GetCursor), kBlock, 6) == 0,
+          "GET_CURSOR succeeds");
+    check(h.word(kBlock) == 1 && h.word(static_cast<std::uint16_t>(kBlock + 2)) == 18,
+          "GET_CURSOR returns row and column");
+    check(h.word(static_cast<std::uint16_t>(kBlock + 4)) == 1,
+          "GET_CURSOR returns visibility");
+
+    h.words(kBlock, {0, 0, 0});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::SetGrid), kBlock, 6) == -1,
+          "SET_GRID rejects zero geometry");
+}
+
+void test_read_line_prefill() {
+    Harness h;
+    const char prefill[] = "abc";
+    for (std::uint16_t offset = 0; offset < 4; ++offset) {
+        h.machine.write_memory(static_cast<std::uint16_t>(kString + offset),
+                               static_cast<std::uint8_t>(prefill[offset]));
+    }
+    h.words(kBlock, {kBuffer, 8, kString});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::ReadLinePrefill),
+                 kBlock, 6) == -2,
+          "READ_LINE_PREFILL arms with a prefill");
+    h.machine.display().push_text("d\n");
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::ReadLinePrefill),
+                 kBlock, 6) == 4,
+          "READ_LINE_PREFILL delivers the edited line");
+    check(h.machine.read_memory(kBuffer) == 'a' &&
+              h.machine.read_memory(static_cast<std::uint16_t>(kBuffer + 3)) == 'd' &&
+              h.machine.read_memory(static_cast<std::uint16_t>(kBuffer + 4)) == 0,
+          "READ_LINE_PREFILL writes the edited line and terminator");
+}
+
 void test_bounds_and_unknown() {
     Harness h;
     h.words(kBlock, {0, 0, 0, 0});
@@ -292,7 +356,7 @@ void test_bounds_and_unknown() {
     check(h.call(static_cast<std::uint16_t>(krcm::display::Command::Info), kBlock, 10) == -1,
           "INFO rejects a block of the wrong length");
 
-    check(h.call(0x000A) == -3, "an unknown display command reports -3");
+    check(h.call(0x000F) == -3, "an unknown display command reports -3");
     check(h.machine.state().r[2] == 0xFFFD, "the unknown-command status is -3 in R2");
 
     // A no-block command ignores R3/R4.
@@ -570,6 +634,8 @@ int main() {
     test_put_string();
     test_scroll();
     test_cursor();
+    test_grid_erase_and_cursor_query();
+    test_read_line_prefill();
     test_bounds_and_unknown();
     test_event_queues();
     test_line_editing();

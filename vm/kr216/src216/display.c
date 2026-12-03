@@ -54,11 +54,27 @@ int main(void) {
 
     if (display_putc('A') != DISPLAY_OK) return 9;
     if (display_puts("hello") != DISPLAY_OK) return 10;
-    if (display_cursor(1, 2, 1) != DISPLAY_OK) return 11;
+    if (display_cursor(&(struct display_cursor_info){1, 2, 1}) != DISPLAY_OK) return 11;
 
     /* Out-of-range cursor arguments are rejected, not clamped or trapped. */
-    if (display_cursor(30, 0, 1) != DISPLAY_BAD_ARGUMENT) return 12;
-    if (display_cursor(0, 80, 1) != DISPLAY_BAD_ARGUMENT) return 13;
+    if (display_cursor(&(struct display_cursor_info){30, 0, 1}) != DISPLAY_BAD_ARGUMENT) return 12;
+    if (display_cursor(&(struct display_cursor_info){0, 80, 1}) != DISPLAY_BAD_ARGUMENT) return 13;
+    {
+        struct display_cursor_info current;
+        if (display_get_cursor(&current) != DISPLAY_OK) return 14;
+        if (current.row != 1 || current.col != 2 || current.visible != 1) return 15;
+    }
+    {
+        struct display_grid grid;
+        if (display_get_grid(&grid) != DISPLAY_OK) return 16;
+        if (grid.rows != 30 || grid.cols != 80) return 17;
+        if (display_clear_cells(2) != DISPLAY_OK) return 18;
+        if (display_clear_to_eol() != DISPLAY_OK) return 19;
+        if (display_set_grid(20, 40, 1) != DISPLAY_OK) return 20;
+        if (display_get_grid(&grid) != DISPLAY_OK) return 21;
+        if (grid.rows != 20 || grid.cols != 40) return 22;
+        if (display_set_grid(30, 80, 0) != DISPLAY_OK) return 23;
+    }
     {
         struct display_cursor_words cursor;
         cursor.row = 0;
@@ -73,11 +89,11 @@ int main(void) {
     /* Polled input is empty on this run; the host line editor is armed by the first call. */
     if (display_get_key() != DISPLAY_NOT_READY) return 15;
     if (display_get_click(&row, &column, &buttons) != DISPLAY_NOT_READY) return 16;
-    if (display_read_line(line, (int)sizeof line) != DISPLAY_NOT_READY) return 17;
-    if (display_read_line(line, 0) != DISPLAY_BAD_ARGUMENT) return 18;
+    if (display_read_line(line, (int)sizeof line, 0) != DISPLAY_NOT_READY) return 17;
+    if (display_read_line(line, 0, 0) != DISPLAY_BAD_ARGUMENT) return 18;
 
     /* Unknown commands and bad blocks are statuses, not traps. */
-    if (__krc_display(10, 0, 0) != DISPLAY_UNKNOWN_COMMAND) return 19;
+    if (__krc_display(15, 0, 0) != DISPLAY_UNKNOWN_COMMAND) return 24;
     if (__krc_display(DISPLAY_CMD_INFO, 0, 8) != DISPLAY_BAD_ARGUMENT) return 20;
     if (__krc_display(DISPLAY_CMD_INFO, &info, 6) != DISPLAY_BAD_ARGUMENT) return 21;
 

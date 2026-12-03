@@ -226,6 +226,102 @@ TEST_CASE("an empty line is a completed line") {
     CHECK(line->empty());
 }
 
+TEST_CASE("clear_cells blanks only the requested row span and keeps the cursor") {
+    TextDisplay display(4, 10, 0x00112233u, 0x00445566u);
+    display.put_string("abcdefghij");
+    display.set_cursor(1, 2);
+    display.clear_cells(3);
+    CHECK(display.cell(1, 2).code == 0);
+    CHECK(display.cell(1, 3).code == 0);
+    CHECK(display.cell(1, 4).code == 0);
+    CHECK(display.cell(1, 1).code == 0);  // never written on this row
+    CHECK(display.cell(0, 2).code == 'c');  // another row is untouched
+    CHECK(display.cell(1, 2).foreground == 0x00112233u);
+    CHECK(display.cell(1, 2).background == 0x00445566u);
+    CHECK(display.cursor_row() == 1);
+    CHECK(display.cursor_col() == 2);
+
+    display.set_cursor(1, 9);
+    display.clear_cells(5);  // clipped to the last cell
+    CHECK(display.cell(1, 9).code == 0);
+    CHECK(display.cursor_col() == 9);
+    display.clear_cells(0);  // no-op
+}
+
+TEST_CASE("clear_to_eol clears from the cursor through the row end") {
+    TextDisplay display(2, 6);
+    display.put_string("abcdef");
+    display.set_cursor(0, 3);
+    display.clear_to_eol();
+    CHECK(display.cell(0, 2).code == 'c');
+    CHECK(display.cell(0, 3).code == 0);
+    CHECK(display.cell(0, 5).code == 0);
+    CHECK(display.cursor_row() == 0);
+    CHECK(display.cursor_col() == 3);
+    display.set_cursor(0, 5);
+    display.clear_to_eol();
+    CHECK(display.cell(0, 5).code == 0);
+}
+
+TEST_CASE("resize preserves the overlap and clamps the cursor") {
+    TextDisplay display(2, 4);
+    display.put_string("abcd");
+    display.set_cursor(1, 3);
+    CHECK(display.resize(4, 6));
+    CHECK(display.rows() == 4);
+    CHECK(display.cols() == 6);
+    CHECK(display.cell(0, 0).code == 'a');
+    CHECK(display.cell(0, 3).code == 'd');
+    CHECK(display.cell(0, 5).code == 0);
+    CHECK(display.cell(3, 5).code == 0);
+    CHECK(display.cursor_row() == 1);
+    CHECK(display.cursor_col() == 3);
+
+    CHECK(display.resize(1, 2));
+    CHECK(display.cell(0, 1).code == 'b');
+    CHECK(display.cursor_row() == 0);
+    CHECK(display.cursor_col() == 1);
+    CHECK_FALSE(display.resize(0, 2));
+    CHECK_FALSE(display.resize(2, 0));
+}
+
+TEST_CASE("set_grid updates the lock and reset clears it") {
+    TextDisplay display;
+    CHECK(display.set_grid(10, 20, true));
+    CHECK(display.grid_locked());
+    CHECK(display.rows() == 10);
+    CHECK(display.cols() == 20);
+    display.reset();
+    CHECK_FALSE(display.grid_locked());
+    CHECK_FALSE(display.set_grid(0, 20, false));
+}
+
+TEST_CASE("a resize cancels an active line editor") {
+    TextDisplay display(2, 10);
+    display.set_cursor(1, 2);
+    display.arm_line_editor(8);
+    display.push_text("abc");
+    CHECK(display.editor_active());
+    CHECK(display.resize(2, 6));
+    CHECK_FALSE(display.editor_active());
+    CHECK(display.cursor_col() <= 5);
+}
+
+TEST_CASE("a prefilled line editor starts with the caret after the prefill") {
+    TextDisplay display(2, 10);
+    display.set_cursor(0, 1);
+    display.arm_line_editor(8, "abc");
+    CHECK(display.editor_active());
+    CHECK(display.cell(0, 1).code == 'a');
+    CHECK(display.cell(0, 3).code == 'c');
+    CHECK(display.cursor_row() == 0);
+    CHECK(display.cursor_col() == 4);
+    display.push_text("d\n");
+    const auto line = display.take_line();
+    REQUIRE(line.has_value());
+    CHECK(*line == "abcd");
+}
+
 TEST_CASE("reset restores the construction state and drops input") {
     TextDisplay display(10, 20, 0x00112233u, 0x00445566u);
     display.put_string("abc");

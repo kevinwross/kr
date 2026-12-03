@@ -299,8 +299,9 @@ both ship in the kr232 package directory and a program links them with the runti
 
 `SYS 5` is kernel-only like the other `SYS` calls: a user-mode program reaches the display
 through the existing terminal and console packages, not through this hypercall directly. The
-API is the normal way a kernel-mode program uses cursor positioning, per-cell colours, line
-reading and key/click polling; `examples/ttt.c` is the reference user.
+API is the normal way a kernel-mode program uses cursor positioning and querying, per-cell
+colours, cell erasure, line reading, key/click polling, and grid request/lock; `examples/ttt.c`
+is the reference user.
 
 ## 8. Graphics commands — page 9 (`0xFFF09000`)
 

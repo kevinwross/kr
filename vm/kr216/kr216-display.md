@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Proposed extension, version 2** — this is the kr216 binding of the common display ABI (version 2). The host device is KRCompiler's `krc::display` package and the guest side is the common `<krc/display.h>` API with the kr216 runtime; `kr216` contributes only the SYS 5 front end. It claims an ISA 1.x reserved SYS number; freezing it takes the ISA revision described in §6 |
+| Status | **Proposed extension, version 3** — this is the kr216 binding of the common display ABI (version 3). The host device is KRCompiler's `krc::display` package and the guest side is the common `<krc/display.h>` API with the kr216 runtime; `kr216` contributes only the SYS 5 front end. It claims an ISA 1.x reserved SYS number; freezing it takes the ISA revision described in §6 |
 | Date | 2026-11-27T22:05:00-08:00 |
 | Authority | `kr216-isa.md` §13 fixes the SYS register roles and §15.13 reserves calls 5 and above; `kr216-plan.md` §14 fixes the device model; `..\krcompiler\docs\display-abi.md` fixes the common command set, canonical block and statuses |
 | Applies to | `kr216`'s `Machine` SYS 5 front end and guest tests, KRCompiler's `krc::display` package and kr216 runtime, and the krdbg kr216 adapter's DISPLAY surface |
@@ -77,6 +77,7 @@ shorter or longer block with `-1`. Commands without a block ignore R3 and R4.
 | `DISPLAY_NOT_READY` | -2 | no key or click is queued, or a line is still being edited |
 | `DISPLAY_UNKNOWN_COMMAND` | -3 | the host does not know the command number |
 | `DISPLAY_END_OF_INPUT` | -4 | `READ_LINE`/`GET_KEY` only: the host closed its input source |
+| `DISPLAY_GRID_FIXED` | -5 | `SET_GRID` only: the host grid policy refused the request |
 
 All values in an argument block are 16-bit little-endian words: word *n* is at
 `block + 2n`, low byte first. A 32-bit colour is two words, low word first. A guest pointer
@@ -108,6 +109,11 @@ accessors: a display call MUST NOT consume console input or fault.
 | 7 | `READ_LINE` | in: 4 bytes | 4 | length ≥ 0, `-2` not ready, `-4` input closed, or `-1` |
 | 8 | `GET_KEY` | ignored | ignored | key code, `-2`, or `-4` |
 | 9 | `GET_CLICK` | out: 6 bytes | 6 | 0 and block written, or `-2` |
+| 10 | `SET_GRID` | in: 6 bytes | 6 | 0, `-1`, or `-5` |
+| 11 | `CLEAR_CELLS` | in: 2 bytes | 2 | 0 |
+| 12 | `CLEAR_TO_EOL` | ignored | ignored | 0 |
+| 13 | `GET_CURSOR` | out: 6 bytes | 6 | 0; block written |
+| 14 | `READ_LINE_PREFILL` | in: 6 bytes | 6 | length ≥ 0, `-2`, `-4`, or `-1` |
 
 Any other command number returns `-3`.
 
@@ -115,7 +121,7 @@ Any other command number returns `-3`.
 
 | Word | Out |
 |---:|---|
-| 0 | ABI version, 1 for this document |
+| 0 | ABI version, 3 for this document |
 | 1 | rows |
 | 2 | cols |
 | 3 | reserved, 0 |
@@ -240,7 +246,40 @@ Rows and columns are cell coordinates; the host is trusted to queue coordinates 
 screen. Buttons are a mask: left = 1, right = 2, middle = 4. There is no wheel event in
 version 2.
 
-## 5. Host line editor
+### 4.10 `SET_GRID` (10)
+
+Block: `rows, column count, locked` as three 16-bit words. Rows and cols must be
+non-zero; locked is 0 or 1. The host validates the request and either applies it or
+answers `-1` (bad geometry) or `-5` (host grid policy fixed). A resize preserves the
+overlapping top-left cells, blanks new cells with the current colours and clamps the
+cursor and an active line editor; an active line editor is cancelled. The actual size is
+read back through `INFO`; a guest can always unlock with `locked = 0`.
+
+### 4.11 `CLEAR_CELLS` (11)
+
+Block: one 16-bit count. Erases up to count cells starting at the cursor, in the current
+row only, with code 0 and the current colours. The cursor does not move and no wrap or
+scroll occurs; a count past the row end clips at the last column.
+
+### 4.12 `CLEAR_TO_EOL` (12)
+
+No block. Erases from the cursor through the last column of the current row, with the
+same blank and cursor rules as `CLEAR_CELLS`.
+
+### 4.13 `GET_CURSOR` (13)
+
+Out block: row, column, visible (0/1), three 16-bit words. Visibility is the stored
+cursor flag.
+
+
+### 4.14 `READ_LINE_PREFILL` (14)
+
+Block: buffer address, capacity, prefill address (the last is 0 for an empty line). The host
+reads the prefill only when it arms the editor: a NUL-terminated printable-ASCII string
+bounded by capacity and narrower than the columns left on the row. It must leave room for
+the output terminator; a length of `capacity` is `-1` without arming. The caret starts after
+the prefill. The output buffer is untouched until a line is delivered and is written exactly
+as `READ_LINE`.## 5. Host line editor
 
 The editor is host state, not guest state. It is armed by the first `READ_LINE` that finds no
 completed line, and it draws at the cursor position where it was armed.
@@ -494,3 +533,4 @@ bytes.
 | 0.4 | 2026-12-01 | The emulator renders the display through the shared `krc::presenter` package: `--display`, `--screenshot`, forwarded window input, the presentation-hash diagnostic and the `-DKR216_DISPLAY=OFF` headless build path (§7). The device model and the guest ABI are unchanged. |
 | 0.5 | 2026-12-01 | The emulator adopts the family's `krvm surface 1` CLI (ADR 0074) through the installed `krc-vmcli` package: `--display`, `--screenshot` and the input options are the shared canonical spellings, the bare `--display` stays as this VM's compatibility expansion of the auto mode, and `--display-dump`/`--dump-disassembly` become deprecated aliases of the namespaced names that warn once and are suppressed by `--quiet` (§7). |
 | 0.6 | 2026-12-01 | The displayed defaults become the family's 2026-12-01 decision (ADR 0074 implementation decision 11): a run with no `--display` presents the platform window, `--screenshot` without `--display` stays headless, and `--max-steps` `0` (no limit) is the default. Every scripted row passes `--display=null` and an explicit budget, and a build without the presenter accepts `--display=null` while the default window is its named host error (§7, §9). |
+| 0.7 | 2026-12-02 | Display ABI version 3: `SET_GRID` (10), `CLEAR_CELLS` (11), `CLEAR_TO_EOL` (12), `GET_CURSOR` (13) and `READ_LINE_PREFILL` (14), the struct cursor C API and `DISPLAY_GRID_FIXED` (-5). The grid lock is advisory to the host window and reset clears it; erases use code 0 with the current colours, never move the cursor and never wrap (§3, §4.10–4.13). |

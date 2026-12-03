@@ -795,7 +795,7 @@ static int stdin_end;       /* end of input reached; getchar answers -1 */
 static int stdin_fetch(void) {
     int length;
     do {
-        length = display_read_line(stdin_line, (int)sizeof stdin_line);
+        length = display_read_line(stdin_line, (int)sizeof stdin_line, 0);
     } while (length == DISPLAY_NOT_READY);
     if (length < 0) {
         /* DISPLAY_END_OF_INPUT, or the display cannot deliver a line at all. */

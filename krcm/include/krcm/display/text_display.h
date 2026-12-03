@@ -36,6 +36,24 @@ public:
     // row and col must be inside the screen. The reference stays valid for the object's life.
     [[nodiscard]] const Cell& cell(std::uint16_t row, std::uint16_t col) const;
 
+    // Replaces the geometry. The overlapping top-left cells survive, newly exposed cells are
+    // blanks in the current colours, and the cursor and an active line editor are brought back
+    // inside the new grid. False, with nothing changed, for a geometry the constructor would
+    // reject.
+    bool resize(std::uint16_t rows, std::uint16_t cols);
+    // resize() plus the guest-visible lock bit. The lock is advisory to the host's window
+    // policy; SET_GRID may always change it.
+    bool set_grid(std::uint16_t rows, std::uint16_t cols, bool locked);
+    [[nodiscard]] bool grid_locked() const noexcept { return grid_locked_; }
+    void set_grid_locked(bool locked) noexcept { grid_locked_ = locked; }
+
+    // Erases up to count cells starting at the cursor, in the current row only. A blank is
+    // code 0 with the current colours. The cursor does not move and nothing wraps or scrolls.
+    // A count past the row end clips at the last cell.
+    void clear_cells(std::uint32_t count);
+    // clear_cells() from the cursor through the last column of the current row.
+    void clear_to_eol();
+
     // ---- screen and colours ---------------------------------------------------------
     // Fills every cell with the current colours and code 0. The cursor and the input queues
     // are left alone; reset() is the full device reset.
@@ -94,8 +112,9 @@ public:
     // first asked, Enter completes the line and Escape cancels it. The guest receives only
     // the completed line; the editor never writes guest memory. A smaller capacity on a
     // later poll does not truncate an existing line; the completed line is delivered only
-    // when the caller's buffer holds it.
-    void arm_line_editor(std::uint16_t capacity);
+    // when the caller's buffer holds it. A non-empty prefill seeds the editor and leaves the
+    // caret after its last character; it is used only on the arming call.
+    void arm_line_editor(std::uint16_t capacity, std::string_view prefill = {});
     [[nodiscard]] bool editor_active() const noexcept { return editor_active_; }
     [[nodiscard]] bool line_ready() const noexcept { return completed_line_.has_value(); }
     // The byte length of the completed line, or 0 when no line is ready.
@@ -125,6 +144,7 @@ private:
     std::uint32_t foreground_;
     std::uint32_t background_;
     std::vector<Cell> cells_;
+    bool grid_locked_ = false;
 
     std::uint16_t cursor_row_ = 0;
     std::uint16_t cursor_col_ = 0;

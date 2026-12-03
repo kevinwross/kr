@@ -670,6 +670,7 @@ void Machine::do_display_sys() {
         break;
     case krcm::display::Command::Clear:
     case krcm::display::Command::GetKey:
+    case krcm::display::Command::ClearToEol:
         block_bytes = 0;
         break;
     case krcm::display::Command::PutChar:
@@ -679,8 +680,14 @@ void Machine::do_display_sys() {
     case krcm::display::Command::ReadLine:
         block_bytes = 4;
         break;
+    case krcm::display::Command::ClearCells:
+        block_bytes = 2;
+        break;
     case krcm::display::Command::Cursor:
     case krcm::display::Command::GetClick:
+    case krcm::display::Command::GetCursor:
+    case krcm::display::Command::SetGrid:
+    case krcm::display::Command::ReadLinePrefill:
         block_bytes = 6;
         break;
     default:
@@ -695,6 +702,7 @@ void Machine::do_display_sys() {
     // A scripted host feeds the line editor here, once the poll has armed it; the command then
     // observes the line the callback queued (or the closed input source it set up).
     if ((command == krcm::display::Command::ReadLine ||
+         command == krcm::display::Command::ReadLinePrefill ||
          command == krcm::display::Command::GetKey) &&
         display_refill_) {
         display_refill_();
@@ -727,6 +735,19 @@ void Machine::do_display_sys() {
         words[0] = word(block);
         words[1] = word(static_cast<std::uint16_t>(block + 2));
         break;
+    case krcm::display::Command::ReadLinePrefill:
+        words[0] = word(block);
+        words[1] = word(static_cast<std::uint16_t>(block + 2));
+        words[2] = word(static_cast<std::uint16_t>(block + 4));
+        break;
+    case krcm::display::Command::SetGrid:
+        words[0] = word(block);
+        words[1] = word(static_cast<std::uint16_t>(block + 2));
+        words[2] = word(static_cast<std::uint16_t>(block + 4));
+        break;
+    case krcm::display::Command::ClearCells:
+        words[0] = word(block);
+        break;
     default:
         break;
     }
@@ -756,6 +777,13 @@ void Machine::do_display_sys() {
                               static_cast<std::uint16_t>(words[1] >> 16));
             break;
         case krcm::display::Command::GetClick:
+            write_memory_word(block, static_cast<std::uint16_t>(words[0]));
+            write_memory_word(static_cast<std::uint16_t>(block + 2),
+                              static_cast<std::uint16_t>(words[1]));
+            write_memory_word(static_cast<std::uint16_t>(block + 4),
+                              static_cast<std::uint16_t>(words[2]));
+            break;
+        case krcm::display::Command::GetCursor:
             write_memory_word(block, static_cast<std::uint16_t>(words[0]));
             write_memory_word(static_cast<std::uint16_t>(block + 2),
                               static_cast<std::uint16_t>(words[1]));

@@ -51,6 +51,61 @@ Info TextDisplay::info() const noexcept {
     return Info{kAbiVersion, rows_, cols_};
 }
 
+bool TextDisplay::resize(std::uint16_t rows, std::uint16_t cols) {
+    if (rows == 0 || cols == 0 || rows > 32767 || cols > 32767 ||
+        static_cast<std::uint32_t>(rows) * static_cast<std::uint32_t>(cols) >
+            kMaximumCells) {
+        return false;
+    }
+    if (rows == rows_ && cols == cols_) {
+        return true;
+    }
+    if (editor_active_) {
+        // The echo is anchored in the old geometry; cancel it before changing the grid so a
+        // resize cannot leave the editor writing outside the new cells.
+        cancel_editor_line();
+    }
+    std::vector<Cell> resized(static_cast<std::size_t>(rows) * cols,
+                              Cell{0, foreground_, background_});
+    const std::uint16_t copied_rows = std::min(rows, rows_);
+    const std::uint16_t copied_cols = std::min(cols, cols_);
+    for (std::uint16_t row = 0; row < copied_rows; ++row) {
+        for (std::uint16_t col = 0; col < copied_cols; ++col) {
+            resized[static_cast<std::size_t>(row) * cols + col] =
+                cells_[static_cast<std::size_t>(row) * cols_ + col];
+        }
+    }
+    cells_ = std::move(resized);
+    rows_ = rows;
+    cols_ = cols;
+    if (cursor_row_ >= rows_) cursor_row_ = static_cast<std::uint16_t>(rows_ - 1);
+    if (cursor_col_ >= cols_) cursor_col_ = static_cast<std::uint16_t>(cols_ - 1);
+    return true;
+}
+
+bool TextDisplay::set_grid(std::uint16_t rows, std::uint16_t cols, bool locked) {
+    if (!resize(rows, cols)) {
+        return false;
+    }
+    grid_locked_ = locked;
+    return true;
+}
+
+void TextDisplay::clear_cells(std::uint32_t count) {
+    const std::uint32_t available =
+        static_cast<std::uint32_t>(cols_) - cursor_col_;
+    const std::uint32_t cleared = std::min(count, available);
+    for (std::uint32_t offset = 0; offset < cleared; ++offset) {
+        cells_[index(cursor_row_,
+                     static_cast<std::uint16_t>(cursor_col_ + offset))] =
+            Cell{0, foreground_, background_};
+    }
+}
+
+void TextDisplay::clear_to_eol() {
+    clear_cells(static_cast<std::uint32_t>(cols_) - cursor_col_);
+}
+
 const Cell& TextDisplay::cell(std::uint16_t row, std::uint16_t col) const {
     assert(row < rows_ && col < cols_);
     return cells_[index(row, col)];
@@ -79,6 +134,7 @@ void TextDisplay::reset() {
     echoed_ = 0;
     completed_line_.reset();
     input_closed_ = false;
+    grid_locked_ = false;
     clear();
 }
 
@@ -210,13 +266,13 @@ bool TextDisplay::take_click(Click& click) {
     return true;
 }
 
-void TextDisplay::arm_line_editor(std::uint16_t capacity) {
+void TextDisplay::arm_line_editor(std::uint16_t capacity, std::string_view prefill) {
     if (!editor_active_) {
         editor_active_ = true;
         editor_row_ = cursor_row_;
         editor_col_ = cursor_col_;
-        line_.clear();
-        caret_ = 0;
+        line_.assign(prefill.begin(), prefill.end());
+        caret_ = line_.size();
         editor_limit_ = 0;
         echoed_ = 0;
     }

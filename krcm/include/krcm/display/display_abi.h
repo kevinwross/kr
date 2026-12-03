@@ -13,8 +13,9 @@ namespace krcm::display {
 // ABI version reported by INFO. A new command, a changed canonical block layout or a changed
 // status value takes the next version; a guest must compare it before using a layout it does
 // not know. Version 2 adds kStatusEndOfInput: READ_LINE and GET_KEY answer it when the host
-// input source has been closed.
-inline constexpr std::uint16_t kAbiVersion = 2;
+// input source has been closed. Version 3 adds SET_GRID, CLEAR_CELLS, CLEAR_TO_EOL and
+// GET_CURSOR and the kStatusGridFixed refusal.
+inline constexpr std::uint16_t kAbiVersion = 3;
 
 // Reference geometry and colours. The surface is host state; these are the defaults a device
 // starts with and the values the reference machines use.
@@ -35,6 +36,11 @@ enum class Command : std::uint16_t {
     ReadLine = 7,   // in/out: buffer address, capacity; result length, -2 or -4
     GetKey = 8,     // no block; result key code, -2 or -4
     GetClick = 9,   // out: row, column, buttons; result 0 or -2
+    SetGrid = 10,   // in: rows, cols, locked
+    ClearCells = 11,  // in: count
+    ClearToEol = 12,  // no block
+    GetCursor = 13,   // out: row, column, visible
+    ReadLinePrefill = 14,  // in/out: buffer address, capacity, prefill address
 };
 
 // Status or result in R2/the VM's result register, sign-extended. A non-negative READ_LINE or
@@ -47,6 +53,9 @@ inline constexpr std::int32_t kStatusUnknownCommand = -3;
 // GET_KEY answer it in place of kStatusNotReady once their queued input is drained; every
 // other command is unaffected.
 inline constexpr std::int32_t kStatusEndOfInput = -4;
+// SET_GRID was refused because the host's grid policy is fixed. The guest may read the
+// actual size with INFO.
+inline constexpr std::int32_t kStatusGridFixed = -5;
 
 // Key codes. Printable keys carry their ASCII code; the extended keys sit above it.
 inline constexpr std::uint16_t kKeyBackspace = 8;
