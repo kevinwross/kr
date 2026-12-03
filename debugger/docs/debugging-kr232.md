@@ -77,7 +77,10 @@ disassembly pane covers at least 512 bytes around the current function and has a
 scrollbar; while following, the current instruction stays between 20% and 80% of
 the pane's height. Branch and call operands show the resolved absolute address in
 hex, and immediate operands use hex (`ld r6, #0x1d70`); memory displacements keep
-their decimal spelling.
+their decimal spelling. A dim `;` comment names a branch/call target when the
+debug payload knows it (`; gfx_fill_rect`), and names a global for an absolute
+address operand. Comments are omitted for stripped images and for interior
+branches within the current function.
 
 ## Kernel and user program
 

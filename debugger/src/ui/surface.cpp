@@ -74,8 +74,46 @@ std::string hex_value(std::uint64_t value, unsigned bits) {
     return buffer;
 }
 
-std::string format_seconds(double seconds) {
-    char buffer[32] = {};
+// A disassembly comment resolves only names the debug payload actually knows:
+// function entries and exact symbols. An interior branch inside the current
+// function stays unlabelled; a branch into another function gets `name+offset`.
+std::string instruction_label(const DebugSession& session,
+                              const InstructionView& instruction) {
+    if (!instruction.has_target && !instruction.has_constant) {
+        return {};
+    }
+    const std::uint64_t address =
+        instruction.has_target ? instruction.target : instruction.constant;
+    if (address == 0) {
+        return {};
+    }
+    const DebugInfo& info = session.info();
+    if (const FunctionInfo* function = session.function_at(address)) {
+        if (!function->name.empty()) {
+            if (address == function->begin) {
+                return function->name;
+            }
+            if (instruction.has_target) {
+                const FunctionInfo* current = session.function_at(instruction.address);
+                if (current == function) {
+                    return {};
+                }
+            }
+            char offset[32] = {};
+            std::snprintf(offset, sizeof offset, "+0x%llx",
+                          static_cast<unsigned long long>(address - function->begin));
+            return function->name + offset;
+        }
+    }
+    for (const SymbolInfo& symbol : info.symbols) {
+        if (symbol.address == address && !symbol.name.empty()) {
+            return symbol.name;
+        }
+    }
+    return {};
+}
+
+std::string format_seconds(double seconds) {    char buffer[32] = {};
     if (seconds < 60.0) {
         std::snprintf(buffer, sizeof(buffer), "%.2fs", seconds);
     } else {
@@ -882,6 +920,12 @@ void DebuggerSurface::Impl::refresh_disassembly() {
         DisasmEntry entry;
         entry.address = address;
         entry.valid = session->disassemble(address, entry.instruction);
+        if (entry.valid) {
+            entry.instruction.comment = instruction_label(*session, entry.instruction);
+            if (!entry.instruction.comment.empty() && entry.instruction.help.empty()) {
+                entry.instruction.help = entry.instruction.comment;
+            }
+        }
         std::uint64_t advance =
             variable && entry.valid && entry.instruction.length != 0
                 ? entry.instruction.length
@@ -2141,6 +2185,23 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
     const int byte_x = rect.x + 104;
     const int mnemonic_x =
         byte_x + Canvas::text_width(byte_field, FontRole::MonoSmall) + 8;
+    int max_instruction_width = 0;
+    for (const DisasmEntry& entry : disasm_entries) {
+        if (!entry.valid) {
+            continue;
+        }
+        max_instruction_width = std::max(
+            max_instruction_width,
+            Canvas::text_width(entry.instruction.mnemonic + " " +
+                                   entry.instruction.operands,
+                               FontRole::MonoSmall));
+    }
+    const int comment_space = 96;
+    const int comment_x =
+        mnemonic_x +
+        std::max(40, std::min(max_instruction_width + 12,
+                              std::max(40, rect.x + rect.width - mnemonic_x -
+                                               comment_space - 8)));
 
     int y = rect.y + ui::theme::kPanelHeaderHeight + 4;
     for (int viewport_row = 0; viewport_row < scroll.visible; ++viewport_row) {
@@ -2210,10 +2271,21 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
             valid ? instruction.mnemonic + " " + instruction.operands
                   : "(no code)";
         canvas.text(mnemonic_x, y,
-                    clip(text, std::max(0, rect.x + rect.width - mnemonic_x - 8),
+                    clip(text, std::max(0, (instruction.comment.empty()
+                                               ? rect.x + rect.width - mnemonic_x - 8
+                                               : comment_x - mnemonic_x - 8)),
                          FontRole::MonoSmall),
                     current ? ui::theme::kText : ui::theme::kDim,
                     FontRole::MonoSmall);
+        if (!instruction.comment.empty()) {
+            const int comment_width = rect.x + rect.width - comment_x - 8;
+            if (comment_width > 0) {
+                canvas.text(comment_x, y,
+                            clip("; " + instruction.comment, comment_width,
+                                 FontRole::MonoSmall),
+                            ui::theme::kDim, FontRole::MonoSmall);
+            }
+        }
         y += row_height();
     }
     if (scroll.content > scroll.visible) {

@@ -370,6 +370,20 @@ KRDBG_TEST(kr232_adapter_advances_by_decoded_length) {
     CHECK(next.mnemonic == "st");
     CHECK_EQ(next.length, 2U);
 
+    // The view carries the structured operands the label resolver consumes: an
+    // absolute constant and a resolved control-flow target.
+    const std::uint8_t labelled[] = {0x56, 0x20, 0x12, 0x00, 0x00,
+                                     0xD0, 0x06, 0x00};
+    CHECK(loaded.target->write_memory(scratch, labelled));
+    krdbg::InstructionView load;
+    CHECK(loaded.target->disassemble(scratch, load));
+    CHECK(load.has_constant);
+    CHECK_EQ(load.constant, 0x1220U);
+    krdbg::InstructionView call;
+    CHECK(loaded.target->disassemble(scratch + 5, call));
+    CHECK(call.has_target);
+    CHECK_EQ(call.target, scratch + 5 + 3 + 6);
+
     // And a walk from the entry advances by at least one byte at every step.
     std::uint64_t address = scratch;
     bool saw_long = false;

@@ -92,7 +92,14 @@ struct InstructionView {
     std::array<std::uint8_t, 16> bytes{};
     std::string mnemonic;
     std::string operands;
+    std::string comment;               // optional label/annotation
     std::string help;                  // optional tooltip
+    // Structured operands a debugger can resolve against debug info without
+    // parsing the rendered text.
+    bool has_target = false;
+    std::uint64_t target = 0;
+    bool has_constant = false;
+    std::uint64_t constant = 0;
 };
 
 struct RawFrame {
