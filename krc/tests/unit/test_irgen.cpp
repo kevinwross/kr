@@ -344,6 +344,58 @@ TEST_CASE("KR232 folds frame address arithmetic into LEA") {
     CHECK(assembly->find("mov r6, r13\n  sub r6") == std::string::npos);
 }
 
+TEST_CASE("KR232 coalesces a store-only parameter alloca") {
+    const auto generated = generate_for(
+        "int passthrough(int *p) { return 0; }\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O2);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    // The parameter alloca is gone: one frame slot, parameter debug offset -4,
+    // and no copy from the ABI home into a second slot.
+    CHECK(assembly->find("enter #4, #0") != std::string::npos);
+    CHECK(assembly->find(".debug_var passthrough p -4 ") != std::string::npos);
+    CHECK(assembly->find("ld r6, [r13-4]\n  st [r13-") == std::string::npos);
+}
+
+TEST_CASE("KR232 keeps a loaded parameter alloca") {
+    const auto generated = generate_for(
+        "int read(int *p) { return *p; }\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O2);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly->find("enter #16, #0") != std::string::npos);
+    CHECK(assembly->find(".debug_var read p -16 ") != std::string::npos);
+    CHECK(assembly->find("ld r6, [r13-4]\n  st [r13-16], r6") !=
+          std::string::npos);
+}
+
+TEST_CASE("KR232 keeps an address-taken parameter alloca") {
+    const auto generated = generate_for(
+        "int taken(int *p) { int **q = &p; return **q; }\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O2);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    CHECK(assembly->find("enter #20, #0") != std::string::npos);
+    CHECK(assembly->find(".debug_var taken p -16 ") != std::string::npos);
+    CHECK(assembly->find("ld r6, [r13-4]\n  st [r13-16], r6") !=
+          std::string::npos);
+}
+
 TEST_CASE("KR232 emits a global's declared alignment") {
     const auto generated = generate_for(
         "char narrow = 1;\n"

@@ -162,6 +162,95 @@ bool has_landing_pad(const ir::Function& function) {
     return false;
 }
 
+// A parameter that CIRGen lowers to a store-only alloca can use its ABI
+// parameter home instead. The predicate is deliberately conservative: one
+// non-debug use, a store of the matching parameter, in the entry block, with no
+// address escape.
+struct ParameterAllocaAlias {
+    const ir::Value* source = nullptr;
+    const ir::Instruction* store = nullptr;
+};
+
+std::unordered_map<const ir::Instruction*, ParameterAllocaAlias>
+parameter_alloca_aliases(const ir::Function& function) {
+    std::unordered_map<const ir::Instruction*, ParameterAllocaAlias> aliases;
+    if (function.parameters.empty() ||
+        (function.type != nullptr && function.type->variadic) ||
+        function.parameters.size() > 4) {
+        return aliases;
+    }
+    std::unordered_set<const ir::Value*> parameters;
+    for (const auto& parameter : function.parameters) {
+        if (parameter == nullptr || parameter->type == nullptr ||
+            type_bytes(parameter->type) != 4u ||
+            parameter->type->kind == ir::TypeKind::Float) {
+            return aliases;
+        }
+        parameters.insert(parameter.get());
+    }
+    if (function.blocks.empty()) {
+        return aliases;
+    }
+    const ir::BasicBlock* entry = function.blocks.front().get();
+    std::unordered_map<const ir::Instruction*, std::size_t> use_count;
+    std::unordered_map<const ir::Instruction*, const ir::Instruction*> store;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr) {
+                continue;
+            }
+            for (std::size_t index = 0; index < instruction->operands.size();
+                 ++index) {
+                const auto* operand = instruction->operands[index];
+                if (operand == nullptr ||
+                    operand->kind != ir::ValueKind::Instruction) {
+                    continue;
+                }
+                const auto* alloca = dynamic_cast<const ir::Instruction*>(operand);
+                if (alloca == nullptr || alloca->opcode != ir::Opcode::Alloca) {
+                    continue;
+                }
+                ++use_count[alloca];
+                if (instruction->opcode == ir::Opcode::Store && index == 1) {
+                    store.emplace(alloca, instruction.get());
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr &&
+                    incoming.first->kind == ir::ValueKind::Instruction) {
+                    const auto* alloca =
+                        dynamic_cast<const ir::Instruction*>(incoming.first);
+                    if (alloca != nullptr && alloca->opcode == ir::Opcode::Alloca) {
+                        ++use_count[alloca];
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr || instruction->opcode != ir::Opcode::Alloca) {
+                continue;
+            }
+            if (use_count[instruction.get()] != 1 || block.get() != entry) {
+                continue;
+            }
+            const auto store_it = store.find(instruction.get());
+            if (store_it == store.end() || store_it->second == nullptr ||
+                store_it->second->operands.size() < 2) {
+                continue;
+            }
+            const ir::Value* source = store_it->second->operands[0];
+            if (source == nullptr || parameters.count(source) == 0) {
+                continue;
+            }
+            aliases.emplace(instruction.get(),
+                            ParameterAllocaAlias{source, store_it->second});
+        }
+    }
+    return aliases;
+}
+
 // Frame-resident entities in descending order of how often the function reads
 // them. The emitter assigns the first slots to the hottest entities, which puts
 // them in the signed-byte FP range and lets them use direct addressing instead of
@@ -359,6 +448,7 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
     // instead -- no rounding, no alignment, no two-slot values -- made ENTER
     // allocate less than the body wrote to, so a function's spills landed in its
     // caller's frame.
+    const auto parameter_aliases = parameter_alloca_aliases(function);
     bool holds_eight_bytes = false;
     for (const auto& parameter : function.parameters) {
         holds_eight_bytes = holds_eight_bytes || type_bytes(parameter->type) > 4u;
@@ -375,6 +465,9 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction->opcode == ir::Opcode::Alloca) {
+                if (parameter_aliases.count(instruction.get()) != 0) {
+                    continue;
+                }
                 next_slot +=
                     std::max<std::uint32_t>(
                         1u, align_frame(type_bytes(instruction->allocated_type)) / 4u);
@@ -1890,6 +1983,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             slot_of.emplace(parameter.get(), next_slot);
             next_slot += slots;
         }
+        const auto parameter_aliases = parameter_alloca_aliases(*function);
+        std::unordered_set<const ir::Instruction*> coalesced_stores;
+        for (const auto& [alloca, alias] : parameter_aliases) {
+            if (alias.store != nullptr) {
+                coalesced_stores.insert(alias.store);
+            }
+            const auto source_slot = slot_of.find(alias.source);
+            if (source_slot != slot_of.end()) {
+                slot_of[alloca] = source_slot->second;
+            }
+        }
         const auto plan = plan_one_word_value_slots(*function, next_slot);
         for (const auto& [instruction, slot] : plan.slots) {
             slot_of.emplace(instruction, slot);
@@ -1931,6 +2035,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         for (const auto& block : function->blocks) {
             for (const auto& instruction : block->instructions) {
                 if (instruction->opcode == ir::Opcode::Alloca) {
+                    if (parameter_aliases.count(instruction.get()) != 0) {
+                        continue;
+                    }
                     slot_of[instruction.get()] = next_slot;
                     next_slot += std::max<std::uint32_t>(
                         1u,
@@ -2622,6 +2729,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         break;
                     }
                     case ir::Opcode::Store: {
+                        if (coalesced_stores.count(instruction.get()) != 0) {
+                            // The parameter prologue already wrote the ABI home.
+                            break;
+                        }
                         if (instruction->operands.size() < 2) {
                             error = "kr232 backend: store without an address";
                             return std::nullopt;
