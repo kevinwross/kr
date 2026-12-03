@@ -2177,21 +2177,30 @@ void DebuggerSurface::Impl::draw_disassembly_panel(Canvas& canvas) {
                     FontRole::MonoSmall);
         std::string bytes;
         if (valid) {
+            // A variable-width target can have a one- or two-byte instruction. Print
+            // exactly the bytes the decoder consumed; padding the field below keeps
+            // the mnemonic column aligned without borrowing bytes from the next row.
             const unsigned count =
-                std::min<unsigned>(8, std::max<unsigned>(4, instruction.length));
+                std::min<unsigned>(8, std::max<unsigned>(1, instruction.length));
+            const bool row_grouped = grouped && instruction.length > 4;
             for (unsigned byte_index = 0; byte_index < count; ++byte_index) {
                 char buffer[4] = {};
                 std::snprintf(buffer, sizeof(buffer), "%02X",
                               static_cast<unsigned>(
                                   instruction.bytes[byte_index]));
                 bytes += buffer;
-                if (valid && instruction.length > 4) {
+                if (row_grouped) {
                     if ((byte_index + 1) % 4 == 0 && byte_index + 1 < count) {
                         bytes += ' ';
                     }
                 } else {
                     bytes += ' ';
                 }
+            }
+            const std::size_t field_width =
+                static_cast<std::size_t>(grouped ? 17 : 11);
+            if (bytes.size() < field_width) {
+                bytes.append(field_width - bytes.size(), ' ');
             }
         } else {
             bytes = grouped ? "???????? ????????" : "?? ?? ?? ?? ";
