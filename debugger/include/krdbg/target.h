@@ -100,6 +100,8 @@ struct InstructionView {
     std::uint64_t target = 0;
     bool has_constant = false;
     std::uint64_t constant = 0;
+    bool has_frame_offset = false;
+    std::int64_t frame_offset = 0;
 };
 
 struct RawFrame {

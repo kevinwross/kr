@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "kr232_adapter.h"
+#include "krdbg/disassembly.h"
 #include "krdbg/session.h"
 
 #include <kr232/devices.h>
@@ -880,6 +881,35 @@ KRDBG_TEST(kr232_adapter_reads_a_local_through_the_frame) {
         CHECK_EQ(variable.name, std::string("x"));
     }
     CHECK(saw_local);
+
+    // The disassembly label resolver reaches the same slot through the real
+    // debug payload, not just the synthetic unit-test model.
+    const krdbg::FunctionInfo* inner = nullptr;
+    for (const krdbg::FunctionInfo& function : loaded.info->functions) {
+        if (function.name == "inner") {
+            inner = &function;
+            break;
+        }
+    }
+    CHECK(inner != nullptr);
+    if (inner != nullptr) {
+        bool saw_label = false;
+        for (std::uint64_t address = inner->begin; address < inner->end;) {
+            krdbg::InstructionView instruction;
+            if (!loaded.target->disassemble(address, instruction) ||
+                instruction.length == 0) {
+                break;
+            }
+            if (instruction.has_frame_offset &&
+                instruction.frame_offset == -12 &&
+                krdbg::instruction_comment(*loaded.info, instruction) == "x") {
+                saw_label = true;
+                break;
+            }
+            address += instruction.length;
+        }
+        CHECK(saw_label);
+    }
 }
 
 KRDBG_TEST(kr232_adapter_line_breakpoints_survive_a_reload) {

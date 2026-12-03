@@ -78,9 +78,11 @@ scrollbar; while following, the current instruction stays between 20% and 80% of
 the pane's height. Branch and call operands show the resolved absolute address in
 hex, and immediate operands use hex (`ld r6, #0x1d70`); memory displacements keep
 their decimal spelling. A dim `;` comment names a branch/call target when the
-debug payload knows it (`; gfx_fill_rect`), and names a global for an absolute
-address operand. Comments are omitted for stripped images and for interior
-branches within the current function.
+debug payload knows it (`; gfx_fill_rect`), names a global for an absolute address
+operand, and names a local or parameter for an unambiguous `[fp-N]` slot
+(`st [fp-12], r6 ; x`). Comments are omitted for stripped images, interior
+branches within the current function, and frame slots with no unique live
+variable.
 
 ## Kernel and user program
 

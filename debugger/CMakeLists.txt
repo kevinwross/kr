@@ -65,6 +65,7 @@ if(KRDBG_BUILD_TESTS)
         tests/test_canvas.cpp
         tests/test_fake_target.cpp
         tests/test_debug_info.cpp
+        tests/test_disassembly.cpp
         tests/test_lookup.cpp
         tests/test_merge.cpp
         tests/test_variables.cpp

@@ -62,6 +62,7 @@ endif()
 add_library(krdbg_core STATIC
     ../src/core/session.cpp
     ../src/core/debug_info.cpp
+    ../src/core/disassembly.cpp
     ../src/core/settings_json.cpp
     ../src/core/settings_host.cpp
     ../src/core/tool_settings.cpp

@@ -1,5 +1,7 @@
 #include "krdbg/surface.h"
 
+#include "krdbg/disassembly.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -74,46 +76,8 @@ std::string hex_value(std::uint64_t value, unsigned bits) {
     return buffer;
 }
 
-// A disassembly comment resolves only names the debug payload actually knows:
-// function entries and exact symbols. An interior branch inside the current
-// function stays unlabelled; a branch into another function gets `name+offset`.
-std::string instruction_label(const DebugSession& session,
-                              const InstructionView& instruction) {
-    if (!instruction.has_target && !instruction.has_constant) {
-        return {};
-    }
-    const std::uint64_t address =
-        instruction.has_target ? instruction.target : instruction.constant;
-    if (address == 0) {
-        return {};
-    }
-    const DebugInfo& info = session.info();
-    if (const FunctionInfo* function = session.function_at(address)) {
-        if (!function->name.empty()) {
-            if (address == function->begin) {
-                return function->name;
-            }
-            if (instruction.has_target) {
-                const FunctionInfo* current = session.function_at(instruction.address);
-                if (current == function) {
-                    return {};
-                }
-            }
-            char offset[32] = {};
-            std::snprintf(offset, sizeof offset, "+0x%llx",
-                          static_cast<unsigned long long>(address - function->begin));
-            return function->name + offset;
-        }
-    }
-    for (const SymbolInfo& symbol : info.symbols) {
-        if (symbol.address == address && !symbol.name.empty()) {
-            return symbol.name;
-        }
-    }
-    return {};
-}
-
-std::string format_seconds(double seconds) {    char buffer[32] = {};
+std::string format_seconds(double seconds) {
+    char buffer[32] = {};
     if (seconds < 60.0) {
         std::snprintf(buffer, sizeof(buffer), "%.2fs", seconds);
     } else {
@@ -921,7 +885,8 @@ void DebuggerSurface::Impl::refresh_disassembly() {
         entry.address = address;
         entry.valid = session->disassemble(address, entry.instruction);
         if (entry.valid) {
-            entry.instruction.comment = instruction_label(*session, entry.instruction);
+            entry.instruction.comment =
+                instruction_comment(session->info(), entry.instruction);
             if (!entry.instruction.comment.empty() && entry.instruction.help.empty()) {
                 entry.instruction.help = entry.instruction.comment;
             }
