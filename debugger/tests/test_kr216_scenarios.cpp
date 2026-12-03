@@ -289,6 +289,50 @@ KRDBG_TEST(kr216_scenario_frames_and_frame_locals) {
     }
 }
 
+// A parameter the function never reads is spilled by CIRGen to a `<name>.addr`
+// alloca at -O0. The backend coalesces that store-only alloca onto the ABI
+// parameter home, so the debugger's frame-offset record must name the home and
+// read the call's argument back through it, not through the removed alloca word.
+KRDBG_TEST(kr216_scenario_coalesced_parameter_home) {
+    Loaded loaded = load("session.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok) {
+        return;
+    }
+    krdbg::DebugSession session = make_session(loaded);
+    const krdbg::LineInfo* line =
+        first_body_line(session.info(), std::string("hold"));
+    CHECK(line != nullptr);
+    if (line == nullptr) {
+        return;
+    }
+    CHECK(session.add_address_breakpoint(line->address) !=
+          krdbg::kInvalidBreakpoint);
+    const krdbg::StopResult stopped = session.run(100000);
+    CHECK(stopped.kind == krdbg::StopKind::Retired);
+    CHECK_EQ(session.pc(), line->address);
+    const krdbg::FunctionInfo* function = session.function_at(session.pc());
+    CHECK(function != nullptr);
+    if (function != nullptr) {
+        CHECK_EQ(function->name, std::string("hold"));
+    }
+
+    const std::vector<krdbg::VariableView> locals = session.locals(0);
+    const krdbg::VariableView* argument = find_variable(locals, "argument");
+    CHECK(argument != nullptr);
+    if (argument == nullptr) {
+        return;
+    }
+    // The record is a frame offset that resolves inside this frame, and the ABI
+    // home the prologue wrote holds the argument the call passed.
+    CHECK(argument->location.kind == krdbg::LocationKind::FrameOffset);
+    CHECK(argument->has_storage_address);
+    CHECK_EQ(static_cast<std::int64_t>(argument->storage_address),
+             static_cast<std::int64_t>(argument->frame_base) +
+                 argument->location.frame_offset);
+    CHECK_EQ(argument->value, std::string("5"));
+}
+
 // The console is the kr216 three-register port: the debugger drains what the
 // guest wrote, appends input the guest's IN reads, and reports the status bits
 // it can observe. There is no overrun because the input queue never drops.

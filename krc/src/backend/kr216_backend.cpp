@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace krc::backend {
@@ -353,6 +354,124 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
     return plan;
 }
 
+// A parameter that CIRGen lowers to a store-only alloca can use its ABI
+// parameter home instead of a second frame word. The predicate is the narrow
+// one the kr232 backend uses: the function is non-variadic with at most four
+// parameters, every parameter is one kr216 word and not floating point, the
+// alloca is in the entry block, and its one non-debug use is a store of exactly
+// the matching parameter, in the entry block. A load, GEP, bitcast, call
+// argument, PHI edge, second store or any other operand shape leaves it alone.
+// A missed optimization is preferable to a wrong frame offset.
+struct ParameterAllocaAlias {
+    const ir::Value* source = nullptr;
+    const ir::Instruction* store = nullptr;
+};
+
+using ParameterAllocaAliases =
+    std::unordered_map<const ir::Instruction*, ParameterAllocaAlias>;
+
+bool is_one_word_parameter(const ir::TypePtr& type) {
+    // Floats travel in F0/F1 and a by-value record travels as a hidden
+    // pointer; neither is a plain two-byte integer or pointer home.
+    return type && !ir::is_float(type) && !is_aggregate(type) &&
+           type_size(type) == kSlotSize;
+}
+
+ParameterAllocaAliases parameter_alloca_aliases(const ir::Function& function) {
+    ParameterAllocaAliases aliases;
+    if (function.parameters.empty() || function.blocks.empty() ||
+        returns_aggregate(function) ||
+        (function.type != nullptr && function.type->variadic) ||
+        function.parameters.size() > 4) {
+        return aliases;
+    }
+    std::unordered_set<const ir::Value*> parameters;
+    for (const auto& parameter : function.parameters) {
+        if (parameter == nullptr || !is_one_word_parameter(parameter->type)) {
+            return aliases;
+        }
+        parameters.insert(parameter.get());
+    }
+    const ir::BasicBlock* entry = function.blocks.front().get();
+    // Every operand and every incoming edge counts as a use, so an operand
+    // shape the detector does not understand refuses the candidate instead of
+    // escaping the scan.
+    std::unordered_map<const ir::Instruction*, std::size_t> use_count;
+    std::unordered_map<const ir::Instruction*, const ir::Instruction*> store;
+    std::unordered_map<const ir::Instruction*, const ir::BasicBlock*> store_block;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr) {
+                continue;
+            }
+            for (std::size_t index = 0; index < instruction->operands.size();
+                 ++index) {
+                const auto* operand = instruction->operands[index];
+                if (operand == nullptr ||
+                    operand->kind != ir::ValueKind::Instruction) {
+                    continue;
+                }
+                const auto* alloca = dynamic_cast<const ir::Instruction*>(operand);
+                if (alloca == nullptr || alloca->opcode != ir::Opcode::Alloca) {
+                    continue;
+                }
+                ++use_count[alloca];
+                if (instruction->opcode == ir::Opcode::Store && index == 1) {
+                    store.emplace(alloca, instruction.get());
+                    store_block.emplace(alloca, block.get());
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr &&
+                    incoming.first->kind == ir::ValueKind::Instruction) {
+                    const auto* alloca =
+                        dynamic_cast<const ir::Instruction*>(incoming.first);
+                    if (alloca != nullptr &&
+                        alloca->opcode == ir::Opcode::Alloca) {
+                        ++use_count[alloca];
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr ||
+                instruction->opcode != ir::Opcode::Alloca ||
+                block.get() != entry || instruction->allocated_type == nullptr ||
+                !is_one_word_parameter(instruction->allocated_type)) {
+                continue;
+            }
+            if (use_count[instruction.get()] != 1) {
+                continue;
+            }
+            const auto store_it = store.find(instruction.get());
+            if (store_it == store.end() || store_it->second == nullptr ||
+                store_it->second->operands.size() < 2) {
+                continue;
+            }
+            if (store_block[instruction.get()] != entry) {
+                continue;
+            }
+            const ir::Value* source = store_it->second->operands[0];
+            if (source == nullptr || parameters.count(source) == 0) {
+                continue;
+            }
+            // The alloca must be the one CIRGen created for that parameter
+            // (`<name>.addr`). That refuses a store of one parameter into
+            // another variable's alloca, and it refuses the by-value record
+            // parameter's `<name>.indirect` hidden-pointer spill, which is not
+            // the parameter itself.
+            if (instruction->name != source->name + ".addr") {
+                continue;
+            }
+            aliases.emplace(instruction.get(),
+                            ParameterAllocaAlias{source, store_it->second});
+        }
+    }
+    return aliases;
+}
+
 }  // namespace
 
 bool kr216_gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
@@ -495,9 +614,31 @@ Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& func
     // Alloca storage is last: arrays and records are colder than parameters
     // and SSA values, so keeping the scalar slots low avoids the R7 address
     // sequence for every scalar access.
+    //
+    // A coalesced parameter alloca owns no storage of its own: it aliases the
+    // parameter's ABI home, which the prologue already wrote. Both `slots` and
+    // `allocas` name that home so layout, frame size, emission and the debug
+    // records all read one map, and every later alloca shifts down by the word
+    // the alias frees. `frame_bytes()` is this same function, so ENTER and the
+    // body cannot disagree.
+    const auto parameter_aliases = parameter_alloca_aliases(function);
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction->opcode != ir::Opcode::Alloca) {
+                continue;
+            }
+            const auto alias = parameter_aliases.find(instruction.get());
+            if (alias != parameter_aliases.end()) {
+                const auto home = layout.slots.find(alias->second.source);
+                if (home == layout.slots.end()) {
+                    error = "kr216 parameter alloca has no ABI parameter home";
+                    return layout;
+                }
+                layout.allocas[instruction.get()] = home->second;
+                layout.slots[instruction.get()] = home->second;
+                if (alias->second.store != nullptr) {
+                    layout.coalesced_stores.insert(alias->second.store);
+                }
                 continue;
             }
             const auto size = std::max<std::uint32_t>(
@@ -844,7 +985,14 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     for (const auto& block : function.blocks) {
         out += label_for(*block) + ":\n";
         for (const auto& instruction : block->instructions) {
-            if (instruction->opcode != ir::Opcode::Alloca && instruction->debug.valid()) {
+            // A coalesced parameter store has no code of its own: the parameter
+            // prologue already wrote the ABI home, and the store's source line is
+            // the declaration's, which the function's begin label already maps.
+            const bool coalesced_store =
+                instruction->opcode == ir::Opcode::Store &&
+                layout.coalesced_stores.count(instruction.get()) != 0;
+            if (instruction->opcode != ir::Opcode::Alloca && !coalesced_store &&
+                instruction->debug.valid()) {
                 const auto label = ".Ldbg." + debug_function_id + "." +
                                    std::to_string(debug_label_counter++);
                 out += label + ":\n";
@@ -890,6 +1038,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 break;
             }
             case ir::Opcode::Store: {
+                if (coalesced_store) {
+                    // The parameter prologue wrote this ABI home; the alloca
+                    // aliases it and is never read, so nothing is copied.
+                    break;
+                }
                 const auto size = type_size(
                     instruction->operands[0] ? instruction->operands[0]->type : nullptr);
                 int address_offset = 0;

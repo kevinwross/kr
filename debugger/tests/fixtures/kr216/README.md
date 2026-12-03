@@ -7,7 +7,7 @@ not hand-made:
 | Fixture | Used for |
 |---|---|
 | `loaded.kr216` | layout, memory regions, register/memory round-trips, variable-length disassembly, step/run/reset and the loaded state |
-| `session.kr216` | file-scope globals and an aggregate, a three-frame ENTER chain with frame-relative locals, console output and input, and an exit status of 7 |
+| `session.kr216` | file-scope globals and an aggregate, a three-frame ENTER chain with frame-relative locals, a never-read parameter whose store-only alloca is coalesced onto its ABI home, console output and input, and an exit status of 7 |
 | `symbols_cpp.kr216` | a class member function's `this` and its locals, and a member global's type record |
 | `symbols_asm.kr216` | a hand-written `_start` (no KDBG records) calling a C helper with source lines and a parameter |
 | `display.kr216` | DISPLAY stdio and input: display_puts writes the shared text display, display_read_line reads a host-edited line, the key and click queues are polled, and a marker proves COM stays the debug serial |

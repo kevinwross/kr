@@ -53,6 +53,9 @@ private:
     struct FrameLayout {
         std::unordered_map<const ir::Value*, std::uint32_t> slots;
         std::unordered_map<const ir::Instruction*, std::uint32_t> allocas;
+        // Stores that the parameter prologue already performs through the ABI
+        // parameter home; the emitter drops them and emits no code for them.
+        std::unordered_set<const ir::Instruction*> coalesced_stores;
         std::uint32_t return_pointer = 0;
         bool has_return_pointer = false;
         std::uint32_t eh_scratch = 0;

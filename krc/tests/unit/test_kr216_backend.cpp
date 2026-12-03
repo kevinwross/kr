@@ -39,6 +39,23 @@ std::string emit_assembly(const Module& module) {
     return *assembly;
 }
 
+// What one module emission produced: the assembly, the KDBG records, and the
+// frame size of the function under test. The frame-size tests read it all from
+// one backend so layout, emission and debug offsets come from the same alias map.
+struct Emitted {
+    std::string assembly;
+    std::string debug_info;
+    std::uint32_t frame = 0;
+};
+
+Emitted emit_with_frame(const Module& module, const Function& function) {
+    const krc::backend::Kr216Backend backend(module, kr216());
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly.has_value(), error);
+    return Emitted{*assembly, backend.debug_info(), backend.frame_bytes(function)};
+}
+
 }  // namespace
 
 TEST_CASE("kr216 gives a 32-bit float value a four-byte frame slot") {
@@ -261,4 +278,264 @@ TEST_CASE("kr216 GEP strides a record with a 32-bit field by its eight bytes") {
         "PaddedLong", {i8, i32}, {"c", "l"});
     const auto array = fixture.module.types().array_type(record, 2);
     CHECK(offset_of(*fixture.gep(array, {0, 1})) == 8u);
+}
+
+// --- Store-only parameter-alloca coalescing --------------------------------
+//
+// A parameter CIRGen lowers to a `<name>.addr` alloca with one store of that
+// parameter has no observable memory of its own; it aliases the ABI parameter
+// home the prologue already wrote. Layout, frame size, emission and the debug
+// records all read one alias map, so the removed word, the suppressed store and
+// the parameter record cannot disagree. Every other shape keeps its slot.
+
+TEST_CASE("kr216 coalesces a store-only parameter alloca onto its ABI home") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "passthrough", module.types().function_type(i16, {ptr}),
+        Linkage::External);
+    auto* parameter = function->add_parameter(ptr, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(ptr, 0, "p.addr");
+    builder.create_store(parameter, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // Only the parameter home reserves a word; the alloca alias owns none.
+    CHECK(emitted.frame == 2u);
+    // The prologue store is the only write; no address is computed for a copy.
+    CHECK(emitted.assembly.find("ST [SP+0], R2") != std::string::npos);
+    CHECK(emitted.assembly.find("MOV R3, SP") == std::string::npos);
+    // The parameter record still names its ABI home: frame_size - slot.
+    CHECK(emitted.debug_info.find("V passthrough p 2 ptr<i16> 2") !=
+          std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a loaded parameter alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "read", module.types().function_type(i16, {ptr}), Linkage::External);
+    auto* parameter = function->add_parameter(ptr, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(ptr, 0, "p.addr");
+    builder.create_store(parameter, home);
+    auto* loaded = builder.create_load(ptr, home, false, 0, "p.load");
+    auto* value = builder.create_load(i16, loaded, false, 0, "value");
+    builder.create_ret(value);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The parameter word, two loaded words and the alloca's own word.
+    CHECK(emitted.frame == 8u);
+    CHECK(emitted.debug_info.find("V read p 8 ptr<i16> 2") !=
+          std::string::npos);
+}
+
+TEST_CASE("kr216 keeps an address-taken parameter alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    const auto void_type = module.types().void_type();
+    auto* sink = module.add_function(
+        "sink", module.types().function_type(void_type, {ptr}),
+        Linkage::External, true);
+    auto* function = module.add_function(
+        "taken", module.types().function_type(i16, {ptr}), Linkage::External);
+    auto* parameter = function->add_parameter(ptr, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(ptr, 0, "p.addr");
+    builder.create_store(parameter, home);
+    builder.create_call(sink, {home});
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The address escapes to the call, so the alloca keeps its own word.
+    CHECK(emitted.frame == 4u);
+}
+
+TEST_CASE("kr216 keeps a parameter alloca with more than one store") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "twice", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "p.addr");
+    builder.create_store(parameter, home);
+    builder.create_store(parameter, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // Two stores are not one store: the alloca keeps its word.
+    CHECK(emitted.frame == 4u);
+    CHECK(emitted.assembly.find("ST [R3], R2") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a parameter alloca that stores another parameter") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "swapped", module.types().function_type(i16, {i16, i16}),
+        Linkage::External);
+    auto* first = function->add_parameter(i16, "p");
+    auto* second = function->add_parameter(i16, "q");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "p.addr");
+    builder.create_store(second, home);
+    builder.create_ret(first);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The alloca is `p.addr` but the stored value is `q`: no provenance.
+    CHECK(emitted.frame == 6u);
+}
+
+TEST_CASE("kr216 keeps a parameter alloca that stores a non-parameter value") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "filled", module.types().function_type(i16, {i16}), Linkage::External);
+    function->add_parameter(i16, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "p.addr");
+    builder.create_store(module.constant_int(i16, 7), home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    CHECK(emitted.frame == 4u);
+}
+
+TEST_CASE("kr216 keeps a variadic function's parameter alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "variadic",
+        module.types().function_type(i16, {i16}, true), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "x");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "x.addr");
+    builder.create_store(parameter, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    CHECK(emitted.frame == 4u);
+}
+
+TEST_CASE("kr216 keeps a parameter alloca when the function has more than four parameters") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "many", module.types().function_type(i16, {i16, i16, i16, i16, i16}),
+        Linkage::External);
+    for (const auto* name : {"a", "b", "c", "d", "e"}) {
+        function->add_parameter(i16, name);
+    }
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "e.addr");
+    builder.create_store(function->parameters[4].get(), home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    CHECK(emitted.frame == 12u);
+}
+
+TEST_CASE("kr216 keeps a floating-point parameter alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto f32 = module.types().float_type(32);
+    auto* function = module.add_function(
+        "scaled", module.types().function_type(i16, {f32}),
+        Linkage::External);
+    auto* parameter = function->add_parameter(f32, "x");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(f32, 0, "x.addr");
+    builder.create_store(parameter, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // A float parameter home is four bytes, and so is its alloca: no coalescing.
+    CHECK(emitted.frame == 8u);
+}
+
+TEST_CASE("kr216 keeps a two-word parameter alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "wide", module.types().function_type(i16, {i32}), Linkage::External);
+    auto* parameter = function->add_parameter(i32, "x");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i32, 0, "x.addr");
+    builder.create_store(parameter, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    CHECK(emitted.frame == 8u);
+}
+
+TEST_CASE("kr216 keeps a by-value parameter's indirect home alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto record = module.types().struct_type("S", {i16, i16},
+                                                   {"a", "b"});
+    const auto record_pointer = module.types().pointer_type(record);
+    auto* function = module.add_function(
+        "byval", module.types().function_type(i16, {record_pointer}),
+        Linkage::External);
+    auto* parameter = function->add_parameter(record_pointer, "s");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(record_pointer, 0, "s.indirect");
+    builder.create_store(parameter, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The hidden pointer's `.indirect` home is the parameter, not a copy of it.
+    CHECK(emitted.frame == 4u);
+    CHECK(emitted.debug_info.find("I byval s ") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a parameter alloca in a function with a hidden return home") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto record = module.types().struct_type("S", {i16, i16},
+                                                   {"a", "b"});
+    auto* function = module.add_function(
+        "byret", module.types().function_type(record, {i16}),
+        Linkage::External);
+    auto* parameter = function->add_parameter(i16, "x");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "x.addr");
+    builder.create_store(parameter, home);
+    builder.create_ret();
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The aggregate return reserves its hidden destination first; the parameter
+    // home and the alloca keep their words.
+    CHECK(emitted.frame == 6u);
+    CHECK(emitted.debug_info.find("V byret x 4 i16 2") != std::string::npos);
 }

@@ -26,9 +26,18 @@ int outer(int start) {
     return extra;
 }
 
+// A parameter the function never reads: at -O0 CIRGen still spills it to a
+// `hold.argument.addr` alloca, whose only use is the store. The backend
+// coalesces that alloca onto the ABI parameter home, and the debugger scenario
+// reads the parameter back through that home.
+int hold(int argument) {
+    return 5;
+}
+
 int main(void) {
     int base = 3;
     int value = outer(base);
+    hold(5);
     __krc_write(1, "AB", 2);
     char first = 0;
     char second = 0;
