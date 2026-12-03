@@ -510,6 +510,11 @@ Decoded decode(std::span<const std::uint8_t> bytes,
             decoded.immediate = static_cast<std::uint16_t>(bytes[1]) |
                                 (static_cast<std::uint16_t>(bytes[2]) << 8);
         }
+        if ((entry.form == NormalForm::RegDisp || entry.form == NormalForm::StoreDisp) &&
+            b == 13) {
+            decoded.has_frame_offset = true;
+            decoded.frame_offset = static_cast<std::int64_t>(d8);
+        }
         return decoded;
     }
 

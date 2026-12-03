@@ -511,4 +511,10 @@ TEST_CASE(disassembly_resolves_branch_targets_when_the_address_is_known) {
     CHECK(load.ok);
     CHECK(load.has_constant);
     CHECK(load.constant == 0x1220U);
+
+    const std::uint8_t frame_bytes[] = {0xC1, 0x2D, 0xF0};
+    const auto frame = kr232::decode(frame_bytes);
+    CHECK(frame.ok);
+    CHECK(frame.has_frame_offset);
+    CHECK(frame.frame_offset == -16);
 }

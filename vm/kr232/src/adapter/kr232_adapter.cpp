@@ -354,6 +354,8 @@ public:
         out.target = decoded.target;
         out.has_constant = decoded.has_constant;
         out.constant = decoded.constant;
+        out.has_frame_offset = decoded.has_frame_offset;
+        out.frame_offset = decoded.frame_offset;
         const std::string text = decoded.text;
         const auto space = text.find(' ');
         out.mnemonic = space == std::string::npos ? text : text.substr(0, space);

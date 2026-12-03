@@ -54,6 +54,9 @@ struct Decoded {
     // An absolute constant operand, such as `ld Rd,#imm32`, for label lookup.
     bool has_constant = false;
     std::uint32_t constant = 0;
+    // A load/store whose base is the frame pointer, for debug variable lookup.
+    bool has_frame_offset = false;
+    std::int64_t frame_offset = 0;
     Operand op1;                 // the generic form's operands only
     Operand op2;
     std::string text;            // canonical disassembly, lowercase
