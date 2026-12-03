@@ -425,11 +425,11 @@ Legend: **KEEP** unchanged, **EDIT** mechanical, **DROP** left behind.
 | `src/dap/` (966) | DROP | no DAP endpoint in krdbg; the capability is dropped (Q4) |
 | `src/ui/` (debugger GUI), `src/resources/embedded_fonts.cpp`, `src/platform/sdl2/`, `include/kr32/{ui,platform,resources,file_dialog}`, stb/OFL | DROP | the GUI **is** the debugger and the only display host; `gui`/`display`/`--smoke-ui` go with it |
 | `src/cli/cli.cpp` | EDIT | delete the debugger verbs; keep `vm`, `run`, `os`, `size`, `dis`; surface 2 replaces the parser and drops `shell` (decided, [`cli-contract.md`](cli-contract.md) §8) |
-| `tools/krc_image` | DROP | stopgap; tests use in-tree `krc` |
+| `tools/krc_image` | KEEP | the merged tree builds it and every kr32 test image depends on it |
 | `tools/embed_os` | KEEP | generates the embedded OS |
-| `tools/font8x16`, 11 unreferenced examples, 13 orphaned `cmake/Run*.cmake`, `src/vm/threads.cpp` | DROP | dead (G-106) |
+| `tools/font8x16`; 11 unreferenced examples; `cmake/Run*.cmake`; `tests/boundary`; `src/vm/threads.cpp` | MIXED | `font8x16` is deliberately retained as provenance for the live `font10x20` glyphs but is no longer buildable; the 11 examples and the orphaned boundary fixture are deleted; the two referenced `Run*.cmake` remain; `threads.cpp` is gone (G-106). |
 | `kr32os/**` (guest OS) | KEEP | built by `krc` into `build/<preset>/os-images`; no committed images |
-| `tests/` | EDIT | 49 rows today; the drop removes the UI rows, `unit_test_ui`, `debug_dump`, `dap_smoke` (≈41 left); the platform-boundary check re-points |
+| `tests/` | EDIT | the merged tree has 59 `kr32_*` rows: UI/DAP/boundary families are gone, the image/CLI/OS rows remain, and `tests/boundary` is deleted (G-106). |
 | exported targets `kr32::core`, `kr32_container`, `kr32_dis`, `kr32_os_images` | KEEP | krdbg's adapter links four of them |
 | `CMakeLists.txt` | EDIT | keep `KRC_SYSROOT`/`KRC_KR32_RUNTIME_DIR` introspection; drop SDL2/PkgConfig, the DLL copy, CPack, `KR32_BUILD_UI` |
 
@@ -834,12 +834,12 @@ clang test targets, as the compiler's own suite already did.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1211/1211 |
-| Windows Release | 1211/1211 |
-| Linux gcc Debug (mirror) | 1211/1211 |
-| Linux gcc Release (mirror) | 1211/1211 |
-| Linux clang Debug (mirror) | 1211/1211 |
-| Linux ASan/UBSan (mirror) | 1184/1184 (the two release path-hygiene rows do not run) |
+| Windows Debug | 1217/1217 |
+| Windows Release | 1217/1217 |
+| Linux gcc Debug (mirror) | 1217/1217 |
+| Linux gcc Release (mirror) | 1217/1217 |
+| Linux clang Debug (mirror) | 1217/1217 |
+| Linux ASan/UBSan (mirror) | 1215/1215 (the two release path-hygiene rows do not run) |
 
 **P5 exit is met (2026-12-02).** One command, one summary and one exit code per
 platform; the row-count table is asserted on every gate; the sanitizer and clang
@@ -900,12 +900,12 @@ place.
 
 | Gate | Rows |
 |---|---|
-| Windows Debug | 1211/1211 |
-| Windows Release | 1211/1211 |
-| Linux gcc Debug (mirror) | 1211/1211 |
-| Linux gcc Release (mirror) | 1211/1211 |
-| Linux clang Debug (mirror) | 1211/1211 |
-| Linux ASan/UBSan (mirror) | 1209/1209 |
+| Windows Debug | 1217/1217 |
+| Windows Release | 1217/1217 |
+| Linux gcc Debug (mirror) | 1217/1217 |
+| Linux gcc Release (mirror) | 1217/1217 |
+| Linux clang Debug (mirror) | 1217/1217 |
+| Linux ASan/UBSan (mirror) | 1215/1215 |
 | Frozen parity corpus | 216/216 byte-identical |
 | Release archive (build twice, compare, unpack, run) | PASS on Windows and Linux |
 

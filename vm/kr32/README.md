@@ -146,20 +146,16 @@ src/core/          ISA encoding and the CPU, devices, cluster
 src/container/     .kr32 object/image format
 src/dis/           disassembler
 src/debug/         debug information and DebugSession
-src/vm/            runner, host services, thread/futex services
-src/dap/           Debug Adapter Protocol
-src/ui/            portable windowed debugger (no OS/SDL headers)
-src/platform/      SDL2 window and OS boundary
-src/cli/           command dispatcher and runner
+src/vm/            runner, host services and the surface-2 entry
+src/adapter/       krdbg adapter for the in-process debugger
+src/debug/         debug information and fault reports
+src/dis/           disassembler
+app.cpp, vm_run.cpp, commands.cpp  the surface-2 CLI and runner
 kr32os/            the guest BIOS and kernel, built with krc
 tools/             embed_os and font8x16 host generators
-tests/             unit, integration, boundary
-cmake/             build helpers and the platform-boundary check
+tests/             unit tests, fixtures and CLI rows
 third_party/       vendored headers and local SDK notes
 ```
-
-`src/platform` is the only OS/SDL boundary; `tests/boundary` enforces that
-`src/ui` never includes an OS or SDL header.
 
 ## Dependencies
 
