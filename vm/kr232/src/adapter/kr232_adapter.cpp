@@ -336,7 +336,8 @@ public:
             return false;
         }
         const kr232::Decoded decoded =
-            kr232::decode(std::span<const std::uint8_t>(bytes, available));
+            kr232::decode(std::span<const std::uint8_t>(bytes, available),
+                          static_cast<std::uint32_t>(address));
         out = InstructionView{};
         out.address = address;
         if (!decoded.ok) {

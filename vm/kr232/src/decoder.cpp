@@ -36,10 +36,30 @@ std::string hex(std::uint64_t value, bool pad4 = false) {
     return buffer;
 }
 
-std::string decimal(std::int64_t value) { return std::to_string(value); }
+// Every immediate the disassembler prints is hexadecimal. A negative value keeps
+// an explicit minus sign rather than wrapping to a width-dependent pattern.
+std::string signed_hex(std::int64_t value, bool force_sign = false) {
+    const bool negative = value < 0;
+    const std::uint64_t magnitude =
+        negative ? static_cast<std::uint64_t>(-(value + 1)) + 1u
+                 : static_cast<std::uint64_t>(value);
+    std::string text = negative ? "-0x" : (force_sign ? "+0x" : "0x");
+    const std::string digits = hex(magnitude);
+    text += digits.substr(2);
+    return text;
+}
 
-// A signed displacement is written the way the ISA writes one: `+8`, `-3`.
-std::string displacement(std::int64_t value) { return (value < 0 ? "" : "+") + decimal(value); }
+std::string address_hex(std::uint32_t value) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof buffer, "0x%08x", value);
+    return buffer;
+}
+
+// A signed memory displacement keeps the ISA's decimal spelling, because the
+// assembler round-trip table names it that way. Immediates use signed_hex below.
+std::string displacement(std::int64_t value) {
+    return (value < 0 ? "" : "+") + std::to_string(value);
+}
 
 // The operand syntax of one compact register-form opcode.
 enum class CompactForm { Binary, Unary, Load, Store, Jump };
@@ -256,7 +276,16 @@ Decoded make(OpClass kind, unsigned length, std::uint8_t opcode, std::string tex
 
 }  // namespace
 
-Decoded decode(std::span<const std::uint8_t> bytes) {
+Decoded decode(std::span<const std::uint8_t> bytes,
+               std::optional<std::uint32_t> address) {
+    const auto branch_target = [&](unsigned length, std::int64_t disp) {
+        if (address.has_value()) {
+            return address_hex(static_cast<std::uint32_t>(
+                *address + static_cast<std::uint32_t>(length) +
+                static_cast<std::uint32_t>(disp)));
+        }
+        return signed_hex(disp, true);
+    };
     if (bytes.empty()) {
         return fail(bytes, 0, "end of input");
     }
@@ -387,11 +416,11 @@ Decoded decode(std::span<const std::uint8_t> bytes) {
         }
         std::string text;
         if (cond <= 13) {
-            text = std::string("b") + kConditions[cond] + " " + displacement(disp);
+            text = std::string("b") + kConditions[cond] + " " + branch_target(2, disp);
         } else if (cond == 14) {
-            text = "call " + displacement(disp);
+            text = "call " + branch_target(2, disp);
         } else {
-            text = "bra " + displacement(disp);
+            text = "bra " + branch_target(2, disp);
         }
         auto decoded = make(OpClass::CompactBranch, 2, first, text);
         decoded.op = static_cast<std::uint8_t>(cond);
@@ -418,7 +447,7 @@ Decoded decode(std::span<const std::uint8_t> bytes) {
                 text += " [" + reg(b) + displacement(d8) + "], " + reg(a);
                 break;
             case NormalForm::RegSigned8:
-                text += " " + reg(a) + ", #" + decimal(d8);
+                text += " " + reg(a) + ", #" + signed_hex(d8);
                 break;
             case NormalForm::RegUnsigned8:
                 text += " " + reg(a) + ", #" + hex(bytes[2]);
@@ -429,7 +458,7 @@ Decoded decode(std::span<const std::uint8_t> bytes) {
             case NormalForm::BranchRel: {
                 const auto rel = static_cast<std::int16_t>(static_cast<std::uint16_t>(bytes[1]) |
                                                            (static_cast<std::uint16_t>(bytes[2]) << 8));
-                text += " " + displacement(rel);
+                text += " " + branch_target(3, rel);
                 break;
             }
             case NormalForm::PcDisp:
@@ -706,8 +735,8 @@ Decoded decode(std::span<const std::uint8_t> bytes) {
             }
             const auto mask = static_cast<std::uint16_t>(bytes[mask_at]) |
                               (static_cast<std::uint16_t>(bytes[mask_at + 1]) << 8);
-            const std::string frame_text = frame < 0x1000 ? decimal(frame) : hex(frame);
-            const std::string mask_text = mask == 0 ? "0" : hex(mask, true);
+            const std::string frame_text = hex(frame);
+            const std::string mask_text = hex(mask);
             auto decoded = make(OpClass::Enter, length, first,
                                 "enter #" + frame_text + ", #" + mask_text);
             decoded.immediate = frame;

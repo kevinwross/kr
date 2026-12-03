@@ -483,7 +483,8 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
                     bytes[i] = byte;
                 }
             }
-            const kr232::Decoded decoded = kr232::decode(std::span<const std::uint8_t>(bytes));
+            const kr232::Decoded decoded =
+                kr232::decode(std::span<const std::uint8_t>(bytes), step_pc);
             trace.emplace_back(step_pc, decoded.ok ? decoded.text : std::string("(data)"));
             if (trace.size() > 40) {
                 trace.pop_front();

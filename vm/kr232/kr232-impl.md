@@ -581,7 +581,7 @@ Next: `Machine` and its tests in one piece, then the per-vector state table.
 
 Host: CROSBY (Windows, `windows-msvc`)
 Changed: `Decoded` gains an `Operand` pair, and the decoder fills it where the text alone does not identify the operands — the `F0` generic form's two specifiers (mode, register, extension), and `F4`/`F5`/`FA`'s addressing mode, `Fd` and `Rb`. Without it an executor would have to re-parse the bytes the decoder has already parsed.
-Also: `decode()` lost its `address` parameter. It existed for an absolute rendering of a branch target, and this text form is relative by design — `jmp +6`, not `jmp 0x0206`. Keeping an unused parameter behind a `(void)` cast would have been a warning silenced rather than a decision made.
+Also: `decode()` lost its `address` parameter. It existed for an absolute rendering of a branch target, and this text form is relative by design — `jmp +6`, not `jmp 0x0206`. Keeping an unused parameter behind a `(void)` cast would have been a warning silenced rather than a decision made. (Revisited 2026-12-03: the parameter is back as an optional disassembly context; the executor still uses the relative default.)
 Ran: Windows build clean under `/W4 /WX`, `ctest` 3 of 3, 15 cases and 0 failed checks. The vector case still finds and matches all 81.
 Found: one test run reported the unit case at 7.7 s and the next at 0.06 s on the same binary — a scanner or the build itself competing, not the code; recorded so a later session does not chase it as a regression.
 Stopped: `execute()` again, and deliberately. It is one table — every class, every Normal op, the generic modes, the frame instructions — and the header without its implementation was removed rather than left untracked, so the tree is clean at this commit.
@@ -3570,3 +3570,5 @@ kr232 subdirectory now needs the `krc-display` package in krdbg's prefix, and th
 display.
 
 - **2026-11-28T14:19:05-08:00** — `krc_cycles()` is in `crt0.s` and `crt0_user.s` as `rdcycle; ret`, exposing the ISA's user-mode cycle counter to C as `<krc/cycles.h>`.
+
+- **2026-12-03T07:20:00-08:00** — **Disassembly formatting follows the reader, not the executor.** `decode()` now takes an optional instruction address. With an address it renders compact and normal branch/call targets as absolute addresses and prints signed immediates in hex; without one it keeps the relative text the executor caches. The kr232 CLI, trace output and debugger adapter pass the address, while memory displacements keep the decimal spelling the assembly round-trip table requires. The kr232 ISA text form is unchanged; only the disassembly presentation changed.

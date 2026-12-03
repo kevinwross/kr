@@ -49,7 +49,7 @@ void disassemble(const std::vector<std::uint8_t>& bytes, std::uint32_t base,
         const std::uint32_t remaining = size - offset;
         const std::uint8_t* at = bytes.data() + base + offset;
         const auto span = std::span<const std::uint8_t>(at, remaining < 8 ? remaining : 8);
-        const Decoded decoded = decode(span);
+        const Decoded decoded = decode(span, address + offset);
         if (!decoded.ok || decoded.length == 0 || decoded.length > remaining) {
             std::printf("0x%08x: %02x          .byte 0x%02x\n", address + offset, at[0], at[0]);
             ++offset;
@@ -116,7 +116,7 @@ void print_disassembly(const std::vector<std::uint8_t>& bytes, std::uint32_t bas
         const std::uint32_t remaining = static_cast<std::uint32_t>(bytes.size()) - offset;
         const std::uint8_t* at = bytes.data() + offset;
         const auto span = std::span<const std::uint8_t>(at, remaining < 8 ? remaining : 8);
-        const Decoded decoded = decode(span);
+        const Decoded decoded = decode(span, base + offset);
         if (!decoded.ok || decoded.length == 0 || decoded.length > remaining) {
             char two[3] = {};
             std::snprintf(two, sizeof two, "%02x", at[0]);

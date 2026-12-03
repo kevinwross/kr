@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -54,6 +55,11 @@ struct Decoded {
 // Decodes one instruction from `bytes`. A reserved or truncated encoding
 // returns ok = false with `length` set to the bytes consumed (0 when the first
 // byte is not an opcode) and a short reason in `text`.
-[[nodiscard]] Decoded decode(std::span<const std::uint8_t> bytes);
+//
+// When `address` is supplied, branch and call operands render their absolute
+// target in that address space. Without it they keep the ISA's relative form, so
+// the executor's cached text is independent of where the image was loaded.
+[[nodiscard]] Decoded decode(std::span<const std::uint8_t> bytes,
+                             std::optional<std::uint32_t> address = std::nullopt);
 
 }  // namespace kr232

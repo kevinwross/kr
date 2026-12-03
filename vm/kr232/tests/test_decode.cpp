@@ -474,3 +474,31 @@ TEST_CASE(disassembly_names_every_appendix_vector) {
         CHECK(actual == expected);
     }
 }
+
+TEST_CASE(disassembly_formats_immediates_as_hex) {
+    const std::uint8_t sub_bytes[] = {0xC8, 0x60, 0x1C};
+    const auto sub = kr232::decode(sub_bytes);
+    CHECK(sub.ok);
+    CHECK(sub.text == "sub r6, #0x1c");
+
+    const std::uint8_t add_bytes[] = {0xC7, 0x60, 0x02};
+    const auto add = kr232::decode(add_bytes);
+    CHECK(add.ok);
+    CHECK(add.text == "add r6, #0x2");
+}
+
+TEST_CASE(disassembly_resolves_branch_targets_when_the_address_is_known) {
+    const std::uint8_t call_bytes[] = {0xD0, 0x06, 0x00};
+    const auto relative = kr232::decode(call_bytes);
+    CHECK(relative.ok);
+    CHECK(relative.text == "call +0x6");
+
+    const auto absolute = kr232::decode(call_bytes, std::uint32_t{0x100});
+    CHECK(absolute.ok);
+    CHECK(absolute.text == "call 0x00000109");
+
+    const std::uint8_t branch_bytes[] = {0xB4, 0x03};
+    const auto branch = kr232::decode(branch_bytes, std::uint32_t{0x100});
+    CHECK(branch.ok);
+    CHECK(branch.text == "bge 0x00000105");
+}
