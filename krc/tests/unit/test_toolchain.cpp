@@ -532,15 +532,15 @@ TEST_CASE("A function's definition line maps to its entry address") {
     }
 }
 
-TEST_CASE("A recorded loop local keeps its KDBG home while its body reads are forwarded") {
-    // G-215: at -O2 the optimiser may replace a loop body's second and third reads
-    // of a recorded local with the first read, but a named variable's frame home
-    // must survive: KDBG still describes the slot, and the store that maintains it
-    // is still emitted. The V record's own offset is used to find the slot in the
-    // assembly, so this pins the promise the debugger relies on rather than a
-    // particular frame layout: the body still reads the slot once (its first
-    // read), the latch still reads it (the value it increments), and the two
-    // assignments still write it.
+TEST_CASE("A recorded loop local's frame home and register range agree at the edges") {
+    // G-215 closure. At -O2 the loop counter is kept in a callee-saved register
+    // inside the loop, described by a `P`/Location record, while every assignment
+    // still writes the frame home the `V` record names. The two descriptions have
+    // to agree at the range edges: the register is seeded in the preheader so it
+    // already holds the variable at the header label the range starts on, and the
+    // latch stores before the exit label so a read outside the range is the slot.
+    // The slot offset comes from the `V` record and the labels from the link
+    // symbols, so the assertions do not depend on a particular frame layout.
     const std::string text =
         "int walk(int *data, int limit) {\n"
         "    int total = 0;\n"
@@ -582,6 +582,41 @@ TEST_CASE("A recorded loop local keeps its KDBG home while its body reads are fo
     REQUIRE_MESSAGE(index != nullptr, "KDBG lost the recorded local's V record");
     CHECK(index->offset > 0);
 
+    // The home stays usable: no VarInfo flag bit 2, so a reader outside the range
+    // reads the slot rather than reporting the variable unavailable.
+    bool slot_unusable = false;
+    for (const auto& info : image.variable_info) {
+        if (info.function == "walk" && info.name == "index") {
+            slot_unusable = (info.flags & 0x4U) != 0U;
+        }
+    }
+    CHECK_FALSE(slot_unusable);
+
+    // One register range, over the loop, for the recorded local.
+    REQUIRE(image.locations.size() == 1);
+    const auto& range = image.locations.front();
+    CHECK(range.function == "walk");
+    CHECK(range.name == "index");
+    CHECK_FALSE(range.fp);
+    CHECK(range.reg == 8);
+    const auto symbol_address = [&built](const std::string& name) -> std::uint64_t {
+        for (const auto& symbol : built.symbols) {
+            if (symbol.name == name) {
+                return symbol.value;
+            }
+        }
+        return 0;
+    };
+    const auto header = symbol_address(".Lwalk.for.cond");
+    const auto exit = symbol_address(".Lwalk.for.end");
+    REQUIRE_MESSAGE(header != 0, "the header label is not in the link symbols");
+    REQUIRE_MESSAGE(exit != 0, "the exit label is not in the link symbols");
+    // The half-open range is exactly [header, exit): the register is seeded before
+    // the header, and the latch's store has run before the exit is reached.
+    CHECK(range.start == header);
+    CHECK(range.end == exit);
+    CHECK(range.start < range.end);
+
     // Only the function's own body: a slot offset is not unique across functions.
     const auto begin = compiled.assembly.find(".Lwalk.begin:");
     const auto finish = compiled.assembly.find(".Lwalk.end:");
@@ -604,11 +639,126 @@ TEST_CASE("A recorded loop local keeps its KDBG home while its body reads are fo
         }
         return total;
     };
-    // One read in the header, one in the body, one in the latch: the body's
-    // repeated reads are one value. The debug home is still written at both
-    // assignments, so a breakpoint in the function reads the slot.
-    CHECK_MESSAGE(count("LOAD ", slot) == 3, body);
+    // No read of the slot survives: the register carries every loop read. Both
+    // assignments still write it, so the V/`W` description outside the range is
+    // true at every instruction boundary; the latch writes the same register the
+    // next iteration reads.
+    CHECK_MESSAGE(count("LOAD ", slot) == 0, body);
     CHECK_MESSAGE(count("STORE ", slot) == 2, body);
+    CHECK_MESSAGE(body.find("MOV R8, #0") != std::string::npos, body);
+    CHECK_MESSAGE(count("STORE ", "R8, " + slot) == 1, body);
+    // R8 is callee-saved, so the function saves it in the prologue and restores
+    // it on the way out; a caller never sees the promotion.
+    CHECK_MESSAGE(body.find("STORE R8, [R7 + ") != std::string::npos, body);
+    CHECK_MESSAGE(body.find("LOAD R8, [R7 + ") != std::string::npos, body);
+    // The bridge is the producer's own spelling of that range; the linker turns
+    // it into the KDBG record the test decoded above.
+    CHECK_MESSAGE(compiled.debug_info.find(
+                      "P walk index R8 .Lwalk.for.cond .Lwalk.for.end") !=
+                      std::string::npos,
+                  compiled.debug_info);
+}
+
+namespace {
+
+// Compiles one translation unit for KR32 at `level` and decodes its KDBG image,
+// so a refusal case can assert that no register range was claimed.
+struct DecodedBuild {
+    bool ok = false;
+    std::string error;
+    krc::debug::KdbgImage image;
+    std::string assembly;
+};
+
+DecodedBuild decode_kr32(const std::string& text, int level) {
+    DecodedBuild decoded;
+    krc::toolchain::Options options;
+    options.optimize = level;
+    options.target = krc::toolchain::Target::Kr32;
+    const auto compiled = krc::toolchain::compile(source("probe.c", text), options);
+    if (!compiled.ok) {
+        decoded.error = compiled.error;
+        return decoded;
+    }
+    decoded.assembly = compiled.assembly;
+    const auto built = krc::toolchain::build(
+        std::vector<krc::toolchain::Source>{source("probe.c", text)}, options);
+    if (!built.ok) {
+        decoded.error = built.error;
+        return decoded;
+    }
+    if (!krc::debug::decode_kdbg_image(built.image, decoded.image, decoded.error)) {
+        return decoded;
+    }
+    decoded.ok = true;
+    return decoded;
+}
+
+}  // namespace
+
+TEST_CASE("A loop with a call in it keeps its counter in the frame") {
+    // The register this producer claims is callee-saved, but it only reasons
+    // about code it can see: a call inside the loop could clobber it (a
+    // hand-written callee need not honour the ABI), so the loop is refused and
+    // no Location record is emitted. Two call sites keep `helper` from being
+    // inlined, which is what makes the call stay in the loop.
+    const std::string text =
+        "int helper(int value) { return value + 1; }\n"
+        "int loop(int limit) {\n"
+        "    int total = 0;\n"
+        "    for (int index = 0; index < limit; ++index) {\n"
+        "        total += helper(index) + helper(index + 1);\n"
+        "    }\n"
+        "    return total;\n"
+        "}\n"
+        "int main(void) { return loop(3) + loop(4); }\n";
+    const auto decoded = decode_kr32(text, 2);
+    REQUIRE_MESSAGE(decoded.ok, decoded.error);
+    CHECK(decoded.image.locations.empty());
+    CHECK(decoded.assembly.find("CALL helper") != std::string::npos);
+}
+
+TEST_CASE("A counter read after the loop keeps its frame home") {
+    // The same producer refuses a load outside the loop: the `P` range would not
+    // cover it, so the read has to stay a frame load. Refusing the promotion
+    // keeps one description of the variable true everywhere rather than two that
+    // disagree after the loop.
+    const std::string text =
+        "int counted(int limit) {\n"
+        "    int index;\n"
+        "    for (index = 0; index < limit; ++index) {\n"
+        "    }\n"
+        "    return index;\n"
+        "}\n"
+        "int main(void) { return counted(3) + counted(4); }\n";
+    const auto decoded = decode_kr32(text, 2);
+    REQUIRE_MESSAGE(decoded.ok, decoded.error);
+    CHECK(decoded.image.locations.empty());
+}
+
+TEST_CASE("The register range is produced at -O1 as well as -O2") {
+    // The producer lives in the allocation stage, which both optimising levels
+    // run; the range is the same loop. At -O0 there is no allocation, so the
+    // promise is deliberately absent there too.
+    const std::string text =
+        "int walk(int *data, int limit) {\n"
+        "    int total = 0;\n"
+        "    for (int index = 0; index < limit; ++index) {\n"
+        "        data[index] = index + index;\n"
+        "        total += index;\n"
+        "    }\n"
+        "    return total;\n"
+        "}\n"
+        "int main(void) { return walk((int *)0, 4) + walk((int *)0, 5); }\n";
+    const auto optimized = decode_kr32(text, 1);
+    REQUIRE_MESSAGE(optimized.ok, optimized.error);
+    REQUIRE(optimized.image.locations.size() == 1);
+    CHECK(optimized.image.locations.front().function == "walk");
+    CHECK(optimized.image.locations.front().name == "index");
+
+    const auto plain = decode_kr32(text, 0);
+    REQUIRE_MESSAGE(plain.ok, plain.error);
+    CHECK(plain.image.locations.empty());
 }
 
 namespace {

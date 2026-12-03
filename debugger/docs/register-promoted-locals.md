@@ -5,23 +5,38 @@ below describe the tree before the implementation; the implemented state is:
 Track A landed for kr232 (recorded allocas are never promoted, recorded stores
 survive the peepholes, V/W/K and function records are complete), the krdbg
 Location consumer landed (`LocationInfo`, range selection, `<optimized out>`,
-caller-frame unavailability), and no backend emits `P` yet. kr232's debug default
-is now `-O2`; named locals keep home slots, but small internal helpers may be
-inlined and lose their frames. The `-O2` paragraphs below record the pre-fix
-audit and are not current behaviour.
+caller-frame unavailability), and a `P` producer landed for KR32's loop-carried
+recorded local (Track B, narrow shape; see the 2026-12-02 updates below). kr232's
+debug default is now `-O2`; named locals keep home slots, but small internal
+helpers may be inlined and lose their frames. The `-O2` paragraphs below record
+the pre-fix audit and are not current behaviour.
 
 **Update 2026-12-02 (G-215, partial).** The merged krc's `eliminate_redundant_loads`
 now also replaces a load with an earlier load of the same non-escaping slot in the
 same block when no store sits between (`src/ir/passes.cpp`). At `-O2` this removes a
 loop body's second and third reads of a recorded loop variable while every store and
-the alloca stay, so the `V` record and its half-open-free frame home remain true:
-`walk.index` keeps frame offset 24 across the change and the two assignments still
-write that slot. The cross-block read (the loop header's and the latch's read of the
-value the previous iteration stored) still costs a frame load and needs either a
-register location (`P`, no producer yet) or a backend that pins the loop-carried
-value; a `phi` does not help because KR32 gives a phi a frame slot, not a register.
-The remaining G-215 work is therefore the register-location producer, not another
-IR forwarding pass.
+the alloca stay, so the `V` record and its frame home remain true: `walk.index`
+keeps frame offset 24 across the change and the two assignments still write that
+slot. The cross-block read still needed a register-location producer.
+
+**Update 2026-12-02 (G-215 closed).** The KR32 backend now emits that producer for
+one shape: a recorded local that is a linear counted loop's counter
+(`Kr32Backend::allocate_loop_local`, `krc/src/backend/kr32_backend.cpp`,
+`krc/docs/optimize.md` §3.7). It proves the shape first — one constant seed store
+that is the preheader's last instruction before the branch, a single-successor
+body chain, one in-place increment in the latch, no call inside the loop, no use
+of the incremented value outside it — keeps the counter in a callee-saved register
+(R8/R9/R10, saved and restored through the existing slots), skips the loop's frame
+loads, and records `P <function> <name> R<n> <header label> <exit label>`. The
+`V` record and **every** store stay, and the `W` flag stays 0: the register is
+seeded before the header label and the latch's store runs before the exit label,
+so the frame home and the register agree at both edges and a consumer needs no
+"home unusable" flag. `walk.index` becomes `R8` over the loop and its home slot
+is still written; a breakpoint inside the loop reads the register, one after it
+reads the slot. The `P` spelling the linker already parsed (`linker.cpp`, `P`
+case) and the krdbg `LocationInfo` consumer now have a real producer for this
+shape. Wider promotion of named locals still waits on the machine IR/allocator
+(ADR 0051), and kr232 still emits no `P`: the producer is per-backend.
 
 **Question.** KR32 and its compilers coped with register promotion so a promoted local
 still appears in the debugger's Variables window. How did that work end to end, what do
@@ -30,8 +45,10 @@ kr232 and krdbg do today, and what is the kr232 equivalent?
 **Answer in one paragraph.** The coping is not a `P` record today: krc refuses to
 promote a *named source variable* at `-O0`/`-O1`, so the local keeps a frame home and
 its `V`/`W` records stay true. `P` (register location over a half-open range) exists in
-the format and in the linker, is consumed by the KR32 VM, and has **no producer** in
-krc; krdbg **decodes but discards** it. kr232 inherits the same `-O1` protection but
+the format and in the linker, is consumed by the KR32 VM, and at this audit has
+**no producer** in krc; krdbg **decoded but discarded** it. (Both changed on
+2026-12-02: the KR32 loop-local producer landed and krdbg applies its ranges; see the
+updates above.) kr232 inherits the same `-O1` protection but
 breaks three other links in the chain: its text peepholes delete stores to named
 locals, it lists compiler temporaries as locals, and it emits no function record for
 static functions; at `-O2` it promotes named locals and every variable disappears.
@@ -161,7 +178,8 @@ In krc, the bridge parser and KDBG encoding exist and are frozen into v1.1:
 - KDBG v1.1 carries `Location` tag 9 / `Location64` tag 18 in `.kdbg_loc`
   (`krcompiler/include/krc/debug/kdbg.h:49-58`, `:114-136`;
   `krcompiler/docs/symbols.md:114-135`);
-- **no krc path emits one**: `kdbg.h:49-50` says so, and ADR 0052 records
+- **no krc path emitted one at this audit** (the KR32 loop-local producer landed
+  2026-12-02): `kdbg.h:49-50` says so, and ADR 0052 records
   "The compiler still does not emit `P`" (`0052-...md:22-23`), as does the v1.1
   implementation log (`krcompiler/docs/kdbg-v1-1-log.md:57-104`, `:128-134`,
   `:199-200`). The producer is deferred to a separate promotion change.
@@ -292,7 +310,8 @@ already there stay in place:
   (`adapters/kr232/kr232_adapter.cpp:183-197`, `:408-435`), which map exactly onto
   `KdbgLocation.reg`/`fp`.
 
-No backend emits a `Location` record yet, so the path is proven by synthetic
+No backend emitted a `Location` record at this audit (the KR32 loop-local
+producer landed 2026-12-02), so the path is proven by synthetic
 `DebugInfo` and hand-built KDBG payloads (`tests/test_session.cpp`,
 `tests/test_kdbg.cpp`).
 
@@ -442,7 +461,8 @@ register-resident codegen.
 
 **Status:** implemented (2026-11-27), including the translation, PC-aware selection,
 frame handling, `members()` through the resolved location, the Variables display,
-and the synthetic/hand-built-payload tests. The producer remains the open half.
+and the synthetic/hand-built-payload tests. The general producer remains the open
+half; the KR32 loop-local producer landed 2026-12-02.
 
 1. **Model.** Add a live-range record to the neutral model, matching the PLAN's v1.1
    `Location` record shape (`PLAN.md:1185-1194`):

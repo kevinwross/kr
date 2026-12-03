@@ -1,6 +1,7 @@
 #include "backend/kr32_backend.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -43,6 +44,25 @@ std::uint64_t round_up(std::uint64_t value, std::uint64_t alignment) {
 
 std::string register_name(std::size_t index) {
     return "R" + std::to_string(index);
+}
+
+// A recorded source variable is the alloca IRGen named `<variable>.addr`; a
+// shadowed declaration keeps a numeric suffix after the marker (`x.addr.4`). The
+// spelling decides whether the backend writes a `V` record for the object, which
+// is the same rule `src/ir/passes.cpp` uses to refuse promoting one.
+bool is_recorded_variable_name(const std::string& name) {
+    const auto marker = name.find(".addr");
+    if (marker == std::string::npos) {
+        return false;
+    }
+    const std::string tail = name.substr(marker + 5);
+    if (tail.empty()) {
+        return true;
+    }
+    return tail.front() == '.' && tail.size() > 1 &&
+           std::all_of(tail.begin() + 1, tail.end(), [](char character) {
+               return std::isdigit(static_cast<unsigned char>(character)) != 0;
+           });
 }
 
 // A 64-bit integer is wider than the KR32 word. Such a value occupies two
@@ -1576,6 +1596,11 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
             if (folded_conditions_.count(instruction.get()) != 0) {
                 continue;
             }
+            // A read this loop keeps in its pinned register has no code of its
+            // own: every use reads the register, so the frame load disappears.
+            if (loop_local_ && loop_local_->loads.count(instruction.get()) != 0) {
+                continue;
+            }
             // A phi's value is written on the edge into its block, not here.
             if (instruction->opcode == ir::Opcode::Phi) {
                 continue;
@@ -1590,6 +1615,15 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
                 add_debug_line(label, instruction->debug);
             }
             emit_instruction(out, function, layout, *instruction);
+            // The last store before the loop seeds the pinned register with the
+            // value it just wrote, so the register already holds the variable at
+            // the header label the `P` range starts on.
+            if (loop_local_ && instruction.get() == loop_local_->init_store) {
+                const auto* seed =
+                    static_cast<const ir::ConstantInt*>(instruction->operands[0]);
+                emit_move(out, register_from_name(register_name(loop_local_->reg)),
+                          machine::Operand::immediate(seed->value));
+            }
         }
     }
 
@@ -1719,6 +1753,18 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
                            function.name + " 0x0" + std::string(1, '\0');
         }
     }
+    // E9: the register-location record for a loop counter this function keeps in
+    // a callee-saved register. The frame home above is still written by every
+    // assignment, so the two descriptions agree outside the half-open range, and
+    // a consumer inside it reads the register. No `W` flag is set: the slot stays
+    // usable everywhere, which is what makes the range edges truthful.
+    if (loop_local_) {
+        debug_info_ += "P " + function.name + " " + loop_local_->name + " R" +
+                       std::to_string(loop_local_->reg) + " " +
+                       block_label(function, *loop_local_->header) + " " +
+                       block_label(function, *loop_local_->exit) +
+                       std::string(1, '\0');
+    }
 
     out += ".L" + function.name + ".ret:\n";
     for (std::size_t index = callee_saved_.size(); index > 0; --index) {
@@ -1764,6 +1810,7 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
 void Kr32Backend::compute_allocation(const ir::Function& function) const {
     allocated_registers_.clear();
     callee_saved_.clear();
+    loop_local_.reset();
     if (!optimizes(level_)) {
         return;
     }
@@ -1810,6 +1857,7 @@ void Kr32Backend::compute_allocation(const ir::Function& function) const {
     keep_local_allocations(function, allocation, call_like, allocated_registers_);
     coalesce_call_arguments(function);
     allocate_callee_saved(function);
+    allocate_loop_local(function);
 }
 
 void Kr32Backend::allocate_callee_saved(const ir::Function& function) const {
@@ -1943,6 +1991,400 @@ void Kr32Backend::allocate_callee_saved(const ir::Function& function) const {
         allocated_registers_[candidates[index].value] =
             static_cast<std::uint32_t>(8 + index);
         callee_saved_.push_back(static_cast<unsigned>(8 + index));
+    }
+}
+
+void Kr32Backend::allocate_loop_local(const ir::Function& function) const {
+    loop_local_.reset();
+    if (!optimizes(level_) || callee_saved_.size() >= 3) {
+        return;
+    }
+    const auto successors_of = [](const ir::Instruction& terminator) {
+        std::vector<const ir::BasicBlock*> targets;
+        targets.reserve(terminator.successors.size() +
+                        terminator.switch_cases.size());
+        for (const auto* successor : terminator.successors) {
+            targets.push_back(successor);
+        }
+        for (const auto& entry : terminator.switch_cases) {
+            if (entry.second != nullptr) {
+                targets.push_back(entry.second);
+            }
+        }
+        return targets;
+    };
+    std::unordered_map<const ir::BasicBlock*, std::size_t> block_order;
+    std::unordered_map<const ir::BasicBlock*, std::vector<const ir::BasicBlock*>>
+        predecessors;
+    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+        if (!function.blocks[index]) {
+            continue;
+        }
+        block_order.emplace(function.blocks[index].get(), index);
+        predecessors.emplace(function.blocks[index].get(),
+                             std::vector<const ir::BasicBlock*>{});
+    }
+    for (const auto& block : function.blocks) {
+        if (!block || !block->terminator()) {
+            continue;
+        }
+        for (const auto* successor : successors_of(*block->terminator())) {
+            const auto found = predecessors.find(successor);
+            if (found != predecessors.end()) {
+                found->second.push_back(block.get());
+            }
+        }
+    }
+    const auto order_of = [&](const ir::BasicBlock* block) {
+        const auto found = block_order.find(block);
+        return found == block_order.end() ? block_order.size() : found->second;
+    };
+
+    // A linear counted loop: a header that tests and leaves, a single-successor
+    // chain, and one unconditional branch from the last block back to the header.
+    struct LoopShape {
+        const ir::BasicBlock* header = nullptr;
+        const ir::BasicBlock* exit = nullptr;
+        const ir::BasicBlock* preheader = nullptr;
+        std::vector<const ir::BasicBlock*> body;
+        std::unordered_set<const ir::BasicBlock*> blocks;
+    };
+    std::vector<LoopShape> loops;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        const auto* terminator = block->terminator();
+        if (!terminator || terminator->opcode != ir::Opcode::CondBr ||
+            terminator->successors.size() != 2) {
+            continue;
+        }
+        for (int side = 0; side < 2; ++side) {
+            const auto* inside = terminator->successors[side];
+            const auto* outside = terminator->successors[1 - side];
+            if (!inside || !outside || inside == outside) {
+                continue;
+            }
+            std::vector<const ir::BasicBlock*> body;
+            std::unordered_set<const ir::BasicBlock*> visited{block.get()};
+            const ir::BasicBlock* current = inside;
+            bool closed = false;
+            while (current != nullptr && visited.insert(current).second) {
+                body.push_back(current);
+                const auto* step = current->terminator();
+                if (!step || step->opcode != ir::Opcode::Br ||
+                    step->successors.size() != 1) {
+                    break;
+                }
+                current = step->successors[0];
+                if (current == block.get()) {
+                    closed = true;
+                    break;
+                }
+            }
+            if (!closed || body.empty()) {
+                continue;
+            }
+            // Every body block has exactly the previous block (or the header) as
+            // its only predecessor, so the chain is the whole loop and nothing
+            // jumps into its middle.
+            bool linear = true;
+            for (std::size_t index = 0; index < body.size() && linear; ++index) {
+                const auto* expected = index == 0 ? block.get() : body[index - 1];
+                const auto& sources = predecessors.find(body[index])->second;
+                linear = sources.size() == 1 && sources.front() == expected;
+            }
+            if (!linear) {
+                continue;
+            }
+            const auto& header_sources = predecessors.find(block.get())->second;
+            if (header_sources.size() != 2) {
+                continue;
+            }
+            // One predecessor is the latch; the other is the block the seed store
+            // lives in.
+            const auto* preheader =
+                header_sources[0] == body.back()
+                    ? header_sources[1]
+                    : header_sources[1] == body.back() ? header_sources[0] : nullptr;
+            if (preheader == nullptr) {
+                continue;
+            }
+            // The emitted text follows the block order, so the half-open range the
+            // P record names only runs forward when the header precedes the exit.
+            if (!(order_of(preheader) < order_of(block.get()) &&
+                  order_of(block.get()) < order_of(body.front()) &&
+                  order_of(body.back()) < order_of(outside))) {
+                continue;
+            }
+            bool ascending = true;
+            for (std::size_t index = 1; index < body.size(); ++index) {
+                if (order_of(body[index - 1]) >= order_of(body[index])) {
+                    ascending = false;
+                }
+            }
+            if (!ascending) {
+                continue;
+            }
+            LoopShape shape;
+            shape.header = block.get();
+            shape.exit = outside;
+            shape.preheader = preheader;
+            shape.body = std::move(body);
+            shape.blocks.insert(block.get());
+            for (const auto* member : shape.body) {
+                shape.blocks.insert(member);
+            }
+            loops.push_back(std::move(shape));
+        }
+    }
+    if (loops.empty()) {
+        return;
+    }
+
+    // Candidate objects, in block and instruction order so the choice is stable.
+    std::vector<const ir::Instruction*> allocas;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction || instruction->opcode != ir::Opcode::Alloca ||
+                instruction->is_volatile || !instruction->allocated_type) {
+                continue;
+            }
+            const auto type = instruction->allocated_type;
+            if (type->kind != ir::TypeKind::Integer || type->bits != 32 ||
+                !is_recorded_variable_name(instruction->name)) {
+                continue;
+            }
+            allocas.push_back(instruction.get());
+        }
+    }
+
+    for (const auto* alloca : allocas) {
+        std::vector<const ir::Instruction*> loads;
+        std::vector<const ir::Instruction*> stores;
+        bool private_address = true;
+        for (const auto& block : function.blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (!instruction) {
+                    continue;
+                }
+                bool touches = false;
+                for (const auto* operand : instruction->operands) {
+                    touches = touches || operand == alloca;
+                }
+                if (!touches) {
+                    continue;
+                }
+                const bool as_load = instruction->opcode == ir::Opcode::Load &&
+                                     !instruction->operands.empty() &&
+                                     instruction->operands[0] == alloca;
+                const bool as_store = instruction->opcode == ir::Opcode::Store &&
+                                      instruction->operands.size() > 1 &&
+                                      instruction->operands[1] == alloca;
+                if ((!as_load && !as_store) || instruction->is_volatile) {
+                    private_address = false;
+                    break;
+                }
+                // Any other operand naming the object means its address is stored
+                // or passed on, so a write through that copy could not be ordered.
+                for (std::size_t index = 0; index < instruction->operands.size();
+                     ++index) {
+                    const std::size_t allowed = as_load ? 0 : 1;
+                    if (instruction->operands[index] == alloca && index != allowed) {
+                        private_address = false;
+                    }
+                }
+                if (!private_address) {
+                    break;
+                }
+                (as_load ? loads : stores).push_back(instruction.get());
+            }
+            if (!private_address) {
+                break;
+            }
+        }
+        if (!private_address || loads.empty() || stores.size() < 2) {
+            continue;
+        }
+
+        for (const auto& loop : loops) {
+            // A call or a helper lowered from one could clobber the register; this
+            // producer only claims a loop it can see end to end.
+            bool calls_inside = false;
+            for (const auto* member : loop.blocks) {
+                for (const auto& instruction : member->instructions) {
+                    if (!instruction) {
+                        continue;
+                    }
+                    const bool call = instruction->opcode == ir::Opcode::Call ||
+                                      instruction->opcode == ir::Opcode::Invoke ||
+                                      instruction->opcode == ir::Opcode::LandingPad;
+                    const bool helper =
+                        is_wide(instruction->type) &&
+                        (instruction->opcode == ir::Opcode::UDiv ||
+                         instruction->opcode == ir::Opcode::SDiv ||
+                         instruction->opcode == ir::Opcode::URem ||
+                         instruction->opcode == ir::Opcode::SRem);
+                    calls_inside = calls_inside || call || helper;
+                }
+            }
+            if (calls_inside) {
+                continue;
+            }
+            const auto* latch = loop.body.back();
+            const ir::Instruction* init_store = nullptr;
+            std::size_t init_position = 0;
+            const ir::Instruction* latch_store = nullptr;
+            bool stores_ok = true;
+            for (const auto* store : stores) {
+                if (store->parent == loop.preheader) {
+                    if (store->operands.empty() ||
+                        store->operands[0]->kind != ir::ValueKind::ConstantInt) {
+                        stores_ok = false;
+                        break;
+                    }
+                    std::size_t position = 0;
+                    for (std::size_t index = 0;
+                         index < loop.preheader->instructions.size(); ++index) {
+                        if (loop.preheader->instructions[index].get() == store) {
+                            position = index;
+                        }
+                    }
+                    if (init_store == nullptr || position > init_position) {
+                        init_store = store;
+                        init_position = position;
+                    }
+                    continue;
+                }
+                if (store->parent == latch && latch_store == nullptr) {
+                    latch_store = store;
+                    continue;
+                }
+                stores_ok = false;
+                break;
+            }
+            if (!stores_ok || init_store == nullptr || latch_store == nullptr) {
+                continue;
+            }
+            // The seed is the last instruction before the branch into the loop, so
+            // the register is set once and no later instruction of the preheader
+            // can overwrite it.
+            if (init_position + 2 != loop.preheader->instructions.size()) {
+                continue;
+            }
+            const auto* increment =
+                latch_store->operands.empty()
+                    ? nullptr
+                    : dynamic_cast<const ir::Instruction*>(latch_store->operands[0]);
+            if (increment == nullptr || increment->opcode != ir::Opcode::Add ||
+                increment->operands.size() != 2 || !increment->type ||
+                increment->type->kind != ir::TypeKind::Integer ||
+                increment->type->bits != 32) {
+                continue;
+            }
+            const ir::Instruction* carried = nullptr;
+            bool has_step = false;
+            for (const auto* operand : increment->operands) {
+                if (operand == nullptr) {
+                    continue;
+                }
+                if (operand->kind == ir::ValueKind::ConstantInt) {
+                    has_step = true;
+                    continue;
+                }
+                const auto* as_instruction = dynamic_cast<const ir::Instruction*>(operand);
+                if (as_instruction != nullptr &&
+                    as_instruction->opcode == ir::Opcode::Load &&
+                    !as_instruction->operands.empty() &&
+                    as_instruction->operands[0] == alloca) {
+                    carried = as_instruction;
+                }
+            }
+            if (carried == nullptr || !has_step) {
+                continue;
+            }
+            // The new value must not outlive the loop: after the range ends the
+            // `P` record no longer covers it, so a use would read the register
+            // outside the promise.
+            bool uses_inside = true;
+            for (const auto& any_block : function.blocks) {
+                if (!any_block) {
+                    continue;
+                }
+                for (const auto& instruction : any_block->instructions) {
+                    if (!instruction) {
+                        continue;
+                    }
+                    bool uses = false;
+                    for (const auto* operand : instruction->operands) {
+                        uses = uses || operand == increment;
+                    }
+                    for (const auto& incoming : instruction->incoming) {
+                        uses = uses || incoming.first == increment;
+                    }
+                    if (uses && loop.blocks.count(any_block.get()) == 0) {
+                        uses_inside = false;
+                    }
+                }
+            }
+            if (!uses_inside) {
+                continue;
+            }
+            bool loads_inside = true;
+            for (const auto* load : loads) {
+                if (loop.blocks.count(load->parent) == 0) {
+                    loads_inside = false;
+                }
+            }
+            if (!loads_inside) {
+                continue;
+            }
+            // A callee-saved register no other value in this function uses. R11 is
+            // the thread pointer and is never a candidate.
+            std::unordered_set<std::uint32_t> taken;
+            for (const auto& entry : allocated_registers_) {
+                taken.insert(entry.second);
+            }
+            for (const auto entry : callee_saved_) {
+                taken.insert(entry);
+            }
+            std::uint32_t chosen = 0;
+            for (const std::uint32_t candidate : {8u, 9u, 10u}) {
+                if (taken.count(candidate) == 0) {
+                    chosen = candidate;
+                    break;
+                }
+            }
+            if (chosen == 0) {
+                continue;
+            }
+            LoopLocal local;
+            const auto marker = alloca->name.find(".addr");
+            local.name = alloca->name.substr(0, marker);
+            local.reg = chosen;
+            local.init_store = init_store;
+            local.header = loop.header;
+            local.exit = loop.exit;
+            for (const auto* load : loads) {
+                local.loads.insert(load);
+            }
+            for (const auto* load : loads) {
+                allocated_registers_[load] = chosen;
+            }
+            // The increment itself lives in the register: its single lowering then
+            // updates the loop-carried value in place, and the frame home is
+            // written from that same register by the store.
+            allocated_registers_[increment] = chosen;
+            callee_saved_.push_back(static_cast<unsigned>(chosen));
+            loop_local_ = std::move(local);
+            return;
+        }
     }
 }
 

@@ -68,6 +68,25 @@ private:
         std::string pad;
     };
 
+    // A recorded source variable kept in a callee-saved register over one loop:
+    // the shape `setup_user_pages` and `walk` have. The frame home is still
+    // written at every assignment, so the `V` record is true outside the range;
+    // inside it the `P` record this describes is honoured instead, and the two
+    // agree at every instruction boundary the register is updated on.
+    struct LoopLocal {
+        // The source name without IRGen's `.addr` marker, as the `V` record spells it.
+        std::string name;
+        std::uint32_t reg = 0;
+        // The last store before the loop. Its constant seeds the register, and it
+        // is the last instruction of its block so no branch intervenes.
+        const ir::Instruction* init_store = nullptr;
+        // The loop header and the block after the loop; `P`'s half-open range.
+        const ir::BasicBlock* header = nullptr;
+        const ir::BasicBlock* exit = nullptr;
+        // The reads inside the loop, replaced by the register.
+        std::unordered_set<const ir::Instruction*> loads;
+    };
+
     [[nodiscard]] FrameLayout layout_function(const ir::Function& function) const;
     [[nodiscard]] std::optional<std::uint32_t> value_slot(
         const ir::Function& function, const FrameLayout& layout, const ir::Value* value,
@@ -138,6 +157,9 @@ private:
     mutable std::unordered_map<const ir::Value*, std::uint32_t> allocated_registers_;
     // R8-R10 assigned to values that must survive calls, saved in frame slots.
     mutable std::vector<unsigned> callee_saved_;
+    // The one recorded loop counter this function keeps in a callee-saved
+    // register, if it has the shape `allocate_loop_local` proves.
+    mutable std::optional<LoopLocal> loop_local_;
     // Machine instructions recorded while emitting, per function symbol. See
     // `machine_function`.
     mutable std::map<std::string, machine::Function> machine_functions_;
@@ -206,6 +228,12 @@ private:
     void compute_allocation(const ir::Function& function) const;
     void coalesce_call_arguments(const ir::Function& function) const;
     void allocate_callee_saved(const ir::Function& function) const;
+    // E9, the `P` producer: keeps a recorded loop counter in a callee-saved
+    // register over the loop and records that range, while every assignment still
+    // writes the variable's frame home. Refuses every shape it cannot prove: a
+    // store outside the preheader or the latch, a use of the value outside the
+    // loop, more than one way out of the loop, or a call inside it.
+    void allocate_loop_local(const ir::Function& function) const;
     // The register an instruction's result belongs in: its allocated register at
     // `-O1`, `R0` otherwise. An operation that writes it directly saves the move
     // that would otherwise carry the result out of `R0`, which is the whole

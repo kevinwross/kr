@@ -276,6 +276,53 @@ foreach ($level in "-O1", "-O2", "-Os") {
 }
 ```
 
+### 3.7 E9: a recorded loop counter in a callee-saved register
+
+The `P`/Location producer from §10's option C now exists for one shape: a recorded local
+that is a linear counted loop's counter. `Kr32Backend::allocate_loop_local` proves the
+shape before it claims it — a preheader whose last instruction before the branch is a
+constant store, a header with exactly two successors, a single-successor chain back to
+the header, every assignment either that seed or one increment in the latch, no call
+inside the loop, and no use of the incremented value outside it. It then keeps the
+counter in R8/R9/R10 for the loop, emits `MOV <reg>, #seed` after the preheader store,
+skips the loop's frame loads, and appends `P <function> <name> R<n> <header label>
+<exit label>` to the bridge. R12-R15 are not candidates because the emitter uses them
+as scratch; R11 is the thread pointer. The register is saved and restored in the
+prologue/epilogue through the existing callee-saved slots.
+
+The frame home is **not** promoted away: every assignment still writes the `V` slot, and
+the `W` flag stays 0. That is what makes the range edges truthful — the register is
+seeded before the header label the range starts on, and the latch stores before the
+exit label the range ends at, so a reader inside the range and one outside it agree at
+every instruction boundary. The only transient is between the in-place increment and
+the latch store, where the register holds the value the store is about to publish.
+
+Measured on the `walk` shape (`int walk(int*, int)` with `data[index] = index + index`
+and `total += index`) at `-O2` on KR32:
+
+| | before E9 | after |
+|---|---:|---:|
+| IR instructions / blocks | 22 / 5 | 22 / 5 |
+| frame bytes | 72 | **56** |
+| assembly instructions in the function | 49 | **45** |
+| `LOAD`s / `STORE`s in the function | 12 / 17 | **6 / 14** |
+| `LOAD`s of the counter slot | 3 | **0** |
+| `STORE`s of the counter slot | 2 | 2 |
+| KDBG `locations` | 0 | **1** (`walk.index R8`, header-to-exit) |
+
+`setup_user_pages` in `vm/kr32/kr32os/kernel/user.c` gets the same treatment for its
+stack-mapping loop: `CMP R8, #768` in the header, no `index` frame load in the body or
+latch, one `STORE R8, [R7 + 40]` per iteration, and `P setup_user_pages index R8
+.Lsetup_user_pages.for.cond .Lsetup_user_pages.for.end` in the bridge. Its IR count and
+frame stay at 41 / 5 / 72: the slot the debugger names is kept, and the slot freed by
+the load results is offset by the save slot for R8. What disappears is the round trip,
+which is G-215's closure condition, not the frame slot the `V` record promises.
+
+The wider promotion (named locals in general) still needs the machine IR and allocator
+of §7's R1: this producer deliberately refuses every loop it cannot prove, including
+one containing a call, a loop with a second exit, and a loop whose counter is read after
+the loop (that read would be outside the range and must stay a frame load).
+
 ---
 
 ## 4. What the plan already fixes, and what it leaves open
@@ -629,6 +676,13 @@ from the first `-O1` build. Option C's record should follow kr32's shape (`P <fu
 <register> <start_label> <end_label>`, range half-open, several records per variable allowed) —
 it is already validated by an independent implementation, and the format is versioned, so a new
 record type is a minor bump.
+
+**Landed (E9).** The KR32 backend now emits exactly that `P` record for the one shape it can
+prove: a recorded loop counter kept in a callee-saved register over a linear counted loop
+(§3.7). The `V` record and its store stay, so no `W` flag is needed and the option-A promise
+still holds outside the range. General promotion of named locals is still option A until the
+machine IR and allocator of R1 exist; the producer refuses any loop it cannot prove rather than
+emitting a range that could be false.
 
 ---
 

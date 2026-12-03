@@ -4391,6 +4391,38 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
         DEPENDS krc_link_puts
         PASS_REGULAR_EXPRESSION "KDBG target=")
 
+    # E9 / G-215: the KR32 backend keeps a recorded loop counter in a callee-saved
+    # register over the loop and records that range as a `P`/Location record,
+    # while every assignment still writes the frame home the `V` record names.
+    # The program's exit status must be unchanged, and the payload must carry the
+    # register location for the promoted function.
+    add_test(NAME krc_link_recorded_loop_local
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr32_recorded_loop.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DLEVEL=-O2
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/recorded_loop_local_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_run_recorded_loop_local
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/recorded_loop_local_linked.kr32
+                -DEXPECT_EXIT=20
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_recorded_loop_local PROPERTIES
+        DEPENDS krc_link_recorded_loop_local)
+
+    add_test(NAME krc_dump_recorded_loop_local_location
+        COMMAND $<TARGET_FILE:krc> --dump-symbols
+                ${KRC_TEST_OUTPUT_DIR}/recorded_loop_local_linked.kr32)
+    set_tests_properties(krc_dump_recorded_loop_local_location PROPERTIES
+        DEPENDS krc_link_recorded_loop_local
+        PASS_REGULAR_EXPRESSION "location accumulate.index reg=R8 fp=0")
+
     add_test(NAME krc_link_struct
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
