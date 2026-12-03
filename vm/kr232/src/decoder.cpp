@@ -278,11 +278,14 @@ Decoded make(OpClass kind, unsigned length, std::uint8_t opcode, std::string tex
 
 Decoded decode(std::span<const std::uint8_t> bytes,
                std::optional<std::uint32_t> address) {
+    const auto branch_target_value = [&](unsigned length, std::int64_t disp) {
+        return static_cast<std::uint32_t>(
+            *address + static_cast<std::uint32_t>(length) +
+            static_cast<std::uint32_t>(disp));
+    };
     const auto branch_target = [&](unsigned length, std::int64_t disp) {
         if (address.has_value()) {
-            return address_hex(static_cast<std::uint32_t>(
-                *address + static_cast<std::uint32_t>(length) +
-                static_cast<std::uint32_t>(disp)));
+            return address_hex(branch_target_value(length, disp));
         }
         return signed_hex(disp, true);
     };
@@ -321,6 +324,8 @@ Decoded decode(std::span<const std::uint8_t> bytes,
                             "ld " + reg(first & 0xFu) + ", #" + hex(value));
         decoded.a = first & 0xFu;
         decoded.immediate = value;
+        decoded.has_constant = true;
+        decoded.constant = value;
         return decoded;
     }
 
@@ -336,6 +341,8 @@ Decoded decode(std::span<const std::uint8_t> bytes,
                             "ld " + reg(first & 0xFu) + ", [" + hex(value) + "]");
         decoded.a = first & 0xFu;
         decoded.address = value;
+        decoded.has_constant = true;
+        decoded.constant = value;
         return decoded;
     }
 
@@ -351,6 +358,8 @@ Decoded decode(std::span<const std::uint8_t> bytes,
                             "st [" + hex(value) + "], " + reg(first & 0xFu));
         decoded.a = first & 0xFu;
         decoded.address = value;
+        decoded.has_constant = true;
+        decoded.constant = value;
         return decoded;
     }
 
@@ -425,6 +434,10 @@ Decoded decode(std::span<const std::uint8_t> bytes,
         auto decoded = make(OpClass::CompactBranch, 2, first, text);
         decoded.op = static_cast<std::uint8_t>(cond);
         decoded.immediate = disp;
+        if (address.has_value()) {
+            decoded.has_target = true;
+            decoded.target = branch_target_value(2, disp);
+        }
         return decoded;
     }
 
@@ -488,6 +501,10 @@ Decoded decode(std::span<const std::uint8_t> bytes,
         if (entry.form == NormalForm::BranchRel) {
             decoded.immediate = static_cast<std::int16_t>(static_cast<std::uint16_t>(bytes[1]) |
                                                           (static_cast<std::uint16_t>(bytes[2]) << 8));
+            if (address.has_value()) {
+                decoded.has_target = true;
+                decoded.target = branch_target_value(3, decoded.immediate);
+            }
         }
         if (entry.form == NormalForm::Mask16) {
             decoded.immediate = static_cast<std::uint16_t>(bytes[1]) |
@@ -810,6 +827,13 @@ Decoded decode(std::span<const std::uint8_t> bytes,
             decoded.a = static_cast<std::uint8_t>(r);
             decoded.immediate = static_cast<std::int64_t>(signed_value);
             decoded.address = value;
+            if (op == 0 || op == 1) {
+                decoded.has_target = true;
+                decoded.target = value;
+            } else if (op == 2 || op == 5 || op == 6 || op == 7) {
+                decoded.has_constant = true;
+                decoded.constant = value;
+            }
             return decoded;
         }
         case 0xFA: {

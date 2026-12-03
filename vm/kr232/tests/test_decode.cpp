@@ -496,9 +496,19 @@ TEST_CASE(disassembly_resolves_branch_targets_when_the_address_is_known) {
     const auto absolute = kr232::decode(call_bytes, std::uint32_t{0x100});
     CHECK(absolute.ok);
     CHECK(absolute.text == "call 0x00000109");
+    CHECK(absolute.has_target);
+    CHECK(absolute.target == 0x109U);
 
     const std::uint8_t branch_bytes[] = {0xB4, 0x03};
     const auto branch = kr232::decode(branch_bytes, std::uint32_t{0x100});
     CHECK(branch.ok);
     CHECK(branch.text == "bge 0x00000105");
+    CHECK(branch.has_target);
+    CHECK(branch.target == 0x105U);
+
+    const std::uint8_t load_bytes[] = {0x56, 0x20, 0x12, 0x00, 0x00};
+    const auto load = kr232::decode(load_bytes);
+    CHECK(load.ok);
+    CHECK(load.has_constant);
+    CHECK(load.constant == 0x1220U);
 }

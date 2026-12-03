@@ -350,6 +350,10 @@ public:
         out.length = decoded.length;
         std::copy(bytes, bytes + std::min<std::size_t>(decoded.length, out.bytes.size()),
                   out.bytes.begin());
+        out.has_target = decoded.has_target;
+        out.target = decoded.target;
+        out.has_constant = decoded.has_constant;
+        out.constant = decoded.constant;
         const std::string text = decoded.text;
         const auto space = text.find(' ');
         out.mnemonic = space == std::string::npos ? text : text.substr(0, space);

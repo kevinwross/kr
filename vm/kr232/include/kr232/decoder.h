@@ -47,6 +47,13 @@ struct Decoded {
     std::uint8_t b = 0;          // base / second register, or Fs
     int64_t immediate = 0;       // sign-extended immediate or displacement
     std::uint32_t address = 0;   // absolute target or address
+    // A control-flow operand resolved from the instruction address. The text is
+    // relative when decode() has no address, so this is only set then.
+    bool has_target = false;
+    std::uint32_t target = 0;
+    // An absolute constant operand, such as `ld Rd,#imm32`, for label lookup.
+    bool has_constant = false;
+    std::uint32_t constant = 0;
     Operand op1;                 // the generic form's operands only
     Operand op2;
     std::string text;            // canonical disassembly, lowercase
