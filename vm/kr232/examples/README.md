@@ -12,19 +12,16 @@ first line of `main`, so the source appears in the SOURCE panel.
   needs a kernel: the debugger loads it and stops at `main`, and running past that
   traps.
 - `balanced-tree.cpp` -- an AVL tree in C++: virtual dispatch, recursion, allocation
-  and `printf`. It needs the full C runtime, so it is built by hand and loaded as an
-  image rather than through the debugger's source chain.
+  and `printf`. It loads and runs from source: the debugger chain links the package
+  set first and retries with the staged full runtime (`libc_full.c`/`fileio_full.s`)
+  when the program needs `malloc`, `printf` or stdio.
 - `mandelbrot.cpp` -- plots the Mandelbrot set into the framebuffer with a full RGB
   colour wheel, presents it with `gfx_present()`, and waits for `q` on the display
   key queue or keyboard page. It is kernel-mode C++ and needs `gfx.c`, the display
-  package (`display.c` and `display_call.s`) and `input.c`; build it by hand like
-  `balanced-tree.cpp`.
+  package (`display.c` and `display_call.s`) and `input.c`; build it by hand.
 
-`squares.c` and `letters.c` load and run from source. `balanced-tree.cpp` does not
-build through the debugger's chain because that chain links only the start-up and
-the package objects, not `libc`. Build it against the compiler's
-`targets/kr232/runtime/libc_full.c` and `fileio_full.s` (the recipe is
-`cmake/BuildAndRunKr232.cmake`) and load the `.kr232` image.
+`squares.c`, `letters.c` and `balanced-tree.cpp` load and run from source.
+`mandelbrot.cpp` still needs the hand-built kernel-mode recipe above.
 
 ## Load one
 

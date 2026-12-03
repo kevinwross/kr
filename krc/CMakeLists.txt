@@ -321,6 +321,23 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated")
                         "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro.new"
                         "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro")
         endforeach()
+        # The full C/C++ runtime is staged beside the packages, but deliberately
+        # not as a .kro: the debugger's source chain links the small package set
+        # first and retries with these sources only when the program needs malloc,
+        # printf, stdio or the file API. Keeping the sources here means an
+        # installed prefix carries the same fallback as the build tree.
+        list(APPEND _kr232_package_commands
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/libc_full.c"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/fileio_full.s"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/eh.s"
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/eh.s")
         # The kr216 runtime sources. The in-VM debugger builds a source against the
         # staged sysroot, and a kr216 program links crt0/syscalls/eh/libc/display
         # the same way the compiler tests do.

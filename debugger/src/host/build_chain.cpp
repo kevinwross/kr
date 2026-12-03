@@ -345,7 +345,77 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         const ProcessResult linked =
             run_process(paths_.krld, link);
         append(result.log, linked.output);
-        if (linked.exit_code != 0) {
+        bool link_ok = linked.exit_code == 0;
+        if (!link_ok && options.target == "kr232" && !assembly) {
+            // The default kr232 source image links the startup and the small
+            // device packages. Programs that use malloc, printf, stdio or the
+            // file API leave symbols unresolved; the prefix stages the full
+            // runtime sources beside the packages, so retry with them. The
+            // retry recompiles both the program and the large runtime with wide
+            // calls: libc_full.c makes the image exceed a short call range.
+            const std::filesystem::path full_runtime =
+                paths_.sysroot / "kr232" / "lib" / "debug-runtime";
+            const auto compile_with = [&](const std::filesystem::path& runtime_source,
+                                          const std::string& suffix,
+                                          bool far_calls) {
+                std::filesystem::path runtime_object =
+                    output_directory / (stem + "-" + suffix + ".kro");
+                std::vector<std::string> compile = common;
+                if (far_calls) {
+                    compile.push_back("--far-calls");
+                }
+                compile.push_back("-c");
+                compile.push_back(runtime_source.string());
+                compile.push_back("-o");
+                compile.push_back(runtime_object.string());
+                const ProcessResult compiled = run_process(paths_.krc, compile);
+                append(result.log, compiled.output);
+                if (compiled.exit_code != 0) {
+                    return std::filesystem::path{};
+                }
+                return runtime_object;
+            };
+            const auto libc_object = compile_with(
+                full_runtime / "libc_full.c", "debug-libc_full", true);
+            const auto fileio_object = compile_with(
+                full_runtime / "fileio_full.s", "debug-fileio_full", true);
+            std::vector<std::string> fallback = {object.string()};
+            if (!libc_object.empty() && !fileio_object.empty()) {
+                std::vector<std::string> far_program = common;
+                far_program.push_back("--far-calls");
+                far_program.push_back("-c");
+                far_program.push_back(source.string());
+                far_program.push_back("-o");
+                far_program.push_back(object.string());
+                const ProcessResult recompiled =
+                    run_process(paths_.krc, far_program);
+                append(result.log, recompiled.output);
+                if (recompiled.exit_code == 0) {
+                    fallback.insert(fallback.end(), runtime.begin(), runtime.end());
+                    fallback.push_back(libc_object.string());
+                    fallback.push_back(fileio_object.string());
+                    const auto eh_object =
+                        compile_with(full_runtime / "eh.s", "debug-eh", false);
+                    if (!eh_object.empty()) {
+                        fallback.push_back(eh_object.string());
+                    }
+                    fallback.push_back("-o");
+                    fallback.push_back(image.string());
+                    fallback.push_back("--entry=" + options.entry);
+                    if (options.map) {
+                        fallback.push_back("--map=" + image.string() + ".map");
+                    }
+                    if (!options.source_root.empty()) {
+                        fallback.push_back("--source-root=" + options.source_root);
+                    }
+                    const ProcessResult retried =
+                        run_process(paths_.krld, fallback);
+                    append(result.log, retried.output);
+                    link_ok = retried.exit_code == 0;
+                }
+            }
+        }
+        if (!link_ok) {
             result.error = "krld failed";
             return result;
         }

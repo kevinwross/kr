@@ -290,3 +290,30 @@ KRDBG_TEST(host_rebuild_preserves_line_breakpoints) {
     }
 #endif
 }
+#if defined(KRDBG_HAVE_KR232)
+KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
+    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    CHECK(krdbg::host::discover_toolchain(prefix, paths, error));
+    krdbg::host::BuildChain chain(paths);
+    const std::string root = source_root().string();
+    // malloc/printf are not in the package-only link: this source exercises
+    // the debugger chain's full-runtime fallback.
+    const krdbg::host::BuildResult built = chain.build(
+        source_root() / "tests" / "fixtures" / "kr232" / "host_build_malloc.c",
+        build_options("kr232", root));
+    CHECK(built.ok);
+    if (built.ok) {
+        krdbg::kr232adapter::LoadedProgram loaded;
+        krdbg::kr232adapter::Options adapter_options;
+        adapter_options.source_roots = {root};
+        CHECK(krdbg::kr232adapter::load_image(built.image.string(),
+                                             adapter_options, loaded, error));
+        CHECK(loaded.info.has_value());
+    }
+}
+#endif
