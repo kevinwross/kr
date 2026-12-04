@@ -468,3 +468,5 @@ The Windows row is `scripts/gate-windows.ps1 -Krc ../krcompiler/build/windows-ms
 - **2026-12-03T21:50:00-08:00** — **kr216 JMP compaction and s8 compares.** Unconditional label branches now emit BRA and let the assembler relax to JMP; constants fitting s8 compare inline instead of through R3. Four-source 6296→6279 instructions and 21117→20752 text bytes. Fixtures regenerated.
 
 - **2026-12-03T22:24:00-08:00** — **kr216 fixture source mapping and labels.** Fixtures now record checkout-root-relative source paths and regenerate from in-tree tools; the demo resolves fixture sources. Added `session_o1.kr216`, optimized frame-label tests and stripped/ambiguous-slot refusals.
+
+- **2026-12-03T22:55:00-08:00** — **kr216 SSA-alloca coalescing.** Adjacent store-only SSA homes coalesce to the value with a last-owner guard; representative 23/23, breadth 56 (predicted EH refusals). Frame 2568→2522 and instructions 6372→6313 on the audit set; fixtures and debugger local read updated.

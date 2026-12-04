@@ -751,10 +751,12 @@ KRDBG_TEST(kr216_adapter_labels_optimized_frame_slots) {
     // forms, and the two reads take the local's address with one LEA.
     check_function(*user_main, {"base", "value", "first", "second"},
                    {"first", "second"});
-    // add's parameters are direct frame operands and the `sum` home is its address
-    // in a LEA; outer's `extra` is the same shape.
-    check_function(*add, {"a", "b"}, {"sum"});
-    check_function(*outer, {"start"}, {"extra"});
+    // The store-only SSA locals coalesce onto their value's slot, so `sum` is a
+    // direct store rather than the copy store's LEA. `extra` and `status` are the
+    // same shape in outer; `status` is never read, so its call-result home is the
+    // variable's only storage.
+    check_function(*add, {"a", "b", "sum"}, {});
+    check_function(*outer, {"start", "extra", "status"}, {});
 
     // A compact `LEA Rd,[FP+d8]` is a frame address operand too; inside add it
     // names the same slot as the recorded `sum` local (-2 from the frame top).

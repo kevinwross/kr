@@ -99,6 +99,28 @@ const krdbg::LineInfo* first_body_line(const krdbg::DebugInfo& info,
     return nullptr;
 }
 
+// The last line record inside `function`, so a breakpoint there resolves after
+// every statement in the body has run: the frame then holds each local's final
+// value, including a local the function never reads.
+const krdbg::LineInfo* last_line_in_function(const krdbg::DebugInfo& info,
+                                             const std::string& function) {
+    const krdbg::LineInfo* last = nullptr;
+    for (std::uint32_t index = 0; index < info.functions.size(); ++index) {
+        if (info.functions[index].name != function) {
+            continue;
+        }
+        for (const krdbg::LineInfo& line : info.lines) {
+            if (line.function != index) {
+                continue;
+            }
+            if (last == nullptr || line.line > last->line) {
+                last = &line;
+            }
+        }
+    }
+    return last;
+}
+
 std::string source_path(const krdbg::DebugInfo& info, std::uint32_t source) {
     for (const krdbg::SourceFile& file : info.sources) {
         if (file.id == source) {
@@ -390,6 +412,48 @@ KRDBG_TEST(kr216_scenario_coalesced_parameter_home) {
              static_cast<std::int64_t>(argument->frame_base) +
                  argument->location.frame_offset);
     CHECK_EQ(argument->value, std::string("5"));
+}
+
+// A coalesced never-read local owns no frame word of its own: its V record names
+// the call result's slot, so the debugger reads the initializer through that home
+// after the statement ran. Reading the alloca's old home would show the value's
+// earlier occupant instead.
+KRDBG_TEST(kr216_scenario_coalesced_never_read_local) {
+    Loaded loaded = load("session_o1.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok) {
+        return;
+    }
+    krdbg::DebugSession session = make_session(loaded);
+    const krdbg::LineInfo* line = last_line_in_function(session.info(), "outer");
+    CHECK(line != nullptr);
+    if (line == nullptr) {
+        return;
+    }
+    CHECK(session.add_address_breakpoint(line->address) !=
+          krdbg::kInvalidBreakpoint);
+    const krdbg::StopResult stopped = session.run(100000);
+    CHECK(stopped.kind == krdbg::StopKind::Retired);
+    CHECK_EQ(session.pc(), line->address);
+    const krdbg::FunctionInfo* function = session.function_at(session.pc());
+    CHECK(function != nullptr);
+    if (function != nullptr) {
+        CHECK_EQ(function->name, std::string("outer"));
+    }
+
+    const std::vector<krdbg::VariableView> locals = session.locals(0);
+    const krdbg::VariableView* status = find_variable(locals, "status");
+    CHECK(status != nullptr);
+    if (status == nullptr) {
+        return;
+    }
+    CHECK(status->location.kind == krdbg::LocationKind::FrameOffset);
+    CHECK(status->has_storage_address);
+    CHECK_EQ(static_cast<std::int64_t>(status->storage_address),
+             static_cast<std::int64_t>(status->frame_base) +
+                 status->location.frame_offset);
+    // outer(3): `extra` is add(3, 4) and the never-read `status` is add(3, 1).
+    CHECK_EQ(status->value, std::string("4"));
 }
 
 // The console is the kr216 three-register port: the debugger drains what the

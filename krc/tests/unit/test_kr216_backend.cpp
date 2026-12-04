@@ -558,6 +558,455 @@ TEST_CASE("kr216 keeps a parameter alloca in a function with a hidden return hom
     CHECK(emitted.debug_info.find("V byret x 4 i16 2") != std::string::npos);
 }
 
+// --- Store-only SSA-alloca coalescing --------------------------------------
+//
+// A recorded `<variable>.addr` alloca whose only use is a store of an SSA value
+// defined immediately before it uses that value's frame home instead of a word of
+// its own. The alloca word and the copy store disappear, and the variable's
+// record names the slot the value already writes. The safety rule is
+// free-pinning: the value must be the last owner of its colour in the two-byte
+// slot plan. Everything else is refused rather than pinned, because a wrong debug
+// offset is worse than a missed optimisation.
+
+TEST_CASE("kr216 coalesces a call result into a never-read SSA local") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* produce = module.add_function(
+        "produce", module.types().function_type(i16, {}), Linkage::External);
+    produce->declaration = true;
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {}), Linkage::External);
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* status = builder.create_alloca(i16, 0, "status.addr");
+    auto* value = builder.create_call(produce, {}, i16, "status");
+    builder.create_store(value, status);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // Only the call result reserves a word; the alloca alias owns none.
+    CHECK(emitted.frame == 2u);
+    CHECK(emitted.assembly.find("ENTER #2, #0") != std::string::npos);
+    // The call writes the value's home once and the copy is suppressed.
+    CHECK(count_of(emitted.assembly, "ST [SP+0], R2") == 1u);
+    CHECK(emitted.assembly.find("MOV R3, SP") == std::string::npos);
+    // The record is rewritten with the value slot's offset, never duplicated.
+    CHECK(emitted.debug_info.find("V probe status 2 i16 2") != std::string::npos);
+    CHECK(count_of(emitted.debug_info, "V probe status ") == 1u);
+    CHECK(count_of(emitted.debug_info, "W probe status ") == 1u);
+}
+
+TEST_CASE("kr216 coalesces a load result into a never-read SSA local") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {ptr}), Linkage::External);
+    auto* parameter = function->add_parameter(ptr, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "a.addr");
+    auto* loaded = builder.create_load(i16, parameter, false, 0, "a");
+    builder.create_store(loaded, home);
+    builder.create_ret(loaded);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The parameter home and the loaded word; the alloca's word is gone.
+    CHECK(emitted.frame == 4u);
+    CHECK(emitted.debug_info.find("V probe a 2 i16 2") != std::string::npos);
+    CHECK(count_of(emitted.assembly, "ST [SP+2], R2") == 1u);
+    CHECK(emitted.assembly.find("MOV R3, SP") == std::string::npos);
+}
+
+TEST_CASE("kr216 coalesces a never-read SSA local whose value is also read") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "kept.addr");
+    auto* value = builder.create_add(parameter, module.constant_int(i16, 1), "kept");
+    builder.create_store(value, home);
+    builder.create_ret(value);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The value's slot serves the local and the return load; the alloca is gone.
+    CHECK(emitted.frame == 4u);
+    CHECK(emitted.debug_info.find("V probe kept 2 i16 2") != std::string::npos);
+    CHECK(count_of(emitted.assembly, "ST [SP+2], R2") == 1u);
+    CHECK(emitted.assembly.find("MOV R3, SP") == std::string::npos);
+}
+
+TEST_CASE("kr216 coalesces two never-read SSA locals in different blocks") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    auto* tail = function->add_block("tail");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* first_home = builder.create_alloca(i16, 0, "first.addr");
+    auto* first = builder.create_add(parameter, module.constant_int(i16, 1), "first");
+    builder.create_store(first, first_home);
+    builder.create_br(tail);
+    builder.set_insert_point(tail);
+    auto* second_home = builder.create_alloca(i16, 0, "second.addr");
+    auto* second = builder.create_add(parameter, module.constant_int(i16, 2), "second");
+    builder.create_store(second, second_home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The parameter word and the two value words; both alloca words are gone and
+    // both records move onto their value's slot (frame - slot).
+    CHECK(emitted.frame == 6u);
+    CHECK(emitted.debug_info.find("V probe first 4 i16 2") != std::string::npos);
+    CHECK(emitted.debug_info.find("V probe second 2 i16 2") != std::string::npos);
+    CHECK(emitted.assembly.find("MOV R3, SP") == std::string::npos);
+}
+
+TEST_CASE("kr216 coalesces a shadowed .addr.<n> SSA local") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {ptr}), Linkage::External);
+    auto* parameter = function->add_parameter(ptr, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "status.addr.4");
+    auto* loaded = builder.create_load(i16, parameter, false, 0, "status.4");
+    builder.create_store(loaded, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The distinguishing suffix survives on the record while the marker is
+    // removed, exactly as the debug emitter reads the name.
+    CHECK(emitted.frame == 4u);
+    CHECK(emitted.debug_info.find("V probe status.4 2 i16 2") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps SSA coalescing through the -O2 text passes") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* produce = module.add_function(
+        "produce", module.types().function_type(i16, {}), Linkage::External);
+    produce->declaration = true;
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {}), Linkage::External);
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* status = builder.create_alloca(i16, 0, "status.addr");
+    auto* value = builder.create_call(produce, {}, i16, "status");
+    builder.create_store(value, status);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto assembly = emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    CHECK(assembly.find("ENTER #2, #0") != std::string::npos);
+    CHECK(assembly.find("ST [SP+0], R2") != std::string::npos);
+    CHECK(assembly.find("ST [R3], R2") == std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a loaded store-only SSA alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {ptr}), Linkage::External);
+    auto* parameter = function->add_parameter(ptr, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "a.addr");
+    auto* value = builder.create_load(i16, parameter, false, 0, "a");
+    builder.create_store(value, home);
+    auto* read_back = builder.create_load(i16, home, false, 0, "a.read");
+    builder.create_ret(read_back);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The alloca is read back: its home is the program's value, so it stays.
+    CHECK(emitted.frame == 6u);
+    CHECK(emitted.debug_info.find("V probe a 2 i16 2") != std::string::npos);
+}
+
+TEST_CASE("kr216 coalesces an SSA local only when its value is the last owner") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* first_home = builder.create_alloca(i16, 0, "first.addr");
+    auto* first = builder.create_add(parameter, module.constant_int(i16, 1), "first");
+    builder.create_store(first, first_home);
+    auto* second_home = builder.create_alloca(i16, 0, "second.addr");
+    auto* second = builder.create_add(parameter, module.constant_int(i16, 2), "second");
+    builder.create_store(second, second_home);
+    builder.create_ret(second);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The second value reuses the first value's colour later in the same block,
+    // so the first alloca keeps its own word; only the last owner is coalesced.
+    CHECK(emitted.frame == 6u);
+    CHECK(emitted.debug_info.find("V probe first 2 i16 2") != std::string::npos);
+    CHECK(emitted.debug_info.find("V probe second 4 i16 2") != std::string::npos);
+    // One copy store remains, for the refused `first`; `second`'s is suppressed.
+    CHECK(count_of(emitted.assembly, "ST [R3], R2") == 1u);
+}
+
+TEST_CASE("kr216 keeps a non-adjacent SSA alloca store") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "kept.addr");
+    auto* value = builder.create_add(parameter, module.constant_int(i16, 1), "kept");
+    auto* between = builder.create_add(parameter, module.constant_int(i16, 2), "between");
+    builder.create_store(value, home);
+    builder.create_ret(between);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The store is not adjacent to its value's definition, so the alloca keeps
+    // its word and the copy store stays.
+    CHECK(emitted.frame == 8u);
+    CHECK(emitted.assembly.find("ST [R3], R2") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps an SSA alloca whose stored value is a parameter") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "local.addr");
+    builder.create_store(parameter, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // A parameter store is not an SSA value defined before the store.
+    CHECK(emitted.frame == 4u);
+    CHECK(emitted.debug_info.find("V probe local 2 i16 2") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps an SSA alloca whose stored value is a constant") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {}), Linkage::External);
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "local.addr");
+    builder.create_store(module.constant_int(i16, 7), home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    CHECK(emitted.frame == 2u);
+    CHECK(emitted.debug_info.find("V probe local 2 i16 2") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a volatile store-only SSA alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "kept.addr");
+    auto* value = builder.create_add(parameter, module.constant_int(i16, 1), "kept");
+    builder.create_store(value, home, true);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // A volatile store is an observable write, so the alloca keeps its word.
+    CHECK(emitted.frame == 6u);
+}
+
+TEST_CASE("kr216 keeps an SSA alloca whose address escapes to a call") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    const auto void_type = module.types().void_type();
+    auto* sink = module.add_function(
+        "sink", module.types().function_type(void_type, {ptr}),
+        Linkage::External, true);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "kept.addr");
+    auto* value = builder.create_add(parameter, module.constant_int(i16, 1), "kept");
+    builder.create_store(value, home);
+    builder.create_call(sink, {home});
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    CHECK(emitted.frame == 6u);
+}
+
+TEST_CASE("kr216 keeps a sub-word or two-word SSA alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i8 = module.types().int_type(8);
+    const auto i32 = module.types().int_type(32);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i32);
+    auto* byte_function = module.add_function(
+        "byte_probe", module.types().function_type(i8, {byte_pointer}),
+        Linkage::External);
+    auto* byte_parameter = byte_function->add_parameter(byte_pointer, "p");
+    auto* byte_entry = byte_function->add_block("entry");
+    auto* word_function = module.add_function(
+        "word_probe", module.types().function_type(i32, {word_pointer}),
+        Linkage::External);
+    auto* word_parameter = word_function->add_parameter(word_pointer, "p");
+    auto* word_entry = word_function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(byte_entry);
+    auto* byte_home = builder.create_alloca(i8, 0, "a.addr");
+    auto* byte_value = builder.create_load(i8, byte_parameter, false, 0, "a");
+    builder.create_store(byte_value, byte_home);
+    builder.create_ret(byte_value);
+    builder.set_insert_point(word_entry);
+    auto* word_home = builder.create_alloca(i32, 0, "b.addr");
+    auto* word_value = builder.create_load(i32, word_parameter, false, 0, "b");
+    builder.create_store(word_value, word_home);
+    builder.create_ret(word_value);
+
+    // A one-byte and a two-word value each occupy more (or less) than the
+    // two-byte colour slot the coalescing needs, so both allocas keep their word.
+    const auto byte_emitted = emit_with_frame(module, *byte_function);
+    CHECK(byte_emitted.frame == 6u);
+    CHECK(byte_emitted.debug_info.find("V byte_probe a 2 i8 1") != std::string::npos);
+    const auto word_emitted = emit_with_frame(module, *word_function);
+    CHECK(word_emitted.frame == 10u);
+    CHECK(word_emitted.debug_info.find("V word_probe b 4 i32 4") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a floating-point or aggregate SSA alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto f32 = module.types().float_type(32);
+    const auto i16 = module.types().int_type(16);
+    const auto record = module.types().struct_type("S", {i16, i16}, {"a", "b"});
+    const auto float_pointer = module.types().pointer_type(f32);
+    const auto record_pointer = module.types().pointer_type(record);
+    auto* float_function = module.add_function(
+        "float_probe", module.types().function_type(f32, {float_pointer}),
+        Linkage::External);
+    auto* float_parameter = float_function->add_parameter(float_pointer, "p");
+    auto* float_entry = float_function->add_block("entry");
+    auto* record_function = module.add_function(
+        "record_probe", module.types().function_type(record, {record_pointer}),
+        Linkage::External);
+    auto* record_parameter = record_function->add_parameter(record_pointer, "p");
+    auto* record_entry = record_function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(float_entry);
+    auto* float_home = builder.create_alloca(f32, 0, "x.addr");
+    auto* float_value = builder.create_load(f32, float_parameter, false, 0, "x");
+    builder.create_store(float_value, float_home);
+    builder.create_ret(float_value);
+    builder.set_insert_point(record_entry);
+    auto* record_home = builder.create_alloca(record, 0, "s.addr");
+    auto* record_value = builder.create_load(record, record_parameter, false, 0, "s");
+    builder.create_store(record_value, record_home);
+    builder.create_ret(record_value);
+
+    const auto float_emitted = emit_with_frame(module, *float_function);
+    CHECK(float_emitted.frame == 10u);
+    // The aggregate return reserves a hidden destination word ahead of the
+    // parameter and the record's own words.
+    const auto record_emitted = emit_with_frame(module, *record_function);
+    CHECK(record_emitted.frame == 12u);
+}
+
+TEST_CASE("kr216 keeps an SSA alloca without a recorded source name") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto ptr = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {ptr}), Linkage::External);
+    auto* parameter = function->add_parameter(ptr, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    // The by-value record spill carries `.indirect`, not `.addr`: it has no
+    // source-variable record to move, so it keeps its own word.
+    auto* home = builder.create_alloca(ptr, 0, "s.indirect");
+    auto* value = builder.create_load(ptr, parameter, false, 0, "s");
+    builder.create_store(value, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    CHECK(emitted.frame == 6u);
+}
+
+TEST_CASE("kr216 refuses a variadic function's SSA alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}, true), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "seed");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "kept.addr");
+    auto* value = builder.create_add(parameter, module.constant_int(i16, 1), "kept");
+    builder.create_store(value, home);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The variadic frame model is not the one-word plan's, so it keeps its word.
+    CHECK(emitted.frame == 6u);
+}
+
+TEST_CASE("kr216 refuses a landing-pad function's SSA alloca") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* produce = module.add_function(
+        "produce", module.types().function_type(i16, {}), Linkage::External);
+    produce->declaration = true;
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {}), Linkage::External);
+    auto* entry = function->add_block("entry");
+    auto* pad = function->add_block("pad");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "kept.addr");
+    auto* value = builder.create_call(produce, {}, i16, "kept");
+    builder.create_store(value, home);
+    builder.create_ret(module.constant_int(i16, 0));
+    builder.set_insert_point(pad);
+    auto* exception = builder.create_landingpad("exception");
+    builder.create_resume(exception);
+
+    const auto emitted = emit_with_frame(module, *function);
+    // The EH scratch (8 bytes), the call result word, the landing pad's pointer
+    // word and the alloca's own word: an EH frame is refused whole rather than
+    // trusting the predicted value home.
+    CHECK(emitted.frame == 14u);
+}
+
 // --- Constant compare operands ---------------------------------------------
 //
 // R0 reads as 0 and R1 as 1, so a compare against zero, one or null names the

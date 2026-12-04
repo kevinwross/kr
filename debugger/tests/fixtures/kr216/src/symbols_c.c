@@ -23,6 +23,10 @@ int add(int a, int b) {
 
 int outer(int start) {
     int extra = add(start, g_counter);
+    // A post-call local the function never reads: the call result's home is the
+    // variable's only storage, so the backend coalesces the store-only alloca
+    // onto it and a debugger reads `status` there.
+    int status = add(start, 1);
     return extra;
 }
 

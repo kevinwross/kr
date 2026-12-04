@@ -189,6 +189,11 @@ std::vector<ArgClass> classify_arguments(const std::vector<const ir::Value*>& va
 
 struct ByteSlotPlan {
     std::unordered_map<const ir::Instruction*, std::uint32_t> slots;
+    // The interval that last owned each colour, so a detector can tell a value
+    // whose home no later interval can reuse from one whose home they can. The
+    // answer depends on the colour index and the interval order, never on the
+    // base the plan was computed with.
+    std::unordered_map<std::uint32_t, const ir::Instruction*> last_owner;
     std::uint32_t next_offset = 0;
 };
 
@@ -350,6 +355,7 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
                 base + static_cast<std::uint32_t>(expiry.size() * kSlotSize);
         }
         plan.slots[interval.instruction] = assigned;
+        plan.last_owner[assigned] = interval.instruction;
     }
     return plan;
 }
@@ -467,6 +473,262 @@ ParameterAllocaAliases parameter_alloca_aliases(const ir::Function& function) {
             }
             aliases.emplace(instruction.get(),
                             ParameterAllocaAlias{source, store_it->second});
+        }
+    }
+    return aliases;
+}
+
+// The debug name of a recorded source-variable alloca: the name with the `.addr`
+// marker removed (`x.addr` -> `x`), and nothing when the debug record would not
+// accept the name. A shadowed declaration's `<variable>.addr.<n>` keeps its
+// distinguishing numeric suffix. The detector and the `.debug_var` emitter share
+// this, so an alloca is coalesced only when it owns a record whose offset moves
+// with it.
+std::optional<std::string> recorded_variable_name(const std::string& alloca_name) {
+    const std::string marker = ".addr";
+    const auto at = alloca_name.find(marker);
+    if (at == std::string::npos || at == 0) {
+        return std::nullopt;
+    }
+    const std::string tail = alloca_name.substr(at + marker.size());
+    if (!tail.empty()) {
+        const bool trailing_suffix =
+            tail.front() == '.' && tail.size() > 1 &&
+            std::all_of(tail.begin() + 1, tail.end(), [](char character) {
+                return std::isdigit(static_cast<unsigned char>(character)) != 0;
+            });
+        if (!trailing_suffix) {
+            return std::nullopt;
+        }
+    }
+    std::string variable = alloca_name;
+    variable.erase(at, marker.size());
+    return variable;
+}
+
+// A candidate's allocated type: exactly one kr216 word, an integer (not
+// floating point) or a pointer. Records, arrays and wider integers reserve more
+// than the value's colour slot and are outside this phase.
+bool is_one_word_value(const ir::TypePtr& type) {
+    return type != nullptr && type->kind != ir::TypeKind::Float &&
+           type->kind != ir::TypeKind::Array && !is_aggregate(type) &&
+           type_size(type) == kSlotSize;
+}
+
+// True for the opcodes whose emitter case materialises its result into the
+// value's frame home. A value from any other case leaves its home unwritten, so a
+// coalesced debug record would name a slot the function never writes: `Phi` is
+// not lowered on kr216, `Alloca` is an address the emitter never stores, and the
+// control-flow opcodes write no result. A comparison that a conditional branch
+// fuses and a GEP that a store folds are not emitted either, but neither can be a
+// store's value here: both require their single use to be the consumer, and the
+// store is a second use.
+bool stores_result_in_home(ir::Opcode opcode) {
+    switch (opcode) {
+        case ir::Opcode::VaStart:
+        case ir::Opcode::Load:
+        case ir::Opcode::Add:
+        case ir::Opcode::Sub:
+        case ir::Opcode::Mul:
+        case ir::Opcode::And:
+        case ir::Opcode::Or:
+        case ir::Opcode::Xor:
+        case ir::Opcode::Shl:
+        case ir::Opcode::LShr:
+        case ir::Opcode::AShr:
+        case ir::Opcode::UDiv:
+        case ir::Opcode::SDiv:
+        case ir::Opcode::URem:
+        case ir::Opcode::SRem:
+        case ir::Opcode::FCmp:
+        case ir::Opcode::ICmp:
+        case ir::Opcode::FPToSI:
+        case ir::Opcode::FPToUI:
+        case ir::Opcode::BitCast:
+        case ir::Opcode::PtrToInt:
+        case ir::Opcode::IntToPtr:
+        case ir::Opcode::ZExt:
+        case ir::Opcode::SExt:
+        case ir::Opcode::Trunc:
+        case ir::Opcode::GetElementPtr:
+        case ir::Opcode::Call:
+        case ir::Opcode::Invoke:
+        case ir::Opcode::LandingPad:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// A source variable whose recorded `<variable>.addr` alloca has exactly one use,
+// a store, can use the home of the SSA instruction defined immediately before
+// that store instead of a frame word of its own. The alloca's word and the copy
+// store then disappear and the variable's debug record names the slot the value
+// already writes.
+//
+// The safety condition is free-pinning: the value must be the last owner of its
+// colour in `plan_two_byte_value_slots`. The plan reuses a colour only inside the
+// block that first took it and only when the current owner's expiry is before the
+// next interval's start, so a last owner's home is final for the rest of the
+// function and every later read of the value reads the value. A candidate that is
+// not the last owner is refused, never pinned.
+//
+// This is the single detector both layout paths use: `layout_function` skips the
+// words it returns, and the emitter skips their copy stores. Every clause is
+// conservative; a missed optimisation is preferable to a wrong debug offset.
+struct SsaAllocaAlias {
+    const ir::Instruction* source = nullptr;
+    const ir::Instruction* store = nullptr;
+};
+
+using SsaAllocaAliases =
+    std::unordered_map<const ir::Instruction*, SsaAllocaAlias>;
+
+SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
+    SsaAllocaAliases aliases;
+    if (function.blocks.empty()) {
+        return aliases;
+    }
+    // A variadic frame passes every argument on the stack and an EH frame
+    // reserves an unwind scratch; this backend's one-word plan does not model
+    // either reliably, so those functions are refused whole.
+    if (function.type != nullptr && function.type->variadic) {
+        return aliases;
+    }
+    bool eh_function = false;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            eh_function = eh_function ||
+                          instruction->opcode == ir::Opcode::LandingPad ||
+                          instruction->opcode == ir::Opcode::Invoke;
+        }
+    }
+    if (eh_function) {
+        return aliases;
+    }
+    const auto parameter_aliases = parameter_alloca_aliases(function);
+    std::unordered_set<std::string> parameter_names;
+    for (const auto& parameter : function.parameters) {
+        if (parameter != nullptr) {
+            parameter_names.insert(parameter->name);
+        }
+    }
+    const auto folded_geps = collect_folded_geps(function);
+    // The last owner of each colour, from a plan run at any base: the reuse
+    // decision compares colour indices, so the answer is base-independent.
+    const auto plan = plan_two_byte_value_slots(function, 0, folded_geps);
+
+    std::unordered_map<const ir::Instruction*, std::size_t> position;
+    std::size_t next_position = 0;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            position.emplace(instruction.get(), next_position++);
+        }
+    }
+
+    std::unordered_map<const ir::Instruction*, std::size_t> use_count;
+    std::unordered_map<const ir::Instruction*, const ir::Instruction*> store;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr) {
+                continue;
+            }
+            for (std::size_t index = 0; index < instruction->operands.size();
+                 ++index) {
+                const auto* operand = instruction->operands[index];
+                if (operand == nullptr ||
+                    operand->kind != ir::ValueKind::Instruction) {
+                    continue;
+                }
+                const auto* alloca = dynamic_cast<const ir::Instruction*>(operand);
+                if (alloca == nullptr || alloca->opcode != ir::Opcode::Alloca) {
+                    continue;
+                }
+                ++use_count[alloca];
+                if (instruction->opcode == ir::Opcode::Store && index == 1) {
+                    store.emplace(alloca, instruction.get());
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr &&
+                    incoming.first->kind == ir::ValueKind::Instruction) {
+                    const auto* alloca =
+                        dynamic_cast<const ir::Instruction*>(incoming.first);
+                    if (alloca != nullptr &&
+                        alloca->opcode == ir::Opcode::Alloca) {
+                        ++use_count[alloca];
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Alloca ||
+                !instruction->allocated_type) {
+                continue;
+            }
+            const auto recorded = recorded_variable_name(instruction->name);
+            if (!recorded) {
+                continue;
+            }
+            if (parameter_aliases.count(instruction.get()) != 0 ||
+                parameter_names.count(*recorded) != 0) {
+                continue;
+            }
+            // Clause: exactly one non-debug use, and it is a non-volatile store
+            // whose address operand is this alloca.
+            if (use_count[instruction.get()] != 1) {
+                continue;
+            }
+            const auto store_it = store.find(instruction.get());
+            if (store_it == store.end()) {
+                continue;
+            }
+            const ir::Instruction* store_instruction = store_it->second;
+            if (store_instruction == nullptr ||
+                store_instruction->operands.size() != 2 ||
+                store_instruction->is_volatile) {
+                continue;
+            }
+            // Clause: the stored value is an SSA instruction defined immediately
+            // before the store in the same block.
+            const ir::Value* stored = store_instruction->operands[0];
+            if (stored == nullptr ||
+                stored->kind != ir::ValueKind::Instruction) {
+                continue;
+            }
+            const auto* source = dynamic_cast<const ir::Instruction*>(stored);
+            if (source == nullptr || source->parent != store_instruction->parent ||
+                !stores_result_in_home(source->opcode)) {
+                continue;
+            }
+            const auto definition = position.find(source);
+            const auto use = position.find(store_instruction);
+            if (definition == position.end() || use == position.end() ||
+                definition->second + 1 != use->second) {
+                continue;
+            }
+            // Clause: one kr216 word, not floating point, a record, an array or a
+            // wider integer, and the stored value has exactly the allocated type.
+            if (!is_one_word_value(instruction->allocated_type) ||
+                source->type == nullptr ||
+                !ir::same_type(source->type, instruction->allocated_type)) {
+                continue;
+            }
+            // Clause: free-pinning. The value must be the last owner of its
+            // colour, or a later interval would write the variable's home.
+            const auto slot = plan.slots.find(source);
+            if (slot == plan.slots.end()) {
+                continue;
+            }
+            const auto owner = plan.last_owner.find(slot->second);
+            if (owner == plan.last_owner.end() || owner->second != source) {
+                continue;
+            }
+            aliases.emplace(instruction.get(),
+                            SsaAllocaAlias{source, store_instruction});
         }
     }
     return aliases;
@@ -615,31 +877,49 @@ Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& func
     // and SSA values, so keeping the scalar slots low avoids the R7 address
     // sequence for every scalar access.
     //
-    // A coalesced parameter alloca owns no storage of its own: it aliases the
-    // parameter's ABI home, which the prologue already wrote. Both `slots` and
-    // `allocas` name that home so layout, frame size, emission and the debug
-    // records all read one map, and every later alloca shifts down by the word
-    // the alias frees. `frame_bytes()` is this same function, so ENTER and the
-    // body cannot disagree.
+    // A coalesced alloca owns no storage of its own. A parameter alloca aliases
+    // the parameter's ABI home, which the prologue already wrote; a store-only
+    // SSA alloca aliases the frame slot of the value its single store
+    // initialises. Both `slots` and `allocas` name that home so layout, frame
+    // size, emission and the debug records all read one map, and every later
+    // alloca shifts down by the word the alias frees. `frame_bytes()` is this
+    // same function, so ENTER and the body cannot disagree.
     const auto parameter_aliases = parameter_alloca_aliases(function);
+    const auto ssa_aliases = ssa_alloca_aliases(function);
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction->opcode != ir::Opcode::Alloca) {
                 continue;
             }
-            const auto alias = parameter_aliases.find(instruction.get());
-            if (alias != parameter_aliases.end()) {
-                const auto home = layout.slots.find(alias->second.source);
+            const auto parameter_alias = parameter_aliases.find(instruction.get());
+            if (parameter_alias != parameter_aliases.end()) {
+                const auto home = layout.slots.find(parameter_alias->second.source);
                 if (home == layout.slots.end()) {
                     error = "kr216 parameter alloca has no ABI parameter home";
                     return layout;
                 }
                 layout.allocas[instruction.get()] = home->second;
                 layout.slots[instruction.get()] = home->second;
-                if (alias->second.store != nullptr) {
-                    layout.coalesced_stores.insert(alias->second.store);
+                if (parameter_alias->second.store != nullptr) {
+                    layout.coalesced_stores.insert(parameter_alias->second.store);
                 }
                 continue;
+            }
+            const auto ssa_alias = ssa_aliases.find(instruction.get());
+            if (ssa_alias != ssa_aliases.end()) {
+                const auto home = layout.slots.find(ssa_alias->second.source);
+                if (home != layout.slots.end()) {
+                    layout.allocas[instruction.get()] = home->second;
+                    layout.slots[instruction.get()] = home->second;
+                    if (ssa_alias->second.store != nullptr) {
+                        layout.coalesced_stores.insert(ssa_alias->second.store);
+                    }
+                    continue;
+                }
+                // A candidate whose value the layout cannot name keeps its own
+                // word rather than advertising a home the emitter would not
+                // write; refusing the alias is safer than failing the module, and
+                // `frame_bytes()` runs this same path so ENTER still agrees.
             }
             const auto size = std::max<std::uint32_t>(
                 kSlotSize, type_size(instruction->allocated_type));
@@ -1058,9 +1338,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     for (const auto& block : function.blocks) {
         out += label_for(*block) + ":\n";
         for (const auto& instruction : block->instructions) {
-            // A coalesced parameter store has no code of its own: the parameter
-            // prologue already wrote the ABI home, and the store's source line is
-            // the declaration's, which the function's begin label already maps.
+            // A coalesced store has no code of its own: a parameter alloca's ABI
+            // home was written by the prologue, and an SSA alloca's home is the
+            // slot the initialising value already writes. The store's source line
+            // is the declaration's, which the function's begin label already maps.
             const bool coalesced_store =
                 instruction->opcode == ir::Opcode::Store &&
                 layout.coalesced_stores.count(instruction.get()) != 0;
@@ -1112,8 +1393,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             }
             case ir::Opcode::Store: {
                 if (coalesced_store) {
-                    // The parameter prologue wrote this ABI home; the alloca
-                    // aliases it and is never read, so nothing is copied.
+                    // The variable's home is already written: the parameter
+                    // prologue stores the ABI home, and an SSA value's own
+                    // emitter case stores the colour slot this alloca aliases. The
+                    // alloca is never read, so nothing is copied.
                     break;
                 }
                 const auto size = type_size(
@@ -2271,27 +2554,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 !instruction->allocated_type) {
                 continue;
             }
-            auto name = instruction->name;
-            // `x.addr` is the source variable `x`; a shadowed declaration's alloca
-            // carries a numeric suffix after the marker (`x.addr.12`), which stays
-            // in the display name so the two records stay distinguishable while
-            // the marker itself is removed. Anything else named `.addr` (or with a
-            // non-numeric tail) is a compiler temporary and gets no record.
-            const std::string marker = ".addr";
-            const auto at = name.find(marker);
-            if (at == std::string::npos) {
+            const auto recorded = recorded_variable_name(instruction->name);
+            if (!recorded) {
                 continue;
             }
-            const std::string tail = name.substr(at + marker.size());
-            const bool trailing_suffix =
-                !tail.empty() && tail.front() == '.' && tail.size() > 1 &&
-                std::all_of(tail.begin() + 1, tail.end(), [](char character) {
-                    return std::isdigit(static_cast<unsigned char>(character)) != 0;
-                });
-            if (!tail.empty() && !trailing_suffix) {
-                continue;
-            }
-            name.erase(at, marker.size());
+            const std::string& name = *recorded;
             if (parameter_names.contains(name)) continue;
             const auto found = layout.allocas.find(instruction.get());
             if (found == layout.allocas.end()) continue;
