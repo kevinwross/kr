@@ -735,6 +735,7 @@ krc image [options] objects... -o image
 | `--far-calls` | KR232: emit calls in the wide form; needed for a large runtime |
 | `-o FILE` | Output path |
 | `-I DIR`, `-IDIR` | Add an include directory, before the sysroot |
+| `-D NAME[=VALUE]`, `-DNAME[=VALUE]` | Define a preprocessor macro after the target's predefined macros. A name with no value is defined as `1`; `NAME=VALUE` applies the value as one replacement token, so a value containing whitespace does not expand to several tokens. `NAME` must be a C identifier and a present value must not be empty; a malformed definition is a usage error reported before any source is read |
 | `--sysroot DIR`, `--sysroot=DIR` | Replace the target sysroot |
 | `--source-root DIR`, `--source-root=DIR` | Record debug source paths relative to `DIR`, which must be absolute. Only absolute paths under `DIR` are rewritten, before the debug data and generated assembly exist, so the object does not depend on where it was built. Relative inputs are unchanged; a relative root is refused, and an absolute input outside `DIR` (and outside every `--root-map`) is refused unless `--record-absolute-paths` is given |
 | `--root-map FROM=TO`, repeated | Map an absolute external root (the staged sysroot in particular) to a stable relative prefix: an absolute path under `FROM` records `TO` plus its `/`-separated remainder. The first matching entry wins, and the maps are applied before `--source-root`. `FROM` must be absolute and `TO` non-empty relative without `.` or `..` components. Every absolute input must be under `--source-root` or one of the maps when the option is used, and a path the compiler records that no map covers is refused (see `--record-absolute-paths`) |
@@ -988,9 +989,8 @@ A missing file input is reported before compilation:
 
 ## 14. What the tools do not provide
 
-- **No `-D`, `-U`, or `-include`.** Preprocessor definitions belong in the
-  source or in a wrapper header. (The library API has a `defines` field; the
-  `krc` command line does not expose it.)
+- **No `-U` or `-include`.** Macros are added with `-D`; there is no way to
+  remove a predefined macro or to force-include a header from the command line.
 - **No `-g`.** Debug information is always produced and always linked; there is
   no level to turn it off. `--source-root`, `--root-map` (at compile or link
   time), `--record-absolute-paths` (compile time) and `--dump-symbols` are the

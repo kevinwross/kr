@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -55,6 +56,7 @@ void print_usage(std::ostream& out) {
         << "  --listing=FILE         Name the listing file\n"
         << "  -o FILE                Output path\n"
         << "  -I DIR, -IDIR          Add an include search directory\n"
+        << "  -D NAME[=VALUE]        Define a preprocessor macro (also -DNAME[=VALUE])\n"
         << "  --sysroot DIR          Use DIR as the target sysroot\n"
         << "  --source-root DIR      Record debug source paths relative to an absolute DIR\n"
         << "  --root-map FROM=TO     Record debug paths under absolute FROM as TO/...\n"
@@ -218,6 +220,40 @@ bool add_root_map(std::string_view operand,
         return false;
     }
     maps.push_back(std::move(map));
+    return true;
+}
+
+// Validates one `-D` operand and appends it to `defines`. The name before the
+// optional '=' must be a C identifier, and a present value must not be empty:
+// the preprocessor applies the value as one token, so an empty replacement has
+// no token to apply. A bad operand is a usage error, which is what makes it
+// refuse before it reads a source file.
+bool add_define(std::string_view operand, std::vector<std::string>& defines,
+                std::string& error) {
+    const auto identifier_start = [](char character) {
+        return (character >= 'a' && character <= 'z') ||
+               (character >= 'A' && character <= 'Z') || character == '_';
+    };
+    const auto equals = operand.find('=');
+    const std::string_view name =
+        equals == std::string_view::npos ? operand : operand.substr(0, equals);
+    const bool valid_name =
+        !name.empty() && identifier_start(name.front()) &&
+        std::all_of(name.begin() + 1, name.end(), [&](char character) {
+            return identifier_start(character) ||
+                   (character >= '0' && character <= '9');
+        });
+    if (!valid_name) {
+        error = "invalid define '" + std::string(operand) +
+                "': NAME must be an identifier";
+        return false;
+    }
+    if (equals != std::string_view::npos && equals + 1 == operand.size()) {
+        error = "invalid define '" + std::string(operand) +
+                "': VALUE must not be empty";
+        return false;
+    }
+    defines.emplace_back(operand);
     return true;
 }
 
@@ -531,6 +567,7 @@ int main(int argc, char** argv) {
     std::string target_name = "kr32";
     std::vector<std::string> inputs;
     std::vector<std::string> include_paths;
+    std::vector<std::string> defines;
     bool syntax_only = false;
     bool preprocess_only = false;
     bool dump_ast = false;
@@ -694,6 +731,27 @@ int main(int argc, char** argv) {
         }
         if (argument.starts_with("-I") && argument.size() > 2) {
             include_paths.emplace_back(std::string(argument.substr(2)));
+            continue;
+        }
+        // Preprocessor definitions, in the attached and separated spellings the
+        // toolchain's callers use: `-DNAME[=VALUE]` and `-D NAME[=VALUE]`. The
+        // operand is validated here so a malformed definition is a usage error
+        // before any source is read, not a macro nothing can reference.
+        if (argument == "-D") {
+            if (i + 1 >= argc) {
+                return fail("-D requires a definition");
+            }
+            std::string error;
+            if (!add_define(argv[++i], defines, error)) {
+                return fail(error);
+            }
+            continue;
+        }
+        if (argument.starts_with("-D") && argument.size() > 2) {
+            std::string error;
+            if (!add_define(argument.substr(2), defines, error)) {
+                return fail(error);
+            }
             continue;
         }
         if (argument == "--sysroot") {
@@ -906,6 +964,9 @@ int main(int argc, char** argv) {
     options.rtti = rtti;
     options.optimize = optimization;
     options.include_paths = include_paths;
+    // The preprocessor applies these after the target's predefined macros, so a
+    // `-D` value can override or extend what the profile defines.
+    options.defines = defines;
     // The same option values reach the linker; it leaves the paths the compiler
     // already made relative alone, so the two stages compose.
     options.source_root = source_root;

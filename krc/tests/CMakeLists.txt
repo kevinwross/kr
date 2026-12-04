@@ -2439,6 +2439,10 @@ add_test(NAME krc_link_catch_copy_terminate
     set_tests_properties(krc_help_lists_no_rtti PROPERTIES
         PASS_REGULAR_EXPRESSION "-fno-rtti")
 
+    add_test(NAME krc_help_lists_defines COMMAND $<TARGET_FILE:krc> --help)
+    set_tests_properties(krc_help_lists_defines PROPERTIES
+        PASS_REGULAR_EXPRESSION "-D NAME\\[=VALUE\\]")
+
     add_test(NAME krc_c_syntax_hello
         COMMAND $<TARGET_FILE:krc> -fsyntax-only
                 "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c")
@@ -7673,6 +7677,65 @@ add_test(NAME krc_cxx_value_parameter_deduced
         COMMAND $<TARGET_FILE:krc> -E
                 "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/includes.c")
     set_tests_properties(krc_c_preprocess PROPERTIES PASS_REGULAR_EXPRESSION "int printf")
+
+    # Command-line macro definitions: a valueless name is defined as 1, a
+    # `NAME=VALUE` definition is the replacement token, several definitions
+    # accumulate, and both `-D NAME` and `-DNAME` spell each form. The
+    # preprocessed token stream is inspected because a definition that never
+    # reached the preprocessor leaves the macro name visible instead.
+    add_test(NAME krc_define_separate_valueless
+        COMMAND $<TARGET_FILE:krc> -E -D KRC_CLI_VALUELESS
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defines_cli.c")
+    set_tests_properties(krc_define_separate_valueless PROPERTIES
+        PASS_REGULAR_EXPRESSION "int valueless = 1 ;")
+
+    add_test(NAME krc_define_attached_valueless
+        COMMAND $<TARGET_FILE:krc> -E -DKRC_CLI_VALUELESS
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defines_cli.c")
+    set_tests_properties(krc_define_attached_valueless PROPERTIES
+        PASS_REGULAR_EXPRESSION "int valueless = 1 ;")
+
+    add_test(NAME krc_define_attached_value
+        COMMAND $<TARGET_FILE:krc> -E -DKRC_CLI_VALUE=42
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defines_cli.c")
+    set_tests_properties(krc_define_attached_value PROPERTIES
+        PASS_REGULAR_EXPRESSION "int valued = 42 ;")
+
+    add_test(NAME krc_define_multiple
+        COMMAND $<TARGET_FILE:krc> -E -D KRC_CLI_FIRST=7 -DKRC_CLI_SECOND=4
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defines_cli.c")
+    set_tests_properties(krc_define_multiple PROPERTIES
+        PASS_REGULAR_EXPRESSION "int first = 7 ;.*int second = 4 ;")
+
+    add_test(NAME krc_define_missing_operand
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                "-DARGS=-E;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defines_cli.c;-D"
+                "-DEXPECT=-D requires a definition"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)
+
+    add_test(NAME krc_define_empty_name
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                "-DARGS=-E;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defines_cli.c;-D=42"
+                "-DEXPECT=NAME must be an identifier"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)
+
+    # The file does not exist: the malformed definition must be refused while
+    # the command line is parsed, before the driver reads a source.
+    add_test(NAME krc_define_invalid_name
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                "-DARGS=-E;${KRC_TEST_OUTPUT_DIR}/no-such-define-source.c;-D9KRC=1"
+                "-DEXPECT=NAME must be an identifier"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)
+
+    add_test(NAME krc_define_empty_value
+        COMMAND ${CMAKE_COMMAND}
+                -DEXE=$<TARGET_FILE:krc>
+                "-DARGS=-E;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/defines_cli.c;-DKRC_CLI_VALUE="
+                "-DEXPECT=VALUE must not be empty"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake)
 
     add_test(
         NAME krc_missing_file
