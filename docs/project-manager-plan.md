@@ -4,6 +4,19 @@ Status: planning, 2026-12-04
 Owner: debugger workstream; implementation splits between `debugger` and `krc`
 related: `docs/dbg-command.md`, `debugger/docs/settings.md`, `debugger/src/host/build_chain.*`
 
+## 0. Decided choices
+
+The owner confirmed these on 2026-12-04:
+
+| Choice | Decision |
+|---|---|
+| Canonical project file | `project.krproj` at the folder root |
+| Projects per root | exactly one |
+| Paths outside the root | explicit `external` list plus advanced confirmation |
+| startrekng first path | external `build.cmake` command first, native build second |
+| Artifact root | `.krdbg/build`, configurable per project |
+| New-project target defaults | all three enabled: kr32, kr216, kr232 |
+
 ## 1. Goal
 
 Give krdbg a first-class multi-file project workflow:
@@ -199,8 +212,9 @@ Three pages:
 1. **Project** — folder, project name, optional description, build root preview.
 2. **Sources** — scan the folder recursively for supported extensions; select,
    add files outside the scan, remove, reorder.
-3. **Targets** — enable kr32/kr216/kr232; choose the default build target; show
-   resolved artifact paths and automatic libraries.
+3. **Targets** — all three are enabled by default (kr32/kr216/kr232); the user
+   may disable any; choose the default build target; show resolved artifact paths
+   and automatic libraries.
 
 Then **Create**. The wizard writes `project.krproj` and its default directories.
 It never copies or rewrites source files. If the folder already contains a
@@ -304,10 +318,10 @@ no string interpolation of user paths beyond the documented placeholders.
 Acceptance for the pilot:
 
 1. Create `project.krproj` at `vm/kr232/examples/stng/`.
-2. Native build produces `.krdbg/build/kr232/<config>/stng.kr232` with the same
-   behaviour as `build.cmake`.
-3. Alternatively, the external-build field runs `build.cmake` and loads its
-   image.
+2. The external-build field runs `build.cmake` with the resolved toolchain and
+   loads its image first; this is the phase-1 acceptance path.
+3. A native project build then produces `.krdbg/build/kr232/<config>/stng.kr232`
+   with the same behaviour as `build.cmake`.
 4. Breakpoints and source resolution work across every program unit.
 5. The same source tree can be enabled for kr32 and kr216 where it builds, with
    separate artifacts; refused target-specific source overrides are diagnosed.
@@ -408,6 +422,8 @@ krdbg_demo --project <folder> --target kr232 --build
 
 ## 11. Risks and decisions
 
+The decisions in section 0 are settled for phase 1. Risks that remain:
+
 - **Scope creep:** do not implement a package manager or CMake parser. External
   command is the explicit escape hatch.
 - **Portability:** `external` paths are the only exception; project moves must not
@@ -421,10 +437,8 @@ krdbg_demo --project <folder> --target kr232 --build
   configured toolchain and placeholders.
 - **Path case:** canonicalize and compare paths case-appropriately on Windows;
   preserve source path spelling for KDBG resolution.
-- **Open decision:** whether a root may contain multiple `.krproj` files
-  (proposed: no; one `project.krproj`). A future multi-root feature can lift this.
-- **Open decision:** whether `external` sources are allowed in the simple UI
-  (proposed: warn and require an explicit advanced confirmation).
+- **Future multi-root:** not part of phase 1; the one-project-per-root decision can
+  be revisited only as a deliberate later feature.
 
 ## 12. Definition of done
 
