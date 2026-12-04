@@ -894,6 +894,13 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         load_word_at(value, "R3", word);
         return "R3";
     };
+    // R0 reads as the architectural zero, so a boolean test against zero names it
+    // instead of encoding a `#0` immediate: `CMP Rd, R0` is the two-byte compact
+    // form where the immediate takes three bytes for the same flags
+    // (docs/abi-kr216.md, `vm/kr216/kr216-isa.md`). Every zero test uses it.
+    const auto compare_zero = [&](std::string_view reg) {
+        out += "    CMP " + std::string(reg) + ", R0\n";
+    };
     const auto store_word_at = [&](const ir::Instruction& instruction, std::string_view reg,
                                    std::uint32_t word_index,
                                    std::uint32_t adjust = 0) {
@@ -1306,11 +1313,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     const auto skip_b = ".Lmul.b." + function.name + "." +
                                         std::to_string(synthetic_label);
                     ++synthetic_label;
-                    out += "    CMP R5, #0\n";
+                    compare_zero("R5");
                     out += "    BGE " + skip_a + "\n";
                     out += "    ADD R7, R4\n";
                     out += skip_a + ":\n";
-                    out += "    CMP R4, #0\n";
+                    compare_zero("R4");
                     out += "    BGE " + skip_b + "\n";
                     out += "    ADD R7, R5\n";
                     out += skip_b + ":\n";
@@ -1851,7 +1858,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     return;
                 }
                 load_word(instruction->operands[0], "R2");
-                out += "    CMP R2, #0\n";
+                compare_zero("R2");
                 {
                     const auto false_label = ".Lcond.false." + function.name + "." +
                                              std::to_string(synthetic_label++);
@@ -2229,9 +2236,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
 }
 
 std::string fold_frame_addresses(std::string_view assembly);
+std::string fold_sp_arithmetic_to_lea(std::string_view assembly);
 std::string reuse_frame_addresses(std::string_view assembly);
 std::string fold_stack_self_address(std::string_view assembly);
 std::string fold_bool_stores(std::string_view assembly);
+std::string eliminate_kr216_redundant_frame_loads(std::string_view assembly);
 std::string eliminate_kr216_dead_stores(std::string_view assembly);
 std::string coalesce_store_values(std::string_view assembly);
 std::string invert_branch_diamonds(std::string_view assembly);
@@ -2409,10 +2418,12 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
         for (int pass = 0; pass < passes; ++pass) {
             const auto before = out;
             out = fold_frame_addresses(out);
+            out = fold_sp_arithmetic_to_lea(out);
             out = reuse_frame_addresses(out);
             out = fold_stack_self_address(out);
             out = coalesce_store_values(out);
             out = fold_bool_stores(out);
+            out = eliminate_kr216_redundant_frame_loads(out);
             out = eliminate_kr216_dead_stores(out);
             out = invert_branch_diamonds(out);
             out = remove_kr216_redundant_jumps(out);
@@ -3223,6 +3234,109 @@ std::string fold_bool_stores(std::string_view assembly) {
     return result;
 }
 
+// A frame store leaves its value in the register that held it, so an immediately
+// following reload of the same word into the same register is redundant: the
+// frame-per-value emitter produces `ST [SP+k], Rx` and then `LD Rx, [SP+k]` when
+// the next instruction's first operand is the value just stored. The store stays
+// (a later load through the frame must still observe it) and only the reload is
+// dropped.
+//
+// Adjacency is literal in the instruction stream. The emitter writes a label at
+// every block start, so a branch target between the store and the reload breaks
+// the window and the reload stays; `.Ldbg.` line labels carry no control flow and
+// are looked through, as the other kr216 text passes do. A call, a directive, or
+// any other instruction between the pair likewise keeps the reload. Only the
+// direct `[SP+k]` form is folded: a deep frame is addressed through R7 with two
+// different setup spellings, so those pairs are deliberately left alone.
+std::string eliminate_kr216_redundant_frame_loads(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trim(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto store = trim(lines[index]);
+        const auto store_space = store.find_first_of(" \t");
+        if (store_space == std::string_view::npos) {
+            continue;
+        }
+        if (store.substr(0, store_space) != "ST") {
+            continue;
+        }
+        const auto store_comma = store.find(',');
+        if (store_comma == std::string_view::npos) {
+            continue;
+        }
+        const auto address =
+            trim(store.substr(store_space, store_comma - store_space));
+        if (address.rfind("[SP+", 0) != 0 || address.empty() ||
+            address.back() != ']') {
+            continue;
+        }
+        const auto value = trim(store.substr(store_comma + 1));
+        if (value.size() < 2 || value.front() != 'R') {
+            continue;
+        }
+        const auto load = next_instruction(index + 1);
+        if (load >= lines.size()) {
+            continue;
+        }
+        const auto load_text = trim(lines[load]);
+        const auto load_space = load_text.find_first_of(" \t");
+        if (load_space == std::string_view::npos) {
+            continue;
+        }
+        if (load_text.substr(0, load_space) != "LD") {
+            continue;
+        }
+        const auto load_comma = load_text.find(',');
+        if (load_comma == std::string_view::npos) {
+            continue;
+        }
+        if (trim(load_text.substr(load_space, load_comma - load_space)) != value) {
+            continue;
+        }
+        if (trim(load_text.substr(load_comma + 1)) != address) {
+            continue;
+        }
+        dead[load] = true;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
 std::string fold_frame_addresses(std::string_view assembly) {
     std::istringstream input{std::string(assembly)};
     std::string line;
@@ -3372,6 +3486,145 @@ std::string fold_frame_addresses(std::string_view assembly) {
                           ", " + store_value;
         dead[index] = true;
         dead[arithmetic] = true;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
+
+std::string fold_sp_arithmetic_to_lea(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trim(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' &&
+                 candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    const auto parse_register = [&](std::string_view text, unsigned& reg) {
+        text = trim(text);
+        if (text.size() < 2 || text[0] != 'R') {
+            return false;
+        }
+        unsigned value = 0;
+        for (std::size_t index = 1; index < text.size(); ++index) {
+            if (text[index] < '0' || text[index] > '9') {
+                return false;
+            }
+            value = value * 10 + static_cast<unsigned>(text[index] - '0');
+        }
+        if (value > 15) {
+            return false;
+        }
+        reg = value;
+        return true;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto move = trim(lines[index]);
+        if (move.rfind("MOV R", 0) != 0) {
+            continue;
+        }
+        const auto move_comma = move.find(',');
+        if (move_comma == std::string_view::npos) {
+            continue;
+        }
+        unsigned destination = 0;
+        if (!parse_register(move.substr(4, move_comma - 4), destination) ||
+            destination == 0 || destination == 1 || destination >= 13) {
+            continue;
+        }
+        const auto base = trim(move.substr(move_comma + 1));
+        if (base != "SP" && base != "FP") {
+            continue;
+        }
+        const auto arithmetic = next_instruction(index + 1);
+        if (arithmetic >= lines.size()) {
+            continue;
+        }
+        const auto arithmetic_text = trim(lines[arithmetic]);
+        const auto space = arithmetic_text.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            continue;
+        }
+        const auto mnemonic = arithmetic_text.substr(0, space);
+        if (mnemonic != "ADD" && mnemonic != "SUB") {
+            continue;
+        }
+        const auto arithmetic_comma = arithmetic_text.find(',');
+        if (arithmetic_comma == std::string_view::npos) {
+            continue;
+        }
+        unsigned arithmetic_destination = 0;
+        if (!parse_register(arithmetic_text.substr(
+                                space, arithmetic_comma - space),
+                            arithmetic_destination) ||
+            arithmetic_destination != destination) {
+            continue;
+        }
+        const auto immediate_text = trim(arithmetic_text.substr(arithmetic_comma + 1));
+        if (immediate_text.empty() || immediate_text.front() != '#') {
+            continue;
+        }
+        char* stop = nullptr;
+        const std::string immediate(immediate_text.substr(1));
+        const long value = std::strtol(immediate.c_str(), &stop, 0);
+        if (stop == nullptr || *stop != '\0') {
+            continue;
+        }
+        const long offset = mnemonic == "SUB" ? -value : value;
+        // SP LEA is four bytes; the pair it replaces is at least five. An FP
+        // displacement outside d8 would take the six-byte generic form, which is
+        // larger than the MOV+ADD pair.
+        if (base == "SP") {
+            if (offset < -32768 || offset > 32767) {
+                continue;
+            }
+        } else if (offset < -128 || offset > 127) {
+            continue;
+        }
+        std::string address = "[" + std::string(base);
+        if (offset != 0) {
+            address += offset > 0 ? "+" : "-";
+            address += std::to_string(offset > 0 ? offset : -offset);
+        }
+        address += "]";
+        replacements[arithmetic] =
+            "    LEA R" + std::to_string(destination) + ", " + address;
+        dead[index] = true;
     }
     std::string result;
     for (std::size_t index = 0; index < lines.size(); ++index) {

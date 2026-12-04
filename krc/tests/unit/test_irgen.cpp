@@ -459,6 +459,53 @@ TEST_CASE("KR216 folds constant compare operands into R0 and R1") {
     CHECK(assembly->find("CMP R2, R3") != std::string::npos);
 }
 
+TEST_CASE("KR216 tests a boolean branch against R0 and keeps its successors") {
+    const auto generated = generate_for(
+        "int pick(int x) { if (x) { return 1; } return 2; }\n",
+        krc::target::TargetId::Kr216, false);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr216);
+    krc::backend::Kr216Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O2);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    // The lowered CondBr tests the materialized boolean against the architectural
+    // zero register: no immediate `#0` compare remains.
+    CHECK(assembly->find("CMP R2, #0") == std::string::npos);
+    // The compare keeps its polarity: R0-equal falls to the false path, and a
+    // non-zero condition jumps to the true successor.
+    CHECK(assembly->find("CMP R2, R0\n    BNE .Lpick.if.then") !=
+          std::string::npos);
+    CHECK(assembly->find(".Lpick.if.else:") != std::string::npos);
+    // Both successors survive: the taken branch returns 1 and the false path 2.
+    CHECK(assembly->find(".Lpick.if.then:") != std::string::npos);
+    CHECK(assembly->find(".Lpick.if.end:") != std::string::npos);
+    CHECK(assembly->find("MOV R2, R1") != std::string::npos);
+    CHECK(assembly->find("LD R2, #2") != std::string::npos);
+}
+
+TEST_CASE("KR216 folds SP address arithmetic into LEA") {
+    const auto generated = generate_for(
+        "int sink(int *p);\n"
+        "int local_address(void) { int value = 5; return sink(&value); }\n",
+        krc::target::TargetId::Kr216, false);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr216);
+    krc::backend::Kr216Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O2);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    // The alloca address was MOV R2, SP; ADD R2, #N. The LEA form computes the
+    // same address in one instruction and leaves the frame-address spelling
+    // available to the disassembler's frame-variable labels.
+    CHECK(assembly->find("LEA R2, [SP+") != std::string::npos);
+    CHECK(assembly->find("MOV R2, SP") == std::string::npos);
+}
+
 TEST_CASE("KR232 emits a global's declared alignment") {
     const auto generated = generate_for(
         "char narrow = 1;\n"

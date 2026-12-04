@@ -32,9 +32,13 @@ const krc::target::TargetProfile& kr216() {
 }
 
 // Emits the module's assembly and returns it; a rejected module fails the test
-// with the backend's own sentence, which names the value and the function.
-std::string emit_assembly(const Module& module) {
-    const krc::backend::Kr216Backend backend(module, kr216());
+// with the backend's own sentence, which names the value and the function. The
+// level default is the backend's, so the peephole cases that read the text passes
+// opt in to -O2 explicitly.
+std::string emit_assembly(const Module& module,
+                          krc::backend::OptimizationLevel level =
+                              krc::backend::OptimizationLevel::O0) {
+    const krc::backend::Kr216Backend backend(module, kr216(), level);
     std::string error;
     const auto assembly = backend.emit(error);
     REQUIRE_MESSAGE(assembly.has_value(), error);
@@ -741,4 +745,259 @@ TEST_CASE("kr216 folds a wide constant compare word by word") {
     CHECK(count_of(other_assembly, "CMP R2, R0") == 1u);
     CHECK(count_of(other_assembly, "CMP R2, R3") == 0u);
     CHECK(other_assembly.find("CMP R2, R0") < other_assembly.find("CMP R2, R1"));
+}
+
+namespace {
+
+std::string_view trim_view(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+std::vector<std::string> assembly_lines(const std::string& assembly) {
+    std::vector<std::string> lines;
+    std::size_t start = 0;
+    while (true) {
+        const auto end = assembly.find('\n', start);
+        if (end == std::string::npos) break;
+        lines.push_back(assembly.substr(start, end - start));
+        start = end + 1;
+    }
+    return lines;
+}
+
+// The index of the next line the kr216 text passes treat as an instruction: blank
+// lines, comments and `.Ldbg.` line labels are skipped, and a real label ends the
+// search at itself.
+std::size_t next_instruction_line(const std::vector<std::string>& lines,
+                                  std::size_t start) {
+    std::size_t at = start;
+    while (at < lines.size()) {
+        const auto candidate = trim_view(lines[at]);
+        if (candidate.empty() || candidate.front() == ';' ||
+            (candidate.back() == ':' && candidate.rfind(".Ldbg.", 0) == 0)) {
+            ++at;
+            continue;
+        }
+        break;
+    }
+    return at;
+}
+
+// The number of `ST [SP+k], Rx` / `LD Rx, [SP+k]` pairs in `assembly`. This is the
+// sequence the redundant-frame-load pass removes; `.Ldbg.` labels between the pair
+// are looked through exactly as the pass looks through them, and a real label,
+// call or instruction between the pair means the pair is not counted.
+std::size_t frame_round_trips(const std::string& assembly) {
+    const auto lines = assembly_lines(assembly);
+    std::size_t pairs = 0;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto store = trim_view(lines[index]);
+        const auto space = store.find_first_of(" \t");
+        if (space == std::string_view::npos || store.substr(0, space) != "ST") {
+            continue;
+        }
+        const auto comma = store.find(',');
+        if (comma == std::string_view::npos) continue;
+        const auto address = trim_view(store.substr(space, comma - space));
+        if (address.rfind("[SP+", 0) != 0) continue;
+        const auto value = trim_view(store.substr(comma + 1));
+        const auto load = next_instruction_line(lines, index + 1);
+        if (load >= lines.size()) continue;
+        const auto load_text = trim_view(lines[load]);
+        const auto load_space = load_text.find_first_of(" \t");
+        if (load_space == std::string_view::npos ||
+            load_text.substr(0, load_space) != "LD") {
+            continue;
+        }
+        const auto load_comma = load_text.find(',');
+        if (load_comma == std::string_view::npos) continue;
+        if (trim_view(load_text.substr(load_space, load_comma - load_space)) !=
+            value) {
+            continue;
+        }
+        if (trim_view(load_text.substr(load_comma + 1)) != address) continue;
+        ++pairs;
+    }
+    return pairs;
+}
+
+// The `[SP+k]` address of the first store the function body emits. The parameter
+// prologue stores precede the `.entry:` label, so this is the first value store.
+std::string first_body_store_address(const std::string& assembly) {
+    const auto lines = assembly_lines(assembly);
+    std::size_t at = 0;
+    for (; at < lines.size(); ++at) {
+        const auto text = trim_view(lines[at]);
+        if (text.size() >= 6 && text.substr(text.size() - 6) == "entry:") break;
+    }
+    for (++at; at < lines.size(); ++at) {
+        const auto text = trim_view(lines[at]);
+        if (text.rfind("ST [", 0) != 0) continue;
+        const auto comma = text.find(',');
+        if (comma == std::string_view::npos) return {};
+        return std::string(trim_view(text.substr(3, comma - 3)));
+    }
+    return {};
+}
+
+// A chain of two adds: the first Add stores its result to its frame slot, and the
+// second Add loads that word back into the same register as its first operand.
+// With a debug location on every instruction, the emitted pair is separated by a
+// `.Ldbg.` line, as it is in real lowered code.
+void build_chained_adds(Module& module) {
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "chain", module.types().function_type(i16, {i16, i16, i16}),
+        Linkage::External);
+    auto* x = function->add_parameter(i16, "x");
+    auto* y = function->add_parameter(i16, "y");
+    auto* z = function->add_parameter(i16, "z");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    builder.set_debug_location({"chain.c", 1, 1});
+    auto* first = builder.create_add(x, y, "a");
+    builder.set_debug_location({"chain.c", 2, 1});
+    auto* second = builder.create_add(first, z, "b");
+    builder.set_debug_location({"chain.c", 3, 1});
+    builder.create_ret(second);
+}
+
+}  // namespace
+
+TEST_CASE("kr216 removes the reload that repeats its adjacent frame store") {
+    Module unoptimized_module(krc::target::TargetId::Kr216);
+    build_chained_adds(unoptimized_module);
+    const auto unoptimized = emit_assembly(unoptimized_module);
+    // -O0 keeps the frame-per-value form: the second Add reloads the first Add's
+    // frame word, and the return reloads the second Add's, even though each store
+    // just left the value in R2.
+    CHECK(frame_round_trips(unoptimized) == 2u);
+
+    Module optimized_module(krc::target::TargetId::Kr216);
+    build_chained_adds(optimized_module);
+    const auto optimized =
+        emit_assembly(optimized_module, krc::backend::OptimizationLevel::O2);
+    CHECK(frame_round_trips(optimized) == 0u);
+    // The reloads are the only thing removed: the parameter homes and both value
+    // stores remain, so a later load through the frame still observes them.
+    CHECK(count_of(optimized, "ST [SP+") == count_of(unoptimized, "ST [SP+"));
+    CHECK(count_of(optimized, "ST [SP+") == 5u);
+}
+
+TEST_CASE("kr216 keeps the reload when an instruction writes the register first") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto pointer = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "interrupted", module.types().function_type(i16, {i16, i16, pointer}),
+        Linkage::External);
+    auto* x = function->add_parameter(i16, "x");
+    auto* y = function->add_parameter(i16, "y");
+    auto* address = function->add_parameter(pointer, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* sum = builder.create_add(x, y, "sum");
+    // The load into R2 sits between the store of `sum` and the reload of `sum`, so
+    // the store no longer leaves the value in the register the reload needs.
+    auto* fetched = builder.create_load(i16, address, false, 0, "fetched");
+    auto* total = builder.create_add(sum, fetched, "total");
+    builder.create_ret(total);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    const auto address_text = first_body_store_address(assembly);
+    REQUIRE_FALSE(address_text.empty());
+    // The first body store is `sum`; the reload that reads it back is still there.
+    CHECK(assembly.find("LD R2, " + address_text) != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps the reload when a real label separates the pair") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "split", module.types().function_type(i16, {i16, i16}),
+        Linkage::External);
+    auto* x = function->add_parameter(i16, "x");
+    auto* y = function->add_parameter(i16, "y");
+    auto* entry = function->add_block("entry");
+    auto* tail = function->add_block("tail");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* sum = builder.create_add(x, y, "sum");
+    builder.create_br(tail);
+    builder.set_insert_point(tail);
+    auto* doubled = builder.create_add(sum, sum, "doubled");
+    builder.create_ret(doubled);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    const auto address_text = first_body_store_address(assembly);
+    REQUIRE_FALSE(address_text.empty());
+    // `.Lsplit.tail:` is a branch target between the store and the reload, so
+    // another path can reach the reload without running the store.
+    CHECK(assembly.find(".Lsplit.tail:") != std::string::npos);
+    CHECK(assembly.find("LD R2, " + address_text) != std::string::npos);
+}
+
+TEST_CASE("kr216 tests a materialized boolean against the zero register") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "value");
+    auto* entry = function->add_block("entry");
+    auto* when_true = function->add_block("then");
+    auto* when_false = function->add_block("else");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* compare =
+        builder.create_icmp(ICmpPredicate::Ne, parameter,
+                            module.constant_int(i16, 0), "cmp");
+    builder.create_cond_br(compare, when_true, when_false);
+    builder.set_insert_point(when_true);
+    builder.create_ret(module.constant_int(i16, 1));
+    builder.set_insert_point(when_false);
+    builder.create_ret(module.constant_int(i16, 2));
+
+    const auto assembly = emit_assembly(module);
+    // Both the ICmp and the CondBr test against zero name R0; nothing encodes an
+    // immediate `#0` compare any more.
+    CHECK(count_of(assembly, "CMP R2, R0") == 2u);
+    CHECK(count_of(assembly, "CMP R2, #0") == 0u);
+    // The CondBr still branches to the false successor on a zero test and jumps to
+    // the true successor otherwise, so the polarity and both successors survive.
+    CHECK(assembly.find("BEQ .Lcond.false.probe.") != std::string::npos);
+    CHECK(assembly.find("JMP .Lprobe.then") != std::string::npos);
+    CHECK(assembly.find("JMP .Lprobe.else") != std::string::npos);
+}
+
+TEST_CASE("kr216 compares a multiply's sign words against R0") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "scaled", module.types().function_type(i32, {i32, i32}),
+        Linkage::External);
+    auto* left = function->add_parameter(i32, "a");
+    auto* right = function->add_parameter(i32, "b");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* product = builder.create_mul(left, right, "product");
+    builder.create_ret(product);
+
+    const auto assembly = emit_assembly(module);
+    // The 32-bit multiply's sign correction tests both partial products against
+    // zero; the compact register form replaces both immediate compares.
+    CHECK(count_of(assembly, "CMP R5, R0") == 1u);
+    CHECK(count_of(assembly, "CMP R4, R0") == 1u);
+    CHECK(count_of(assembly, "CMP R5, #0") == 0u);
+    CHECK(count_of(assembly, "CMP R4, #0") == 0u);
 }
