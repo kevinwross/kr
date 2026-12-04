@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -165,6 +166,15 @@ struct InlineCompare {
 // - or whose neighbour also does not - keeps exactly the form the IR wrote.
 std::optional<InlineCompare> inline_compare(ir::ICmpPredicate predicate,
                                             const ir::Value* right) {
+    // A null pointer constant is zero in every lowering this backend has: it is the
+    // value `load_value` materialises, and it is the value the IR means. Naming it
+    // inline is the same form an integer zero takes (`CMP rd, #0`), so the compare
+    // does not build the zero in a register first. `ConstantUndef` compares the same
+    // way `load_value` lowers it.
+    if (right != nullptr && (right->kind == ir::ValueKind::ConstantNull ||
+                             right->kind == ir::ValueKind::ConstantUndef)) {
+        return InlineCompare{predicate, 0};
+    }
     const auto* constant = dynamic_cast<const ir::ConstantInt*>(right);
     if (!constant) {
         return std::nullopt;
@@ -278,7 +288,188 @@ ir::ICmpPredicate inverted_predicate(ir::ICmpPredicate predicate) {
     return predicate;
 }
 
+std::string_view trimmed(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+// `LEA Rn, [R7 + d]` / `[R7 - d]`, the frame-address form this backend emits.
+// The displacement is the operand's signed 32-bit value; a missing displacement
+// means zero.
+bool parse_lea_frame(std::string_view text, std::string& reg, std::int32_t& offset) {
+    constexpr std::string_view prefix = "LEA ";
+    if (text.substr(0, prefix.size()) != prefix) {
+        return false;
+    }
+    text.remove_prefix(prefix.size());
+    const auto comma = text.find(',');
+    if (comma == std::string_view::npos) {
+        return false;
+    }
+    const auto name = trimmed(text.substr(0, comma));
+    if (name.size() < 2 || name.front() != 'R') {
+        return false;
+    }
+    text = trimmed(text.substr(comma + 1));
+    if (text.size() < 2 || text.front() != '[' || text.back() != ']') {
+        return false;
+    }
+    text.remove_prefix(1);
+    text.remove_suffix(1);
+    text = trimmed(text);
+    constexpr std::string_view base = "R7";
+    if (text.substr(0, base.size()) != base) {
+        return false;
+    }
+    text.remove_prefix(base.size());
+    text = trimmed(text);
+    std::int32_t value = 0;
+    if (!text.empty()) {
+        if (text.size() < 2 || (text.front() != '+' && text.front() != '-')) {
+            return false;
+        }
+        const bool negative = text.front() == '-';
+        text.remove_prefix(1);
+        text = trimmed(text);
+        if (text.empty()) {
+            return false;
+        }
+        std::int64_t magnitude = 0;
+        for (const auto character : text) {
+            if (character < '0' || character > '9') {
+                return false;
+            }
+            magnitude = magnitude * 10 + (character - '0');
+            if (magnitude > static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max()) + 1) {
+                return false;
+            }
+        }
+        value = static_cast<std::int32_t>(negative ? -magnitude : magnitude);
+    }
+    reg = std::string(name);
+    offset = value;
+    return true;
+}
+
+// `ADD Rn, Rn, #k`: the constant advance this fold consumes.
+bool parse_add_immediate(std::string_view text, std::string& reg, std::int32_t& addend) {
+    constexpr std::string_view prefix = "ADD ";
+    if (text.substr(0, prefix.size()) != prefix) {
+        return false;
+    }
+    text.remove_prefix(prefix.size());
+    const auto first = text.find(',');
+    if (first == std::string_view::npos) {
+        return false;
+    }
+    const auto destination = trimmed(text.substr(0, first));
+    text = trimmed(text.substr(first + 1));
+    const auto second = text.find(',');
+    if (second == std::string_view::npos) {
+        return false;
+    }
+    const auto source = trimmed(text.substr(0, second));
+    text = trimmed(text.substr(second + 1));
+    if (destination != source || text.empty() || text.front() != '#') {
+        return false;
+    }
+    text.remove_prefix(1);
+    const bool negative = !text.empty() && text.front() == '-';
+    if (negative) {
+        text.remove_prefix(1);
+    }
+    if (text.empty()) {
+        return false;
+    }
+    std::int64_t magnitude = 0;
+    for (const auto character : text) {
+        if (character < '0' || character > '9') {
+            return false;
+        }
+        magnitude = magnitude * 10 + (character - '0');
+        if (magnitude > static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max()) + 1) {
+            return false;
+        }
+    }
+    addend = static_cast<std::int32_t>(negative ? -magnitude : magnitude);
+    reg = std::string(destination);
+    return true;
+}
+
 }  // namespace
+
+// A frame address materialised by `LEA Rd, [R7 + d]` and then advanced by a
+// constant `ADD Rd, Rd, #k` is one effective address: the pair folds into the
+// LEA with the summed displacement. Both instructions compute at the target's
+// 32-bit address width and neither touches the flags, so the folded LEA is the
+// same computation (and the assembler reaches the same extension word for the
+// summed displacement that the two instructions used between them).
+//
+// The window looks through `.Ldbg.` line labels, which carry no control flow;
+// any other label ends it, because a branch target between the two instructions
+// would enter at the ADD. A pair that is not adjacent after that is left alone.
+// This covers the shapes the GEP lowering does not fold itself: a constant added
+// to a frame address by a separate IR instruction, such as a `bitcast` of an
+// alloca followed by `getelementptr`.
+std::string fold_lea_add(std::string_view assembly) {
+    std::istringstream input{std::string(assembly)};
+    std::string line;
+    std::vector<std::string> lines;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto next_instruction = [&](std::size_t start) {
+        std::size_t at = start;
+        while (at < lines.size()) {
+            const auto candidate = trimmed(lines[at]);
+            if (candidate.empty() || candidate.front() == ';' ||
+                (candidate.back() == ':' && candidate.rfind(".Ldbg.", 0) == 0)) {
+                ++at;
+                continue;
+            }
+            break;
+        }
+        return at;
+    };
+    std::vector<bool> dead(lines.size(), false);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        std::string reg;
+        std::int32_t offset = 0;
+        if (!parse_lea_frame(trimmed(lines[index]), reg, offset)) {
+            continue;
+        }
+        const auto next = next_instruction(index + 1);
+        if (next >= lines.size()) {
+            continue;
+        }
+        std::string add_reg;
+        std::int32_t addend = 0;
+        if (!parse_add_immediate(trimmed(lines[next]), add_reg, addend) || add_reg != reg) {
+            continue;
+        }
+        const auto folded = static_cast<std::int32_t>(static_cast<std::uint32_t>(offset) +
+                                                      static_cast<std::uint32_t>(addend));
+        const auto magnitude = static_cast<std::int64_t>(folded);
+        lines[index] = "        LEA " + reg + ", [R7 " + (folded < 0 ? "- " : "+ ") +
+                       std::to_string(magnitude < 0 ? -magnitude : magnitude) + "]";
+        dead[next] = true;
+        index = next;
+    }
+    std::string result;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (dead[index]) {
+            continue;
+        }
+        result += lines[index];
+        result += '\n';
+    }
+    return result;
+}
 
 Kr32Backend::Kr32Backend(const ir::Module& module, const target::TargetProfile& profile,
                          OptimizationLevel level)
@@ -1235,6 +1426,10 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
             text = propagate_copies(text);
             text = remove_redundant_jumps(text);
             text = remove_dead_moves_across_blocks(text);
+            // Last: the passes above can make a frame-address LEA and its constant
+            // advance adjacent by removing what sat between them, so the fold looks
+            // at the settled text rather than at the emitter's line order.
+            text = fold_lea_add(text);
             if (pass > 0 && text.size() >= before.size()) {
                 text = before;
             }
@@ -3420,17 +3615,60 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         // The address is computed in the register the result belongs in, so an
         // allocated address costs no move at the end of the chain.
         const auto destination = result_register(instruction);
-        load_value(out, function, layout, instruction.operands[0], destination);
+        // When the base is a frame object its address is `[R7 + d]`, so a constant
+        // byte offset accumulated before any variable index folds into that
+        // displacement: one LEA in place of LEA + ADD. Both instructions compute the
+        // address at the target's 32-bit width, and the assembler reaches the same
+        // displacement extension word either way, so the folded address is the same
+        // address the pair produced.
+        std::optional<std::uint32_t> frame_base;
+        if (const auto* base =
+                dynamic_cast<const ir::Instruction*>(instruction.operands[0]);
+            base != nullptr && base->opcode == ir::Opcode::Alloca) {
+            const auto found = layout.alloca_offsets.find(base);
+            if (found != layout.alloca_offsets.end()) {
+                frame_base = found->second;
+            }
+        }
         ir::TypePtr current = instruction.source_type;
         // A constant index or member offset is a byte displacement the address
         // register can take directly, so the offset accumulates here and leaves
-        // as one ADD. The width is 32-bit because every emitted ADD and MUL
-        // wraps at that width; unsigned arithmetic keeps the wrapping defined.
+        // as one LEA (frame base) or one ADD. The width is 32-bit because every
+        // emitted ADD and MUL wraps at that width; unsigned arithmetic keeps the
+        // wrapping defined.
         std::uint64_t pending = 0;
+        bool base_loaded = false;
+        const auto load_base = [&]() {
+            if (base_loaded) {
+                return;
+            }
+            if (frame_base) {
+                emit_lea(out, register_from_name(destination),
+                         machine::Operand::frame_offset(*frame_base));
+            } else {
+                load_value(out, function, layout, instruction.operands[0],
+                           destination);
+            }
+            base_loaded = true;
+        };
         const auto flush_pending = [&]() {
             if (pending == 0) {
                 return;
             }
+            if (frame_base && !base_loaded) {
+                // The accumulated offset is the base's displacement. Only the low
+                // 32 bits reach the instruction, which is why the sum is taken at
+                // that width, exactly as the ADD immediate was.
+                const auto folded =
+                    static_cast<std::int32_t>(static_cast<std::uint32_t>(*frame_base) +
+                                              static_cast<std::uint32_t>(pending));
+                emit_lea(out, register_from_name(destination),
+                         machine::Operand::frame_offset(folded));
+                base_loaded = true;
+                pending = 0;
+                return;
+            }
+            load_base();
             emit_binary(out, machine::Opcode::Add, register_from_name(destination),
                         register_from_name(destination),
                         machine::Operand::immediate(static_cast<std::int32_t>(
@@ -3493,6 +3731,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 continue;
             }
             flush_pending();
+            load_base();
             load_low_word(out, function, layout, instruction.operands[index], "R1");
             if (stride != 1) {
                 emit_binary(out, machine::Opcode::Mul, machine::Operand::physical(1),
@@ -3503,6 +3742,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                         register_from_name(destination), machine::Operand::physical(1));
         }
         flush_pending();
+        load_base();
         store_value(out, function, layout, instruction, destination);
         break;
     }

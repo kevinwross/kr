@@ -8,6 +8,7 @@
 
 #include "doctest.h"
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <filesystem>
@@ -546,6 +547,198 @@ int choose(int a, int b) {
     CHECK(conditional == 2);
     CHECK(all_branches_in_text);
 }
+TEST_CASE("The frame-address fold sums the constant into the LEA displacement") {
+    // The shape the GEP lowering cannot see: a frame address LEA and a constant
+    // advance that a later IR instruction emits. `.Ldbg.` line labels carry no
+    // control flow, so the window looks through them and the ADD disappears.
+    const auto input = std::string(
+        "f:\n"
+        "        PUSH R7\n"
+        "        LEA R14, [R7 + 24]\n"
+        ".Ldbg.f.1:\n"
+        "        ADD R14, R14, #16\n"
+        ".Ldbg.f.2:\n"
+        "        POP R7\n"
+        "        RET\n");
+    const auto folded = krc::backend::fold_lea_add(input);
+    CHECK(folded.find("        LEA R14, [R7 + 40]\n") != std::string::npos);
+    CHECK(folded.find("ADD R14") == std::string::npos);
+    CHECK(folded.find(".Ldbg.f.1:") != std::string::npos);
+    CHECK(folded.find(".Ldbg.f.2:") != std::string::npos);
+}
+
+TEST_CASE("The frame-address fold sums at the address width") {
+    // The boundary the 11-bit inline field decides: 1020 + 4 and 1023 + 1 both
+    // reach 1024, which the assembler encodes with its extension word; a negative
+    // base and a negative immediate keep their signs.
+    const auto input = std::string(
+        "        LEA R5, [R7 + 1020]\n"
+        "        ADD R5, R5, #4\n"
+        "        LEA R6, [R7 + 1023]\n"
+        "        ADD R6, R6, #1\n"
+        "        LEA R3, [R7 - 8]\n"
+        "        ADD R3, R3, #4\n"
+        "        LEA R1, [R7 + 8]\n"
+        "        ADD R1, R1, #-8\n");
+    const auto folded = krc::backend::fold_lea_add(input);
+    CHECK(folded.find("LEA R5, [R7 + 1024]") != std::string::npos);
+    CHECK(folded.find("LEA R6, [R7 + 1024]") != std::string::npos);
+    CHECK(folded.find("LEA R3, [R7 - 4]") != std::string::npos);
+    CHECK(folded.find("LEA R1, [R7 + 0]") != std::string::npos);
+}
+
+TEST_CASE("The frame-address fold refuses pairs it cannot prove") {
+    const auto unchanged = [](const std::string& input) {
+        CHECK(krc::backend::fold_lea_add(input) == input);
+    };
+    // Different registers: the ADD is not this LEA's address advance.
+    unchanged("        LEA R1, [R7 + 8]\n        ADD R2, R1, #4\n");
+    // A control-flow label between them: a branch could enter at the ADD.
+    unchanged("        LEA R1, [R7 + 8]\n.Lf.block:\n        ADD R1, R1, #4\n");
+    // Any other instruction between them.
+    unchanged(
+        "        LEA R1, [R7 + 8]\n        MOV R2, #0\n        ADD R1, R1, #4\n");
+    // Not a frame address: a symbol address and the frame base itself.
+    unchanged("        LEA R1, [.str]\n        ADD R1, R1, #4\n");
+    unchanged("        LEA R1, [SP]\n        ADD R1, R1, #4\n");
+    // The ADD has to write the register the LEA loaded.
+    unchanged("        LEA R1, [R7 + 8]\n        ADD R1, R2, #4\n");
+}
+
+TEST_CASE("The recording carries the null comparison as an inline zero") {
+    const auto module = generate(std::string(R"SRC(
+int missing(int *pointer) { if (pointer == 0) return 1; return 2; }
+int missing_value(int *pointer) { return pointer == 0; }
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(*module,
+                                      krc::target::get_target(krc::target::TargetId::Kr32));
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    for (const auto* name : {"missing", "missing_value"}) {
+        const auto* recorded = backend.machine_function(name);
+        REQUIRE(recorded != nullptr);
+        bool compared_with_zero = false;
+        for (const auto& block : recorded->blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.opcode != Opcode::Cmp || instruction.operands.size() != 2) {
+                    continue;
+                }
+                const auto& right = instruction.operands[1];
+                if (right.kind != Operand::Kind::Immediate || right.value != 0) {
+                    continue;
+                }
+                compared_with_zero = true;
+                CHECK(assembly->find(print_instruction(instruction)) != std::string::npos);
+            }
+        }
+        INFO("function " << name);
+        CHECK(compared_with_zero);
+    }
+    CHECK(assembly->find("MOV R1, #0") == std::string::npos);
+}
+
+TEST_CASE("The recording carries the folded frame address") {
+    // The folded address is one recorded LEA with the summed displacement, not a
+    // LEA followed by an ADD; the displacement past the 11-bit inline field is
+    // still a frame offset the recording and the printed text agree on.
+    const auto module = generate(std::string(R"SRC(
+int inline_displacement(void) {
+    int values[2] = {1, 2};
+    return values[1];
+}
+int extension_displacement(void) {
+    int padding[300];
+    int tail[2] = {0, 1};
+    padding[0] = 0;
+    return tail[1];
+}
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(*module,
+                                      krc::target::get_target(krc::target::TargetId::Kr32));
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    const auto recorded_frame_offsets = [&](const std::string& name) {
+        std::vector<std::int64_t> offsets;
+        const auto* recorded = backend.machine_function(name);
+        REQUIRE(recorded != nullptr);
+        for (const auto& block : recorded->blocks) {
+            for (const auto& instruction : block.instructions) {
+                if (instruction.opcode != Opcode::Lea || instruction.operands.size() != 2) {
+                    continue;
+                }
+                if (instruction.operands[1].kind != Operand::Kind::FrameOffset) {
+                    continue;
+                }
+                offsets.push_back(instruction.operands[1].value);
+                const auto text = print_instruction(instruction);
+                CHECK(assembly->find(text) != std::string::npos);
+                const auto parsed = parse_instruction(text.substr(0, text.size() - 1));
+                REQUIRE(parsed.has_value());
+                CHECK(print_instruction(*parsed) == text);
+            }
+        }
+        return offsets;
+    };
+    const auto inline_offsets = recorded_frame_offsets("inline_displacement");
+    const auto extension_offsets = recorded_frame_offsets("extension_displacement");
+    // The folded displacement (frame base 8 plus the element offset 4) names the
+    // field directly; an unfolded pair would have recorded only the base.
+    CHECK(std::find(inline_offsets.begin(), inline_offsets.end(), 12) !=
+          inline_offsets.end());
+    // Past the inline field: the tail object's 1212-byte offset plus 4.
+    CHECK(std::find(extension_offsets.begin(), extension_offsets.end(), 1216) !=
+          extension_offsets.end());
+}
+
+TEST_CASE("The recording keeps a runtime index add out of the LEA") {
+    const auto module = generate(std::string(R"SRC(
+int pick(int index) {
+    int values[4];
+    values[0] = 7;
+    return values[index];
+}
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(*module,
+                                      krc::target::get_target(krc::target::TargetId::Kr32));
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    const auto* recorded = backend.machine_function("pick");
+    REQUIRE(recorded != nullptr);
+    std::size_t register_adds = 0;
+    bool base_loaded_before = false;
+    for (const auto& block : recorded->blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.opcode == Opcode::Load && !instruction.operands.empty() &&
+                instruction.operands[0].kind == Operand::Kind::PhysicalRegister &&
+                instruction.operands[0].value == 0) {
+                base_loaded_before = true;
+            }
+            if (instruction.opcode == Opcode::Add && instruction.operands.size() == 3 &&
+                instruction.operands[2].kind == Operand::Kind::PhysicalRegister) {
+                ++register_adds;
+                CHECK(base_loaded_before);
+                CHECK(assembly->find(print_instruction(instruction)) != std::string::npos);
+                base_loaded_before = false;
+            }
+        }
+    }
+    // The index scales in a register: one register add, and the frame base it
+    // adds to is loaded before the add uses it.
+    CHECK(register_adds == 1);
+}
+
 TEST_CASE("The recording carries the unsigned inverse branch") {
     // An unsigned comparison whose true arm is printed next is inverted into the
     // carry-set branch. The emitted instruction must be one the machine form names,

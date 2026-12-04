@@ -18,6 +18,17 @@
 
 namespace krc::backend {
 
+// Folds `LEA Rd, [R7 + d]` followed by `ADD Rd, Rd, #k` into one
+// `LEA Rd, [R7 + d + k]`. The two instructions compute the same 32-bit address
+// and neither touches the flags, so the pair and the folded LEA are one
+// computation; the summed displacement reaches the assembler's extension word
+// exactly as far as the two instructions did between them. The window looks
+// through `.Ldbg.` line labels only: any other label or instruction between the
+// pair ends it, because a branch target would enter at the ADD. This is the
+// text form of the frame-address fold for shapes the GEP lowering cannot see
+// (a constant added by a separate IR instruction).
+[[nodiscard]] std::string fold_lea_add(std::string_view assembly);
+
 class Kr32Backend {
 public:
     // The constructor's default is `-O0` so a direct caller can request the

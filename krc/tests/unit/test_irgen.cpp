@@ -561,11 +561,15 @@ int main(void) {
     const auto assembly = backend.emit(assembly_error);
     REQUIRE(assembly);
     CHECK(assembly_error.empty());
-    // `node.next` sits at byte offset 4, so the member offset is carried by the
-    // ADD itself. The semantic property is that a constant offset needs no stride
-    // arithmetic at all, which is what the absence of a multiply asserts; the old
-    // check looked for `MOV R1, #4`, an incidental register assignment that any
-    // unrelated change could move (docs/optimize.md §9 tier 2).
+    // `node.next` sits at byte offset 4: the member address is one
+    // `LEA R0, [R7 + 12]`, with no separate ADD on the frame base. The remaining
+    // `ADD R0, R0, #4` addresses through the decayed `node` pointer, whose base is
+    // a computed value rather than the frame pointer, so that one keeps the
+    // two-step form. The semantic property is that a constant offset needs no
+    // stride arithmetic at all, which is what the absence of a multiply asserts;
+    // the old check looked for `MOV R1, #4`, an incidental register assignment
+    // that any unrelated change could move (docs/optimize.md §9 tier 2).
+    CHECK(assembly->find("LEA R0, [R7 + 12]") != std::string::npos);
     CHECK(assembly->find("ADD R0, R0, #4") != std::string::npos);
     CHECK(assembly->find("MUL") == std::string::npos);
     CHECK(assembly->find("HALT ; unsupported") == std::string::npos);
@@ -647,6 +651,137 @@ int walk(int *values, int index) { return values[index]; }
     CHECK(assembly->find("ADD R0, R0, #4") != std::string::npos);
     // A computed index still scales in a register; the fold is for literals.
     CHECK(assembly->find("MUL R1, R1, #4") != std::string::npos);
+}
+
+TEST_CASE("KR32 backend compares a pointer against null with an inline zero") {
+    const auto generated = generate(R"SRC(
+int missing(int *pointer) { return pointer == 0; }
+int present(int *pointer) { return pointer != 0; }
+int check(int *pointer) { if (pointer == 0) return 1; return 2; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // A null pointer constant is the immediate zero: every null comparison names
+    // it inline, and none builds the zero in a register first.
+    std::size_t comparisons = 0;
+    for (auto at = assembly->find("CMP R0, #0"); at != std::string::npos;
+         at = assembly->find("CMP R0, #0", at + 1)) {
+        ++comparisons;
+    }
+    CHECK(comparisons == 3);
+    CHECK(assembly->find("MOV R1, #0") == std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
+                    assemble_error);
+}
+
+TEST_CASE("KR32 backend folds a constant frame offset into the address") {
+    const auto generated = generate(R"SRC(
+struct Pair { int first; int second; };
+int pair_second(void) {
+    struct Pair pair = {1, 2};
+    return pair.second;
+}
+int array_third(void) {
+    int values[4] = {1, 2, 3, 4};
+    return values[2];
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // The frame object starts at offset 8, so `pair.second` initialises at 8 + 4
+    // and `values[2]` at 8 + 8. Each is the LEA's own displacement rather than a
+    // constant materialised into a register or added by a second instruction.
+    CHECK(assembly->find("LEA R0, [R7 + 12]") != std::string::npos);
+    CHECK(assembly->find("LEA R0, [R7 + 16]") != std::string::npos);
+    CHECK(assembly->find("LEA R0, [R7 + 8]\n        ADD R0, R0, #4") ==
+          std::string::npos);
+    CHECK(assembly->find("LEA R0, [R7 + 8]\n        ADD R0, R0, #8") ==
+          std::string::npos);
+}
+
+TEST_CASE("KR32 backend folds a frame displacement past the inline field") {
+    const auto generated = generate(R"SRC(
+int inline_displacement(void) {
+    int values[2] = {1, 2};
+    return values[1];
+}
+int extension_displacement(void) {
+    int padding[300];
+    int tail[2] = {0, 1};
+    padding[0] = 0;
+    return tail[1];
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // 12 fits the signed 11-bit inline field; 1216 does not, so the same folded
+    // LEA reaches the assembler's extension word instead of losing range.
+    CHECK(assembly->find("LEA R0, [R7 + 12]") != std::string::npos);
+    CHECK(assembly->find("LEA R0, [R7 + 1216]") != std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
+                    assemble_error);
+    CHECK_FALSE(assembled.text.empty());
+}
+
+TEST_CASE("KR32 backend keeps a runtime index out of the frame displacement") {
+    const auto generated = generate(R"SRC(
+int pick(int index) {
+    int values[4];
+    values[0] = 7;
+    return values[index];
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // The index scales in a register and the address adds through it, so the
+    // constant fold cannot apply; the frame base is still loaded before the
+    // register add uses it.
+    CHECK(assembly->find("MUL R1, R1, #4") != std::string::npos);
+    const auto add_at = assembly->find("ADD R0, R0, R1");
+    REQUIRE(add_at != std::string::npos);
+    CHECK(assembly->rfind("LOAD R0, [R7", add_at) != std::string::npos);
 }
 
 TEST_CASE("KR32 backend branches on a comparison without materialising a boolean") {
