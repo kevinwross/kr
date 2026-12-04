@@ -1718,3 +1718,4 @@ is the gate on `BitWhiz`, a Raspberry Pi on the local network owned by
 kevinwross, driven by `../kr232/scripts/check-arm64.ps1`; `docs/ci-arm64.md`
 describes the path and there is no in-repository test log.
 There is no GitHub Actions runner.
+- **2026-12-03T18:42:00-08:00** — **kr232 STATE pane FP/EFP labels.** R13 now renders as `FP` with the frame-pointer role and R12 as `EFP` with the other role, matching kr216 and the unwind contract. Added adapter assertions for both registers and re-recorded the four Windows/Linux breakpoint/variables frame hashes; settings and loaded hashes are unchanged. Focused adapter and golden rows pass on both hosts.

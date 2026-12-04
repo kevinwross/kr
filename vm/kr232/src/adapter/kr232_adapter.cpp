@@ -493,8 +493,13 @@ private:
             } else if (i == kSp) {
                 def.role = RegisterRole::Sp;
                 def.label = "SP";
-            } else if (i == kEfp) {
+            } else if (i == kFramePointer) {
                 def.role = RegisterRole::Fp;
+                def.label = "FP";
+            } else if (i == kEfp) {
+                // R12 names the trap frame, not the call chain: the FP role
+                // belongs to R13 alone, because unwind() walks R13.
+                def.role = RegisterRole::Other;
                 def.label = "EFP";
             } else if (i == kFlags) {
                 def.role = RegisterRole::Flags;

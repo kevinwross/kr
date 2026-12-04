@@ -168,6 +168,32 @@ KRDBG_TEST(kr232_adapter_loads_container_and_layout) {
     CHECK_EQ(layout.pointer_bits, 32U);
     CHECK(layout.variable_instruction_length);
 
+    // R13 is the frame pointer the ENTER/LEAVE chain builds, so it carries the
+    // FP label and the Fp role unwind() follows. R12 (EFP) names the trap frame,
+    // not the call chain, and must not claim a second frame pointer.
+    const krdbg::RegisterGroup* gpr = nullptr;
+    for (const krdbg::RegisterGroup& group : layout.groups) {
+        if (group.id == "gpr") {
+            gpr = &group;
+        }
+    }
+    CHECK(gpr != nullptr);
+    if (gpr != nullptr) {
+        CHECK_EQ(gpr->registers[12].label, std::string("EFP"));
+        CHECK(gpr->registers[12].role == krdbg::RegisterRole::Other);
+        CHECK_EQ(gpr->registers[13].label, std::string("FP"));
+        CHECK(gpr->registers[13].role == krdbg::RegisterRole::Fp);
+        CHECK(gpr->registers[14].role == krdbg::RegisterRole::Pc);
+        CHECK(gpr->registers[15].role == krdbg::RegisterRole::Sp);
+        int frame_pointers = 0;
+        for (const krdbg::RegisterDef& def : gpr->registers) {
+            if (def.role == krdbg::RegisterRole::Fp) {
+                ++frame_pointers;
+            }
+        }
+        CHECK_EQ(frame_pointers, 1);
+    }
+
     // K and I are hardware-owned, so the debugger may show them but not set them.
     bool saw_k = false;
     bool saw_i = false;
