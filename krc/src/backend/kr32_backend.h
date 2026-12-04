@@ -106,8 +106,14 @@ private:
     void emit_phi_copies(std::string& out, const ir::Function& function,
                          const FrameLayout& layout, const ir::BasicBlock& block,
                          const ir::Instruction& terminator) const;
+    // `following_block` is the block the emitter prints next, which is the block
+    // control falls into when a terminator does not branch. The blocks are printed
+    // in `function.blocks` order and nothing is emitted between one block's last
+    // instruction and the next block's label, so that is the lay-out a conditional
+    // branch can exploit; a null pointer means nothing follows in this function.
     void emit_instruction(std::string& out, const ir::Function& function,
-                          const FrameLayout& layout, const ir::Instruction& instruction) const;
+                          const FrameLayout& layout, const ir::Instruction& instruction,
+                          const ir::BasicBlock* following_block) const;
     void load_value(std::string& out, const ir::Function& function, const FrameLayout& layout,
                     const ir::Value* value, std::string_view reg) const;
     // Loads the low 32 bits of an integer value, whether or not the value is
@@ -187,6 +193,16 @@ private:
     void emit_compare(std::string& out, const machine::Operand& left,
                       const machine::Operand& right) const;
     void emit_jump(std::string& out, machine::Opcode opcode, const std::string& label) const;
+    // The control-flow tail of a conditional branch. `taken` branches to `true_label`
+    // and `inverted` to `false_label`; both are KR32 mnemonics, and one the machine
+    // form does not name is printed as text rather than substituted. When the layout
+    // puts one successor next, a single conditional branch to the other is enough,
+    // and the unconditional `JMP` is not emitted. Both successors being next means
+    // they are the same block, where one branch to it is still correct.
+    void emit_conditional_branch(std::string& out, std::string_view taken,
+                                 std::string_view inverted, const std::string& true_label,
+                                 const std::string& false_label, bool true_falls_through,
+                                 bool false_falls_through) const;
     void emit_binary(std::string& out, machine::Opcode opcode,
                      const machine::Operand& destination, const machine::Operand& left,
                      const machine::Operand& right) const;

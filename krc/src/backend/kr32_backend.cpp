@@ -249,6 +249,35 @@ std::string condition_for(ir::ICmpPredicate predicate) {
     return "JMP";
 }
 
+// The predicate that is true exactly when `predicate` is false. A branch whose
+// true successor is the fall-through block tests the other edge instead of jumping
+// over the fall-through: the same decision, with one branch instead of two.
+ir::ICmpPredicate inverted_predicate(ir::ICmpPredicate predicate) {
+    switch (predicate) {
+    case ir::ICmpPredicate::Eq:
+        return ir::ICmpPredicate::Ne;
+    case ir::ICmpPredicate::Ne:
+        return ir::ICmpPredicate::Eq;
+    case ir::ICmpPredicate::Ugt:
+        return ir::ICmpPredicate::Ule;
+    case ir::ICmpPredicate::Uge:
+        return ir::ICmpPredicate::Ult;
+    case ir::ICmpPredicate::Ult:
+        return ir::ICmpPredicate::Uge;
+    case ir::ICmpPredicate::Ule:
+        return ir::ICmpPredicate::Ugt;
+    case ir::ICmpPredicate::Sgt:
+        return ir::ICmpPredicate::Sle;
+    case ir::ICmpPredicate::Sge:
+        return ir::ICmpPredicate::Slt;
+    case ir::ICmpPredicate::Slt:
+        return ir::ICmpPredicate::Sge;
+    case ir::ICmpPredicate::Sle:
+        return ir::ICmpPredicate::Sgt;
+    }
+    return predicate;
+}
+
 }  // namespace
 
 Kr32Backend::Kr32Backend(const ir::Module& module, const target::TargetProfile& profile,
@@ -1266,6 +1295,42 @@ void Kr32Backend::emit_jump(std::string& out, machine::Opcode opcode,
     emit_machine(out, jump);
 }
 
+void Kr32Backend::emit_conditional_branch(std::string& out, std::string_view taken,
+                                          std::string_view inverted,
+                                          const std::string& true_label,
+                                          const std::string& false_label,
+                                          bool true_falls_through,
+                                          bool false_falls_through) const {
+    const auto jump = [&](std::string_view mnemonic, const std::string& label) {
+        if (const auto opcode = machine::mnemonic_to_opcode(mnemonic)) {
+            emit_jump(out, *opcode, label);
+            return;
+        }
+        // A mnemonic the machine form does not name must still produce the branch
+        // the emitter chose, not a substitute; the coverage test reports the gap.
+        out += "        " + std::string(mnemonic) + " " + label + "\n";
+    };
+    // The inverse must be an instruction the machine form can name: the recording is
+    // the output, so the selection must not introduce text the representation cannot
+    // express (the unsigned inverses would be JCS/JHI/JLS, which `machine_ir.h` has
+    // no opcode for yet). Where it cannot, the layout keeps the two-instruction form
+    // and the text is what it was before the selection.
+    const bool inverted_is_expressible =
+        machine::mnemonic_to_opcode(inverted).has_value();
+    // The false side is tested first because when both successors are the next
+    // block they are the same block: branching to it is correct either way.
+    if (false_falls_through) {
+        jump(taken, true_label);
+        return;
+    }
+    if (true_falls_through && inverted_is_expressible) {
+        jump(inverted, false_label);
+        return;
+    }
+    jump(taken, true_label);
+    emit_jump(out, machine::Opcode::Jump, false_label);
+}
+
 void Kr32Backend::emit_binary(std::string& out, machine::Opcode opcode,
                               const machine::Operand& destination,
                               const machine::Operand& left,
@@ -1590,7 +1655,13 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
             }
         }
     }
-    for (const auto& block : function.blocks) {
+    for (std::size_t block_index = 0; block_index < function.blocks.size(); ++block_index) {
+        const auto& block = function.blocks[block_index];
+        // The blocks print in this order with nothing between them, so the next one
+        // is where a branch-less terminator falls into.
+        const ir::BasicBlock* following_block =
+            block_index + 1 < function.blocks.size() ? function.blocks[block_index + 1].get()
+                                                     : nullptr;
         out += block_label(function, *block) + ":\n";
         for (const auto& instruction : block->instructions) {
             if (folded_conditions_.count(instruction.get()) != 0) {
@@ -1614,7 +1685,7 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
                 out += label + ":\n";
                 add_debug_line(label, instruction->debug);
             }
-            emit_instruction(out, function, layout, *instruction);
+            emit_instruction(out, function, layout, *instruction, following_block);
             // The last store before the loop seeds the pinned register with the
             // value it just wrote, so the register already holds the variable at
             // the header label the `P` range starts on.
@@ -2576,7 +2647,8 @@ void Kr32Backend::emit_phi_copies(std::string& out, const ir::Function& function
 
 void Kr32Backend::emit_instruction(std::string& out, const ir::Function& function,
                                    const FrameLayout& layout,
-                                   const ir::Instruction& instruction) const {
+                                   const ir::Instruction& instruction,
+                                   const ir::BasicBlock* following_block) const {
     // The frame slot a pointer names directly, when the value is an alloca in
     // this function. Used to fold a load or store into an addressing mode.
     const auto frame_object =
@@ -3053,39 +3125,48 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                   block_label(function, *instruction.successors.front()));
         break;
     case ir::Opcode::CondBr: {
+        // The blocks print in function order, so the block the emitter prints next is
+        // where control falls into when the terminator does not branch. A conditional
+        // branch can then test the other successor and fall through instead of jumping
+        // over it, which removes the unconditional second branch (audit: build/audits/
+        // kr32.md §3). `successors[0]` is the true edge and `successors[1]` the false
+        // edge (IRBuilder::create_cond_br), so the polarity only selects which edge a
+        // single branch names; successor order and the edges themselves do not change.
+        const bool true_falls_through =
+            instruction.successors.size() == 2 &&
+            instruction.successors[0] == following_block;
+        const bool false_falls_through =
+            instruction.successors.size() == 2 &&
+            instruction.successors[1] == following_block;
         if (is_wide(instruction.operands[0]->type)) {
             load_wide(out, function, layout, instruction.operands[0]);
             emit_binary(out, machine::Opcode::Or, machine::Operand::physical(0),
                         machine::Operand::physical(0), machine::Operand::physical(1));
             emit_compare(out, machine::Operand::physical(0), machine::Operand::immediate(0));
-            emit_jump(out, machine::Opcode::JumpIfNotZero,
-                      block_label(function, *instruction.successors[0]));
-            emit_jump(out, machine::Opcode::Jump,
-                      block_label(function, *instruction.successors[1]));
+            emit_conditional_branch(out, "JNZ", "JZ",
+                                    block_label(function, *instruction.successors[0]),
+                                    block_label(function, *instruction.successors[1]),
+                                    true_falls_through, false_falls_through);
             break;
         }
         if (const auto* condition =
                 dynamic_cast<const ir::Instruction*>(instruction.operands[0]);
             condition && folded_conditions_.count(condition) != 0) {
             const auto predicate = emit_integer_compare(*condition);
-            if (const auto opcode =
-                    machine::mnemonic_to_opcode(condition_for(predicate))) {
-                emit_jump(out, *opcode, block_label(function, *instruction.successors[0]));
-            } else {
-                out += "        " + condition_for(predicate) + " " +
-                       block_label(function, *instruction.successors[0]) + "\n";
-            }
-            emit_jump(out, machine::Opcode::Jump,
-                      block_label(function, *instruction.successors[1]));
+            emit_conditional_branch(out, condition_for(predicate),
+                                    condition_for(inverted_predicate(predicate)),
+                                    block_label(function, *instruction.successors[0]),
+                                    block_label(function, *instruction.successors[1]),
+                                    true_falls_through, false_falls_through);
             break;
         }
         const auto branch_value =
             compare_operand(out, function, layout, instruction.operands[0], 0);
         emit_compare(out, branch_value, machine::Operand::immediate(0));
-        emit_jump(out, machine::Opcode::JumpIfNotZero,
-                  block_label(function, *instruction.successors[0]));
-        emit_jump(out, machine::Opcode::Jump,
-                  block_label(function, *instruction.successors[1]));
+        emit_conditional_branch(out, "JNZ", "JZ",
+                                block_label(function, *instruction.successors[0]),
+                                block_label(function, *instruction.successors[1]),
+                                true_falls_through, false_falls_through);
         break;
     }
     case ir::Opcode::Ret:

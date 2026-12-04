@@ -412,6 +412,56 @@ int describe(int value, int other) {
     // here means a converted site was reverted.
     CHECK(recorded == emitted);
 }
+TEST_CASE("The recording carries the one branch the layout selects") {
+    // The layout-aware conditional branch is one instruction, not a conditional plus
+    // an unconditional jump, and the recording is the emitter's own output: the
+    // recorded form must show the selected branch and not the jump it replaced.
+    const auto module = generate(std::string(R"SRC(
+int classify(int value) {
+    if (value < 5) return 1;
+    return 2;
+}
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(
+        *module, krc::target::get_target(krc::target::TargetId::Kr32),
+        krc::backend::OptimizationLevel::O2);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    const auto* recorded = backend.machine_function("classify");
+    REQUIRE(recorded != nullptr);
+    std::size_t conditional = 0;
+    bool branches_to_the_false_arm = false;
+    bool jumps_to_the_false_arm = false;
+    for (const auto& block : recorded->blocks) {
+        for (const auto& instruction : block.instructions) {
+            const auto text = print_instruction(instruction);
+            const auto space = text.find(' ', 8);
+            if (space == std::string::npos) {
+                continue;
+            }
+            const auto mnemonic = text.substr(8, space - 8);
+            if (mnemonic == "JMP") {
+                if (text.find(".Lclassify.if.else") != std::string::npos) {
+                    jumps_to_the_false_arm = true;
+                }
+            } else if (!mnemonic.empty() && mnemonic.front() == 'J') {
+                ++conditional;
+                if (text.find(".Lclassify.if.else") != std::string::npos) {
+                    branches_to_the_false_arm = true;
+                }
+            }
+        }
+    }
+    // One conditional branch, inverted to name the block after the then-block; the
+    // unconditional jump the pair used to carry to that same block is gone.
+    CHECK(conditional == 1);
+    CHECK(branches_to_the_false_arm);
+    CHECK_FALSE(jumps_to_the_false_arm);
+}
 TEST_CASE("The recording carries the data flow allocation needs") {
     // ADR 0051's first step: the printed operands are still physical registers, so the
     // recorded text equals the emitted text; beside them the recording now names the
@@ -606,7 +656,10 @@ TEST_CASE("Every instruction the compiler emits for the whole corpus round-trips
         }
     }
     INFO("first unmatched: " << first_unmatched);
-    CHECK(checked_lines > 9500);
+    // A floor on the corpus actually being processed, not a byte budget: layout-aware
+    // conditional branches remove the unconditional jump of a foldable pair, so the
+    // emitted instruction count is lower than before that selection.
+    CHECK(checked_lines > 9000);
     CHECK(unmatched == 0);
 }
 TEST_CASE("Every instruction the backend emits for the runtime round-trips") {

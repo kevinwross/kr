@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -261,7 +262,10 @@ int main(void) {
                     assemble_error);
     CHECK_FALSE(assembled.text.empty());
     CHECK_FALSE(assembled.data.empty());
-    CHECK(assembled.relocations.size() >= 9);
+    // One fewer label reference than before the layout-aware conditional branch: the
+    // branch pair's unconditional jump is no longer emitted. The symbol checks below
+    // are the part of this assertion that matters.
+    CHECK(assembled.relocations.size() >= 8);
     const auto has_symbol = [&](std::string_view symbol) {
         return std::any_of(assembled.relocations.begin(), assembled.relocations.end(),
                            [&](const krc::asmkr32::AssembledRelocation& relocation) {
@@ -667,6 +671,242 @@ int classify(int value) {
     // and stored to a slot.
     CHECK(assembly->find("CMP R0, #5") != std::string::npos);
     CHECK(assembly->find(".icmp.") == std::string::npos);
+}
+
+namespace {
+
+// A two-way branch with no phis: `bisect` tests its argument and returns 1 or 2
+// from the arms. `layout` is the order the blocks are added, which is the order the
+// emitter prints them in, so it decides which arm, if any, the branch falls
+// through into:
+//   0 — the true arm (successors[0]) is next;
+//   1 — the false arm (successors[1]) is next;
+//   2 — a join block is next, so neither arm falls through.
+// `from_icmp` picks the folded-compare shape (an `ICmp` whose only reader is the
+// branch) over the materialised-boolean shape (a branch on an `i1` argument).
+void build_two_way_branch(krc::ir::Module& module, int layout, bool from_icmp,
+                          krc::ir::ICmpPredicate predicate = krc::ir::ICmpPredicate::Ne,
+                          std::int64_t literal = 0) {
+    const auto i1 = module.types().int_type(1);
+    const auto i32 = module.types().int_type(32);
+    const auto type = module.types().function_type(
+        i32, std::vector<krc::ir::TypePtr>{from_icmp ? i32 : i1});
+    auto* function = module.add_function("bisect", type, krc::ir::Linkage::External);
+    auto* argument = function->add_parameter(from_icmp ? i32 : i1, "flag");
+    auto* entry = function->add_block("entry");
+    krc::ir::BasicBlock* take_left = nullptr;
+    krc::ir::BasicBlock* take_right = nullptr;
+    krc::ir::BasicBlock* join = nullptr;
+    if (layout == 0) {
+        take_left = function->add_block("take.left");
+        take_right = function->add_block("take.right");
+    } else if (layout == 1) {
+        take_right = function->add_block("take.right");
+        take_left = function->add_block("take.left");
+    } else {
+        join = function->add_block("join");
+        take_left = function->add_block("take.left");
+        take_right = function->add_block("take.right");
+    }
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    krc::ir::Value* condition = argument;
+    if (from_icmp) {
+        condition = builder.create_icmp(predicate, argument,
+                                        module.constant_int(i32, literal), "cond");
+    }
+    builder.create_cond_br(condition, take_left, take_right);
+    builder.set_insert_point(take_left);
+    if (join != nullptr) {
+        builder.create_br(join);
+    } else {
+        builder.create_ret(module.constant_int(i32, 1));
+    }
+    builder.set_insert_point(take_right);
+    if (join != nullptr) {
+        builder.create_br(join);
+    } else {
+        builder.create_ret(module.constant_int(i32, 2));
+    }
+    if (join != nullptr) {
+        builder.set_insert_point(join);
+        builder.create_ret(module.constant_int(i32, 0));
+    }
+}
+
+std::string emit_bisect(const krc::ir::Module& module,
+                        krc::backend::OptimizationLevel level) {
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile, level);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly.has_value(), error);
+    CHECK(error.empty());
+    return *assembly;
+}
+
+// True when every branch target in `assembly` names a label printed in it. The
+// branch targets are absolute labels, so a branch that names the wrong successor
+// is the one way a layout selection can be visibly wrong in the text; a target
+// with no label is also what the assembler would refuse. Labels are collected
+// first because a branch may name a block printed after it.
+bool every_branch_target_has_a_label(const std::string& assembly) {
+    std::istringstream input(assembly);
+    std::string line;
+    std::set<std::string> labels;
+    std::vector<std::string> targets;
+    while (std::getline(input, line)) {
+        if (!line.empty() && line.back() == ':' && line.front() != ' ') {
+            labels.insert(line.substr(0, line.size() - 1));
+            continue;
+        }
+        if (line.rfind("        ", 0) != 0) {
+            continue;
+        }
+        const auto mnemonic_end = line.find(' ', 9);
+        if (mnemonic_end == std::string::npos) {
+            continue;
+        }
+        const auto mnemonic = line.substr(8, mnemonic_end - 8);
+        if (mnemonic.empty() || mnemonic.front() != 'J') {
+            continue;
+        }
+        const auto target_end = line.find(' ', mnemonic_end + 1);
+        targets.push_back(
+            target_end == std::string::npos
+                ? line.substr(mnemonic_end + 1)
+                : line.substr(mnemonic_end + 1, target_end - mnemonic_end - 1));
+    }
+    for (const auto& target : targets) {
+        if (labels.count(target) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("KR32 backend branches to the arm the layout does not fall into") {
+    // The true arm is printed next, so the branch is inverted and names the false
+    // arm: one conditional branch instead of a branch plus an unconditional jump.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_two_way_branch(module, 0, true);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find("JZ .Lbisect.take.right") != std::string::npos);
+    CHECK(assembly.find("JNZ .Lbisect.take.left") == std::string::npos);
+    CHECK(assembly.find("JMP .Lbisect.take.right") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend keeps the condition when the false arm is next") {
+    // Both arms could fall through in principle; only the one printed next does.
+    // Here that is the false arm, so the branch keeps its own polarity and names
+    // the true arm — no inversion and no second branch.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_two_way_branch(module, 1, true);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find("JNZ .Lbisect.take.left") != std::string::npos);
+    CHECK(assembly.find("JZ .Lbisect.take.left") == std::string::npos);
+    CHECK(assembly.find("JMP .Lbisect.take.right") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend keeps both branches when neither arm falls through") {
+    // A join block is printed next, so neither successor can fall through and the
+    // two-instruction form has to stay.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_two_way_branch(module, 2, true);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find("JNZ .Lbisect.take.left\n        JMP .Lbisect.take.right") !=
+          std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend selects the arm for a materialised boolean") {
+    // A branch on a boolean value tests it against zero; the same layout selection
+    // applies, with zero/non-zero as the condition and its inverse.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_two_way_branch(module, 0, false);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find("JZ .Lbisect.take.right") != std::string::npos);
+    CHECK(assembly.find("JNZ .Lbisect.take.left") == std::string::npos);
+    CHECK(assembly.find("JMP .Lbisect.take.right") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend keeps the pair when the inverse is not expressible") {
+    // The inverse of `flag < 5` (unsigned) is JCS, which the machine form does not
+    // name. The selection must not print an instruction the recording cannot carry,
+    // so this layout keeps the two-instruction form it had before the selection.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_two_way_branch(module, 0, true, krc::ir::ICmpPredicate::Ult, 5);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find("JCC .Lbisect.take.left\n        JMP .Lbisect.take.right") !=
+          std::string::npos);
+    CHECK(assembly.find("JCS .Lbisect.take.right") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend inverts an if condition when the true arm is next") {
+    // The source shape behind the audit's 89 removable branches: the then-block is
+    // printed directly after the test, so `value < 5` branches on its inverse and
+    // names the block after the then-block. The module is the raw IRGen output, so
+    // the else block still exists and is the false arm the branch has to name.
+    const auto generated = generate(R"SRC(
+int classify(int value) {
+    if (value < 5) return 1;
+    return 2;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto assembly = emit_bisect(*generated.module,
+                                      krc::backend::OptimizationLevel::O2);
+    CHECK(assembly.find("JGE .Lclassify.if.else") != std::string::npos);
+    CHECK(assembly.find("JLT .Lclassify.if.then") == std::string::npos);
+    CHECK(assembly.find("JMP .Lclassify.if.else") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend keeps landing-pad branch targets with layout selection") {
+    // A function with an EH region is the layout the selection must not disturb:
+    // the landing pad is a printed block and is entered by the unwinder directly,
+    // so it is never a branch edge the selection could make the only entry. Every
+    // branch that remains must name a label that is printed, at every level.
+    const auto generated = generate_cxx(R"SRC(
+struct Error {
+    int code;
+};
+int guarded(int value) {
+    try {
+        if (value < 0) {
+            Error raised;
+            raised.code = value;
+            throw raised;
+        }
+        return value;
+    } catch (Error& caught) {
+        return caught.code;
+    }
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    for (const auto level : {krc::backend::OptimizationLevel::O0,
+                             krc::backend::OptimizationLevel::O1,
+                             krc::backend::OptimizationLevel::O2}) {
+        const auto assembly = emit_bisect(*generated.module, level);
+        CHECK(assembly.find("catch.pad") != std::string::npos);
+        // The pad path's own `HALT ; _Unwind_Resume returned` is the runtime
+        // fallback and is expected; the lowering-failure markers are what this
+        // case is watching for.
+        CHECK(assembly.find("HALT ; phi on a critical edge") == std::string::npos);
+        CHECK(assembly.find("HALT ; unsupported") == std::string::npos);
+        CHECK(every_branch_target_has_a_label(assembly));
+    }
 }
 
 TEST_CASE("KR32 backend materialises a comparison that another use reads") {
@@ -2585,7 +2825,7 @@ int main(int argc, char *argv[]) {
     REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
                     assemble_error);
     CHECK_FALSE(assembled.text.empty());
-    CHECK(assembled.relocations.size() >= 12);
+    CHECK(assembled.relocations.size() >= 11);
     const auto has_symbol = [&](std::string_view symbol) {
         return std::any_of(assembled.relocations.begin(), assembled.relocations.end(),
                            [&](const krc::asmkr32::AssembledRelocation& relocation) {
