@@ -6,15 +6,17 @@ cmake_policy(SET CMP0152 NEW)  # collapse `..` in file(REAL_PATH) correctly
 # against a program nobody has. `regenerate.ps1` is the regeneration path; this
 # is the check, and it runs anywhere CMake and the tools do.
 #
-# Every compile runs from the root that owns its source and names the source
-# relative to it. The source path is embedded in the image's debug data, so an
-# absolute path makes the fixture depend on the machine that recorded it: the
-# check could only pass on that machine.
+# Every compile runs from the repository root and names the source relative to
+# it. The source path is embedded in the image's debug data, so an absolute path
+# makes the fixture depend on the machine that recorded it: the check could only
+# pass on that machine. The path is relative to the repository root, which is the
+# debugger's default source root.
 #
-# Required: KRC, KRLD, SOURCES (KRCompiler root), FIXTURE_DIR, WORK
+# Required: KRC, KRLD, SOURCES (this tree's compiler sources, krc/), FIXTURE_DIR,
+# WORK
 #
-# The fixture sources live in this repository; the repository root is derived
-# from FIXTURE_DIR (<repo>/tests/fixtures/kr216).
+# The fixture sources live in this repository; the repository root and the
+# fixture directory's path inside it are derived from FIXTURE_DIR.
 
 if(NOT DEFINED KRC OR NOT DEFINED KRLD OR NOT DEFINED SOURCES OR
    NOT DEFINED FIXTURE_DIR OR NOT DEFINED WORK)
@@ -22,7 +24,9 @@ if(NOT DEFINED KRC OR NOT DEFINED KRLD OR NOT DEFINED SOURCES OR
 endif()
 
 file(MAKE_DIRECTORY "${WORK}")
-get_filename_component(REPO "${FIXTURE_DIR}/../../.." ABSOLUTE)
+# The fixtures are at <repository>/debugger/tests/fixtures/kr216.
+get_filename_component(REPO "${FIXTURE_DIR}/../../../.." ABSOLUTE)
+file(RELATIVE_PATH FIXTURE_PREFIX "${REPO}" "${FIXTURE_DIR}")
 
 # compile(<output> <root> <source relative to root> [extra arguments...])
 function(compile out root source)
@@ -36,15 +40,16 @@ endfunction()
 
 compile("${WORK}/crt0.o" "${SOURCES}" "targets/kr216/runtime/crt0.s")
 compile("${WORK}/syscalls.o" "${SOURCES}" "targets/kr216/runtime/syscalls.s")
-compile("${WORK}/console_read.o" "${REPO}" "tests/fixtures/kr216/src/console_read.s")
-compile("${WORK}/display_abi.o" "${REPO}" "tests/fixtures/kr216/src/display_abi.c" -O0)
-compile("${WORK}/display.o" "${REPO}" "tests/fixtures/kr216/src/display.c" -O0)
-compile("${WORK}/loaded.o" "${REPO}" "tests/fixtures/kr216/src/loaded.c" -O0)
-compile("${WORK}/symbols_c.o" "${REPO}" "tests/fixtures/kr216/src/symbols_c.c" -O0)
-compile("${WORK}/symbols_cpp.o" "${REPO}" "tests/fixtures/kr216/src/symbols_cpp.cpp" -O0)
-compile("${WORK}/symbols_asm.o" "${REPO}" "tests/fixtures/kr216/src/symbols_asm.s")
+compile("${WORK}/console_read.o" "${REPO}" "${FIXTURE_PREFIX}/src/console_read.s")
+compile("${WORK}/display_abi.o" "${REPO}" "${FIXTURE_PREFIX}/src/display_abi.c" -O0)
+compile("${WORK}/display.o" "${REPO}" "${FIXTURE_PREFIX}/src/display.c" -O0)
+compile("${WORK}/loaded.o" "${REPO}" "${FIXTURE_PREFIX}/src/loaded.c" -O0)
+compile("${WORK}/symbols_c.o" "${REPO}" "${FIXTURE_PREFIX}/src/symbols_c.c" -O0)
+compile("${WORK}/symbols_c_o1.o" "${REPO}" "${FIXTURE_PREFIX}/src/symbols_c.c" -O1)
+compile("${WORK}/symbols_cpp.o" "${REPO}" "${FIXTURE_PREFIX}/src/symbols_cpp.cpp" -O0)
+compile("${WORK}/symbols_asm.o" "${REPO}" "${FIXTURE_PREFIX}/src/symbols_asm.s")
 compile("${WORK}/symbols_asm_helper.o" "${REPO}"
-        "tests/fixtures/kr216/src/symbols_asm_helper.c" -O0)
+        "${FIXTURE_PREFIX}/src/symbols_asm_helper.c" -O0)
 
 # display.kr216 links the fixture-side ABI wrappers and the SYS trampolines; it
 # has no libc and no sysroot headers, so its bytes do not depend on the host.
@@ -82,6 +87,8 @@ endfunction()
 
 link("loaded.kr216" "${WORK}/loaded.o")
 link("session.kr216" "${WORK}/symbols_c.o" "${WORK}/syscalls.o"
+     "${WORK}/console_read.o")
+link("session_o1.kr216" "${WORK}/symbols_c_o1.o" "${WORK}/syscalls.o"
      "${WORK}/console_read.o")
 link("symbols_cpp.kr216" "${WORK}/symbols_cpp.o")
 

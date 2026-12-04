@@ -13,8 +13,8 @@ page covers the adapter-enabled build.
   `KRG_KRC`, or `../build/family-prefix`.
 - The sibling `../kr216` tree (the adapter links its core).
 - The fixtures are committed under `tests/fixtures/kr216/`; no compiler is
-  needed to load them. Regenerating them needs `krc`/`krld` built for kr216 and
-  the `../krcompiler` checkout (see the fixture README).
+  needed to load them. Regenerating them needs the in-tree `krc`/`krld` built for
+  kr216 (see the fixture README and `regenerate.ps1`).
 
 ## Build and start
 
@@ -46,6 +46,7 @@ other VM images.
 |---|---|
 | `loaded.kr216` | layout, memory regions, register/memory round-trips, variable-length disassembly, step/run/reset |
 | `session.kr216` | globals and an aggregate, a three-frame ENTER chain with frame-relative locals, console output and input, exit code 7 |
+| `session_o1.kr216` | the same sources optimized at `-O1`: direct `[SP+N]`/LEA frame operands for the frame-label tests |
 | `symbols_cpp.kr216` | a class member function's `this` and locals, and a member global's type record |
 | `symbols_asm.kr216` | a hand-written `_start` with no KDBG records calling a C helper that has source lines |
 

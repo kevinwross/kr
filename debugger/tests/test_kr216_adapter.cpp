@@ -7,6 +7,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "krdbg/disassembly.h"
@@ -15,11 +16,16 @@
 
 namespace {
 
-// The fixtures record their source paths relative to the repository root, so a
-// test resolves them the way the demo does by default.
+// The fixtures record their source paths relative to the repository root, and the
+// debugger's default source root is that checkout root, so a test resolves them the
+// way the demo does by default.
+std::string repository_root() {
+    return std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path().string();
+}
+
 krdbg::kr216adapter::Options options() {
     krdbg::kr216adapter::Options value;
-    value.source_roots = {KRDBG_SOURCE_ROOT};
+    value.source_roots = {repository_root()};
     return value;
 }
 
@@ -82,6 +88,35 @@ std::uint64_t symbol_address(const krdbg::DebugInfo& info, const std::string& na
         }
     }
     return 0;
+}
+
+// A function by display name at or after `begin`: the fixture records the
+// compiler's wrapper main and the user main under the same name.
+const krdbg::FunctionInfo* find_function_named_from(const krdbg::DebugInfo& info,
+                                                    const std::string& name,
+                                                    std::uint64_t begin) {
+    for (const krdbg::FunctionInfo& function : info.functions) {
+        if (function.name == name && function.begin >= begin) {
+            return &function;
+        }
+    }
+    return nullptr;
+}
+
+// The offset the adapter publishes for a named frame variable, or 0 when the
+// record is absent. The loader has already negated the producer's distance.
+bool variable_frame_offset(const krdbg::DebugInfo& info,
+                           const std::string& function_name,
+                           const std::string& variable_name,
+                           std::int64_t& offset) {
+    for (const krdbg::VariableInfo& variable : info.variables) {
+        if (variable.function == function_name && variable.name == variable_name &&
+            variable.location.kind == krdbg::LocationKind::FrameOffset) {
+            offset = variable.location.frame_offset;
+            return true;
+        }
+    }
+    return false;
 }
 
 // The four-digit uppercase address form the kr216 disassembler prints.
@@ -632,6 +667,205 @@ KRDBG_TEST(kr216_adapter_labels_frame_slots) {
     CHECK(view.has_frame_offset);
     CHECK_EQ(view.frame_offset, static_cast<std::int64_t>(-2));
     CHECK_EQ(krdbg::instruction_comment(info, view), std::string("sum"));
+}
+
+// The -O1 fixture's code generator folds frame arithmetic into direct `[SP+N]`
+// operands and `LEA`, which makes slots labelable that -O0 reaches through a
+// scratch register. Every folded operand must name the variable its frame record
+// does, including the byte forms and the address-forming LEA.
+KRDBG_TEST(kr216_adapter_labels_optimized_frame_slots) {
+    Loaded loaded = load("session_o1.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr ||
+        !loaded.program.info.has_value()) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.program.target;
+    const krdbg::DebugInfo& info = *loaded.program.info;
+    const krdbg::FunctionInfo* user_main = find_function_named_from(info, "main", 0);
+    const krdbg::FunctionInfo* add = find_function(info, "add");
+    const krdbg::FunctionInfo* outer = find_function(info, "outer");
+    CHECK(user_main != nullptr);
+    CHECK(add != nullptr);
+    CHECK(outer != nullptr);
+    if (user_main == nullptr || add == nullptr || outer == nullptr) {
+        return;
+    }
+
+    // Walks one function and checks every frame-operand label against the frame
+    // records the payload carries, then requires the expected names to appear on a
+    // direct load/store and (where the folded code forms an address) on a LEA.
+    const auto check_function = [&info, &target](
+                                    const krdbg::FunctionInfo& function,
+                                    const std::vector<std::string>& direct_expected,
+                                    const std::vector<std::string>& lea_expected) {
+        std::vector<std::pair<std::int64_t, std::string>> variables;
+        for (const krdbg::VariableInfo& variable : info.variables) {
+            if (variable.function == function.identity() &&
+                variable.location.kind == krdbg::LocationKind::FrameOffset) {
+                variables.emplace_back(variable.location.frame_offset, variable.name);
+            }
+        }
+        const auto variable_for = [&variables](std::int64_t offset) {
+            for (const auto& [frame_offset, name] : variables) {
+                if (frame_offset == offset) {
+                    return name;
+                }
+            }
+            return std::string{};
+        };
+        std::vector<std::string> direct;
+        std::vector<std::string> lea;
+        for (std::uint64_t address = function.begin; address < function.end;) {
+            krdbg::InstructionView view;
+            if (!target.disassemble(address, view) || view.length == 0) {
+                break;
+            }
+            if (view.has_frame_offset) {
+                const std::string expected = variable_for(view.frame_offset);
+                const std::string label = krdbg::instruction_comment(info, view);
+                if (expected.empty()) {
+                    // A compiler temporary in the frame stays unlabelled.
+                    CHECK(label.empty());
+                } else {
+                    CHECK_EQ(label, expected);
+                    (view.mnemonic == "lea" ? lea : direct).push_back(label);
+                }
+            }
+            address += view.length;
+        }
+        const auto contains = [](const std::vector<std::string>& names,
+                                 const std::string& wanted) {
+            return std::find(names.begin(), names.end(), wanted) != names.end();
+        };
+        for (const std::string& name : direct_expected) {
+            CHECK(contains(direct, name));
+        }
+        for (const std::string& name : lea_expected) {
+            CHECK(contains(lea, name));
+        }
+    };
+
+    // -O1 keeps every named local in a frame slot, but folds the addresses:
+    // `base`/`value` are stored directly, `first`/`second` also through their byte
+    // forms, and the two reads take the local's address with one LEA.
+    check_function(*user_main, {"base", "value", "first", "second"},
+                   {"first", "second"});
+    // add's parameters are direct frame operands and the `sum` home is its address
+    // in a LEA; outer's `extra` is the same shape.
+    check_function(*add, {"a", "b"}, {"sum"});
+    check_function(*outer, {"start"}, {"extra"});
+
+    // A compact `LEA Rd,[FP+d8]` is a frame address operand too; inside add it
+    // names the same slot as the recorded `sum` local (-2 from the frame top).
+    const std::uint8_t fp_lea[] = {0xCE, 0x4D, 0xFE};  // lea r4, [fp-0x2]
+    CHECK(target.write_memory(add->end - 3, fp_lea));
+    krdbg::InstructionView view;
+    CHECK(target.disassemble(add->end - 3, view));
+    CHECK_EQ(view.mnemonic, std::string("lea"));
+    CHECK_EQ(view.operands, std::string("r4, [fp-0x2]"));
+    CHECK(view.has_frame_offset);
+    CHECK_EQ(view.frame_offset, std::int64_t{-2});
+    CHECK_EQ(krdbg::instruction_comment(info, view), std::string("sum"));
+}
+
+// Two functions can share one identity: the compiler's wrapper main and the user
+// main both display as `main`, and KDBG variable records name only that display
+// name. A slot the wrapper addresses must not borrow the user main's record, so an
+// identity whose variable set no single frame can hold is left unlabelled. An
+// address outside every debug function is stripped: it has no frame size to map,
+// so its frame operands stay unlabelled too.
+KRDBG_TEST(kr216_adapter_labels_ambiguous_and_stripped_slots) {
+    Loaded loaded = load("session_o1.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr ||
+        !loaded.program.info.has_value()) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.program.target;
+    const krdbg::DebugInfo& info = *loaded.program.info;
+
+    // The larger-frame main owns the variable records; the wrapper's frame is too
+    // small to hold base/value/first, so the record set belongs to the user main.
+    const krdbg::FunctionInfo* user_main = nullptr;
+    const krdbg::FunctionInfo* wrapper = nullptr;
+    for (const krdbg::FunctionInfo& function : info.functions) {
+        if (function.name != "main") {
+            continue;
+        }
+        if (user_main == nullptr || function.frame > user_main->frame) {
+            wrapper = user_main;
+            user_main = &function;
+        } else {
+            wrapper = &function;
+        }
+    }
+    CHECK(user_main != nullptr);
+    CHECK(wrapper != nullptr);
+    if (user_main == nullptr || wrapper == nullptr) {
+        return;
+    }
+
+    // The wrapper stores its result in the slot the user main's `second` record
+    // names (-2); borrowing that record would label the wrong function's variable,
+    // so the raw frame operand must exist and carry no label.
+    bool saw_wrapper_slot = false;
+    for (std::uint64_t address = wrapper->begin; address < wrapper->end;) {
+        krdbg::InstructionView view;
+        if (!target.disassemble(address, view) || view.length == 0) {
+            break;
+        }
+        if (view.operands.find("[sp+") != std::string::npos) {
+            saw_wrapper_slot = true;
+            CHECK(!view.has_frame_offset);
+            CHECK(krdbg::instruction_comment(info, view).empty());
+        }
+        address += view.length;
+    }
+    CHECK(saw_wrapper_slot);
+
+    // The owner still labels its own slot: the user main's `second` operand names
+    // the variable instead of losing it to the shared identity.
+    std::int64_t second = 0;
+    CHECK(variable_frame_offset(info, "main", "second", second));
+    bool saw_owner_slot = false;
+    for (std::uint64_t address = user_main->begin; address < user_main->end;) {
+        krdbg::InstructionView view;
+        if (!target.disassemble(address, view) || view.length == 0) {
+            break;
+        }
+        if (view.has_frame_offset && view.frame_offset == second) {
+            saw_owner_slot = true;
+            CHECK_EQ(krdbg::instruction_comment(info, view), std::string("second"));
+        }
+        address += view.length;
+    }
+    CHECK(saw_owner_slot);
+
+    // An address after every debug function is stripped. Its `LEA Rd,[SP+d16]` and
+    // direct `LD Rd,[SP+d]` are frame accesses the machine executes, but no
+    // function gives the frame size to map them, so the view carries neither a
+    // frame offset nor a label.
+    std::uint64_t stripped = 0;
+    for (const krdbg::FunctionInfo& function : info.functions) {
+        stripped = std::max(stripped, function.end);
+    }
+    CHECK(stripped != 0);
+    const std::uint8_t lea[] = {0xF1, 0x44, 0x10, 0x00};  // lea r4, [sp+0x10]
+    const std::uint8_t load[] = {0xC0, 0x4F, 0x10};       // ld r4, [sp+0x10]
+    CHECK(target.write_memory(stripped, lea));
+    krdbg::InstructionView view;
+    CHECK(target.disassemble(stripped, view));
+    CHECK_EQ(view.mnemonic, std::string("lea"));
+    CHECK(view.operands.find("sp+0x10") != std::string::npos);
+    CHECK(!view.has_frame_offset);
+    CHECK(krdbg::instruction_comment(info, view).empty());
+    CHECK(target.write_memory(stripped + 4, load));
+    CHECK(target.disassemble(stripped + 4, view));
+    CHECK_EQ(view.mnemonic, std::string("ld"));
+    CHECK(view.operands.find("sp+0x10") != std::string::npos);
+    CHECK(!view.has_frame_offset);
+    CHECK(krdbg::instruction_comment(info, view).empty());
 }
 
 // A debugger range is all-or-nothing and respects the machine's two faulting

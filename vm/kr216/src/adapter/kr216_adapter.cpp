@@ -632,29 +632,84 @@ public:
     DebugPath debug_path() const { return debug_path_; }
 
 private:
-    // Maps a load/store slot onto the offset the shared label resolver compares with
-    // KDBG variable records. Loading the payload negated the producer's distance from
-    // the frame's top, so a record's offset is relative to the unwound frame base
+    // Maps a load/store/LEA slot onto the offset the shared label resolver compares
+    // with KDBG variable records. Loading the payload negated the producer's distance
+    // from the frame's top, so a record's offset is relative to the unwound frame base
     // (FP). An FP-based operand already is; an SP-based one is relative to the ENTER
     // frame base, so the containing function's frame size is subtracted. The mapping
     // is static: it assumes SP sits at the ENTER frame base, which holds between
-    // statements, and a slot outside a debug function has no frame size to subtract,
-    // so it stays unlabelled.
+    // statements. A slot outside a debug function has no frame size to map and stays
+    // unlabelled, and an identity shared by two functions cannot attribute a record,
+    // so its slots stay unlabelled too.
     bool frame_offset_for(const kr216::Instruction& instruction,
                           std::uint64_t address, std::int64_t& offset) const {
-        if (instruction.frame_base == 13) {  // FP: the operand is already frame-relative
-            offset = instruction.frame_displacement;
-            return true;
-        }
-        if (instruction.frame_base != 15) {  // SP: needs the function's frame size
-            return false;
+        if (instruction.frame_base != 13 && instruction.frame_base != 15) {
+            return false;  // neither FP nor SP
         }
         const FunctionInfo* function = function_at(info_, address);
         if (function == nullptr) {
             return false;
         }
-        offset = static_cast<std::int64_t>(instruction.frame_displacement) -
-                 static_cast<std::int64_t>(function->frame);
+        if (!owns_variable_records(*function)) {
+            return false;
+        }
+        offset = instruction.frame_base == 13
+                     ? instruction.frame_displacement
+                     : static_cast<std::int64_t>(instruction.frame_displacement) -
+                           static_cast<std::int64_t>(function->frame);
+        return true;
+    }
+
+    // KDBG variable records name their function by identity, not by function. Two
+    // functions can share one identity -- the compiler's wrapper main and the user
+    // main both display as `main` -- and a record then cannot be attributed to
+    // either by name: labelling the wrapper's slot with the user main's variable is
+    // wrong. The records are attributed to the one function whose frame holds every
+    // offset the identity names; when no single function does, the identity is
+    // ambiguous and none of its slots is labelled.
+    bool owns_variable_records(const FunctionInfo& function) const {
+        const std::string_view identity = function.identity();
+        bool shared = false;
+        for (const FunctionInfo& candidate : info_.functions) {
+            if (&candidate != &function && candidate.identity() == identity) {
+                shared = true;
+                break;
+            }
+        }
+        if (!shared) {
+            return true;
+        }
+        const FunctionInfo* owner = nullptr;
+        int owners = 0;
+        for (const FunctionInfo& candidate : info_.functions) {
+            if (candidate.identity() != identity ||
+                !holds_every_record(identity, candidate)) {
+                continue;
+            }
+            owner = &candidate;
+            ++owners;
+        }
+        return owners == 1 && owner == &function;
+    }
+
+    // Whether every frame-relative record the identity names fits inside a function's
+    // frame. A record's offset is negative and at most the frame size deep.
+    bool holds_every_record(std::string_view identity,
+                            const FunctionInfo& function) const {
+        const std::int64_t frame = static_cast<std::int64_t>(function.frame);
+        for (const VariableInfo& variable : info_.variables) {
+            if (variable.function != identity) {
+                continue;
+            }
+            if (variable.location.kind != LocationKind::FrameOffset &&
+                variable.location.kind != LocationKind::IndirectFrameOffset) {
+                continue;
+            }
+            if (variable.location.frame_offset >= 0 ||
+                -variable.location.frame_offset > frame) {
+                return false;
+            }
+        }
         return true;
     }
 

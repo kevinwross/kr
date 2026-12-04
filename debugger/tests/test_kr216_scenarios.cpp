@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
@@ -11,9 +12,16 @@
 
 namespace {
 
+// The fixtures record their source paths relative to the repository root, and the
+// debugger's default source root is that checkout root, so a test resolves them the
+// way the demo does by default.
+std::string repository_root() {
+    return std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path().string();
+}
+
 krdbg::kr216adapter::Options options() {
     krdbg::kr216adapter::Options value;
-    value.source_roots = {KRDBG_SOURCE_ROOT};
+    value.source_roots = {repository_root()};
     return value;
 }
 
@@ -157,6 +165,57 @@ std::string serial_text(krdbg::IComPort* port) {
     return text;
 }
 } // namespace
+
+// Loading a fixture with the debugger's default source root -- the checkout root
+// -- resolves every recorded path, so the source pane shows the source line the
+// program stops on instead of `(source not found: ...)`. The fixtures record
+// repository-root-relative paths; a path the adapter leaves relative is exactly
+// the state the pane renders as not found.
+KRDBG_TEST(kr216_scenario_source_resolves_after_load) {
+    Loaded loaded = load("session.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || !loaded.program.info.has_value()) {
+        return;
+    }
+    const krdbg::DebugInfo& info = *loaded.program.info;
+    CHECK(!info.sources.empty());
+    for (const krdbg::SourceFile& source : info.sources) {
+        CHECK(std::filesystem::path(source.path).is_absolute());
+        CHECK(std::filesystem::exists(source.path));
+        CHECK_EQ(source.name, std::string("symbols_c.c"));
+    }
+
+    krdbg::DebugSession session = make_session(loaded);
+    const std::uint64_t main_begin = function_begin(session.info(), "main");
+    CHECK(main_begin != 0U);
+    CHECK(session.add_address_breakpoint(main_begin) != krdbg::kInvalidBreakpoint);
+    const krdbg::StopResult stopped = session.run(100000);
+    CHECK(stopped.kind == krdbg::StopKind::Retired);
+    CHECK_EQ(session.pc(), main_begin);
+
+    const krdbg::LineInfo* at = session.line_at(session.pc());
+    CHECK(at != nullptr);
+    if (at == nullptr) {
+        return;
+    }
+    const std::string file = source_path(session.info(), at->source);
+    CHECK(!file.empty());
+    CHECK(std::filesystem::exists(file));
+    // The pane renders the file's lines; the highlighted line must exist and hold
+    // the statement the line table names.
+    std::ifstream input(file);
+    CHECK(static_cast<bool>(input));
+    std::string text;
+    int number = 0;
+    while (std::getline(input, text)) {
+        ++number;
+        if (number == static_cast<int>(at->line)) {
+            break;
+        }
+    }
+    CHECK_EQ(number, static_cast<int>(at->line));
+    CHECK(text.find("int main") != std::string::npos);
+}
 
 // A line breakpoint resolves against the KDBG line table, the run stops on that
 // line, and an instruction step leaves the breakpoint.
