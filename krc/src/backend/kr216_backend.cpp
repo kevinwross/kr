@@ -2318,7 +2318,6 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     }
 }
 
-std::string fold_frame_addresses(std::string_view assembly);
 std::string fold_sp_arithmetic_to_lea(std::string_view assembly);
 std::string reuse_frame_addresses(std::string_view assembly);
 std::string fold_stack_self_address(std::string_view assembly);
@@ -2500,9 +2499,12 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
         const int passes = is_aggressive(level_) ? 2 : 1;
         for (int pass = 0; pass < passes; ++pass) {
             const auto before = out;
-            out = fold_frame_addresses(out);
             out = fold_sp_arithmetic_to_lea(out);
             out = reuse_frame_addresses(out);
+            // The frame-address fold runs after the SP-to-LEA and address-reuse
+            // passes so it can rewrite the LEAs and the surviving long-form
+            // setups they leave behind; see fold_frame_addresses.
+            out = fold_frame_addresses(out);
             out = fold_stack_self_address(out);
             out = coalesce_store_values(out);
             out = fold_bool_stores(out);
@@ -3420,6 +3422,27 @@ std::string eliminate_kr216_redundant_frame_loads(std::string_view assembly) {
     return result;
 }
 
+// Folds a register-indirect SP/FP frame address back into a direct frame operand.
+//
+// A local's address is materialised in a scratch register and then consumed by
+// memory accesses: `MOV Rd, SP; ADD Rd, #off; LD R2, [Rd]` (or the 16-bit
+// displacement form `MOV Rd, SP; LD Rs, #off; ADD Rd, Rs`, or a single `LEA`).
+// The direct operand `[SP+off]` is smaller and is the spelling the debugger's
+// frame-variable resolver recognises, so the fold both removes instructions and
+// makes the slot labelable. Only a setup whose readers are all memory accesses
+// through the register is folded; a setup the access form cannot spell -- a
+// load/store has only a signed-byte displacement, and a float access has no
+// 16-bit form -- is collapsed to one LEA, which carries the same address with no
+// change to the access.
+//
+// The setup lines are deleted only when every register they write and the flags
+// they set are dead afterwards; the accesses are respelled only in that case,
+// because a direct operand is a byte larger than the compact `[Rd]` form, so
+// rewriting with the setup kept would grow the code. Flags are not live across
+// an instruction expansion or a basic-block boundary in this backend (every flag
+// consumer is emitted immediately after the instruction that sets its flags), so
+// a setup's ADD/SUB is dead once no conditional branch or carry consumer
+// precedes the next flag writer.
 std::string fold_frame_addresses(std::string_view assembly) {
     std::istringstream input{std::string(assembly)};
     std::string line;
@@ -3427,7 +3450,7 @@ std::string fold_frame_addresses(std::string_view assembly) {
     while (std::getline(input, line)) {
         lines.push_back(line);
     }
-    const auto trim = [](std::string_view text) {
+    const auto trim = [&](std::string_view text) {
         while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
             text.remove_prefix(1);
         }
@@ -3450,125 +3473,646 @@ std::string fold_frame_addresses(std::string_view assembly) {
         }
         return at;
     };
-    const auto mentions_r3 = [](std::string_view text) {
-        for (auto at = text.find("R3"); at != std::string_view::npos;
-             at = text.find("R3", at + 2)) {
-            const auto after = at + 2;
-            if (after >= text.size() ||
-                !(text[after] >= '0' && text[after] <= '9')) {
+    const auto is_label = [&](std::string_view text) {
+        return !text.empty() && text.back() == ':';
+    };
+    // A directive line starts a section or emits data, so the instruction
+    // sequence it follows has ended.
+    const auto ends_code = [&](std::string_view text) {
+        return !text.empty() && text.front() == '.' && text.back() != ':';
+    };
+    const auto mnemonic_of = [&](std::string_view text) {
+        const auto space = text.find_first_of(" \t");
+        return space == std::string_view::npos ? text : text.substr(0, space);
+    };
+    const auto operands_of = [&](std::string_view text) {
+        const auto space = text.find_first_of(" \t");
+        return space == std::string_view::npos ? std::string_view{}
+                                               : trim(text.substr(space));
+    };
+    const auto split_operands = [&](std::string_view operands, std::string_view& first,
+                                   std::string_view& second) {
+        const auto comma = operands.find(',');
+        if (comma == std::string_view::npos) {
+            return false;
+        }
+        first = trim(operands.substr(0, comma));
+        second = trim(operands.substr(comma + 1));
+        return true;
+    };
+    const auto parse_register = [&](std::string_view text, unsigned& reg) {
+        text = trim(text);
+        if (text.size() < 2 || text[0] != 'R') {
+            return false;
+        }
+        unsigned value = 0;
+        for (std::size_t index = 1; index < text.size(); ++index) {
+            if (text[index] < '0' || text[index] > '9') {
+                return false;
+            }
+            value = value * 10 + static_cast<unsigned>(text[index] - '0');
+            if (value > 15) {
+                return false;
+            }
+        }
+        reg = value;
+        return true;
+    };
+    const auto is_scratch_register = [&](unsigned reg) {
+        return reg >= 2 && reg <= 10;
+    };
+    const auto parse_immediate = [&](std::string_view text, long& value) {
+        text = trim(text);
+        if (text.empty() || text.front() != '#') {
+            return false;
+        }
+        std::string digits(text.substr(1));
+        char* stop = nullptr;
+        value = std::strtol(digits.c_str(), &stop, 0);
+        return stop != nullptr && *stop == '\0';
+    };
+    // A base register as the assembler spells it: SP/FP name the stack and frame
+    // pointers, which the emitter writes as `SP`/`FP` rather than R15/R13.
+    const auto parse_base = [&](std::string_view text, unsigned& base) {
+        text = trim(text);
+        if (text == "SP") {
+            base = 15;
+            return true;
+        }
+        if (text == "FP") {
+            base = 13;
+            return true;
+        }
+        return parse_register(text, base);
+    };
+    // `[Rn]`, `[Rn+3]` or `[Rn-3]`. An auto-increment/decrement form or any
+    // other base shape is refused rather than reinterpreted.
+    const auto parse_address = [&](std::string_view text, unsigned& base, long& extra) {
+        text = trim(text);
+        if (text.size() < 4 || text.front() != '[' || text.back() != ']') {
+            return false;
+        }
+        const auto inner = trim(text.substr(1, text.size() - 2));
+        const auto split = inner.find_first_of("+-");
+        if (split == std::string_view::npos) {
+            if (!parse_base(inner, base)) {
+                return false;
+            }
+            extra = 0;
+            return true;
+        }
+        if (!parse_base(inner.substr(0, split), base)) {
+            return false;
+        }
+        const auto offset = trim(inner.substr(split));
+        if (offset.empty() || (offset.front() != '+' && offset.front() != '-')) {
+            return false;
+        }
+        std::string digits(offset.substr(1));
+        char* stop = nullptr;
+        const long magnitude = std::strtol(digits.c_str(), &stop, 0);
+        if (stop == nullptr || *stop != '\0') {
+            return false;
+        }
+        extra = offset.front() == '-' ? -magnitude : magnitude;
+        return true;
+    };
+    const auto mentions_register = [&](std::string_view text, unsigned reg) {
+        const std::string needle = "R" + std::to_string(reg);
+        for (auto at = text.find(needle); at != std::string_view::npos;
+             at = text.find(needle, at + needle.size())) {
+            const auto before = at == 0 ? ' ' : text[at - 1];
+            const auto after = at + needle.size();
+            const bool before_ok = !((before >= '0' && before <= '9') || before == 'R');
+            const bool after_ok =
+                after >= text.size() ||
+                !(text[after] >= '0' && text[after] <= '9');
+            if (before_ok && after_ok) {
                 return true;
             }
         }
         return false;
     };
+    struct RegisterEffect {
+        bool read = false;
+        bool write = false;
+    };
+    // How one instruction touches `reg`: a plain destination (MOV/LD/LEA/POP and
+    // friends) writes only; every other mention reads, and a read-modify-write
+    // form such as ADD does both.
+    const auto register_effect = [&](std::string_view text, unsigned reg) {
+        RegisterEffect effect;
+        if (!mentions_register(text, reg)) {
+            return effect;
+        }
+        const auto mnemonic = mnemonic_of(text);
+        std::string_view first;
+        std::string_view second;
+        if (!split_operands(operands_of(text), first, second)) {
+            first = trim(operands_of(text));
+        }
+        unsigned written = 0;
+        if (parse_register(first, written) && written == reg) {
+            const bool destination_only =
+                mnemonic == "MOV" || mnemonic == "LD" || mnemonic == "LDBU" ||
+                mnemonic == "LDBS" || mnemonic == "LEA" || mnemonic == "POP" ||
+                mnemonic == "RDCYCLE";
+            effect.write = true;
+            effect.read = !destination_only || mentions_register(second, reg);
+            return effect;
+        }
+        effect.read = true;
+        return effect;
+    };
+    const auto conditional_branch = [&](std::string_view mnemonic) {
+        static constexpr std::string_view kBranches[] = {
+            "BEQ", "BNE", "BCS", "BCC", "BMI", "BPL",
+            "BVS", "BVC", "BHI", "BLS", "BGE", "BLT",
+            "BGT", "BLE"};
+        return std::find(std::begin(kBranches), std::end(kBranches), mnemonic) !=
+               std::end(kBranches);
+    };
+    const auto writes_flags = [&](std::string_view mnemonic) {
+        static constexpr std::string_view kWriters[] = {
+            "ADD", "ADDC", "SUB", "SUBB", "CMP",  "INC", "DEC",
+            "NEG", "AND",  "OR",  "XOR",  "NOT",  "MUL", "MULH",
+            "DIV", "DIVS", "SHL", "SHR",  "SAR",  "SXTB"};
+        return std::find(std::begin(kWriters), std::end(kWriters), mnemonic) !=
+               std::end(kWriters);
+    };
+    const auto leaves_code = [&](std::string_view mnemonic) {
+        return mnemonic == "RET" || mnemonic == "HLT" || mnemonic == "CALL" ||
+               mnemonic == "JMP" || mnemonic == "BRA" || mnemonic == "BAL" ||
+               mnemonic == "SYS" || mnemonic == "BRK" || mnemonic == "IRET";
+    };
+    const auto changes_stack = [&](std::string_view mnemonic) {
+        return mnemonic == "PUSH" || mnemonic == "POP" ||
+               mnemonic == "FPUSH" || mnemonic == "FPOP" ||
+               mnemonic == "ENTER" || mnemonic == "LEAVE";
+    };
+    // The frame pointer and stack pointer are usually spelled SP/FP rather than
+    // R15/R13, so a register token scan misses them; this names the
+    // instructions that write the base between a setup and its access.
+    const auto writes_named_pointer = [&](std::string_view text,
+                                          std::string_view name) {
+        if (changes_stack(mnemonic_of(text))) {
+            return true;
+        }
+        std::string_view first;
+        std::string_view second;
+        if (!split_operands(operands_of(text), first, second) || first != name) {
+            return false;
+        }
+        static constexpr std::string_view kWriters[] = {
+            "MOV", "ADD", "SUB", "ADDC", "SUBB", "LEA",  "INC",
+            "DEC", "POP", "AND", "OR",   "XOR",  "NOT",  "NEG",
+            "SHL", "SHR", "SAR"};
+        return std::find(std::begin(kWriters), std::end(kWriters),
+                         mnemonic_of(text)) != std::end(kWriters);
+    };
+    // A `LD Rs, #imm16` carries the byte the 16-bit immediate field holds; an
+    // SP displacement wraps modulo 65536 like the ADD that consumes it, while an
+    // FP displacement is read as a signed 16-bit offset.
+    const auto normalize_displacement = [&](bool fp_base, long value) {
+        const auto field = static_cast<std::uint16_t>(value & 0xFFFF);
+        return fp_base ? static_cast<long>(static_cast<std::int16_t>(field))
+                       : static_cast<long>(field);
+    };
+    // The register is dead after `from` when its next touch is a plain
+    // destination. A branch before that touch leaves the value readable on a
+    // path a linear scan cannot follow, so the scan refuses instead of guessing.
+    // A call ends a caller-saved value's life (R2-R7 and R10); a callee reads an
+    // argument register only when the caller wrote it first, which the scan would
+    // have seen. The callee-saved R8/R9 keep the value, so the scan continues.
+    const auto register_dead_after = [&](std::size_t from, unsigned reg) {
+        for (std::size_t at = next_instruction(from + 1); at < lines.size();
+             at = next_instruction(at + 1)) {
+            const auto text = trim(lines[at]);
+            if (is_label(text)) {
+                continue;
+            }
+            if (ends_code(text)) {
+                return true;
+            }
+            const auto mnemonic = mnemonic_of(text);
+            if (mnemonic == "RET" || mnemonic == "HLT") {
+                return true;
+            }
+            if (mnemonic == "CALL") {
+                if (reg <= 7 || reg == 10) {
+                    return true;
+                }
+                continue;
+            }
+            if (leaves_code(mnemonic) || conditional_branch(mnemonic)) {
+                return false;
+            }
+            const auto effect = register_effect(text, reg);
+            if (effect.read) {
+                return false;
+            }
+            if (effect.write) {
+                return true;
+            }
+        }
+        return true;
+    };
+    // The flags written by the setup are dead when no flag consumer runs before
+    // the next flag writer. Control flow ends the scan as dead: this backend
+    // emits every flag consumer immediately after the instruction that sets the
+    // flags it reads, so flags never cross an expansion or a block boundary.
+    const auto flags_dead_after = [&](std::size_t from) {
+        for (std::size_t at = next_instruction(from + 1); at < lines.size();
+             at = next_instruction(at + 1)) {
+            const auto text = trim(lines[at]);
+            if (is_label(text)) {
+                continue;
+            }
+            if (ends_code(text)) {
+                return true;
+            }
+            const auto mnemonic = mnemonic_of(text);
+            if (conditional_branch(mnemonic) || mnemonic == "ADDC" ||
+                mnemonic == "SUBB" ||
+                (mnemonic.size() > 3 && mnemonic.substr(0, 3) == "SET")) {
+                return false;
+            }
+            if (leaves_code(mnemonic) || changes_stack(mnemonic)) {
+                return true;
+            }
+            if (writes_flags(mnemonic)) {
+                return true;
+            }
+        }
+        return true;
+    };
+    // The displacement forms the fold can emit.
+    const auto fits_direct = [&](bool fp_base, long displacement) {
+        return fp_base ? displacement >= -128 && displacement <= 127
+                       : displacement >= 0 && displacement <= 127;
+    };
+    const auto frame_address = [&](bool fp_base, long displacement) {
+        std::string text = fp_base ? "[FP" : "[SP";
+        if (displacement > 0) {
+            text += "+" + std::to_string(displacement);
+        } else if (displacement < 0) {
+            text += "-" + std::to_string(-displacement);
+        } else {
+            // Keep the displacement spelling: `[SP]` is the two-byte indirect
+            // form, which the debugger cannot resolve to a frame slot.
+            text += "+0";
+        }
+        text += "]";
+        return text;
+    };
+    struct FrameSetup {
+        unsigned reg = 0;
+        bool fp_base = false;
+        long delta = 0;
+        std::vector<std::size_t> lines;
+        bool writes_flags = false;
+        std::optional<unsigned> scratch;
+    };
+    // Recognises a setup that computes SP/FP plus a constant into a scratch
+    // register. The constant must stay a frame displacement for the base: a
+    // non-negative offset from SP (ENTER subtracts the frame once) or a signed
+    // 16-bit offset from FP.
+    const auto recognise_setup = [&](std::size_t index) -> std::optional<FrameSetup> {
+        const auto text = trim(lines[index]);
+        const auto mnemonic = mnemonic_of(text);
+        std::string_view first;
+        std::string_view second;
+        if (!split_operands(operands_of(text), first, second)) {
+            return std::nullopt;
+        }
+        FrameSetup setup;
+        unsigned reg = 0;
+        if (mnemonic == "MOV" && parse_register(first, reg) &&
+            (second == "SP" || second == "FP")) {
+            setup.reg = reg;
+            setup.fp_base = second == "FP";
+            setup.lines.push_back(index);
+            // The 16-bit displacement form: `MOV Rd, BASE; LD Rs, #imm; ADD Rd, Rs`.
+            const auto load_line = next_instruction(index + 1);
+            if (load_line < lines.size()) {
+                const auto load_text = trim(lines[load_line]);
+                std::string_view load_first;
+                std::string_view load_second;
+                long immediate = 0;
+                unsigned scratch = 0;
+                if (mnemonic_of(load_text) == "LD" &&
+                    split_operands(operands_of(load_text), load_first, load_second) &&
+                    parse_register(load_first, scratch) &&
+                    parse_immediate(load_second, immediate)) {
+                    const auto add_line = next_instruction(load_line + 1);
+                    if (add_line < lines.size()) {
+                        const auto add_text = trim(lines[add_line]);
+                        std::string_view add_first;
+                        std::string_view add_second;
+                        unsigned add_destination = 0;
+                        unsigned add_source = 0;
+                        if (mnemonic_of(add_text) == "ADD" &&
+                            split_operands(operands_of(add_text), add_first,
+                                           add_second) &&
+                            parse_register(add_first, add_destination) &&
+                            parse_register(add_second, add_source) &&
+                            add_destination == reg && add_source == scratch &&
+                            is_scratch_register(scratch)) {
+                            setup.delta =
+                                normalize_displacement(setup.fp_base, immediate);
+                            setup.scratch = scratch;
+                            setup.lines = {index, load_line, add_line};
+                            setup.writes_flags = true;
+                        }
+                    }
+                }
+            }
+        } else if (mnemonic == "LEA" && parse_register(first, reg)) {
+            unsigned base = 0;
+            long extra = 0;
+            if (!parse_address(second, base, extra)) {
+                return std::nullopt;
+            }
+            if (base != 15 && base != 13) {
+                return std::nullopt;
+            }
+            setup.reg = reg;
+            setup.fp_base = base == 13;
+            setup.delta = extra;
+            setup.lines.push_back(index);
+        } else if (mnemonic == "LD" && parse_register(first, reg)) {
+            // The store-side form: `LD Rs, #imm; ADD Rs, SP`.
+            long immediate = 0;
+            if (!parse_immediate(second, immediate)) {
+                return std::nullopt;
+            }
+            const auto add_line = next_instruction(index + 1);
+            if (add_line >= lines.size()) {
+                return std::nullopt;
+            }
+            const auto add_text = trim(lines[add_line]);
+            std::string_view add_first;
+            std::string_view add_second;
+            unsigned add_destination = 0;
+            if (mnemonic_of(add_text) != "ADD" ||
+                !split_operands(operands_of(add_text), add_first, add_second) ||
+                !parse_register(add_first, add_destination) ||
+                add_destination != reg || add_second != "SP") {
+                return std::nullopt;
+            }
+            setup.reg = reg;
+            setup.delta = normalize_displacement(setup.fp_base, immediate);
+            setup.lines = {index, add_line};
+            setup.writes_flags = true;
+        } else {
+            return std::nullopt;
+        }
+        // A run of constant ADD/SUB extends the displacement; the emitter uses
+        // one for a wide value, and an element address chains onto an LEA.
+        std::size_t cursor = setup.lines.back();
+        while (true) {
+            const auto next = next_instruction(cursor + 1);
+            if (next >= lines.size()) {
+                break;
+            }
+            const auto next_text = trim(lines[next]);
+            const auto next_mnemonic = mnemonic_of(next_text);
+            if (next_mnemonic != "ADD" && next_mnemonic != "SUB") {
+                break;
+            }
+            std::string_view next_first;
+            std::string_view next_second;
+            unsigned destination = 0;
+            long immediate = 0;
+            if (!split_operands(operands_of(next_text), next_first, next_second) ||
+                !parse_register(next_first, destination) ||
+                destination != setup.reg ||
+                !parse_immediate(next_second, immediate)) {
+                break;
+            }
+            setup.delta += next_mnemonic == "SUB" ? -immediate : immediate;
+            setup.lines.push_back(next);
+            setup.writes_flags = true;
+            cursor = next;
+        }
+        if (!is_scratch_register(setup.reg)) {
+            return std::nullopt;
+        }
+        if (setup.fp_base) {
+            if (setup.delta < -32768 || setup.delta > 32767) {
+                return std::nullopt;
+            }
+        } else if (setup.delta < 0 || setup.delta > 0xFFFE) {
+            return std::nullopt;
+        }
+        return setup;
+    };
+    struct FrameAccess {
+        std::size_t line = 0;
+        std::string mnemonic;
+        std::string data;
+        long extra = 0;
+        bool floating = false;
+        bool load = false;
+    };
+    // Parses a memory access whose address is exactly `[reg]`, `[reg+k]` or
+    // `[reg-k]`. Anything else is not the single reader this fold understands.
+    const auto parse_access = [&](std::string_view text,
+                                 unsigned reg) -> std::optional<FrameAccess> {
+        const auto mnemonic_sv = mnemonic_of(text);
+        const std::string mnemonic(mnemonic_sv);
+        const bool load =
+            mnemonic == "LD" || mnemonic == "LDBU" || mnemonic == "LDBS";
+        const bool store = mnemonic == "ST" || mnemonic == "STB";
+        const bool floating = mnemonic == "FLD" || mnemonic == "FLDS" ||
+                              mnemonic == "FST" || mnemonic == "FSTS";
+        if (!load && !store && !floating) {
+            return std::nullopt;
+        }
+        std::string_view first;
+        std::string_view second;
+        if (!split_operands(operands_of(text), first, second)) {
+            return std::nullopt;
+        }
+        FrameAccess access;
+        access.mnemonic = mnemonic;
+        access.floating = floating;
+        access.load = !store;
+        std::string_view address;
+        if (store) {
+            address = first;
+            access.data = std::string(second);
+        } else {
+            access.data = std::string(first);
+            address = second;
+        }
+        if (floating) {
+            if (access.data.size() < 2 || access.data[0] != 'F') {
+                return std::nullopt;
+            }
+        } else {
+            unsigned data_register = 0;
+            if (!parse_register(access.data, data_register)) {
+                return std::nullopt;
+            }
+        }
+        unsigned base = 0;
+        if (!parse_address(address, base, access.extra) || base != reg) {
+            return std::nullopt;
+        }
+        return access;
+    };
+    // The reads of the setup's register that the fold consumes: the first uses
+    // must all be memory accesses through it. The value load between a store's
+    // address setup and the store is exactly the kind of instruction allowed in
+    // between; a label, a control-flow or base-pointer change, or any other use
+    // of the register ends the search.
+    const auto find_accesses = [&](const FrameSetup& setup,
+                                   std::size_t from) -> std::vector<FrameAccess> {
+        std::vector<FrameAccess> accesses;
+        const unsigned base_register = setup.fp_base ? 13u : 15u;
+        // A label, control flow or base-pointer change ends the region the
+        // accesses can live in; the accesses collected so far still count, and
+        // the caller's liveness scan decides whether the setup can go.
+        std::size_t examined = 0;
+        for (std::size_t at = next_instruction(from); at < lines.size();
+             at = next_instruction(at + 1)) {
+            if (++examined > 32) {
+                return accesses;
+            }
+            const auto text = trim(lines[at]);
+            if (is_label(text) || ends_code(text)) {
+                return accesses;
+            }
+            const auto mnemonic = mnemonic_of(text);
+            if (leaves_code(mnemonic) || conditional_branch(mnemonic) ||
+                changes_stack(mnemonic)) {
+                return accesses;
+            }
+            if (register_effect(text, base_register).write ||
+                writes_named_pointer(text, setup.fp_base ? "FP" : "SP")) {
+                return accesses;
+            }
+            const auto effect = register_effect(text, setup.reg);
+            if (effect.write && effect.read) {
+                // A read-modify-write observes the address value before
+                // replacing it; that is not a use this fold can consume.
+                return {};
+            }
+            if (effect.write) {
+                break;
+            }
+            if (!effect.read) {
+                continue;
+            }
+            auto access = parse_access(text, setup.reg);
+            if (!access) {
+                return {};
+            }
+            access->line = at;
+            accesses.push_back(std::move(*access));
+        }
+        return accesses;
+    };
     std::vector<bool> dead(lines.size(), false);
     std::vector<std::string> replacements(lines.size());
     for (std::size_t index = 0; index < lines.size(); ++index) {
-        if (trim(lines[index]) != "MOV R3, SP") {
+        if (dead[index]) {
             continue;
         }
-        const auto arithmetic = next_instruction(index + 1);
-        if (arithmetic >= lines.size()) {
+        const auto text = trim(lines[index]);
+        if (text.empty() || text.front() == ';' || is_label(text) ||
+            ends_code(text)) {
             continue;
         }
-        const auto arithmetic_text = trim(lines[arithmetic]);
-        if (arithmetic_text.rfind("ADD R3, #", 0) != 0) {
+        const auto setup = recognise_setup(index);
+        if (!setup) {
             continue;
         }
-        char* stop = nullptr;
-        const std::string immediate(arithmetic_text.substr(9));
-        const long offset = std::strtol(immediate.c_str(), &stop, 0);
-        if (stop == nullptr || *stop != '\0') {
-            continue;
+        index = setup->lines.back();
+        const auto accesses = find_accesses(*setup, setup->lines.back() + 1);
+        // The direct operand is a signed-byte displacement; a larger offset, or
+        // a store that names the address register as its value, is not a
+        // candidate at all.
+        bool direct = !accesses.empty();
+        for (const auto& access : accesses) {
+            const long total = setup->delta + access.extra;
+            unsigned data_register = 0;
+            if (!fits_direct(setup->fp_base, total) ||
+                (!access.load && parse_register(access.data, data_register) &&
+                 data_register == setup->reg)) {
+                direct = false;
+                break;
+            }
         }
-        const auto access = next_instruction(arithmetic + 1);
-        if (access >= lines.size()) {
-            continue;
-        }
-        const auto access_text = trim(lines[access]);
-        const auto space = access_text.find_first_of(" \t");
-        if (space == std::string_view::npos) {
-            continue;
-        }
-        const auto mnemonic = access_text.substr(0, space);
-        const bool is_load = mnemonic == "LD" || mnemonic == "LDB" ||
-                             mnemonic == "LDW" || mnemonic == "LDBU" ||
-                             mnemonic == "LDBS";
-        const bool is_store = mnemonic == "ST" || mnemonic == "STB" ||
-                              mnemonic == "STW";
-        if (!is_load && !is_store) {
-            continue;
-        }
-        const auto comma = access_text.find(',');
-        if (comma == std::string_view::npos) {
-            continue;
-        }
-        std::string load_destination;
-        std::string store_value;
-        auto address = trim(access_text.substr(comma + 1));
-        if (is_load) {
-            load_destination = std::string(trim(access_text.substr(
-                mnemonic.size(), comma - mnemonic.size())));
-        } else {
-            address = trim(access_text.substr(
-                mnemonic.size(), comma - mnemonic.size()));
-            store_value = std::string(trim(access_text.substr(comma + 1)));
-        }
-        if (address != "[R3]") {
-            continue;
-        }
-        bool safe = true;
-        for (std::size_t after = next_instruction(access + 1);
-             after < lines.size(); after = next_instruction(after + 1)) {
-            const auto candidate = trim(lines[after]);
-            if (candidate.back() == ':') {
+        if (direct) {
+            bool remove_setup = true;
+            if (setup->writes_flags && !flags_dead_after(setup->lines.back())) {
+                remove_setup = false;
+            }
+            if (setup->scratch &&
+                !register_dead_after(setup->lines.back(), *setup->scratch)) {
+                remove_setup = false;
+            }
+            if (remove_setup) {
+                // A load whose destination is the address register overwrites
+                // it, so the setup's value is dead either way.
+                const auto& last = accesses.back();
+                unsigned data_register = 0;
+                const bool address_overwritten =
+                    last.load && parse_register(last.data, data_register) &&
+                    data_register == setup->reg;
+                if (!address_overwritten &&
+                    !register_dead_after(last.line, setup->reg)) {
+                    remove_setup = false;
+                }
+            }
+            if (remove_setup) {
+                // Only rewrite the accesses when the setup can go: a direct
+                // operand is one byte larger than the compact `[Rd]` form, so
+                // keeping the setup would grow the code instead of shrinking it.
+                for (const auto& access : accesses) {
+                    const long total = setup->delta + access.extra;
+                    std::string rewritten = "    " + access.mnemonic + " ";
+                    if (access.load || access.floating) {
+                        rewritten += access.data;
+                        rewritten += ", ";
+                        rewritten += frame_address(setup->fp_base, total);
+                    } else {
+                        rewritten += frame_address(setup->fp_base, total);
+                        rewritten += ", ";
+                        rewritten += access.data;
+                    }
+                    replacements[access.line] = std::move(rewritten);
+                }
+                for (const auto setup_line : setup->lines) {
+                    dead[setup_line] = true;
+                }
                 continue;
             }
-            const auto candidate_space = candidate.find_first_of(" \t");
-            const auto candidate_mnemonic =
-                candidate_space == std::string_view::npos
-                    ? candidate
-                    : candidate.substr(0, candidate_space);
-            if (candidate_mnemonic == "RET" || candidate_mnemonic == "HLT") {
-                safe = true;
-                break;
-            }
-            if (candidate_mnemonic == "CALL") {
-                // A call clobbers the caller-saved argument registers; any
-                // setup that reads R3 would have been seen before this line.
-                safe = true;
-                break;
-            }
-            if (candidate_mnemonic == "JMP" ||
-                (candidate_mnemonic.size() > 1 &&
-                 candidate_mnemonic[0] == 'B')) {
-                safe = false;
-                break;
-            }
-            if (!mentions_r3(candidate)) {
-                continue;
-            }
-            const auto comma_pos = candidate.find(',');
-            const auto first = trim(candidate.substr(
-                candidate_mnemonic.size(),
-                comma_pos == std::string_view::npos
-                    ? std::string_view::npos
-                    : comma_pos - candidate_mnemonic.size()));
-            safe = first == "R3";
-            break;
         }
-        if (!safe) {
-            continue;
+        // The access form cannot name the displacement, so collapse the
+        // arithmetic to the one LEA the ISA provides. The address value is
+        // unchanged, so only the flags and the scratch register must be dead.
+        if (setup->lines.size() > 1) {
+            bool replace = true;
+            if (setup->writes_flags && !flags_dead_after(setup->lines.back())) {
+                replace = false;
+            }
+            if (setup->scratch &&
+                !register_dead_after(setup->lines.back(), *setup->scratch)) {
+                replace = false;
+            }
+            if (replace) {
+                replacements[setup->lines.front()] =
+                    "    LEA R" + std::to_string(setup->reg) + ", " +
+                    frame_address(setup->fp_base, setup->delta);
+                for (std::size_t line_index = 1; line_index < setup->lines.size();
+                     ++line_index) {
+                    dead[setup->lines[line_index]] = true;
+                }
+            }
         }
-        const auto frame_address =
-            "[SP+" + std::to_string(offset) + "]";
-        replacements[access] =
-            is_load ? "    " + std::string(mnemonic) + " " + load_destination +
-                          ", " + frame_address
-                    : "    " + std::string(mnemonic) + " " + frame_address +
-                          ", " + store_value;
-        dead[index] = true;
-        dead[arithmetic] = true;
     }
     std::string result;
     for (std::size_t index = 0; index < lines.size(); ++index) {

@@ -1209,3 +1209,243 @@ TEST_CASE("kr216 keeps the fused comparison through the -O2 text passes") {
     // Ne is false when equal, so the branch names the true block when unequal.
     CHECK(assembly.find("BNE .Lprobe.then") != std::string::npos);
 }
+
+// --- Register-indirect frame-address folding ---------------------------------
+//
+// A local's address is materialised into a scratch register and consumed by one
+// memory access. `fold_frame_addresses` respells the access as a direct frame
+// operand, which is both smaller and the spelling the debugger's frame-variable
+// resolver recognises, and deletes the setup when its registers and flags are
+// dead. The negative cases pin the refusals: a live address register, a live
+// scratch register, a live flag consumer, an intervening label or stack change,
+// and a store that names its own address register.
+
+namespace {
+
+std::string fold_frame_addresses_text(std::string_view assembly) {
+    return krc::backend::fold_frame_addresses(assembly);
+}
+
+}  // namespace
+
+TEST_CASE("kr216 folds a short frame address into a direct SP operand") {
+    const auto folded = fold_frame_addresses_text(
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R3, SP\n"
+        "    ADD R3, #94\n"
+        "    ST [R3], R2\n"
+        "    RET\n");
+    CHECK(folded.find("    ST [SP+94], R2\n") != std::string::npos);
+    CHECK(folded.find("MOV R3, SP") == std::string::npos);
+    CHECK(folded.find("ADD R3, #94") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds a zero-offset frame address with the displacement spelling") {
+    const auto folded = fold_frame_addresses_text(
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R3, SP\n"
+        "    LD R2, [R3]\n"
+        "    RET\n");
+    // `[SP]` would be the compact two-byte indirect form, which the debugger
+    // cannot resolve to a frame slot; the fold keeps the displacement spelling.
+    CHECK(folded.find("    LD R2, [SP+0]\n") != std::string::npos);
+    CHECK(folded.find("MOV R3, SP") == std::string::npos);
+    CHECK(folded.find("[SP]") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds a long frame address to one LEA") {
+    const auto folded = fold_frame_addresses_text(
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R7, SP\n"
+        "    LD R6, #200\n"
+        "    ADD R7, R6\n"
+        "    LD R2, [R7]\n"
+        "    RET\n");
+    // A load's displacement is a signed byte, so 200 cannot be a direct
+    // operand; the three-instruction form becomes one four-byte LEA.
+    CHECK(folded.find("    LEA R7, [SP+200]\n") != std::string::npos);
+    CHECK(folded.find("    LD R2, [R7]\n") != std::string::npos);
+    CHECK(folded.find("LD R6, #200") == std::string::npos);
+    CHECK(folded.find("MOV R7, SP") == std::string::npos);
+    CHECK(folded.find("ADD R7, R6") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds the store-side long frame address to one LEA") {
+    const auto folded = fold_frame_addresses_text(
+        ".text.probe\n"
+        "probe:\n"
+        "    LD R7, #160\n"
+        "    ADD R7, SP\n"
+        "    ST [R7], R2\n"
+        "    RET\n");
+    CHECK(folded.find("    LEA R7, [SP+160]\n") != std::string::npos);
+    CHECK(folded.find("    ST [R7], R2\n") != std::string::npos);
+    CHECK(folded.find("LD R7, #160") == std::string::npos);
+    CHECK(folded.find("ADD R7, SP") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds an LEA and its accesses into direct frame operands") {
+    const auto folded = fold_frame_addresses_text(
+        ".text.probe\n"
+        "probe:\n"
+        "    LEA R6, [SP+8]\n"
+        "    LD R2, [R6+0]\n"
+        "    ST [SP+20], R2\n"
+        "    LD R2, [R6+2]\n"
+        "    ST [SP+22], R2\n"
+        "    RET\n");
+    // Both accesses through the address register are folded, and the LEA goes
+    // once the register is dead after the last one.
+    CHECK(folded.find("    LD R2, [SP+8]\n") != std::string::npos);
+    CHECK(folded.find("    LD R2, [SP+10]\n") != std::string::npos);
+    CHECK(folded.find("LEA R6") == std::string::npos);
+    CHECK(folded.find("[R6+") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds a frame address based on FP") {
+    const auto folded = fold_frame_addresses_text(
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R7, FP\n"
+        "    ADD R7, #4\n"
+        "    FLD F2, [R7]\n"
+        "    RET\n");
+    CHECK(folded.find("    FLD F2, [FP+4]\n") != std::string::npos);
+    CHECK(folded.find("MOV R7, FP") == std::string::npos);
+    CHECK(folded.find("ADD R7, #4") == std::string::npos);
+}
+
+TEST_CASE("kr216 combines a chained frame displacement into one LEA") {
+    const auto folded = fold_frame_addresses_text(
+        ".text.probe\n"
+        "probe:\n"
+        "    LEA R2, [SP+86]\n"
+        "    ADD R2, #2\n"
+        "    ST [SP+8], R2\n"
+        "    RET\n");
+    CHECK(folded.find("    LEA R2, [SP+88]\n") != std::string::npos);
+    CHECK(folded.find("ADD R2, #2") == std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a frame address whose register is read again") {
+    const auto input =
+        ".text.probe\n"
+        "probe:\n"
+        "    LEA R3, [SP+20]\n"
+        "    ST [R3], R2\n"
+        "    ADD R3, #4\n"
+        "    RET\n";
+    // R3 is read-modify-written after the access, so its value is still live.
+    CHECK(fold_frame_addresses_text(input) == input);
+}
+
+TEST_CASE("kr216 keeps a frame address separated from its access by a label") {
+    const auto input =
+        ".text.probe\n"
+        "probe:\n"
+        "    LEA R3, [SP+20]\n"
+        ".Lbranch:\n"
+        "    ST [R3], R2\n"
+        "    RET\n";
+    // Another path can enter at the label, so the setup cannot be moved away.
+    CHECK(fold_frame_addresses_text(input) == input);
+}
+
+TEST_CASE("kr216 keeps a frame address whose access changes the stack pointer") {
+    const auto input =
+        ".text.probe\n"
+        "probe:\n"
+        "    LEA R3, [SP+20]\n"
+        "    ADD SP, #4\n"
+        "    ST [R3], R2\n"
+        "    RET\n";
+    // The direct operand would name a different SP than the computed address.
+    CHECK(fold_frame_addresses_text(input) == input);
+}
+
+TEST_CASE("kr216 keeps a store that names its own address register") {
+    const auto input =
+        ".text.probe\n"
+        "probe:\n"
+        "    LEA R2, [SP+8]\n"
+        "    ST [R2], R2\n"
+        "    RET\n";
+    // The store's value is the computed address; a direct operand would store
+    // whatever R2 held before the setup instead.
+    CHECK(fold_frame_addresses_text(input) == input);
+}
+
+TEST_CASE("kr216 keeps a frame address whose flags are still live") {
+    const auto input =
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R3, SP\n"
+        "    ADD R3, #8\n"
+        "    ST [R3], R2\n"
+        "    BNE .Lother\n"
+        ".Lother:\n"
+        "    RET\n";
+    // The branch reads the flags the setup's ADD sets before anything rewrites
+    // them, so deleting the ADD would change which path is taken.
+    CHECK(fold_frame_addresses_text(input) == input);
+}
+
+TEST_CASE("kr216 keeps the long scratch load when the scratch register is live") {
+    const auto input =
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R2, SP\n"
+        "    LD R7, #200\n"
+        "    ADD R2, R7\n"
+        "    ST [SP+4], R2\n"
+        "    ADD R7, #2\n"
+        "    RET\n";
+    // R7 still holds the displacement after the setup, so the LD cannot go.
+    CHECK(fold_frame_addresses_text(input) == input);
+}
+
+TEST_CASE("kr216 folds a local alloca's access through the -O2 text passes") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "local", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "value");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "value.addr");
+    builder.create_store(parameter, home);
+    auto* load = builder.create_load(i16, home, false, 0, "reload");
+    builder.create_ret(load);
+    const auto assembly = emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    // The alloca address no longer lives in a scratch register between
+    // instructions: the reload and the store name the frame slot directly.
+    CHECK(assembly.find("MOV R3, SP") == std::string::npos);
+    CHECK(assembly.find("MOV R2, SP") == std::string::npos);
+    CHECK(assembly.find("[R3]") == std::string::npos);
+    CHECK(assembly.find("    LD R2, [SP+0]\n") != std::string::npos);
+    CHECK(assembly.find("    ST [SP+4], R2\n") != std::string::npos);
+}
+
+TEST_CASE("kr216 leaves the -O0 frame address in a register") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "local", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "value");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i16, 0, "value.addr");
+    builder.create_store(parameter, home);
+    auto* load = builder.create_load(i16, home, false, 0, "reload");
+    builder.create_ret(load);
+    // The fold is an optimiser pass: -O0 keeps the straightforward lowering, so
+    // the debugger fixtures' images stay byte-identical.
+    const auto assembly = emit_assembly(module);
+    CHECK(assembly.find("    MOV R3, SP\n") != std::string::npos);
+    CHECK(assembly.find("    LD R2, [R3]\n") != std::string::npos);
+}

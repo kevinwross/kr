@@ -97,4 +97,17 @@ private:
     mutable std::vector<EhRegion> eh_regions_;
 };
 
+// Folds a register-indirect SP/FP frame address back into a direct
+// `[SP+N]`/`[FP+N]` operand. The setup shapes are `MOV Rd, SP|FP` (optionally
+// followed by ADD/SUB of a constant, or by `LD Rs, #imm; ADD Rd, Rs`), the
+// store-side `LD Rs, #imm; ADD Rs, SP`, and `LEA Rd, [SP|FP+d]` (optionally
+// chained with further constant ADDs). A setup whose only readers are memory
+// accesses through the register is folded into direct operands -- but only when
+// every setup line can go, because a direct operand is a byte larger than the
+// compact `[Rd]` form. A setup the access form cannot spell (a load/store has
+// only a signed-byte displacement, and a float access has no 16-bit form) is
+// collapsed to one `LEA` instead. Exposed so the unit suite can pin the text
+// transform line by line.
+[[nodiscard]] std::string fold_frame_addresses(std::string_view assembly);
+
 }  // namespace krc::backend
