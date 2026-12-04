@@ -1,4 +1,4 @@
-# Projects in krdbg: startup, wizard and manager (Phases 2-3)
+# Projects in krdbg: startup, wizard and manager (Phases 2-4A)
 
 The debugger's startup screen, New Project wizard and project manager editor
 described by
@@ -136,13 +136,33 @@ build root: .krdbg/build
   target's override rows cover output, optimization, entry, base, far_calls,
   include paths and defines; far_calls toggles on click, the list fields are
   comma-separated, and an empty output/entry/base shows its resolved default.
-- **Libraries** - per enabled target, the automatic standard runtime and
-  libraries, or the manual object lists a document may already name. Phase 3
-  displays them; editing the manual lists is Phase 4.
-- **Build** - BUILD (the selected target), BUILD ALL and CLEAN run through the
-  host's project builder. Each target gets a result row (`built <path>`,
-  `failed: <diagnostic>` or `clean`) and the last-good image a later failure
-  kept is named in the row. Build is blocked while the draft has field errors.
+- **Libraries** (Phase 4A) - one enabled target at a time; the `target:` row
+  cycles the enabled targets. `runtime:` and `libraries:` toggle between
+  automatic (the standard runtime/packages, the default) and manual; the two
+  manual lists are comma-separated object paths edited in place, and their order
+  is the link order inside the runtime and library input groups (the link still
+  composes runtime, then project units, then libraries). Switching a list back to
+  automatic discards it, because the model rejects objects listed while the mode
+  is automatic. The edited profile is saved with the document and is exactly the
+  profile the build host receives.
+- **Build** (Phase 4A) - BUILD (the selected target), BUILD ALL and CLEAN run
+  through the host's project builder. Each target gets a result row (`built
+  <path>`, `failed: <diagnostic>` or `clean`) and the last-good image a later
+  failure kept is named in the row. Build is blocked while the draft has field
+  errors. A successful build of the active target auto-loads the image it
+  produced through the normal host load path, so BUILD/BUILD ALL reach the state
+  a `--build` CLI run does; BUILD ALL reports every target but loads only the
+  active one, a failed build loads nothing, and CLEAN loads nothing and keeps its
+  per-target clean rows. If the document declares an external `build` command,
+  an **EXTERNAL BUILD** button appears beside the native actions and the resolved
+  argv is displayed on the tab without running it. Pressing it opens a
+  confirmation card that lists the expanded argv and the image the command
+  writes; **TRUST & RUN** records the session trust, executes the command and
+  auto-loads its image, **CANCEL** runs nothing. A command trusted earlier in the
+  session runs without a second prompt. The host enforces the trust as well: it
+  refuses to execute an unconfirmed command even if a caller asks directly. CLEAN
+  only removes the native target build directory, never an external command's
+  output.
 
 SAVE writes the root project file through `project::save_project_file()`, i.e.
 the Phase-1 writer and root-aware validation. SAVE AS asks the host for a folder,
@@ -151,8 +171,9 @@ with its field and nothing is written), writes there, adopts the new root and
 reports it to the host. Closing with a dirty draft asks SAVE / DISCARD / CANCEL;
 SAVE that fails leaves the editor open with the field error.
 
-Phase 4 still owns external command confirmation/execution from the editor,
-manual library/runtime lists, the incremental cache and load-after-build.
+Phase 4B (the incremental project-build cache and its clean-hygiene tests) is
+owned by the build engine; the UI above calls it through the same host hooks and
+needs no further surface work for it.
 
 ## Host hooks
 
@@ -173,6 +194,9 @@ the `override` keyword, though adding it there is welcome):
 | SAVE AS / ADD FOLDER | `choose_folder_dialog(folder, error)`, then `save_project_as(...)` |
 | ADD FILES | `choose_source_file_dialog(file, error)` |
 | BUILD, BUILD ALL, CLEAN | `build_project(project, location, targets, clean, results, error)` |
+| BUILD-tab external command display | `project_external_build(project, location, command, error)` |
+| EXTERNAL BUILD confirmation TRUST & RUN | `confirm_project_external_build(project, location, error)`, then `build_project_external(project, location, target, results, error)` |
+| after a successful native/external build | `load_project_image(image, error)` |
 
 The host keeps the native folder pickers (`platform::open_folder_dialog`), the
 recent-root store and its persistence; the surface keeps layout, drawing, the
@@ -199,15 +223,18 @@ Interaction rows in [`tests/test_surface.cpp`](../tests/test_surface.cpp):
 - `surface_project_editor_dirty_close_can_save`
 - `surface_project_editor_save_as_updates_the_root`
 - `surface_project_editor_save_as_refuses_an_escaping_source`
-- `surface_project_editor_libraries_show_automatic_and_manual`
+- `surface_project_editor_libraries_edit_manual_lists_and_link_order`
 - `surface_project_editor_build_status_and_last_good_image`
+- `surface_project_editor_external_build_confirms_then_runs_and_loads`
+- `surface_project_editor_external_build_failure_and_refused_trust`
 
 Golden rows in [`tests/test_golden.cpp`](../tests/test_golden.cpp):
 `chooser.hash`, `chooser-projects.hash`, `wizard-project.hash`,
 `wizard-sources.hash`, `wizard-targets.hash`, `wizard-validation.hash`,
 `project-editor-general.hash`, `project-editor-sources.hash`,
 `project-editor-targets.hash`, `project-editor-libraries.hash`,
-`project-editor-build.hash`, `project-editor-confirm.hash` (plus the
-per-platform `-linux` variants). The wizard and editor goldens use a fixed folder
-under the test build tree and show a folder by its last two path components, so
-no absolute checkout path enters a hash.
+`project-editor-build.hash`, `project-editor-confirm.hash`,
+`project-editor-external.hash` (plus the per-platform `-linux` variants). The
+wizard and editor goldens use a fixed folder under the test build tree and show
+a folder by its last two path components, so no absolute checkout path enters a
+hash.

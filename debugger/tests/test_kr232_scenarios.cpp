@@ -699,3 +699,201 @@ KRDBG_TEST(kr232_scenario_stng_project) {
         session.remove_breakpoint(breakpoint);
     }
 }
+
+// The native project-build path for the same project
+// (docs/project-manager-plan.md §7.3). The checked-in manifest's kr232 profile is
+// build.cmake's recipe expressed natively: the eleven program units in link
+// order, `--far-calls` on every compile, automatic kr232 runtime and packages,
+// entry `_start` and base 0x200. The native image has to behave like the external
+// pilot: it loads through the ordinary kr232 adapter, resolves every program unit
+// and stops at breakpoints in main.cpp and game.cpp. The external command stays
+// in the document (checked by `kr232_scenario_stng_project` above); this row
+// plans it beside the native build so the two paths cannot silently collapse into
+// one. Like the other executed rows it needs an installed toolchain
+// (KRDBG_KRC_PREFIX) and the merged tree's vm/ folder; without either it reports
+// why it did nothing.
+KRDBG_TEST(kr232_scenario_stng_native_project) {
+    const std::string prefix = environment_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    const std::filesystem::path project_root =
+        std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path() / "vm" /
+        "kr232" / "examples" / "stng";
+    std::error_code exists_error;
+    if (!std::filesystem::is_directory(project_root, exists_error) ||
+        !std::filesystem::exists(project_root / "project.krproj",
+                                 exists_error)) {
+        return;
+    }
+    host::ToolchainPaths toolchain;
+    std::string error;
+    if (!host::discover_toolchain(prefix, toolchain, error)) {
+        CHECK(false);
+        return;
+    }
+    const host::ProjectLoad loaded = host::load_project(
+        (project_root / "project.krproj").generic_string());
+    CHECK(loaded.ok);
+    if (!loaded.ok) {
+        return;
+    }
+    // The manifest fields that make the native path the build.cmake recipe. The
+    // automatic runtime and libraries are what let the same profile compile
+    // against the installed kr232 sysroot; far_calls and the linker's entry/base
+    // are the recipe's other fixed inputs.
+    const auto profile_it = loaded.project.targets.find("kr232");
+    CHECK(profile_it != loaded.project.targets.end());
+    if (profile_it == loaded.project.targets.end()) {
+        return;
+    }
+    const krdbg::project::TargetProfile& profile = profile_it->second;
+    CHECK(profile.far_calls);
+    CHECK_EQ(profile.entry, std::string("_start"));
+    CHECK_EQ(profile.base, std::string("0x200"));
+    CHECK(profile.runtime == krdbg::project::AutoMode::Auto);
+    CHECK(profile.libraries == krdbg::project::AutoMode::Auto);
+    CHECK_EQ(loaded.project.sources.size(), 11U);
+
+    const host::ProjectBuilder builder(toolchain);
+    host::ProjectBuildOptions options;
+    options.target = "kr232";
+    options.source_root = loaded.location.root;
+    const host::ProjectBuildPlan plan = builder.plan(
+        loaded.project, loaded.location, options,
+        host::ProjectBuildMode::Native);
+    CHECK(plan.ok);
+    if (!plan.ok) {
+        return;
+    }
+    // Native mode does not touch the external command, so no trust is involved.
+    CHECK(!plan.external);
+    CHECK(!plan.requires_confirmation);
+    CHECK_EQ(plan.units.size(), 11U);
+    CHECK(plan.image == project_root / ".krdbg" / "build" / "kr232" /
+                             "debug" / "stng.kr232");
+
+    // Start from a clean target directory: the parity claim is about a cold build,
+    // and it must not inherit artefacts from an earlier run.
+    const host::ProjectCleanResult cleaned =
+        builder.clean(loaded.project, loaded.location, options);
+    CHECK(cleaned.ok);
+    if (!cleaned.ok) {
+        return;
+    }
+    const host::ProjectBuildResult built = builder.build(
+        loaded.project, loaded.location, options,
+        host::ProjectBuildMode::Native);
+    CHECK(built.ok);
+    if (!built.ok) {
+        CHECK_EQ(built.error, std::string{});
+        return;
+    }
+    CHECK(built.image == plan.image);
+    CHECK(std::filesystem::exists(built.image, exists_error));
+    CHECK(std::filesystem::file_size(built.image, exists_error) > 0U);
+
+    // The cache engine ran for the planned compiles (the kr232 full-runtime retry
+    // then discards its manifest because it recompiles the units with wide calls,
+    // so the next build starts cold: that is the builder's documented contract for
+    // a runtime-dependent retry, not a stng failure).
+    CHECK(built.cache.enabled);
+    CHECK_EQ(built.cache.units, plan.units.size() + 1U);  // units + crt0
+    CHECK(built.cache.manifest_discarded);
+
+    // The image loads through the normal adapter path with the project root as
+    // the debug source root.
+    krdbg::kr232adapter::LoadedProgram program;
+    krdbg::kr232adapter::Options adapter_options;
+    adapter_options.source_roots = {loaded.location.root};
+    if (!krdbg::kr232adapter::load_image(built.image.generic_string(),
+                                         adapter_options, program, error)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(program.info.has_value());
+    if (!program.info.has_value()) {
+        return;
+    }
+
+    // Source resolution across the program units: every shared `.cpp` is in the
+    // debug information and every recorded path resolves to a checked-in file.
+    for (const std::string& unit : loaded.project.sources) {
+        bool found = false;
+        for (const krdbg::SourceFile& source : program.info->sources) {
+            if (source.path.size() < unit.size() ||
+                source.path.compare(source.path.size() - unit.size(),
+                                    unit.size(), unit) != 0) {
+                continue;
+            }
+            found = true;
+            CHECK(std::filesystem::exists(source.path, exists_error));
+        }
+        CHECK(found);
+    }
+
+    // Breakpoints in two program units fire in execution order: main's entry in
+    // main.cpp, then Game::run in game.cpp, exactly as for the external pilot.
+    krdbg::DebugSession session(
+        std::move(program.target), program.info,
+        [](krdbg::IDebugTarget&, std::string&) { return true; });
+    struct Stop {
+        const char* function;
+        const char* source;
+    };
+    const Stop stops[] = {
+        {"main", "main.cpp"},
+        {"Game::run", "game.cpp"},
+    };
+    for (const Stop& stop : stops) {
+        std::uint64_t address = 0;
+        std::string file;
+        int line = 0;
+        const bool resolved = first_line(session, stop.function, address, file,
+                                         line);
+        CHECK(resolved);
+        CHECK(file.find(stop.source) != std::string::npos);
+        if (!resolved || address == 0) {
+            return;
+        }
+        const krdbg::BreakpointId breakpoint =
+            session.add_line_breakpoint(file, line);
+        CHECK(breakpoint != krdbg::kInvalidBreakpoint);
+        const krdbg::StopResult stopped = session.run(5000000);
+        CHECK(stopped.kind == krdbg::StopKind::Retired);
+        const krdbg::LineInfo* at = session.line_at(session.pc());
+        CHECK(at != nullptr);
+        bool named = false;
+        if (at != nullptr) {
+            for (const krdbg::SourceFile& source : session.info().sources) {
+                if (source.id == at->source) {
+                    named = source.path.find(stop.source) != std::string::npos;
+                    break;
+                }
+            }
+        }
+        CHECK(named);
+        session.remove_breakpoint(breakpoint);
+    }
+
+    // The image is a working image, not merely one that links. `initialize()`
+    // waits for one console line ("Hit any key to accept command"), which the
+    // host display feeds; the game's `run()` then returns normally, the machine
+    // halts with status 0 and the display holds the introduction. The external
+    // build.cmake pilot reports the same halt status for the same example.
+    krdbg::ITextDisplay* display = session.text_display();
+    CHECK(display != nullptr);
+    if (display != nullptr) {
+        CHECK(display->send_text("\n"));
+    }
+    const krdbg::StopResult halted = session.run(1000000);
+    CHECK(halted.kind == krdbg::StopKind::Halted);
+    krdbg::ScalarValue status;
+    CHECK(session.read_value("gpr", 2, status));
+    CHECK_EQ(status.bits & 0xFFU, 0U);
+    if (display != nullptr) {
+        const std::string screen = display_text(display);
+        CHECK(screen.find("Super Star Trek") != std::string::npos);
+        CHECK(screen.find("USS Enterprise") != std::string::npos);
+    }
+}

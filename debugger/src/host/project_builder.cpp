@@ -1,8 +1,12 @@
 #include "project_builder.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -319,6 +323,504 @@ std::string first_error(const pm::Diagnostics& diagnostics) {
     return {};
 }
 
+// --- Object cache ----------------------------------------------------------
+//
+// The manifest beside the objects records one line per planned compile:
+//
+//   <32-char key>\t<object path relative to the build directory>\t<32-char digest>
+//
+// A unit is reused only when its computed key matches the record and the object
+// bytes still hash to the recorded digest. Anything else is corruption and drops
+// the whole manifest (the conservative fallback). See project_builder.h for the
+// layout and the key's contents.
+
+constexpr std::string_view kObjectCacheKeyFormat = "krdbg-cache-key-1";
+constexpr std::string_view kObjectCacheFormat = "krdbg-object-cache-1";
+constexpr std::string_view kObjectCacheDirectory = "cache";
+constexpr std::string_view kObjectCacheManifest = "objects.txt";
+
+std::string hex16(std::uint64_t value) {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string text(16, '0');
+    for (int index = 15; index >= 0; --index) {
+        text[static_cast<std::size_t>(index)] =
+            digits[static_cast<std::size_t>(value & 0xFU)];
+        value >>= 4;
+    }
+    return text;
+}
+
+// A 128-bit digest built from two independent 64-bit FNV-style channels. It is a
+// cache key, not a security hash: deterministic across platforms and toolchains.
+class StableHash {
+public:
+    // Length-prefixes every field so "ab"+"c" and "a"+"bc" never collide.
+    void add(std::string_view bytes) {
+        std::uint64_t length = static_cast<std::uint64_t>(bytes.size());
+        for (int shift = 0; shift < 64; shift += 8) {
+            feed(static_cast<unsigned char>((length >> shift) & 0xFFU));
+        }
+        for (const char ch : bytes) {
+            feed(static_cast<unsigned char>(ch));
+        }
+    }
+
+    [[nodiscard]] std::string hex() const {
+        return hex16(first_) + hex16(second_);
+    }
+
+private:
+    void feed(unsigned char byte) {
+        first_ ^= byte;
+        first_ *= 0x100000001b3ULL;
+        second_ ^= byte;
+        second_ += 0x9e3779b97f4a7c15ULL;
+        second_ *= 0xbf58476d1ce4e5b9ULL;
+    }
+
+    std::uint64_t first_ = 0xcbf29ce484222325ULL;
+    std::uint64_t second_ = 0x6a09e667f3bcc909ULL;
+};
+
+bool is_hex_digest(std::string_view text) {
+    if (text.size() != 32) {
+        return false;
+    }
+    for (const char ch : text) {
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool read_file_bytes(const fs::path& file, std::string& bytes) {
+    std::error_code code;
+    if (!fs::is_regular_file(file, code) || code) {
+        return false;
+    }
+    std::ifstream input(file, std::ios::binary);
+    if (!input.is_open()) {
+        return false;
+    }
+    bytes.assign(std::istreambuf_iterator<char>(input),
+                 std::istreambuf_iterator<char>());
+    return !input.bad();
+}
+
+std::string digest_bytes(std::string_view bytes) {
+    StableHash hash;
+    hash.add(bytes);
+    return hash.hex();
+}
+
+// Path, size and modification stamp. A changed toolchain binary or runtime input
+// changes the identity even when the path is the same.
+std::string file_identity(const fs::path& file) {
+    std::error_code size_code;
+    const std::uintmax_t size = fs::file_size(file, size_code);
+    std::error_code time_code;
+    const fs::file_time_type stamp = fs::last_write_time(file, time_code);
+    if (size_code || time_code) {
+        return file.generic_string() + "|absent";
+    }
+    return file.generic_string() + "|" + std::to_string(size) + "|" +
+           std::to_string(
+               static_cast<long long>(stamp.time_since_epoch().count()));
+}
+
+// The identity of a directory tree (a sysroot or an include path): every entry's
+// relative path, size and stamp, sorted, so a changed header or runtime file
+// invalidates the cache. A missing path has a stable "absent" identity.
+std::string directory_tree_identity(const fs::path& directory) {
+    std::error_code code;
+    if (!fs::exists(directory, code) || code) {
+        return directory.generic_string() + "|absent";
+    }
+    std::vector<std::string> entries;
+    std::error_code kind_code;
+    if (fs::is_regular_file(directory, kind_code) && !kind_code) {
+        entries.push_back("file|" + file_identity(directory));
+    } else if (fs::is_directory(directory, kind_code) && !kind_code) {
+        fs::recursive_directory_iterator iterator(
+            directory, fs::directory_options::skip_permission_denied, code);
+        if (code) {
+            return directory.generic_string() + "|unreadable";
+        }
+        const fs::recursive_directory_iterator end;
+        while (iterator != end) {
+            std::error_code entry_code;
+            const fs::path entry = iterator->path();
+            const fs::path relative = entry.lexically_relative(directory);
+            if (fs::is_regular_file(entry, entry_code) && !entry_code) {
+                entries.push_back(relative.generic_string() + "|" +
+                                  file_identity(entry));
+            } else if (fs::is_directory(entry, entry_code) && !entry_code) {
+                entries.push_back(relative.generic_string() + "|dir");
+            }
+            iterator.increment(code);
+            if (code) {
+                return directory.generic_string() + "|unreadable";
+            }
+        }
+    }
+    std::sort(entries.begin(), entries.end());
+    StableHash hash;
+    for (const std::string& entry : entries) {
+        hash.add(entry);
+    }
+    return directory.generic_string() + "|" + hash.hex();
+}
+
+// The path's portable location under `directory`, or empty when it is not
+// strictly inside (the build directory itself, an escape, or another drive).
+std::string relative_to_build_directory(const fs::path& directory,
+                                        const fs::path& path) {
+    const fs::path relative = path.lexically_relative(directory);
+    if (relative.empty() || relative.is_absolute()) {
+        return {};
+    }
+    const std::string text =
+        pm::normalize_relative_path(relative.generic_string());
+    if (text.empty() || text == ".." || text.rfind("../", 0) == 0) {
+        return {};
+    }
+    return text;
+}
+
+std::string toolchain_identity(const ToolchainPaths& paths) {
+    StableHash hash;
+    hash.add(file_identity(paths.krc));
+    hash.add(file_identity(paths.krld));
+    hash.add("sysroot:" + paths.sysroot.generic_string());
+    hash.add(directory_tree_identity(paths.sysroot));
+    return hash.hex();
+}
+
+// The identity of the installed runtime and library inputs the plan links. Inputs
+// this build produces live under the build directory and are covered by their own
+// compile keys instead.
+std::string runtime_identity(const ProjectBuildPlan& plan) {
+    StableHash hash;
+    const auto add_inputs = [&](const std::vector<std::string>& inputs) {
+        for (const std::string& input : inputs) {
+            const fs::path path(input);
+            if (!relative_to_build_directory(plan.build_directory, path)
+                     .empty()) {
+                continue;
+            }
+            hash.add(file_identity(path));
+        }
+    };
+    add_inputs(plan.runtime_inputs);
+    add_inputs(plan.library_inputs);
+    return hash.hex();
+}
+
+std::string include_identity(const std::vector<std::string>& argv) {
+    StableHash hash;
+    std::size_t count = 0;
+    for (const std::string& argument : argv) {
+        if (argument.rfind("-I", 0) != 0 || argument.size() <= 2) {
+            continue;
+        }
+        ++count;
+        hash.add(directory_tree_identity(fs::path(argument.substr(2))));
+    }
+    return count == 0 ? std::string{} : hash.hex();
+}
+
+std::string argv_value_after(const std::vector<std::string>& argv,
+                             std::string_view flag) {
+    const auto found = std::find(argv.begin(), argv.end(), std::string(flag));
+    if (found == argv.end() || found + 1 == argv.end()) {
+        return {};
+    }
+    return *(found + 1);
+}
+
+std::string compile_source_path(const std::vector<std::string>& argv) {
+    return argv_value_after(argv, "-c");
+}
+
+std::string compile_object_path(const std::vector<std::string>& argv) {
+    return argv_value_after(argv, "-o");
+}
+
+std::string compile_listing_path(const std::vector<std::string>& argv) {
+    const std::string prefix = "--listing=";
+    for (const std::string& argument : argv) {
+        if (argument.rfind(prefix, 0) == 0) {
+            return argument.substr(prefix.size());
+        }
+    }
+    return {};
+}
+
+struct ObjectCacheRecord {
+    std::string key;
+    std::string object;  // relative to the build directory
+    std::string digest;  // digest of the object's bytes
+};
+
+struct ObjectCacheManifest {
+    bool found = false;
+    bool valid = false;
+    bool corrupt = false;
+    std::map<std::string, ObjectCacheRecord> records;  // keyed by object path
+};
+
+fs::path object_cache_manifest_path(const fs::path& build_directory) {
+    return build_directory / std::string(kObjectCacheDirectory) /
+           std::string(kObjectCacheManifest);
+}
+
+std::string strip_carriage_return(std::string line) {
+    if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+    }
+    return line;
+}
+
+ObjectCacheManifest load_object_cache_manifest(
+    const fs::path& build_directory) {
+    ObjectCacheManifest manifest;
+    std::ifstream input(object_cache_manifest_path(build_directory),
+                        std::ios::binary);
+    if (!input.is_open()) {
+        return manifest;
+    }
+    manifest.found = true;
+    std::string line;
+    if (!std::getline(input, line) ||
+        strip_carriage_return(line) != std::string(kObjectCacheFormat)) {
+        manifest.corrupt = true;
+        return manifest;
+    }
+    const std::string build_text = build_directory.generic_string();
+    while (std::getline(input, line)) {
+        line = strip_carriage_return(line);
+        if (line.empty()) {
+            continue;
+        }
+        const std::size_t first_tab = line.find('\t');
+        const std::size_t second_tab =
+            first_tab == std::string::npos
+                ? std::string::npos
+                : line.find('\t', first_tab + 1);
+        if (first_tab == std::string::npos ||
+            second_tab == std::string::npos) {
+            manifest.corrupt = true;
+            return manifest;
+        }
+        ObjectCacheRecord record;
+        record.key = line.substr(0, first_tab);
+        record.object =
+            line.substr(first_tab + 1, second_tab - first_tab - 1);
+        record.digest = line.substr(second_tab + 1);
+        if (!is_hex_digest(record.key) || !is_hex_digest(record.digest) ||
+            record.object.empty() || pm::is_absolute_path(record.object) ||
+            pm::normalize_relative_path(record.object) != record.object ||
+            !pm::path_is_inside_root(build_text, record.object) ||
+            manifest.records.count(record.object) != 0) {
+            manifest.corrupt = true;
+            return manifest;
+        }
+        manifest.records.emplace(record.object, std::move(record));
+    }
+    if (input.bad()) {
+        manifest.corrupt = true;
+        return manifest;
+    }
+    manifest.valid = true;
+    return manifest;
+}
+
+bool write_object_cache_manifest(const fs::path& build_directory,
+                                 const std::vector<ObjectCacheRecord>& records) {
+    const fs::path directory =
+        build_directory / std::string(kObjectCacheDirectory);
+    std::error_code code;
+    fs::create_directories(directory, code);
+    if (code) {
+        return false;
+    }
+    const fs::path manifest = object_cache_manifest_path(build_directory);
+    fs::path temporary = manifest;
+    temporary += ".tmp";
+    {
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        if (!output.is_open()) {
+            return false;
+        }
+        output << kObjectCacheFormat << "\n";
+        for (const ObjectCacheRecord& record : records) {
+            output << record.key << '\t' << record.object << '\t'
+                   << record.digest << "\n";
+        }
+        output.flush();
+        if (!output) {
+            output.close();
+            std::error_code ignored;
+            fs::remove(temporary, ignored);
+            return false;
+        }
+    }
+    // Windows cannot rename onto an existing file.
+    fs::remove(manifest, code);
+    code.clear();
+    fs::rename(temporary, manifest, code);
+    if (code) {
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
+        return false;
+    }
+    return true;
+}
+
+void drop_object_cache_manifest(const fs::path& build_directory) {
+    std::error_code code;
+    fs::remove_all(build_directory / std::string(kObjectCacheDirectory), code);
+}
+
+// One planned compile's cache decision. `key` is empty when the command could
+// not be keyed (no readable source); such a unit is never reused.
+struct ObjectCacheUnitPlan {
+    std::string unit;
+    std::string object;    // absolute
+    std::string relative;  // under the build directory
+    std::string key;
+};
+
+struct ObjectCachePlan {
+    bool enabled = false;
+    std::vector<bool> reuse;  // aligned with the plan's compile commands
+    std::vector<ObjectCacheUnitPlan> units;
+    ProjectCacheReport report;
+};
+
+ObjectCachePlan plan_object_cache(const ToolchainPaths& paths,
+                                  const ProjectBuildPlan& plan) {
+    ObjectCachePlan outcome;
+    outcome.enabled = true;
+    outcome.report.enabled = true;
+    const fs::path build_directory = plan.build_directory;
+    outcome.report.manifest =
+        object_cache_manifest_path(build_directory).generic_string();
+
+    const ObjectCacheManifest manifest =
+        load_object_cache_manifest(build_directory);
+    outcome.report.manifest_found = manifest.found;
+    outcome.report.manifest_valid = manifest.valid;
+    outcome.report.corrupt = manifest.corrupt;
+    bool corrupt = manifest.corrupt;
+
+    const std::string toolchain = toolchain_identity(paths);
+    const std::string runtime = runtime_identity(plan);
+
+    for (const ProjectCommand& command : plan.commands) {
+        if (command.kind != "compile") {
+            continue;
+        }
+        ObjectCacheUnitPlan unit;
+        unit.unit = command.unit;
+        unit.object = compile_object_path(command.argv);
+        const std::string source_text = compile_source_path(command.argv);
+        std::string source_bytes;
+        if (!source_text.empty() &&
+            read_file_bytes(fs::path(source_text), source_bytes)) {
+            ProjectObjectCacheKey key;
+            key.target = plan.target;
+            key.config = plan.config;
+            key.compile_argv = command.argv;
+            key.source_digest = digest_bytes(source_bytes);
+            key.include_digest = include_identity(command.argv);
+            key.runtime_digest = runtime;
+            key.toolchain_digest = toolchain;
+            unit.key = project_object_cache_key(key);
+        }
+        bool reuse = false;
+        if (!unit.key.empty() && !unit.object.empty()) {
+            unit.relative = relative_to_build_directory(
+                build_directory, fs::path(unit.object));
+            if (!unit.relative.empty() && !corrupt) {
+                const auto record = manifest.records.find(unit.relative);
+                if (record != manifest.records.end() &&
+                    record->second.key == unit.key) {
+                    std::string object_bytes;
+                    bool valid =
+                        read_file_bytes(fs::path(unit.object), object_bytes) &&
+                        !object_bytes.empty() &&
+                        digest_bytes(object_bytes) == record->second.digest;
+                    const std::string listing_text =
+                        compile_listing_path(command.argv);
+                    if (valid && !listing_text.empty()) {
+                        std::error_code code;
+                        valid = fs::is_regular_file(fs::path(listing_text),
+                                                    code) &&
+                                !code;
+                    }
+                    if (!valid) {
+                        // A record that cannot be trusted is corruption, not a
+                        // plain miss: recompile everything (conservative).
+                        corrupt = true;
+                    } else {
+                        reuse = true;
+                    }
+                }
+            }
+        }
+        outcome.reuse.push_back(reuse);
+        outcome.units.push_back(std::move(unit));
+    }
+
+    if (corrupt) {
+        for (std::size_t index = 0; index < outcome.reuse.size(); ++index) {
+            outcome.reuse[index] = false;
+        }
+    }
+    outcome.report.corrupt = corrupt;
+    outcome.report.units = outcome.units.size();
+    for (const bool flag : outcome.reuse) {
+        if (flag) {
+            ++outcome.report.reused;
+        }
+    }
+    outcome.report.compiled = outcome.report.units - outcome.report.reused;
+    outcome.report.invalidated =
+        outcome.report.compiled > 0 && (manifest.valid || manifest.corrupt);
+    for (std::size_t index = 0; index < outcome.units.size(); ++index) {
+        ProjectCacheUnit entry;
+        entry.unit = outcome.units[index].unit;
+        entry.object = outcome.units[index].object;
+        entry.key = outcome.units[index].key;
+        entry.reused = outcome.reuse[index];
+        outcome.report.entries.push_back(std::move(entry));
+    }
+    return outcome;
+}
+
+// Records every planned compile's object digest once the compiles succeeded. A
+// missing object is left out: the next build recompiles that unit rather than
+// reusing bytes that could not be verified.
+void store_object_cache(const ProjectBuildPlan& plan,
+                        const std::vector<ObjectCacheUnitPlan>& units) {
+    std::vector<ObjectCacheRecord> records;
+    records.reserve(units.size());
+    for (const ObjectCacheUnitPlan& unit : units) {
+        if (unit.key.empty() || unit.relative.empty()) {
+            continue;
+        }
+        std::string bytes;
+        if (!read_file_bytes(fs::path(unit.object), bytes)) {
+            continue;
+        }
+        records.push_back(
+            ObjectCacheRecord{unit.key, unit.relative, digest_bytes(bytes)});
+    }
+    write_object_cache_manifest(plan.build_directory, records);
+}
+
 // The target-profile values both the plan and the kr232 retry need.
 struct NativeSettings {
     std::string optimization;
@@ -343,13 +845,37 @@ NativeSettings native_settings(const pm::ProjectLocation& location,
 
 // --- Native plan -----------------------------------------------------------
 
+std::string build_config(const ProjectBuildOptions& options) {
+    return options.config.empty() ? std::string("debug") : options.config;
+}
+
+// A config names one directory under the target: no separators, no "." or "..",
+// no absolute path. The cache manifest and clean both resolve through it, so an
+// unsafe value could name another directory.
+bool is_safe_config(std::string_view config) {
+    if (config.empty() || config == "." || config == "..") {
+        return false;
+    }
+    if (config.find('/') != std::string_view::npos ||
+        config.find('\\') != std::string_view::npos) {
+        return false;
+    }
+    return pm::normalize_relative_path(config) == config;
+}
+
+std::string build_directory_relative(const pm::Project& project,
+                                     const ProjectBuildOptions& options) {
+    return pm::resolve_build_root(project) + "/" + options.target + "/" +
+           build_config(options);
+}
+
 ProjectBuildPlan plan_native(const ToolchainPaths& paths,
                              const pm::Project& project,
                              const pm::ProjectLocation& location,
                              const ProjectBuildOptions& options) {
     ProjectBuildPlan plan;
     plan.target = options.target;
-    plan.config = options.config.empty() ? "debug" : options.config;
+    plan.config = build_config(options);
     plan.location = location;
     const std::string root = location.root;
 
@@ -362,6 +888,13 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
         plan.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget, "targets",
                                    "unknown target \"" + options.target + "\"");
         plan.error = "unknown target \"" + options.target + "\"";
+        return plan;
+    }
+    if (!is_safe_config(plan.config)) {
+        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidValue, "config",
+                                   "unsupported build config \"" + plan.config +
+                                       "\"");
+        plan.error = "unsupported build config \"" + plan.config + "\"";
         return plan;
     }
     const auto profile_it = project.targets.find(options.target);
@@ -563,7 +1096,7 @@ ProjectBuildPlan plan_external(const ToolchainPaths& paths,
                                const ProjectBuildOptions& options) {
     ProjectBuildPlan plan;
     plan.target = options.target;
-    plan.config = options.config.empty() ? "debug" : options.config;
+    plan.config = build_config(options);
     plan.location = location;
     const std::string root = location.root;
 
@@ -574,6 +1107,19 @@ ProjectBuildPlan plan_external(const ToolchainPaths& paths,
     }
     if (!project.build.has_value()) {
         plan.error = "the project has no external build section";
+        return plan;
+    }
+    if (!pm::is_target_id(options.target)) {
+        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget, "targets",
+                                   "unknown target \"" + options.target + "\"");
+        plan.error = "unknown target \"" + options.target + "\"";
+        return plan;
+    }
+    if (!is_safe_config(plan.config)) {
+        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidValue, "config",
+                                   "unsupported build config \"" + plan.config +
+                                       "\"");
+        plan.error = "unsupported build config \"" + plan.config + "\"";
         return plan;
     }
     if (project.targets.find(options.target) == project.targets.end()) {
@@ -649,12 +1195,22 @@ bool check_link_inputs(const ProjectBuildPlan& plan, std::string& error) {
     return true;
 }
 
+// Runs only the compile commands whose cache decision is a miss. `reuse` is
+// aligned with the plan's compile commands in order; an empty vector compiles
+// everything (the cache disabled / non-native paths).
 bool execute_compiles(const ProjectBuildPlan& plan,
+                      const std::vector<bool>& reuse,
                       std::vector<std::vector<std::string>>& executed,
                       std::string& log, std::string& error) {
     const fs::path root(plan.location.root);
+    std::size_t index = 0;
     for (const ProjectCommand& command : plan.commands) {
         if (command.kind != "compile") {
+            continue;
+        }
+        const bool cached = index < reuse.size() && reuse[index];
+        ++index;
+        if (cached) {
             continue;
         }
         std::string failure;
@@ -811,6 +1367,22 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
 
 } // namespace
 
+std::string project_object_cache_key(const ProjectObjectCacheKey& key) {
+    StableHash hash;
+    hash.add(kObjectCacheKeyFormat);
+    hash.add(key.target);
+    hash.add(key.config);
+    hash.add(key.source_digest);
+    hash.add(key.include_digest);
+    hash.add(key.runtime_digest);
+    hash.add(key.toolchain_digest);
+    hash.add(std::to_string(key.compile_argv.size()));
+    for (const std::string& argument : key.compile_argv) {
+        hash.add(argument);
+    }
+    return hash.hex();
+}
+
 ProjectLoad load_project(std::string_view root_or_file,
                          const std::filesystem::path& working_directory) {
     ProjectLoad result;
@@ -859,7 +1431,7 @@ ProjectBuildPlan ProjectBuilder::plan(
     if (!loaded.ok) {
         ProjectBuildPlan plan;
         plan.target = options.target;
-        plan.config = options.config.empty() ? "debug" : options.config;
+        plan.config = build_config(options);
         plan.diagnostics = loaded.diagnostics;
         plan.error = first_error(loaded.diagnostics);
         if (plan.error.empty()) {
@@ -929,9 +1501,24 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
         return result;
     }
 
-    if (!execute_compiles(result.plan, result.commands, result.log,
-                          result.error)) {
+    // The conservative object cache: plan every compile's decision before running
+    // any, then run only the misses.
+    ObjectCachePlan cached;
+    if (options.cache) {
+        cached = plan_object_cache(paths_, result.plan);
+        result.cache = cached.report;
+    }
+    if (!execute_compiles(result.plan, cached.reuse, result.commands,
+                          result.log, result.error)) {
         return result;
+    }
+    if (options.cache) {
+        store_object_cache(result.plan, cached.units);
+    } else {
+        // A forced rebuild must not leave a manifest that describes the objects
+        // the previous build wrote.
+        result.cache.enabled = false;
+        drop_object_cache_manifest(result.plan.build_directory);
     }
     if (!check_link_inputs(result.plan, result.error)) {
         return result;
@@ -939,6 +1526,13 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
     if (!execute_link(result.plan, result.commands, result.log, result.error)) {
         const std::string original_error = result.error;
         result.artifacts = result.plan.artifacts;
+        // The kr232 retry recompiles the planned units with wide calls, so the
+        // objects no longer match a manifest's narrow-call keys. Discard it before
+        // any overwrite can happen.
+        drop_object_cache_manifest(result.plan.build_directory);
+        result.cache.manifest_found = false;
+        result.cache.manifest_valid = false;
+        result.cache.manifest_discarded = true;
         if (!retry_kr232_full_runtime(paths_, project, location, options,
                                       result.plan, result.commands,
                                       result.artifacts, result.log)) {
@@ -971,7 +1565,7 @@ ProjectBuildResult ProjectBuilder::build(
     if (!loaded.ok) {
         ProjectBuildResult result;
         result.plan.target = options.target;
-        result.plan.config = options.config.empty() ? "debug" : options.config;
+        result.plan.config = build_config(options);
         result.plan.diagnostics = loaded.diagnostics;
         result.error = first_error(loaded.diagnostics);
         if (result.error.empty()) {
@@ -980,6 +1574,75 @@ ProjectBuildResult ProjectBuilder::build(
         return result;
     }
     return build(loaded.project, loaded.location, options, mode);
+}
+
+ProjectCleanResult ProjectBuilder::clean(
+    const pm::Project& project, const pm::ProjectLocation& location,
+    const ProjectBuildOptions& options) const {
+    ProjectCleanResult result;
+    result.target = options.target;
+    result.config = build_config(options);
+    if (location.root.empty()) {
+        result.error = "the project root is empty";
+        return result;
+    }
+    if (!pm::is_target_id(options.target)) {
+        result.error = "unknown target \"" + options.target + "\"";
+        return result;
+    }
+    if (!is_safe_config(result.config)) {
+        result.error =
+            "unsupported build config \"" + result.config + "\"";
+        return result;
+    }
+    const std::string relative = build_directory_relative(project, options);
+    const std::string normalized = pm::normalize_relative_path(relative);
+    if (normalized.empty() || normalized == ".." ||
+        normalized.rfind("../", 0) == 0 ||
+        !pm::path_is_inside_root(location.root, relative)) {
+        result.error = "refusing to clean \"" + relative +
+                       "\": it is outside the project root";
+        return result;
+    }
+    const fs::path directory = resolve_path(location.root, normalized);
+    if (directory.lexically_normal() ==
+        fs::path(location.root).lexically_normal()) {
+        result.error = "refusing to clean the project root";
+        return result;
+    }
+    result.build_directory = directory;
+    std::error_code code;
+    const bool existed = fs::is_directory(directory, code) && !code;
+    fs::remove_all(directory, code);
+    if (code) {
+        result.error = "cannot clean " + directory.generic_string();
+        return result;
+    }
+    std::error_code verify_code;
+    if (fs::exists(directory, verify_code) && !verify_code) {
+        result.error = "cannot clean " + directory.generic_string();
+        return result;
+    }
+    result.removed = existed;
+    result.ok = true;
+    return result;
+}
+
+ProjectCleanResult ProjectBuilder::clean(
+    std::string_view root_or_file, const ProjectBuildOptions& options,
+    const std::filesystem::path& working_directory) const {
+    const ProjectLoad loaded = load_project(root_or_file, working_directory);
+    if (!loaded.ok) {
+        ProjectCleanResult result;
+        result.target = options.target;
+        result.config = build_config(options);
+        result.error = first_error(loaded.diagnostics);
+        if (result.error.empty()) {
+            result.error = "cannot load the project";
+        }
+        return result;
+    }
+    return clean(loaded.project, loaded.location, options);
 }
 
 } // namespace krdbg::host

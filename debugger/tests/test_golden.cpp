@@ -416,7 +416,29 @@ constexpr std::string_view kGoldenEditorProject = R"json({
   "name": "editor-project",
   "description": "golden project manager editor",
   "sources": ["main.cpp", "lib/util.c"],
-  "targets": {"kr32": {}, "kr232": {}}
+  "targets": {
+    "kr32": {
+      "runtime": ["rt/crt0.o", "rt/libc.o"],
+      "libraries": ["lib/z.o", "lib/a.o"]
+    },
+    "kr232": {}
+  }
+})json";
+
+// A project with an external build command for the confirmation golden. The fake
+// host resolves the argv; the golden records the card that shows it without
+// running anything.
+constexpr std::string_view kGoldenExternalProject = R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "external-project",
+  "sources": ["main.cpp"],
+  "targets": {"kr32": {}},
+  "build": {
+    "kind": "external",
+    "command": ["cmake", "-DKRC=<krc>", "-P", "build.cmake"],
+    "image": "out/external.kr32"
+  }
 })json";
 
 std::filesystem::path golden_editor_folder() {
@@ -425,6 +447,14 @@ std::filesystem::path golden_editor_folder() {
     golden_write(root, "project.krproj", kGoldenEditorProject);
     golden_write(root, "main.cpp", "int main() { return 0; }\n");
     golden_write(root, "lib/util.c", "int util(void) { return 0; }\n");
+    return root;
+}
+
+std::filesystem::path golden_external_folder() {
+    const std::filesystem::path root =
+        golden_project_dir("krdbg-external-golden");
+    golden_write(root, "project.krproj", kGoldenExternalProject);
+    golden_write(root, "main.cpp", "int main() { return 0; }\n");
     return root;
 }
 
@@ -503,7 +533,8 @@ KRDBG_TEST(golden_project_editor_build_matches_the_committed_hash) {
     const krdbg::Rect build = scene.surface->layout().project_editor_build_all;
     CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
     CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 2 ok, 0 failed"));
+             std::string("build: 2 ok, 0 failed; loaded "
+                         ".krdbg/build/kr32/debug/editor-project.kr32"));
     expect_golden("project-editor-build.hash", scene.render_hash());
 }
 
@@ -518,4 +549,27 @@ KRDBG_TEST(golden_project_editor_dirty_confirm_matches_the_committed_hash) {
     CHECK(scene.send_key(krdbg::platform::key::Escape));
     CHECK(scene.surface->project_editor_confirm_visible());
     expect_golden("project-editor-confirm.hash", scene.render_hash());
+}
+
+// The Build tab's external-command confirmation card (Phase 4A): the expanded
+// argv is shown before anything runs. The fake host answers the query with fixed
+// argv strings, so the hash does not depend on an installed toolchain.
+KRDBG_TEST(golden_project_editor_external_confirm_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_external_folder();
+    krdbg::test::TestScene scene(true);
+    scene.host.external_available = true;
+    scene.host.external_argv = {"cmake", "-DKRC=/opt/krc/bin/krc", "-P",
+                                "build.cmake"};
+    scene.host.external_image = "out/external.kr32";
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 4);
+    CHECK(scene.surface->project_editor_external_command() ==
+          std::vector<std::string>({"cmake", "-DKRC=/opt/krc/bin/krc", "-P",
+                                    "build.cmake"}));
+    const krdbg::Rect external = scene.surface->layout().project_editor_external;
+    CHECK(!external.empty());
+    CHECK(scene.click(external.x + external.width / 2,
+                      external.y + external.height / 2));
+    CHECK(scene.surface->project_editor_external_confirm_visible());
+    expect_golden("project-editor-external.hash", scene.render_hash());
 }

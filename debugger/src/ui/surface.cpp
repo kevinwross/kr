@@ -669,6 +669,17 @@ struct DebuggerSurface::Impl {
         Includes,
         Defines,
     };
+    // The LIBRARIES tab rows (Phase 4A). The selected target comes from
+    // `target_cursor` (shared with the TARGETS tab); the two manual lists keep
+    // the document's order, which is the link order inside its group.
+    enum class LibraryRow {
+        Target = 0,
+        RuntimeMode,
+        RuntimeUnits,
+        LibrariesMode,
+        LibraryObjects,
+        LinkOrder,
+    };
     struct ProjectEditorState {
         bool open = false;
         int tab = 0;  // 0 General, 1 Sources, 2 Targets, 3 Libraries, 4 Build
@@ -684,9 +695,11 @@ struct DebuggerSurface::Impl {
         int source_selected = -1;
         int target_cursor = 0;  // index into enabled_target_ids(draft)
         int target_row = 0;     // 0..2 enable, 3+ = TargetField override row
+        // Libraries tab keyboard cursor: a LibraryRow index.
+        int library_row = 1;
         // One text edit in progress. `edit_field` is the tab-specific field index
-        // (general 0..2, targets TargetField) and `edit_buffer` is what the user
-        // is typing; Enter commits, Escape reverts.
+        // (general 0..2, targets TargetField, libraries LibraryRow) and
+        // `edit_buffer` is what the user is typing; Enter commits, Escape reverts.
         bool editing = false;
         int edit_field = -1;
         std::string edit_buffer;
@@ -699,6 +712,14 @@ struct DebuggerSurface::Impl {
         std::map<std::string, std::string> last_good_images;
         std::string build_error;
         std::string build_status;
+        // The external command (Phase 4A): what the host resolved without running
+        // it, its resolution failure, and the confirmation card. `confirmed` in
+        // the struct mirrors the host's session trust; the surface never runs the
+        // command without it.
+        ProjectExternalBuild external;
+        std::string external_error;
+        bool external_confirm = false;
+        int external_focus = 0;  // 0 = TRUST & RUN, 1 = CANCEL
     };
     ProjectEditorState editor;
     [[nodiscard]] bool project_editor_available() const;
@@ -716,9 +737,19 @@ struct DebuggerSurface::Impl {
     void project_editor_add_folder();
     void project_editor_remove_source();
     void project_editor_move_source(int delta);
+    void project_editor_toggle_library_mode(int row);
+    void project_editor_next_library_target();
+    void project_editor_refresh_external();
+    void project_editor_request_external_build();
+    void project_editor_run_external_build();
+    void draw_project_editor_external(Canvas& canvas);
     void project_editor_begin_edit(int field);
     void project_editor_commit_edit();
     void project_editor_cancel_edit();
+    // Loads the active target's successful image after a native/external build;
+    // returns the project-relative path it loaded, empty when none (clean, a
+    // failed build, or no successful active target).
+    [[nodiscard]] std::string project_editor_auto_load(const std::string& target);
     [[nodiscard]] std::string editor_field_value(int tab, int field) const;
     void editor_set_field(int tab, int field, const std::string& value);
     [[nodiscard]] std::vector<std::string> editor_rows() const;
@@ -1379,7 +1410,7 @@ void DebuggerSurface::Impl::recompute_layout() {
         editor_row_step = 22;
         break;
     case 4:
-        editor_row_y = layout.project_editor_panel.y + 156;
+        editor_row_y = layout.project_editor_panel.y + 166;
         editor_row_step = 22;
         break;
     default:
@@ -1459,10 +1490,18 @@ void DebuggerSurface::Impl::recompute_layout() {
         editor_x += editor_button(layout.project_editor_clean, editor_x,
                                   layout.project_editor_panel.y + 114,
                                   "CLEAN") + 8;
+        if (editor.draft.build.has_value()) {
+            editor_button(layout.project_editor_external, editor_x,
+                          layout.project_editor_panel.y + 114,
+                          "EXTERNAL BUILD");
+        } else {
+            layout.project_editor_external = Rect{};
+        }
     } else {
         layout.project_editor_build = Rect{};
         layout.project_editor_build_all = Rect{};
         layout.project_editor_clean = Rect{};
+        layout.project_editor_external = Rect{};
     }
     const int editor_footer_y =
         layout.project_editor_panel.y + editor_height - 44;
@@ -1496,6 +1535,28 @@ void DebuggerSurface::Impl::recompute_layout() {
     confirm_button(layout.project_editor_confirm_cancel, "CANCEL");
     confirm_button(layout.project_editor_confirm_discard, "DISCARD");
     confirm_button(layout.project_editor_confirm_save, "SAVE");
+
+    // The external-build confirmation card shows the expanded argv before
+    // anything runs; it is wider than the dirty-close card so one argv array
+    // fits on a few lines.
+    const int external_width = std::min(760, editor_width - 80);
+    const int external_height = 260;
+    layout.project_editor_external_panel =
+        Rect{(w - external_width) / 2, (h - external_height) / 2,
+             external_width, external_height};
+    int external_right =
+        layout.project_editor_external_panel.x + external_width - 24;
+    const int external_y =
+        layout.project_editor_external_panel.y + external_height - 48;
+    const auto external_button = [&](Rect& rect, std::string_view label) {
+        const int width =
+            std::max(110, Canvas::text_width(label, FontRole::MonoSmall) + 24);
+        external_right -= width;
+        rect = Rect{external_right, external_y, width, 28};
+        external_right -= 10;
+    };
+    external_button(layout.project_editor_external_cancel, "CANCEL");
+    external_button(layout.project_editor_external_trust, "TRUST & RUN");
 
     popup_rect = Rect{(w - 360) / 2, (h - 120) / 2, 360, 120};
     clamp_scrolls();
@@ -3538,6 +3599,7 @@ void DebuggerSurface::Impl::open_project_editor(int tab) {
     // The editor is the active modal, so a stale wizard cannot draw behind it.
     wizard = ProjectWizardState{};
     project_editor_validate();
+    project_editor_refresh_external();
     recompute_layout();
 }
 
@@ -3613,6 +3675,20 @@ std::string DebuggerSurface::Impl::editor_field_value(int tab, int field) const 
         }
         return {};
     }
+    if (tab == 3) {
+        const project::TargetProfile* profile = editor_profile();
+        if (profile == nullptr) {
+            return {};
+        }
+        switch (static_cast<LibraryRow>(field)) {
+        case LibraryRow::RuntimeUnits:
+            return join_list_field(profile->runtime_units);
+        case LibraryRow::LibraryObjects:
+            return join_list_field(profile->library_objects);
+        default:
+            return {};
+        }
+    }
     return {};
 }
 
@@ -3645,6 +3721,23 @@ void DebuggerSurface::Impl::editor_set_field(int tab, int field,
             profile->include_paths = split_list_field(value);
             break;
         case TargetField::Defines: profile->defines = split_list_field(value); break;
+        }
+        return;
+    }
+    if (tab == 3) {
+        project::TargetProfile* profile = editor_profile();
+        if (profile == nullptr) {
+            return;
+        }
+        switch (static_cast<LibraryRow>(field)) {
+        case LibraryRow::RuntimeUnits:
+            profile->runtime_units = split_list_field(value);
+            break;
+        case LibraryRow::LibraryObjects:
+            profile->library_objects = split_list_field(value);
+            break;
+        default:
+            break;
         }
     }
 }
@@ -3747,40 +3840,93 @@ std::vector<std::string> DebuggerSurface::Impl::editor_override_rows() const {
     return rows;
 }
 
+// The LIBRARIES tab (Phase 4A): one target at a time, its runtime/libraries
+// automatic-or-manual mode, and the manual object lists in link order. The row
+// order is the enum order because the click/key code indexes rows by LibraryRow.
 std::vector<std::string> DebuggerSurface::Impl::editor_library_rows() const {
-    std::vector<std::string> rows;
-    for (const std::string& id : enabled_target_ids(editor.draft)) {
-        const auto found = editor.draft.targets.find(id);
-        if (found == editor.draft.targets.end()) {
-            continue;
-        }
-        const project::TargetProfile& profile = found->second;
-        std::string runtime;
-        if (profile.runtime == project::AutoMode::Auto) {
-            runtime = "runtime automatic (standard)";
-        } else {
-            runtime = "runtime manual (" +
-                      (profile.runtime_units.empty()
-                           ? std::string("none")
-                           : join_list_field(profile.runtime_units)) +
-                      ")";
-        }
-        std::string libraries;
-        if (profile.libraries == project::AutoMode::Auto) {
-            libraries = "libraries automatic (standard)";
-        } else {
-            libraries = "libraries manual (" +
-                        (profile.library_objects.empty()
-                             ? std::string("none")
-                             : join_list_field(profile.library_objects)) +
-                        ")";
-        }
-        rows.push_back(id + ": " + runtime + ", " + libraries);
+    const std::string id = editor_target_id();
+    if (id.empty()) {
+        return {"(no enabled target; enable one on the Targets tab)"};
     }
-    if (rows.empty()) {
-        rows.push_back("(no enabled target)");
+    const project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return {"(no enabled target; enable one on the Targets tab)"};
     }
-    return rows;
+    const bool runtime_auto = profile->runtime == project::AutoMode::Auto;
+    const bool libraries_auto = profile->libraries == project::AutoMode::Auto;
+    // A list row shows the edit buffer with a cursor while it is being typed.
+    const auto list_value = [&](LibraryRow row, const std::vector<std::string>& list,
+                                std::string_view automatic_text) {
+        const bool active =
+            editor.editing && editor.edit_field == static_cast<int>(row);
+        if (active) {
+            return editor.edit_buffer + "_";
+        }
+        if ((row == LibraryRow::RuntimeUnits && runtime_auto) ||
+            (row == LibraryRow::LibraryObjects && libraries_auto)) {
+            return std::string(automatic_text);
+        }
+        return list.empty() ? std::string("(none)") : join_list_field(list);
+    };
+    const auto mode_text = [](bool automatic) {
+        return automatic ? std::string("automatic (standard)")
+                         : std::string("manual");
+    };
+    return {
+        "target: " + id + "   (click to switch target)",
+        "runtime: " + mode_text(runtime_auto) + "   (click to toggle)",
+        "runtime units (link order): " +
+            list_value(LibraryRow::RuntimeUnits, profile->runtime_units,
+                       "(automatic)"),
+        "libraries: " + mode_text(libraries_auto) + "   (click to toggle)",
+        "library objects (link order): " +
+            list_value(LibraryRow::LibraryObjects, profile->library_objects,
+                       "(automatic)"),
+        "link order: runtime, then project units, then libraries",
+    };
+}
+
+void DebuggerSurface::Impl::project_editor_toggle_library_mode(int row) {
+    project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return;
+    }
+    if (row == static_cast<int>(LibraryRow::RuntimeMode)) {
+        if (profile->runtime == project::AutoMode::Auto) {
+            profile->runtime = project::AutoMode::Manual;
+        } else {
+            // The model rejects objects listed while the mode is automatic, so
+            // returning to automatic discards the manual list it replaced.
+            profile->runtime = project::AutoMode::Auto;
+            profile->runtime_units.clear();
+        }
+    } else if (row == static_cast<int>(LibraryRow::LibrariesMode)) {
+        if (profile->libraries == project::AutoMode::Auto) {
+            profile->libraries = project::AutoMode::Manual;
+        } else {
+            profile->libraries = project::AutoMode::Auto;
+            profile->library_objects.clear();
+        }
+    }
+    // The Libraries tab's row cursor follows the mode row it toggled, so a
+    // repeated Enter toggles the same setting instead of editing a list.
+    editor.library_row = row;
+    project_editor_validate();
+    recompute_layout();
+}
+
+// The Libraries tab's target row cycles the enabled targets: one target's
+// profile is edited at a time, exactly like the Targets tab's override rows.
+void DebuggerSurface::Impl::project_editor_next_library_target() {
+    const std::vector<std::string> ids = enabled_target_ids(editor.draft);
+    if (ids.empty()) {
+        return;
+    }
+    editor.target_cursor =
+        (std::clamp(editor.target_cursor, 0, static_cast<int>(ids.size()) - 1) +
+         1) %
+        static_cast<int>(ids.size());
+    recompute_layout();
 }
 
 std::vector<std::string> DebuggerSurface::Impl::editor_build_rows() const {
@@ -4100,6 +4246,153 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
     editor.build_status =
         std::string(clean ? "clean" : "build") + ": " +
         std::to_string(succeeded) + " ok, " + std::to_string(failed) + " failed";
+    // Load-after-build: a successful native build of the active target replaces
+    // the debug session's program, so BUILD and BUILD ALL reach the same state a
+    // --build CLI run does. A clean loads nothing, a failed build keeps the last
+    // good image (and the session's current program) untouched.
+    if (!clean) {
+        const std::string loaded = project_editor_auto_load(editor_target_id());
+        if (!loaded.empty()) {
+            editor.build_status += "; loaded " + loaded;
+        }
+    }
+    recompute_layout();
+}
+
+// The image a successful build reported is loaded through the normal host load
+// path, which is what makes BUILD and BUILD ALL usable without a separate LOAD.
+// Only the active target is loaded: Build All reports every target's result, but
+// silently switching the debugger to another machine would be a surprise when a
+// non-active target succeeds.
+std::string DebuggerSurface::Impl::project_editor_auto_load(
+    const std::string& target) {
+    if (target.empty()) {
+        return {};
+    }
+    for (const ProjectBuildStatus& status : editor.build_results) {
+        if (status.target != target || !status.ok || status.clean ||
+            status.image.empty()) {
+            continue;
+        }
+        const std::string absolute =
+            project::resolve_relative_path(editor.location.root, status.image);
+        std::string load_error;
+        if (host->load_project_image(absolute, load_error)) {
+            return status.image;
+        }
+        editor.build_error =
+            load_error.empty() ? "the built image could not be loaded"
+                               : load_error;
+        return {};
+    }
+    return {};
+}
+
+// --- External project build (Phase 4A) -------------------------------------
+//
+// The external command is arbitrary code named by a document, so it never runs
+// from a click: the host first resolves its argv (without executing it), the
+// surface shows that argv in the confirmation card, and only TRUST & RUN records
+// the host's session trust and executes the command. Cancelling runs nothing.
+
+void DebuggerSurface::Impl::project_editor_refresh_external() {
+    editor.external = ProjectExternalBuild{};
+    editor.external_error.clear();
+    editor.external_confirm = false;
+    if (!editor.draft.build.has_value()) {
+        return;
+    }
+    std::string error;
+    if (!host->project_external_build(editor.draft, editor.location,
+                                      editor.external, error)) {
+        editor.external = ProjectExternalBuild{};
+        editor.external_error = error.empty()
+                                    ? "cannot resolve the external build command"
+                                    : error;
+        return;
+    }
+    if (!editor.external.available) {
+        editor.external = ProjectExternalBuild{};
+    }
+}
+
+void DebuggerSurface::Impl::project_editor_request_external_build() {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (!project_editor_validate()) {
+        editor.build_status = "not built: fix the field errors first";
+        return;
+    }
+    if (!editor.draft.build.has_value()) {
+        editor.error = "the project declares no external build command";
+        recompute_layout();
+        return;
+    }
+    project_editor_refresh_external();
+    if (!editor.external_error.empty()) {
+        editor.error = "external build: " + editor.external_error;
+        editor.build_status = "external: the command could not be resolved";
+        recompute_layout();
+        return;
+    }
+    if (!editor.external.available || editor.external.argv.empty()) {
+        editor.error = "the project declares no external build command";
+        recompute_layout();
+        return;
+    }
+    if (editor.external.confirmed) {
+        // This session already trusted the command, so it runs without a second
+        // prompt; the Build tab still shows the argv it will run.
+        project_editor_run_external_build();
+        return;
+    }
+    editor.external_confirm = true;
+    editor.external_focus = 0;
+    editor.build_status = "external: waiting for confirmation";
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_run_external_build() {
+    editor.external_confirm = false;
+    // Reaching this method means the confirmation (or an earlier session trust)
+    // accepted the command; keep the displayed trust state in step.
+    editor.external.confirmed = true;
+    const std::string target = editor_target_id();
+    if (target.empty()) {
+        editor.error = "targets: enable at least one target";
+        editor.build_status = "external: nothing to build";
+        recompute_layout();
+        return;
+    }
+    std::vector<ProjectBuildStatus> results;
+    std::string error;
+    const bool ok = host->build_project_external(editor.draft, editor.location,
+                                                 target, results, error);
+    editor.build_results = results;
+    editor.build_error = error;
+    if (!ok || results.empty()) {
+        editor.error = error.empty() ? "the external build produced no result"
+                                     : error;
+        editor.build_status = "external: the command did not run";
+        recompute_layout();
+        return;
+    }
+    int succeeded = 0;
+    for (const ProjectBuildStatus& status : results) {
+        if (status.ok) {
+            ++succeeded;
+            editor.last_good_images[status.target] = status.image;
+        }
+    }
+    const int failed = static_cast<int>(results.size()) - succeeded;
+    editor.error = error;
+    editor.build_status = "external: " + std::to_string(succeeded) + " ok, " +
+                          std::to_string(failed) + " failed";
+    const std::string loaded = project_editor_auto_load(target);
+    if (!loaded.empty()) {
+        editor.build_status += "; loaded " + loaded;
+    }
     recompute_layout();
 }
 
@@ -4124,6 +4417,29 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         }
         return;
     }
+    if (editor.external_confirm) {
+        if (layout.project_editor_external_trust.contains(event.x, event.y)) {
+            std::string error;
+            if (!host->confirm_project_external_build(editor.draft,
+                                                      editor.location, error)) {
+                editor.external_confirm = false;
+                editor.error = error.empty()
+                                   ? "the external build command was not trusted"
+                                   : error;
+                editor.build_status = "external: not trusted; nothing ran";
+                recompute_layout();
+                return;
+            }
+            project_editor_run_external_build();
+            return;
+        }
+        if (layout.project_editor_external_cancel.contains(event.x, event.y)) {
+            editor.external_confirm = false;
+            editor.build_status = "external: cancelled; nothing ran";
+            recompute_layout();
+        }
+        return;
+    }
     for (std::size_t index = 0; index < layout.project_editor_tabs.size();
          ++index) {
         if (!layout.project_editor_tabs[index].contains(event.x, event.y)) {
@@ -4137,6 +4453,11 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         editor.edit_field = -1;
         editor.edit_buffer.clear();
         project_editor_validate();
+        if (editor.tab == 4) {
+            // Entering BUILD resolves the external command for display only; no
+            // command runs until the user trusts it.
+            project_editor_refresh_external();
+        }
         recompute_layout();
         return;
     }
@@ -4261,6 +4582,35 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         }
         return;
     }
+    if (editor.tab == 3) {
+        if (editor_profile() == nullptr) {
+            return;
+        }
+        for (int index = 0; index < layout.project_editor_row_count; ++index) {
+            if (!layout.project_editor_rows[static_cast<std::size_t>(index)]
+                     .contains(event.x, event.y)) {
+                continue;
+            }
+            editor.library_row = index;
+            switch (static_cast<LibraryRow>(index)) {
+            case LibraryRow::Target:
+                project_editor_next_library_target();
+                return;
+            case LibraryRow::RuntimeMode:
+            case LibraryRow::LibrariesMode:
+                project_editor_toggle_library_mode(index);
+                return;
+            case LibraryRow::RuntimeUnits:
+            case LibraryRow::LibraryObjects:
+                project_editor_begin_edit(index);
+                return;
+            default:
+                recompute_layout();
+                return;
+            }
+        }
+        return;
+    }
     if (editor.tab == 4) {
         if (layout.project_editor_build.contains(event.x, event.y)) {
             project_editor_run_build(false, false);
@@ -4272,6 +4622,11 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         }
         if (layout.project_editor_clean.contains(event.x, event.y)) {
             project_editor_run_build(true, true);
+            return;
+        }
+        if (!layout.project_editor_external.empty() &&
+            layout.project_editor_external.contains(event.x, event.y)) {
+            project_editor_request_external_build();
             return;
         }
     }
@@ -4302,6 +4657,42 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
                 close_project_editor();
             } else {
                 editor.confirm = false;
+                recompute_layout();
+            }
+            return true;
+        }
+        return true;
+    }
+    if (editor.external_confirm) {
+        if (event.key == platform::key::Escape) {
+            editor.external_confirm = false;
+            editor.build_status = "external: cancelled; nothing ran";
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::Tab ||
+            event.key == platform::key::Left ||
+            event.key == platform::key::Right) {
+            editor.external_focus = (editor.external_focus + 1) % 2;
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            if (editor.external_focus == 0) {
+                std::string error;
+                if (!host->confirm_project_external_build(
+                        editor.draft, editor.location, error)) {
+                    editor.external_confirm = false;
+                    editor.error =
+                        error.empty() ? "the external build command was not trusted"
+                                      : error;
+                    editor.build_status = "external: not trusted; nothing ran";
+                    recompute_layout();
+                    return true;
+                }
+                project_editor_run_external_build();
+            } else {
+                editor.external_confirm = false;
+                editor.build_status = "external: cancelled; nothing ran";
                 recompute_layout();
             }
             return true;
@@ -4340,6 +4731,9 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
         editor.editing = false;
         editor.edit_field = -1;
         project_editor_validate();
+        if (editor.tab == 4) {
+            project_editor_refresh_external();
+        }
         recompute_layout();
         return true;
     }
@@ -4421,6 +4815,45 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
                 project_editor_validate();
                 recompute_layout();
             }
+            return true;
+        }
+        return true;
+    }
+    if (editor.tab == 3) {
+        const int rows = static_cast<int>(LibraryRow::LinkOrder) + 1;
+        if (event.key == platform::key::Up) {
+            editor.library_row = std::max(0, editor.library_row - 1);
+            return true;
+        }
+        if (event.key == platform::key::Down) {
+            editor.library_row = std::min(rows - 1, editor.library_row + 1);
+            return true;
+        }
+        if (editor_profile() == nullptr) {
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            switch (static_cast<LibraryRow>(editor.library_row)) {
+            case LibraryRow::Target:
+                project_editor_next_library_target();
+                return true;
+            case LibraryRow::RuntimeMode:
+            case LibraryRow::LibrariesMode:
+                project_editor_toggle_library_mode(editor.library_row);
+                return true;
+            case LibraryRow::RuntimeUnits:
+            case LibraryRow::LibraryObjects:
+                project_editor_begin_edit(editor.library_row);
+                return true;
+            default:
+                return true;
+            }
+        }
+        if (event_character(event) == ' ' &&
+            (editor.library_row == static_cast<int>(LibraryRow::RuntimeMode) ||
+             editor.library_row ==
+                 static_cast<int>(LibraryRow::LibrariesMode))) {
+            project_editor_toggle_library_mode(editor.library_row);
             return true;
         }
         return true;
@@ -4523,14 +4956,20 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
         }
     }
     if (editor.tab == 3) {
-        canvas.text(left, card.y + 108, "RUNTIME AND LIBRARIES", ui::theme::kDim,
-                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 108,
+                    "RUNTIME AND LIBRARIES   (per target; list order is link "
+                    "order)",
+                    ui::theme::kDim, FontRole::MonoSmall);
     }
     if (editor.tab == 4) {
         draw_chooser_button(canvas, layout.project_editor_build, "BUILD", false);
         draw_chooser_button(canvas, layout.project_editor_build_all,
                             "BUILD ALL", false);
         draw_chooser_button(canvas, layout.project_editor_clean, "CLEAN", false);
+        if (!layout.project_editor_external.empty()) {
+            draw_chooser_button(canvas, layout.project_editor_external,
+                                "EXTERNAL BUILD", false);
+        }
         const std::string status =
             editor.build_status.empty() ? "not built yet" : editor.build_status;
         canvas.text(left + 400, card.y + 118,
@@ -4538,8 +4977,41 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                     editor.build_status.empty() ? ui::theme::kDim
                                                 : ui::theme::kText,
                     FontRole::MonoSmall);
+        // The external command is displayed here without ever running it. The
+        // resolved argv comes from the host on entering the tab; a project
+        // without one draws the "none" line in the dim style.
+        std::string external_line;
+        bool external_bad = false;
+        if (!editor.external_error.empty()) {
+            external_line = "external: " + editor.external_error;
+            external_bad = true;
+        } else if (editor.external.available) {
+            external_line = "external: ";
+            for (std::size_t index = 0; index < editor.external.argv.size();
+                 ++index) {
+                if (index != 0) {
+                    external_line += " ";
+                }
+                external_line += editor.external.argv[index];
+            }
+            if (!editor.external.image.empty()) {
+                external_line += "  ->  " + editor.external.image;
+            }
+            external_line += editor.external.confirmed
+                                 ? "   [trusted this session]"
+                                 : "   [not trusted yet]";
+        } else if (editor.draft.build.has_value()) {
+            external_line = "external: (the command could not be resolved)";
+            external_bad = true;
+        } else {
+            external_line = "external: (none; this project builds natively)";
+        }
+        canvas.text(left, card.y + 146,
+                    clip(external_line, inner, FontRole::MonoSmall),
+                    external_bad ? ui::theme::kBad : ui::theme::kDim,
+                    FontRole::MonoSmall);
         if (rows.empty()) {
-            canvas.text(left, card.y + 162,
+            canvas.text(left, card.y + 190,
                         "(no build or clean result yet)", ui::theme::kDim,
                         FontRole::MonoSmall);
         }
@@ -4549,7 +5021,8 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
             layout.project_editor_rows[static_cast<std::size_t>(index)];
         const bool selected =
             (editor.tab == 1 && editor.source_selected == index) ||
-            (editor.tab == 2 && editor.target_row == index);
+            (editor.tab == 2 && editor.target_row == index) ||
+            (editor.tab == 3 && editor.library_row == index);
         if (selected) {
             canvas.fill(row, ui::theme::kPanelAlt);
         }
@@ -4557,7 +5030,8 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
             editor.editing &&
             ((editor.tab == 0 && editor.edit_field == index) ||
              (editor.tab == 2 && editor.target_row == index &&
-              index >= 3 && editor.edit_field == index - 3));
+              index >= 3 && editor.edit_field == index - 3) ||
+             (editor.tab == 3 && editor.edit_field == index));
         if (editing_row) {
             canvas.frame(row, ui::theme::kAccent);
         }
@@ -4587,6 +5061,57 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
     draw_chooser_button(canvas, layout.project_editor_save_as, "SAVE AS",
                         false);
     draw_chooser_button(canvas, layout.project_editor_save, "SAVE", false);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_external(Canvas& canvas) {
+    if (!editor.external_confirm) {
+        return;
+    }
+    const Rect card = layout.project_editor_external_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kBad);
+    canvas.text(card.x + 24, card.y + 20, "RUN EXTERNAL BUILD COMMAND?",
+                ui::theme::kText, FontRole::UiBold);
+    canvas.text(card.x + 24, card.y + 46,
+                clip("This argv comes from the project file and runs as arbitrary "
+                     "code.",
+                     card.width - 48, FontRole::MonoSmall),
+                ui::theme::kDim, FontRole::MonoSmall);
+    canvas.text(card.x + 24, card.y + 66, "argv (no shell):", ui::theme::kAccent,
+                FontRole::MonoSmall);
+    constexpr int kMaxArgvLines = 4;
+    int y = card.y + 88;
+    for (std::size_t index = 0; index < editor.external.argv.size(); ++index) {
+        if (index == static_cast<std::size_t>(kMaxArgvLines)) {
+            canvas.text(card.x + 24, y,
+                        "... (+" +
+                            std::to_string(editor.external.argv.size() -
+                                           kMaxArgvLines) +
+                            " more)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            break;
+        }
+        canvas.text(card.x + 24, y,
+                    clip("  " + editor.external.argv[index], card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+        y += 18;
+    }
+    if (!editor.external.image.empty()) {
+        canvas.text(card.x + 24, card.y + 172,
+                    clip("image: " + editor.external.image, card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kStats, FontRole::MonoSmall);
+    }
+    canvas.text(card.x + 24, card.y + 192,
+                "TRUST & RUN records the trust and executes the command; "
+                "CANCEL runs nothing.",
+                ui::theme::kBad, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.project_editor_external_trust, "TRUST & RUN",
+                        editor.external_focus == 0);
+    draw_chooser_button(canvas, layout.project_editor_external_cancel, "CANCEL",
+                        editor.external_focus == 1);
 }
 
 void DebuggerSurface::Impl::draw_project_editor_confirm(Canvas& canvas) {
@@ -5489,6 +6014,7 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
     if (editor.open) {
         draw_project_editor(canvas);
         draw_project_editor_confirm(canvas);
+        draw_project_editor_external(canvas);
         return;
     }
     if (wizard.open) {
@@ -8199,6 +8725,22 @@ std::vector<std::string> DebuggerSurface::project_editor_build_rows() const {
 
 std::string DebuggerSurface::project_editor_build_status() const {
     return impl_->editor.build_status;
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_external_command() const {
+    return impl_->editor.external.argv;
+}
+
+std::string DebuggerSurface::project_editor_external_image() const {
+    return impl_->editor.external.image;
+}
+
+bool DebuggerSurface::project_editor_external_trusted() const {
+    return impl_->editor.external.confirmed;
+}
+
+bool DebuggerSurface::project_editor_external_confirm_visible() const {
+    return impl_->editor.external_confirm;
 }
 
 std::string DebuggerSurface::status_text() const {

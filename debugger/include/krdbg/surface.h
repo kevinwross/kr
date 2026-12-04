@@ -42,6 +42,22 @@ struct ProjectBuildStatus {
     bool operator==(const ProjectBuildStatus&) const = default;
 };
 
+// The Build tab's external build command as the host resolves it without
+// running anything (docs/project-manager-plan.md §3/§6.3, Phase 4A). `available`
+// is false for a project that declares no `build` command; `argv` is the
+// expanded argv array (never a shell string, no `<krc>`/`<krld>`/`<sysroot>`
+// placeholder left in it) and `image` is the project-relative artifact the
+// command writes. `confirmed` is true once this session has trusted the command;
+// the surface shows the confirmation card while it is false.
+struct ProjectExternalBuild {
+    bool available = false;
+    bool confirmed = false;
+    std::vector<std::string> argv;
+    std::string image;
+
+    bool operator==(const ProjectExternalBuild&) const = default;
+};
+
 // A focusable pane. `None` means no panel has focus.
 enum class SurfacePanel {
     None,
@@ -174,6 +190,9 @@ struct SurfaceLayout {
     Rect project_editor_build;
     Rect project_editor_build_all;
     Rect project_editor_clean;
+    // EXTERNAL BUILD on the Build tab; empty when the draft declares no external
+    // command (Phase 4A).
+    Rect project_editor_external;
     Rect project_editor_save;
     Rect project_editor_save_as;
     Rect project_editor_cancel;
@@ -182,6 +201,11 @@ struct SurfaceLayout {
     Rect project_editor_confirm_save;
     Rect project_editor_confirm_discard;
     Rect project_editor_confirm_cancel;
+    // External-build confirmation: the argv card and its TRUST & RUN / CANCEL
+    // actions (Phase 4A).
+    Rect project_editor_external_panel;
+    Rect project_editor_external_trust;
+    Rect project_editor_external_cancel;
 };
 
 // The host owns everything VM- or platform-specific. krdbg calls only this
@@ -320,6 +344,45 @@ public:
         error = "the project build is not available in this host";
         return false;
     }
+
+    // --- Advanced project build (docs/project-manager-plan.md §6.3, Phase 4A) -
+    //
+    // The project's external `build` command is arbitrary code from a document,
+    // so the host resolves its argv without running it and the surface shows the
+    // expanded command in a confirmation card. Only the explicit TRUST action
+    // calls confirm_project_external_build(); build_project_external() refuses a
+    // command this host has not confirmed. `target` names the enabled target the
+    // row is reported under; the external command itself is project-wide.
+    virtual bool project_external_build(
+        const project::Project& /*project*/,
+        const project::ProjectLocation& /*location*/,
+        ProjectExternalBuild& command, std::string& error) {
+        command = ProjectExternalBuild{};
+        error = "external project builds are not available in this host";
+        return false;
+    }
+    virtual bool confirm_project_external_build(
+        const project::Project& /*project*/,
+        const project::ProjectLocation& /*location*/, std::string& error) {
+        error = "external project builds are not available in this host";
+        return false;
+    }
+    virtual bool build_project_external(
+        const project::Project& /*project*/,
+        const project::ProjectLocation& /*location*/,
+        const std::string& /*target*/,
+        std::vector<ProjectBuildStatus>& results, std::string& error) {
+        results.clear();
+        error = "external project builds are not available in this host";
+        return false;
+    }
+
+    // Load the image a successful project build reported (auto-load after a
+    // build). A host without a load path reports the failure; the build result
+    // itself is kept either way. The default forwards to load_path().
+    virtual bool load_project_image(const std::string& image, std::string& error) {
+        return load_path(image, error);
+    }
 };
 
 // Owns layout, panel state, hit-testing and painting. It is usable headlessly:
@@ -407,13 +470,21 @@ public:
     // override rows ("output  ..."). Both are exactly as drawn.
     [[nodiscard]] std::vector<std::string> project_editor_target_rows() const;
     [[nodiscard]] std::vector<std::string> project_editor_override_rows() const;
-    // The LIBRARIES tab: per enabled target, its automatic or manual runtime and
-    // library selection.
+    // The LIBRARIES tab: the selected target's automatic or manual runtime and
+    // library selection, and the manual object lists in link order (Phase 4A).
     [[nodiscard]] std::vector<std::string> project_editor_library_rows() const;
     // The BUILD tab: per target build/clean result and the last-good image.
     [[nodiscard]] std::vector<std::string> project_editor_build_rows() const;
     // The BUILD tab's one-line status (empty before any build).
     [[nodiscard]] std::string project_editor_build_status() const;
+    // The project's external build command as resolved for display, without
+    // running it: the expanded argv, its project-relative image, and whether this
+    // session already trusts it. Empty argv when the project declares no command.
+    [[nodiscard]] std::vector<std::string> project_editor_external_command() const;
+    [[nodiscard]] std::string project_editor_external_image() const;
+    [[nodiscard]] bool project_editor_external_trusted() const;
+    // True while the external command's TRUST & RUN / CANCEL card is up.
+    [[nodiscard]] bool project_editor_external_confirm_visible() const;
 
     // The status bar's left-hand text: the stop reason when one is known, the PC
     // while paused, or the error. Read-only; hosts and headless scenario tests

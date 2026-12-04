@@ -242,6 +242,79 @@ public:
         return true;
     }
 
+    // --- Advanced project build (Phase 4A) ---------------------------------
+    // The fake host answers the external-command query from configured fields
+    // without running anything, records the explicit trust, and reports one
+    // scripted result row when the external build is executed. `load_project_image`
+    // is separate from LOAD's load_path so a build's auto-load is observable
+    // without changing the M0 shell's LOAD behaviour the other rows assert.
+    bool project_external_build(
+        const krdbg::project::Project& project,
+        const krdbg::project::ProjectLocation& location,
+        krdbg::ProjectExternalBuild& command, std::string& error) override {
+        ++project_external_build_calls;
+        last_external_project = project;
+        last_external_location = location;
+        if (!project_external_ok) {
+            command = krdbg::ProjectExternalBuild{};
+            error = project_external_error;
+            return false;
+        }
+        command = krdbg::ProjectExternalBuild{};
+        command.available = external_available || project.build.has_value();
+        if (!command.available) {
+            return true;
+        }
+        command.confirmed = external_confirmed;
+        command.argv = external_argv;
+        command.image = external_image;
+        return true;
+    }
+    bool confirm_project_external_build(
+        const krdbg::project::Project& /*project*/,
+        const krdbg::project::ProjectLocation& /*location*/,
+        std::string& error) override {
+        ++confirm_external_build_calls;
+        if (!confirm_external_ok) {
+            error = confirm_external_error;
+            return false;
+        }
+        external_confirmed = true;
+        return true;
+    }
+    bool build_project_external(
+        const krdbg::project::Project& project,
+        const krdbg::project::ProjectLocation& location,
+        const std::string& target,
+        std::vector<krdbg::ProjectBuildStatus>& results,
+        std::string& error) override {
+        ++build_project_external_calls;
+        last_external_project = project;
+        last_external_location = location;
+        last_external_target = target;
+        if (!external_build_ok) {
+            results.clear();
+            error = external_build_error;
+            return false;
+        }
+        krdbg::ProjectBuildStatus status;
+        status.target = target;
+        status.ok = true;
+        status.image = external_image;
+        results = {std::move(status)};
+        return true;
+    }
+    bool load_project_image(const std::string& image,
+                            std::string& error) override {
+        ++load_project_image_calls;
+        last_loaded_image = image;
+        if (!load_project_image_ok) {
+            error = load_project_image_error;
+            return false;
+        }
+        return true;
+    }
+
     bool kernel_supported = false;
     bool last_load_source = false;
     int load_calls = 0;
@@ -301,6 +374,28 @@ public:
     bool last_build_clean = false;
     krdbg::project::Project last_build_project;
     krdbg::project::ProjectLocation last_build_location;
+
+    // --- Advanced project build state (Phase 4A) ----------------------------
+    int project_external_build_calls = 0;
+    bool project_external_ok = true;
+    std::string project_external_error;
+    bool external_available = false;
+    bool external_confirmed = false;
+    std::vector<std::string> external_argv;
+    std::string external_image;
+    int confirm_external_build_calls = 0;
+    bool confirm_external_ok = true;
+    std::string confirm_external_error;
+    int build_project_external_calls = 0;
+    bool external_build_ok = true;
+    std::string external_build_error;
+    std::string last_external_target;
+    krdbg::project::Project last_external_project;
+    krdbg::project::ProjectLocation last_external_location;
+    int load_project_image_calls = 0;
+    bool load_project_image_ok = true;
+    std::string load_project_image_error;
+    std::string last_loaded_image;
 };
 
 // Owns the session, host and surface in the order the surface needs. `loaded`

@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -606,11 +607,34 @@ public:
                                                  active_target_);
     }
 
+    // The installed toolchain the project actions run with. Discovery is not
+    // cached: the environment can change between actions (a test sets
+    // KRDBG_KRC_PREFIX, a user passes --toolchain), and a failed build must
+    // report the current reason rather than a stale one.
+    bool project_toolchain(krdbg::host::ToolchainPaths& paths,
+                           std::string& error) const {
+        std::string prefix = environment_value("KRDBG_KRC_PREFIX");
+        if (prefix.empty()) {
+            prefix = krdbg::embed::default_toolchain_prefix();
+        }
+        if (prefix.empty()) {
+            error = "project builds need the krc toolchain; pass --toolchain "
+                    "<prefix> or set KRDBG_KRC_PREFIX";
+            return false;
+        }
+        std::string toolchain_error;
+        if (!krdbg::host::discover_toolchain(prefix, paths, toolchain_error)) {
+            error = "project builds need a toolchain: " + toolchain_error;
+            return false;
+        }
+        return true;
+    }
+
     // Build/clean every requested target through the Phase-1 project builder.
-    // The editor's build is always the native project build: an external command
-    // needs the explicit trust confirmation that Phase 4 owns, so it is not run
-    // from this path. A failed target reports the previous image it left in
-    // place, and clean removes only the target's build directory.
+    // The editor's build is always the native project build: the external
+    // command is the separate Phase-4A path below, with its own confirmation.
+    // A failed target reports the previous image it left in place, and clean
+    // removes only the target's build directory.
     bool build_project(const krdbg::project::Project& project,
                        const krdbg::project::ProjectLocation& location,
                        const std::vector<std::string>& targets, bool clean,
@@ -649,18 +673,7 @@ public:
         }
 
         krdbg::host::ToolchainPaths paths;
-        std::string prefix = environment_value("KRDBG_KRC_PREFIX");
-        if (prefix.empty()) {
-            prefix = krdbg::embed::default_toolchain_prefix();
-        }
-        if (prefix.empty()) {
-            error = "project builds need the krc toolchain; pass --toolchain "
-                    "<prefix> or set KRDBG_KRC_PREFIX";
-            return false;
-        }
-        std::string toolchain_error;
-        if (!krdbg::host::discover_toolchain(prefix, paths, toolchain_error)) {
-            error = "project builds need a toolchain: " + toolchain_error;
+        if (!project_toolchain(paths, error)) {
             return false;
         }
         const krdbg::host::ProjectBuilder builder(paths);
@@ -702,6 +715,133 @@ public:
             results.push_back(std::move(status));
         }
         return true;
+    }
+
+    // --- External project build (docs/project-manager-plan.md §6.3, Phase 4A) -
+    //
+    // The command is resolved and shown before it runs; the trust it records
+    // lives in this host for the session and dies with it, because a document
+    // can change between sessions. A project root is the trust key: the same
+    // document reopened is still the same arbitrary command.
+    bool project_external_build(const krdbg::project::Project& project,
+                                const krdbg::project::ProjectLocation& location,
+                                krdbg::ProjectExternalBuild& command,
+                                std::string& error) override {
+        command = krdbg::ProjectExternalBuild{};
+        if (!project.build.has_value()) {
+            return true;
+        }
+        command.available = true;
+        command.image = project.build->image;
+        command.confirmed =
+            confirmed_external_roots_.find(location.root) !=
+            confirmed_external_roots_.end();
+        krdbg::host::ToolchainPaths paths;
+        if (!project_toolchain(paths, error)) {
+            return false;
+        }
+        krdbg::project::BuildToolchain tools;
+        tools.krc = paths.krc.generic_string();
+        tools.krld = paths.krld.generic_string();
+        tools.sysroot = paths.sysroot.generic_string();
+        const krdbg::project::CommandResult expanded =
+            krdbg::project::expand_build_command(project.build->command, tools);
+        if (!expanded.ok) {
+            error = krdbg::project::first_project_error(expanded.diagnostics);
+            return false;
+        }
+        command.argv = expanded.argv;
+        return true;
+    }
+
+    bool confirm_project_external_build(
+        const krdbg::project::Project& project,
+        const krdbg::project::ProjectLocation& location,
+        std::string& error) override {
+        if (!project.build.has_value()) {
+            error = "the project declares no external build command";
+            return false;
+        }
+        // Re-resolve before trusting: the argv the user is shown must expand
+        // against the toolchain that will run it.
+        krdbg::ProjectExternalBuild command;
+        std::string resolve_error;
+        if (!project_external_build(project, location, command, resolve_error)) {
+            error = resolve_error;
+            return false;
+        }
+        if (!command.available || command.argv.empty()) {
+            error = "the project declares no runnable external build command";
+            return false;
+        }
+        confirmed_external_roots_.insert(location.root);
+        return true;
+    }
+
+    bool build_project_external(
+        const krdbg::project::Project& project,
+        const krdbg::project::ProjectLocation& location,
+        const std::string& target,
+        std::vector<krdbg::ProjectBuildStatus>& results,
+        std::string& error) override {
+        results.clear();
+        if (!project.build.has_value()) {
+            error = "the project declares no external build command";
+            return false;
+        }
+        // The host enforces the trust the surface collected; an untrusted
+        // command never runs even if a caller asks directly.
+        if (confirmed_external_roots_.find(location.root) ==
+            confirmed_external_roots_.end()) {
+            error = "the external build command has not been trusted in this "
+                    "session";
+            return false;
+        }
+        krdbg::host::ToolchainPaths paths;
+        if (!project_toolchain(paths, error)) {
+            return false;
+        }
+        krdbg::host::ProjectBuildOptions options;
+        options.target = target;
+        options.config = "debug";
+        options.source_root = location.root;
+        options.external_command_confirmed = true;
+        const krdbg::host::ProjectBuilder builder(paths);
+        const krdbg::host::ProjectBuildResult built =
+            builder.build(project, location, options,
+                          krdbg::host::ProjectBuildMode::External);
+        krdbg::ProjectBuildStatus status;
+        status.target = target;
+        status.image = project.build->image;
+        status.ok = built.ok;
+        if (!built.ok) {
+            status.error = built.error;
+            if (status.error.empty() && built.plan.diagnostics.has_errors()) {
+                status.error =
+                    krdbg::project::first_project_error(built.plan.diagnostics);
+            }
+            if (status.error.empty()) {
+                status.error = "the external build command failed";
+            }
+            const std::string absolute = krdbg::project::resolve_relative_path(
+                location.root, status.image);
+            std::error_code code;
+            if (!absolute.empty() &&
+                std::filesystem::exists(absolute, code) && !code) {
+                status.preserved_image = status.image;
+            }
+        }
+        results.push_back(std::move(status));
+        return true;
+    }
+
+    bool load_project_image(const std::string& image,
+                            std::string& error) override {
+        if (!load_callback) {
+            error = "this host has no image load path";
+            return false;
+        }
+        return load_callback(image, error);
     }
 
     bool choose_and_load(std::string& error) override {
@@ -929,6 +1069,10 @@ public:
     std::string new_project_root_;
     std::optional<krdbg::project::Project> opened_project_;
     krdbg::project::ProjectLocation opened_location_;
+    // The project roots whose external build command the user trusted this
+    // session (Phase 4A). Session-scoped on purpose: a document's command is
+    // arbitrary code and a new session means a new consent.
+    std::set<std::string> confirmed_external_roots_;
     krdbg::project::ProjectHost projects_;
     std::function<bool(const std::string&, std::string&)> load_callback;
     std::function<bool(std::string&)> reload_callback;

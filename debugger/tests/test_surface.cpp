@@ -2523,42 +2523,127 @@ KRDBG_TEST(surface_project_editor_save_as_refuses_an_escaping_source) {
     CHECK(!std::filesystem::exists(new_root + "/project.krproj"));
 }
 
-// Libraries shows the automatic default and a manual selection per target.
-KRDBG_TEST(surface_project_editor_libraries_show_automatic_and_manual) {
+// The LIBRARIES tab edits one target at a time: automatic is the default, the
+// mode rows toggle, and the two manual lists keep their order (the link order
+// inside runtime and library inputs). The edited values persist through the
+// document and are the ones the build host receives.
+KRDBG_TEST(surface_project_editor_libraries_edit_manual_lists_and_link_order) {
     EditorScene fixture;
-    fixture.directory.write("project.krproj", kSurfaceEditorProject);
-    krdbg::project::Project project;
-    project.name = "library-project";
-    project.sources = {"main.cpp"};
-    project.targets["kr32"] = krdbg::project::default_target_profile("kr32");
-    krdbg::project::TargetProfile manual =
-        krdbg::project::default_target_profile("kr232");
-    manual.runtime = krdbg::project::AutoMode::Manual;
-    manual.runtime_units = {"rt/start.o"};
-    manual.libraries = krdbg::project::AutoMode::Manual;
-    manual.library_objects = {"lib/libm.o"};
-    project.targets["kr232"] = manual;
-    const std::string root =
-        krdbg::project::canonical_project_root(fixture.directory.text());
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
 
     krdbg::test::TestScene scene(true);
-    attach_open_project(
-        scene, project,
-        krdbg::project::ProjectLocation{root, root + "/project.krproj"});
+    attach_open_project(scene, loaded.project, loaded.location);
     open_editor_from_toolbar(scene);
     click_editor_tab(scene, 3);
-    const std::vector<std::string> rows =
-        scene.surface->project_editor_library_rows();
-    CHECK_EQ(rows.size(), 2U);
-    CHECK_EQ(rows.at(0),
-             std::string("kr32: runtime automatic (standard), libraries "
-                         "automatic (standard)"));
-    CHECK(rows.at(1).find("runtime manual (rt/start.o)") != std::string::npos);
-    CHECK(rows.at(1).find("libraries manual (lib/libm.o)") != std::string::npos);
+    // kr32 is the first enabled target; automatic is the default for every
+    // profile the document does not override.
+    std::vector<std::string> rows = scene.surface->project_editor_library_rows();
+    CHECK_EQ(rows.size(), 6U);
+    CHECK_EQ(rows.at(0), std::string("target: kr32   (click to switch target)"));
+    CHECK(rows.at(1).find("runtime: automatic (standard)") == 0U);
+    CHECK_EQ(rows.at(2), std::string("runtime units (link order): (automatic)"));
+    CHECK(rows.at(3).find("libraries: automatic (standard)") == 0U);
+    CHECK_EQ(rows.at(4),
+             std::string("library objects (link order): (automatic)"));
+
+    // The target row cycles the enabled targets: kr232 is second.
+    click_editor_row(scene, 0);
+    CHECK(scene.surface->project_editor_library_rows().at(0) ==
+          std::string("target: kr232   (click to switch target)"));
+    click_editor_row(scene, 0);
+    CHECK(scene.surface->project_editor_library_rows().at(0) ==
+          std::string("target: kr32   (click to switch target)"));
+
+    // runtime automatic -> manual, then type the ordered object list.
+    click_editor_row(scene, 1);
+    CHECK(scene.surface->project_editor_library_rows().at(1).find(
+              "runtime: manual") == 0U);
+    click_editor_row(scene, 2);
+    editor_replace(scene, "rt/crt0.o, rt/libc.o");
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(2),
+             std::string("runtime units (link order): rt/crt0.o, rt/libc.o"));
+
+    // libraries automatic -> manual, same ordered-list editing.
+    click_editor_row(scene, 3);
+    CHECK(scene.surface->project_editor_library_rows().at(3).find(
+              "libraries: manual") == 0U);
+    click_editor_row(scene, 4);
+    editor_replace(scene, "lib/z.o, lib/a.o");
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(4),
+             std::string("library objects (link order): lib/z.o, lib/a.o"));
+    CHECK(scene.surface->project_editor_error().empty());
+    CHECK(scene.surface->project_editor_dirty());
+
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, 1);
+    CHECK(!scene.surface->project_editor_dirty());
+
+    const krdbg::project::LoadResult reloaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(reloaded.ok);
+    if (reloaded.ok) {
+        const krdbg::project::TargetProfile& profile =
+            reloaded.project.targets.at("kr32");
+        CHECK(profile.runtime == krdbg::project::AutoMode::Manual);
+        CHECK(profile.runtime_units ==
+              std::vector<std::string>({"rt/crt0.o", "rt/libc.o"}));
+        CHECK(profile.libraries == krdbg::project::AutoMode::Manual);
+        CHECK(profile.library_objects ==
+              std::vector<std::string>({"lib/z.o", "lib/a.o"}));
+        // An untouched target keeps the automatic default.
+        CHECK(reloaded.project.targets.at("kr232").runtime ==
+              krdbg::project::AutoMode::Auto);
+    }
+
+    // The build host receives the edited profile, in link order.
+    click_editor_tab(scene, 4);
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK_EQ(scene.host.build_project_calls, 1);
+    const krdbg::project::TargetProfile& built =
+        scene.host.last_build_project.targets.at("kr32");
+    CHECK(built.runtime_units ==
+          std::vector<std::string>({"rt/crt0.o", "rt/libc.o"}));
+    CHECK(built.library_objects ==
+          std::vector<std::string>({"lib/z.o", "lib/a.o"}));
+    // The successful build auto-loads the target image.
+    CHECK_EQ(scene.host.load_project_image_calls, 1);
+    CHECK_EQ(scene.host.last_loaded_image,
+             krdbg::project::resolve_relative_path(
+                 loaded.location.root,
+                 krdbg::project::resolve_output(loaded.project, "kr32",
+                                                loaded.location.root)));
+
+    // Switching a manual list back to automatic discards it, because the model
+    // rejects objects listed while the mode is automatic.
+    click_editor_tab(scene, 3);
+    click_editor_row(scene, 1);
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(2),
+             std::string("runtime units (link order): (automatic)"));
+    CHECK(scene.surface->project_editor_error().empty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    const krdbg::project::LoadResult cleared =
+        krdbg::project::load_project(fixture.root());
+    CHECK(cleared.ok);
+    if (cleared.ok) {
+        const krdbg::project::TargetProfile& profile =
+            cleared.project.targets.at("kr32");
+        CHECK(profile.runtime == krdbg::project::AutoMode::Auto);
+        CHECK(profile.runtime_units.empty());
+        // The untouched library list is still manual.
+        CHECK(profile.libraries == krdbg::project::AutoMode::Manual);
+        CHECK(profile.library_objects ==
+              std::vector<std::string>({"lib/z.o", "lib/a.o"}));
+    }
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
 }
 
 // Build/clean report per target; a later failed build keeps and names the last
-// good image instead of erasing it.
+// good image instead of erasing it, and a successful build auto-loads the active
+// target's image through the host (a failure and a clean load nothing).
 KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
     EditorScene fixture;
     const krdbg::project::LoadResult loaded =
@@ -2574,8 +2659,15 @@ KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
     CHECK(scene.host.last_build_targets ==
           std::vector<std::string>({"kr32", "kr232"}));
     CHECK(!scene.host.last_build_clean);
+    // Build All reports both targets but loads only the active one (kr32).
+    CHECK_EQ(scene.host.load_project_image_calls, 1);
+    CHECK_EQ(scene.host.last_loaded_image,
+             krdbg::project::resolve_relative_path(
+                 loaded.location.root,
+                 ".krdbg/build/kr32/debug/editor-project.kr32"));
     CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 2 ok, 0 failed"));
+             std::string("build: 2 ok, 0 failed; loaded "
+                         ".krdbg/build/kr32/debug/editor-project.kr32"));
     const std::vector<std::string> built =
         scene.surface->project_editor_build_rows();
     CHECK_EQ(built.size(), 2U);
@@ -2584,31 +2676,193 @@ KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
                          "editor-project.kr32"));
 
     // The next build fails. The host does not report a preserved image, so the
-    // editor names the one it recorded from the successful build.
+    // editor names the one it recorded from the successful build. A failed build
+    // must not auto-load anything.
+    const int loads_before_failure = scene.host.load_project_image_calls;
     scene.host.next_build_ok = false;
     scene.host.next_build_error = "link failed";
     click_rect(scene, scene.surface->layout().project_editor_build_all);
     CHECK_EQ(scene.surface->project_editor_build_status(),
              std::string("build: 0 ok, 2 failed"));
+    CHECK_EQ(scene.host.load_project_image_calls, loads_before_failure);
     const std::vector<std::string> failed =
         scene.surface->project_editor_build_rows();
     CHECK(failed.at(0).find("failed: link failed") != std::string::npos);
     CHECK(failed.at(0).find("kept last good image") != std::string::npos);
     CHECK(failed.at(0).find("editor-project.kr32") != std::string::npos);
 
-    // BUILD without ALL builds only the selected target (kr32).
+    // BUILD without ALL builds only the selected target (kr32) and loads it.
     scene.host.next_build_ok = true;
     click_rect(scene, scene.surface->layout().project_editor_build);
     CHECK(scene.host.last_build_targets ==
           std::vector<std::string>({"kr32"}));
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("build: 1 ok, 0 failed; loaded "
+                         ".krdbg/build/kr32/debug/editor-project.kr32"));
+    CHECK_EQ(scene.host.load_project_image_calls, loads_before_failure + 1);
 
-    // CLEAN reports a per-target clean row.
+    // CLEAN reports a per-target clean row and loads nothing.
+    const int loads_before_clean = scene.host.load_project_image_calls;
     click_rect(scene, scene.surface->layout().project_editor_clean);
     CHECK(scene.host.last_build_clean);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("clean: 2 ok, 0 failed"));
+    CHECK_EQ(scene.host.load_project_image_calls, loads_before_clean);
     const std::vector<std::string> cleaned =
         scene.surface->project_editor_build_rows();
     CHECK_EQ(cleaned.size(), 2U);
     CHECK_EQ(cleaned.at(0), std::string("kr32: clean"));
+}
+
+// ---------------------------------------------------------------------------
+// External project build confirmation (docs/project-manager-plan.md §6.3,
+// Phase 4A).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A project whose `build` section names an external command. The editor never
+// runs it: the host resolves the argv for display, the confirmation card shows
+// it, and only TRUST & RUN records the trust and executes it.
+constexpr std::string_view kExternalBuildProject = R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "external-project",
+  "sources": ["main.cpp"],
+  "targets": {"kr32": {}},
+  "build": {
+    "kind": "external",
+    "command": ["cmake", "-DKRC=<krc>", "-P", "build.cmake"],
+    "image": "out/external.kr32"
+  }
+})json";
+
+struct ExternalScene {
+    SurfaceTempDir directory;
+    krdbg::project::LoadResult loaded;
+    krdbg::test::TestScene scene{true};
+
+    ExternalScene() {
+        directory.write("project.krproj", kExternalBuildProject);
+        directory.write("main.cpp", "int main() { return 0; }\n");
+        loaded = krdbg::project::load_project(
+            krdbg::project::canonical_project_root(directory.text()));
+        CHECK(loaded.ok);
+        scene.host.opened_project = loaded.project;
+        scene.host.opened_location = loaded.location;
+        scene.host.external_available = true;
+        scene.host.external_argv = {"cmake", "-DKRC=/tool/krc", "-P",
+                                    "build.cmake"};
+        scene.host.external_image = "out/external.kr32";
+        scene.surface->resize(scene.surface->width(), scene.surface->height());
+        const krdbg::Rect project = scene.surface->layout().toolbar_project;
+        CHECK(!project.empty());
+        click_rect(scene, project);
+        CHECK(scene.surface->project_editor_visible());
+        click_editor_tab(scene, 4);
+    }
+};
+
+} // namespace
+
+// The external command is displayed (expanded argv, no placeholders, its image)
+// without running; CANCEL runs nothing; TRUST & RUN records the trust, executes
+// the command, loads the image it produced, and later runs need no second prompt.
+KRDBG_TEST(surface_project_editor_external_build_confirms_then_runs_and_loads) {
+    ExternalScene fixture;
+    krdbg::test::TestScene& scene = fixture.scene;
+    // Entering the editor resolved the command once for the Build tab (opening
+    // the editor and switching tabs each refresh the display resolution); it did
+    // not run.
+    CHECK_EQ(scene.host.project_external_build_calls, 2);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    const krdbg::Rect external = scene.surface->layout().project_editor_external;
+    CHECK(!external.empty());
+    CHECK(scene.surface->project_editor_external_command() ==
+          std::vector<std::string>({"cmake", "-DKRC=/tool/krc", "-P",
+                                    "build.cmake"}));
+    CHECK_EQ(scene.surface->project_editor_external_image(),
+             std::string("out/external.kr32"));
+    CHECK(!scene.surface->project_editor_external_trusted());
+    CHECK(!scene.surface->project_editor_external_confirm_visible());
+
+    // First click: resolve again and show the confirmation; nothing executes.
+    click_rect(scene, external);
+    CHECK_EQ(scene.host.project_external_build_calls, 3);
+    CHECK(scene.surface->project_editor_external_confirm_visible());
+    CHECK_EQ(scene.host.confirm_external_build_calls, 0);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK_EQ(scene.host.load_project_image_calls, 0);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("external: waiting for confirmation"));
+    CHECK(!scene.surface->layout().project_editor_external_trust.empty());
+
+    // CANCEL: no trust recorded, no command run.
+    click_rect(scene, scene.surface->layout().project_editor_external_cancel);
+    CHECK(!scene.surface->project_editor_external_confirm_visible());
+    CHECK_EQ(scene.host.confirm_external_build_calls, 0);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("external: cancelled; nothing ran"));
+
+    // Reopen and trust: the host records the trust, the command runs once and the
+    // built image auto-loads.
+    click_rect(scene, external);
+    CHECK(scene.surface->project_editor_external_confirm_visible());
+    click_rect(scene, scene.surface->layout().project_editor_external_trust);
+    CHECK(!scene.surface->project_editor_external_confirm_visible());
+    CHECK_EQ(scene.host.confirm_external_build_calls, 1);
+    CHECK_EQ(scene.host.build_project_external_calls, 1);
+    CHECK_EQ(scene.host.last_external_target, std::string("kr32"));
+    CHECK_EQ(scene.host.load_project_image_calls, 1);
+    CHECK_EQ(scene.host.last_loaded_image,
+             krdbg::project::resolve_relative_path(fixture.loaded.location.root,
+                                                   "out/external.kr32"));
+    CHECK_EQ(scene.surface->project_editor_build_rows(),
+             std::vector<std::string>({"kr32: built out/external.kr32"}));
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("external: 1 ok, 0 failed; loaded out/external.kr32"));
+    CHECK(scene.surface->project_editor_external_trusted());
+
+    // The trusted command runs without a second prompt in the same session.
+    click_rect(scene, external);
+    CHECK(!scene.surface->project_editor_external_confirm_visible());
+    CHECK_EQ(scene.host.build_project_external_calls, 2);
+}
+
+// A failed external build runs but does not load; the row names the failure and
+// the editor stays on the Build tab. A trust the host refuses keeps the command
+// from running at all.
+KRDBG_TEST(surface_project_editor_external_build_failure_and_refused_trust) {
+    ExternalScene fixture;
+    krdbg::test::TestScene& scene = fixture.scene;
+    const krdbg::Rect external = scene.surface->layout().project_editor_external;
+
+    // The host refuses the trust; the surface reports it and runs nothing.
+    scene.host.confirm_external_ok = false;
+    scene.host.confirm_external_error = "the command cannot be trusted";
+    click_rect(scene, external);
+    click_rect(scene, scene.surface->layout().project_editor_external_trust);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK(!scene.surface->project_editor_external_confirm_visible());
+    CHECK(scene.surface->project_editor_error().find("cannot be trusted") !=
+          std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("external: not trusted; nothing ran"));
+
+    // A trusted command that fails reports the failure and loads nothing.
+    scene.host.confirm_external_ok = true;
+    scene.host.external_build_ok = false;
+    scene.host.external_build_error = "build.cmake failed";
+    click_rect(scene, external);
+    CHECK(scene.surface->project_editor_external_confirm_visible());
+    click_rect(scene, scene.surface->layout().project_editor_external_trust);
+    CHECK_EQ(scene.host.build_project_external_calls, 1);
+    CHECK_EQ(scene.host.load_project_image_calls, 0);
+    CHECK(scene.surface->project_editor_error().find("build.cmake failed") !=
+          std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("external: the command did not run"));
 }
 
 // Clicking a target row (outside its checkbox) selects that target's override

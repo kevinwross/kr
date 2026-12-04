@@ -1,6 +1,6 @@
 # Project manager and multi-file build plan
 
-Status: Phases 1-3 implemented, 2026-12-04; Phase 4 pending
+Status: implemented, 2026-12-04 (Phases 1-4 complete)
 Owner: debugger workstream; implementation splits between `debugger` and `krc`
 related: `docs/dbg-command.md`, `debugger/docs/settings.md`, `debugger/src/host/build_chain.*`
 

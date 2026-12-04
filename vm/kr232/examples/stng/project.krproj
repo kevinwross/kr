@@ -2,7 +2,7 @@
   "format": "krproj",
   "version": 1,
   "name": "startrekng",
-  "description": "Multi-file StartrekNG for kr232, built through build.cmake",
+  "description": "Multi-file StartrekNG for kr232: the native project build and the build.cmake pilot",
   "build_root": ".krdbg/build",
   "sources": [
     "device.cpp",
@@ -19,7 +19,7 @@
   ],
   "targets": {
     "kr232": {
-      "output": "build/stng.kr232",
+      "output": ".krdbg/build/kr232/debug/stng.kr232",
       "optimization": "-O2",
       "entry": "_start",
       "base": "0x200",
