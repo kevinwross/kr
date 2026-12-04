@@ -83,6 +83,14 @@ enum class Opcode {
     JumpIfZero,   // JZ
     JumpIfNotZero, // JNZ
     JumpIfCarry,   // JCC: a conditional branch on a flag the previous compare set
+    // The unsigned condition family the comparison predicates name: carry set is
+    // unsigned greater-or-equal, higher is unsigned greater, lower-or-same is
+    // unsigned less-or-equal. JCC (carry clear) is unsigned less-than, so these are
+    // the three inverses a branch selection needs and could not name before
+    // (docs/targets/kr32.md: the `JCOND` aliases).
+    JumpIfCarrySet,     // JCS
+    JumpIfHigher,       // JHI
+    JumpIfLowerOrSame,  // JLS
     JumpIfLess,   // JLT
     JumpIfGreater,
     JumpIfLessOrEqual,

@@ -161,6 +161,12 @@ std::string mnemonic(Opcode opcode) {
         return "JNZ";
     case Opcode::JumpIfCarry:
         return "JCC";
+    case Opcode::JumpIfCarrySet:
+        return "JCS";
+    case Opcode::JumpIfHigher:
+        return "JHI";
+    case Opcode::JumpIfLowerOrSame:
+        return "JLS";
     case Opcode::JumpIfLess:
         return "JLT";
     case Opcode::JumpIfGreater:
@@ -286,7 +292,9 @@ std::optional<Opcode> opcode_of(std::string_view name) {
         {"FCVT.W.S", Opcode::ConvertFloatToWordSingle},
         {"FCVT.S.W", Opcode::ConvertWordToFloatSingle},
         {"JMP", Opcode::Jump},          {"JZ", Opcode::JumpIfZero},
-        {"JNZ", Opcode::JumpIfNotZero}, {"JLT", Opcode::JumpIfLess},
+        {"JNZ", Opcode::JumpIfNotZero}, {"JCS", Opcode::JumpIfCarrySet},
+        {"JHI", Opcode::JumpIfHigher},  {"JLS", Opcode::JumpIfLowerOrSame},
+        {"JLT", Opcode::JumpIfLess},
         {"JGT", Opcode::JumpIfGreater}, {"JLE", Opcode::JumpIfLessOrEqual},
         {"JGE", Opcode::JumpIfGreaterOrEqual}, {"CALL", Opcode::Call},
         {"RET", Opcode::Return},        {"PUSH", Opcode::Push},

@@ -5210,3 +5210,4 @@ Newest entries at the bottom. Use the local time zone.
 - Keep `Last updated` at the top current.
 - **2026-11-28T14:19:05-08:00** — The timer page has a read-only `TICKS` register at offset 0x14, incremented once per tick (per retired instruction on a single core); `krc_cycles()` in the runtime returns it.
 
+- **2026-12-03T21:15:00-08:00** — **kr32 unsigned branch inverses and boolean diamonds.** Added JCS/JHI/JLS machine-IR opcodes so conditional-layout inversion covers unsigned comparisons instead of retaining `Jcond;JMP`; all 15 kernel fallback pairs and the runtime fallback sites are gone. A boolean-diamond plan now fuses single-reader i1 joins into predecessor branches; 9 of 10 audit diamonds are eliminated. Four audit sources drop 108 instructions / 504 text bytes (2.17%/2.12%).

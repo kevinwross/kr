@@ -835,17 +835,29 @@ TEST_CASE("KR32 backend selects the arm for a materialised boolean") {
     CHECK(every_branch_target_has_a_label(assembly));
 }
 
-TEST_CASE("KR32 backend keeps the pair when the inverse is not expressible") {
-    // The inverse of `flag < 5` (unsigned) is JCS, which the machine form does not
-    // name. The selection must not print an instruction the recording cannot carry,
-    // so this layout keeps the two-instruction form it had before the selection.
-    krc::ir::Module module(krc::target::TargetId::Kr32);
-    build_two_way_branch(module, 0, true, krc::ir::ICmpPredicate::Ult, 5);
-    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
-    CHECK(assembly.find("JCC .Lbisect.take.left\n        JMP .Lbisect.take.right") !=
-          std::string::npos);
-    CHECK(assembly.find("JCS .Lbisect.take.right") == std::string::npos);
-    CHECK(every_branch_target_has_a_label(assembly));
+TEST_CASE("KR32 backend inverts every unsigned comparison into a named branch") {
+    // Each unsigned predicate's inverse is a different family member: Ult inverts to
+    // Uge (JCS), Ule to Ugt (JHI), Ugt to Ule (JLS), Uge to Ult (JCC). The machine
+    // form names all four, so with the true arm printed next every one of them is a
+    // single inverted branch: no unconditional jump is left behind.
+    struct Case {
+        krc::ir::ICmpPredicate predicate;
+        const char* inverse_mnemonic;
+    };
+    for (const auto& probe : {Case{krc::ir::ICmpPredicate::Ult, "JCS"},
+                              Case{krc::ir::ICmpPredicate::Ule, "JHI"},
+                              Case{krc::ir::ICmpPredicate::Ugt, "JLS"},
+                              Case{krc::ir::ICmpPredicate::Uge, "JCC"}}) {
+        krc::ir::Module module(krc::target::TargetId::Kr32);
+        build_two_way_branch(module, 0, true, probe.predicate, 5);
+        const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+        INFO("predicate mnemonic " << probe.inverse_mnemonic);
+        CHECK(assembly.find(std::string(probe.inverse_mnemonic) +
+                            " .Lbisect.take.right") != std::string::npos);
+        CHECK(assembly.find(" .Lbisect.take.left\n        JMP") == std::string::npos);
+        CHECK(assembly.find("JMP .Lbisect.take.right") == std::string::npos);
+        CHECK(every_branch_target_has_a_label(assembly));
+    }
 }
 
 TEST_CASE("KR32 backend inverts an if condition when the true arm is next") {
@@ -929,6 +941,170 @@ int reuse(int left, int right) {
 
     // Two uses: the value is needed beyond the branch, so the boolean survives.
     CHECK(assembly->find(".icmp.") != std::string::npos);
+}
+
+namespace {
+
+// The shape the short-circuit lowering produces on optimised IR: a comparison whose
+// 0/1 result is copied through a bool phi at the join, which is what branches on it.
+// Returns the module's function so a test can name the labels.
+void build_boolean_phi_diamond(krc::ir::Module& module) {
+    const auto i32 = module.types().int_type(32);
+    const auto i1 = module.types().int_type(1);
+    const auto type = module.types().function_type(
+        i32, std::vector<krc::ir::TypePtr>{i32, i32});
+    auto* function = module.add_function("pick", type, krc::ir::Linkage::External);
+    auto* left = function->add_parameter(i32, "left");
+    auto* right = function->add_parameter(i32, "right");
+    auto* entry = function->add_block("entry");
+    auto* second = function->add_block("second");
+    auto* critical = function->add_block("critical");
+    auto* join = function->add_block("join");
+    auto* when_true = function->add_block("when.true");
+    auto* when_false = function->add_block("when.false");
+
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* first = builder.create_icmp(krc::ir::ICmpPredicate::Ne, left,
+                                      module.constant_int(i32, 0), "cmp");
+    builder.create_cond_br(first, second, critical);
+    builder.set_insert_point(second);
+    auto* comparison = builder.create_icmp(krc::ir::ICmpPredicate::Ne, right,
+                                           module.constant_int(i32, 0), "cmp.rhs");
+    builder.create_br(join);
+    builder.set_insert_point(critical);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* flag = builder.create_phi(i1, "flag");
+    flag->incoming.push_back({comparison, second});
+    flag->incoming.push_back({module.constant_int(i1, 1), critical});
+    builder.create_cond_br(flag, when_true, when_false);
+    builder.set_insert_point(when_true);
+    builder.create_ret(module.constant_int(i32, 1));
+    builder.set_insert_point(when_false);
+    builder.create_ret(module.constant_int(i32, 2));
+}
+
+// The slot form IRGen itself produces: the boolean is staged through an i1 alloca
+// and reloaded at the join. With `extra_reader` the comparison is read a second time,
+// which is the case the fusion has to leave materialised.
+void build_boolean_slot_diamond(krc::ir::Module& module, bool extra_reader) {
+    const auto i32 = module.types().int_type(32);
+    const auto i1 = module.types().int_type(1);
+    const auto type = module.types().function_type(
+        i32, std::vector<krc::ir::TypePtr>{i32, i32});
+    auto* function = module.add_function("guard", type, krc::ir::Linkage::External);
+    auto* left = function->add_parameter(i32, "left");
+    auto* right = function->add_parameter(i32, "right");
+    auto* entry = function->add_block("entry");
+    auto* second = function->add_block("second");
+    auto* join = function->add_block("join");
+    auto* when_true = function->add_block("when.true");
+    auto* when_false = function->add_block("when.false");
+
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(i1, 0, "logic.slot");
+    auto* first = builder.create_icmp(krc::ir::ICmpPredicate::Ne, left,
+                                      module.constant_int(i32, 0), "cmp");
+    builder.create_store(module.constant_int(i1, 1), slot);
+    builder.create_cond_br(first, join, second);
+    builder.set_insert_point(second);
+    auto* comparison = builder.create_icmp(krc::ir::ICmpPredicate::Ne, right,
+                                           module.constant_int(i32, 0), "cmp.rhs");
+    if (extra_reader) {
+        // A second value reader before the store. It makes the boolean a value the
+        // program can observe, so the fusion must not swallow the comparison.
+        builder.create(krc::ir::Opcode::ZExt, i32, {comparison}, "widened");
+    }
+    builder.create_store(comparison, slot);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    auto* reloaded = builder.create_load(i1, slot, false, 0, "logic");
+    builder.create_cond_br(reloaded, when_true, when_false);
+    builder.set_insert_point(when_true);
+    builder.create_ret(module.constant_int(i32, 1));
+    builder.set_insert_point(when_false);
+    builder.create_ret(module.constant_int(i32, 2));
+}
+
+}  // namespace
+
+TEST_CASE("KR32 backend threads a short-circuit boolean into its branches") {
+    // The source shape behind the audit's remaining materialised comparisons: `&&` and
+    // `||` stage the first operand's boolean through an i1 slot, branch to a join and
+    // reload it. Both comparisons are read only by the boolean, so the join is threaded
+    // into the predecessors and the slot, its 0/1 stores and its reload disappear.
+    const auto generated = generate(R"SRC(
+int choose(int a, int b) {
+    if (a > 0 && b > 0) { return 1; }
+    return 2;
+}
+int either(int a, int b) {
+    if (a > 0 || b > 0) { return 3; }
+    return 4;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    for (const auto level : {krc::backend::OptimizationLevel::O0,
+                             krc::backend::OptimizationLevel::O2}) {
+        const auto assembly = emit_bisect(*generated.module, level);
+        INFO("level " << static_cast<int>(level));
+        // No 0/1 materialisation diamond and no boolean slot traffic.
+        CHECK(assembly.find(".icmp.") == std::string::npos);
+        CHECK(assembly.find("STORE8") == std::string::npos);
+        CHECK(assembly.find(".Lchoose.logic.end:") == std::string::npos);
+        CHECK(assembly.find(".Leither.logic.end:") == std::string::npos);
+        // Both operands are compared at their own branch: `a > 0` inverts to JLE for
+        // `&&` and keeps JGT for `||`, and `b > 0` inverts to JLE for either.
+        CHECK(assembly.find("JLE .Lchoose.if.else") != std::string::npos);
+        CHECK(assembly.find("JGT .Leither.if.then") != std::string::npos);
+        CHECK(assembly.find("JLE .Leither.if.else") != std::string::npos);
+        CHECK(every_branch_target_has_a_label(assembly));
+        CHECK(assembly.find("HALT") == std::string::npos);
+    }
+}
+
+TEST_CASE("KR32 backend threads a comparison through a bool phi") {
+    // The optimised shape: the join's value is a bool phi whose operands are a
+    // comparison on one edge and a constant on the other. Each predecessor has to
+    // decide its own edge, so the phi, the join and its branch disappear.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_boolean_phi_diamond(module);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find(".icmp.") == std::string::npos);
+    CHECK(assembly.find(".Lpick.join:") == std::string::npos);
+    CHECK(assembly.find("STORE8") == std::string::npos);
+    CHECK(assembly.find("HALT") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+    // The comparison on the second edge branches directly, and the constant edge
+    // falls through to the true arm (it stored 1).
+    CHECK(assembly.find("JNZ .Lpick.when.true") != std::string::npos);
+    CHECK(assembly.find("JMP .Lpick.when.false") != std::string::npos);
+}
+
+TEST_CASE("KR32 backend keeps a short-circuit boolean with a second reader") {
+    // The comparison is read by the boolean slot and by a zext the true arm returns,
+    // so its 0/1 value still has to exist: the diamond keeps its materialisation.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_boolean_slot_diamond(module, true);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find(".icmp.") != std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend threads a slot boolean that no other reader needs") {
+    // The same shape with one reader per comparison: the slot, its stores, the reload
+    // and the join all go away, and only the two comparisons remain as branches.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    build_boolean_slot_diamond(module, false);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find(".icmp.") == std::string::npos);
+    CHECK(assembly.find(".Lguard.join:") == std::string::npos);
+    CHECK(assembly.find("HALT") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
 }
 
 TEST_CASE("KR32 backend does not fold a 64-bit comparison into a branch") {

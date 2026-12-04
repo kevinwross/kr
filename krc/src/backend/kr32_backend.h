@@ -87,6 +87,34 @@ private:
         std::unordered_set<const ir::Instruction*> loads;
     };
 
+    // One conditional branch a boolean-materialisation diamond collapses into.
+    // `compare` names a comparison whose 0/1 result used to be stored to a frame slot
+    // (or copied through a phi) and reloaded at the join; the branch tests it
+    // directly. When the incoming value is a constant the branch becomes a plain jump
+    // in `jump_target`. `true_target` is the join's true successor and `false_target`
+    // its false successor, so the predicate polarity and the successor order the IR
+    // gave the join are preserved.
+    struct ThreadedBranch {
+        const ir::Instruction* compare = nullptr;
+        const ir::BasicBlock* jump_target = nullptr;
+        const ir::BasicBlock* true_target = nullptr;
+        const ir::BasicBlock* false_target = nullptr;
+    };
+    // A conditional branch whose edge to a dropped join is redirected to that join's
+    // successor: `true_target`/`false_target` replace the emitted label of successor
+    // 0/1. Null means "keep the IR successor".
+    struct RedirectedBranch {
+        const ir::BasicBlock* true_target = nullptr;
+        const ir::BasicBlock* false_target = nullptr;
+    };
+
+    // Finds the boolean-materialisation diamonds in `function` and plans what the
+    // emitter replaces them with: an ICmp whose only reader is a bool phi or a bool
+    // frame slot that only a conditional branch reads is fused into the branch, the
+    // stores, moves and reloads disappear, and the join block is not printed. Only
+    // shapes whose every incoming edge can be decided at the predecessor are planned;
+    // anything else is left exactly as the IR wrote it.
+    void plan_boolean_diamonds(const ir::Function& function) const;
     [[nodiscard]] FrameLayout layout_function(const ir::Function& function) const;
     [[nodiscard]] std::optional<std::uint32_t> value_slot(
         const ir::Function& function, const FrameLayout& layout, const ir::Value* value,
@@ -156,6 +184,14 @@ private:
     // a conditional branch, so the branch carries the comparison and the boolean
     // is never materialised.
     mutable std::unordered_set<const ir::Instruction*> folded_conditions_;
+    // The boolean-materialisation diamonds `plan_boolean_diamonds` found in the
+    // function currently being emitted: the terminators it replaces, the
+    // instructions it removes from the printed function, and the join blocks it
+    // does not print at all.
+    mutable std::unordered_map<const ir::Instruction*, ThreadedBranch> threaded_branches_;
+    mutable std::unordered_map<const ir::Instruction*, RedirectedBranch> redirected_branches_;
+    mutable std::unordered_set<const ir::Instruction*> dropped_instructions_;
+    mutable std::unordered_set<const ir::BasicBlock*> dropped_blocks_;
 
     // `-O1` only: the values that live in a register instead of a frame slot.
     // Empty at `-O0`, which is what keeps that level's output byte-identical

@@ -16,6 +16,7 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 #include "backend/machine_ir.h"
@@ -201,6 +202,37 @@ TEST_CASE("A label or a directive is not an instruction") {
     CHECK_FALSE(parse_instruction(".Lsum5.entry:").has_value());
     CHECK_FALSE(parse_instruction("        .word 48").has_value());
     CHECK_FALSE(parse_instruction("").has_value());
+}
+
+TEST_CASE("The unsigned inverse branches print, parse and name their opcode") {
+    // The branch selection inverts an unsigned comparison into JCS, JHI or JLS. A
+    // mnemonic the representation cannot name is printed as text and left out of the
+    // recording, so the three need their own opcode, printer and parser entry.
+    for (const auto& [mnemonic, opcode] :
+         {std::pair<std::string_view, Opcode>{"JCS", Opcode::JumpIfCarrySet},
+          {"JHI", Opcode::JumpIfHigher},
+          {"JLS", Opcode::JumpIfLowerOrSame}}) {
+        Instruction instruction;
+        instruction.opcode = opcode;
+        instruction.operands = {Operand::named(".Ltarget")};
+        const auto text = print_instruction(instruction);
+        CHECK(text == "        " + std::string(mnemonic) + " .Ltarget\n");
+
+        const auto parsed =
+            parse_instruction(std::string_view(text).substr(0, text.size() - 1));
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->opcode == opcode);
+        CHECK(print_instruction(*parsed) == text);
+
+        const auto mapped = mnemonic_to_opcode(mnemonic);
+        REQUIRE(mapped.has_value());
+        CHECK(*mapped == opcode);
+    }
+    // JCC keeps naming carry-clear (unsigned less-than): the new set does not
+    // replace it, it completes it.
+    const auto carry = mnemonic_to_opcode("JCC");
+    REQUIRE(carry.has_value());
+    CHECK(*carry == Opcode::JumpIfCarry);
 }
 
 TEST_CASE("The round-trip covers the shapes only a richer program produces") {
@@ -461,6 +493,91 @@ int classify(int value) {
     CHECK(conditional == 1);
     CHECK(branches_to_the_false_arm);
     CHECK_FALSE(jumps_to_the_false_arm);
+}
+TEST_CASE("The recording carries the threaded short-circuit branch") {
+    // The `&&` lowering stages its first comparison's 0/1 result through an i1 slot
+    // and reloads it at a join. The join is threaded into the predecessors, so the
+    // recording must show the comparison's branch at the predecessor and nothing of
+    // the materialisation: no compare diamond labels, no 0/1 move pair and no store
+    // or reload of the boolean slot.
+    const auto module = generate(std::string(R"SRC(
+int choose(int a, int b) {
+    if (a > 0 && b > 0) { return 1; }
+    return 2;
+}
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(
+        *module, krc::target::get_target(krc::target::TargetId::Kr32),
+        krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    // The materialisation is gone from the text the recording is compared against.
+    CHECK(assembly->find(".icmp.") == std::string::npos);
+    CHECK(assembly->find("MOV R2, #0\n") == std::string::npos);
+    CHECK(assembly->find("MOV R2, #1\n") == std::string::npos);
+    CHECK(assembly->find(".Lchoose.logic.end:") == std::string::npos);
+
+    const auto* recorded = backend.machine_function("choose");
+    REQUIRE(recorded != nullptr);
+    std::size_t conditional = 0;
+    bool all_branches_in_text = true;
+    for (const auto& block : recorded->blocks) {
+        for (const auto& instruction : block.instructions) {
+            const auto text = print_instruction(instruction);
+            const auto space = text.find(' ', 8);
+            if (space == std::string::npos) {
+                continue;
+            }
+            const auto mnemonic = text.substr(8, space - 8);
+            if (mnemonic.empty() || mnemonic.front() != 'J' || mnemonic == "JMP") {
+                continue;
+            }
+            ++conditional;
+            if (assembly->find(text) == std::string::npos) {
+                all_branches_in_text = false;
+            }
+        }
+    }
+    // Two comparisons, two branches, and each recorded branch is the emitted text.
+    CHECK(conditional == 2);
+    CHECK(all_branches_in_text);
+}
+TEST_CASE("The recording carries the unsigned inverse branch") {
+    // An unsigned comparison whose true arm is printed next is inverted into the
+    // carry-set branch. The emitted instruction must be one the machine form names,
+    // so the recording holds it and its printed form is the emitted text.
+    const auto module = generate(std::string(R"SRC(
+int classify(unsigned value) {
+    if (value < 5) return 1;
+    return 2;
+}
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(
+        *module, krc::target::get_target(krc::target::TargetId::Kr32),
+        krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+    CHECK(assembly->find("JCS .Lclassify.if.else") != std::string::npos);
+
+    const auto* recorded = backend.machine_function("classify");
+    REQUIRE(recorded != nullptr);
+    bool recorded_carry_set = false;
+    for (const auto& block : recorded->blocks) {
+        for (const auto& instruction : block.instructions) {
+            if (instruction.opcode == Opcode::JumpIfCarrySet) {
+                recorded_carry_set = true;
+                CHECK(assembly->find(print_instruction(instruction)) != std::string::npos);
+            }
+        }
+    }
+    CHECK(recorded_carry_set);
 }
 TEST_CASE("The recording carries the data flow allocation needs") {
     // ADR 0051's first step: the printed operands are still physical registers, so the
