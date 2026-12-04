@@ -810,6 +810,20 @@ std::string document_to_json(const SettingsSchema& schema,
         targets.object[target] = section_json(section);
     }
     root.object["targets"] = std::move(targets);
+    if (!document.recent_project_roots.empty()) {
+        // Host-owned history beside the schema values (see SettingsDocument); a
+        // document with no history writes no field, so a fresh profile's file
+        // stays as small as before.
+        Json recent;
+        recent.type = Json::Type::Array;
+        for (const std::string& root_text : document.recent_project_roots) {
+            Json item;
+            item.type = Json::Type::String;
+            item.text = root_text;
+            recent.array.push_back(std::move(item));
+        }
+        root.object["recent_projects"] = std::move(recent);
+    }
     return dump(root);
 }
 
@@ -867,6 +881,20 @@ bool document_from_json(std::string_view json, const SettingsSchema& schema,
                 return false;
             }
             document.targets[target] = std::move(parsed);
+        }
+    }
+    if (const Json* recent = field(root, "recent_projects");
+        recent != nullptr) {
+        // The host owns this list (project_host.h normalises it); the document
+        // layer only keeps the strings. A non-array or a non-string element is
+        // ignored rather than rejecting the whole file: a newer host may write a
+        // richer entry shape that this reader does not understand.
+        if (recent->type == Json::Type::Array) {
+            for (const Json& item : recent->array) {
+                if (item.type == Json::Type::String) {
+                    document.recent_project_roots.push_back(item.text);
+                }
+            }
         }
     }
     return true;

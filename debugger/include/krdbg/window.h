@@ -102,9 +102,21 @@ public:
 // Opens the native picker, starting in `initial_directory` when it is not empty.
 // `target` is the active VM id ("kr32", "kr216", "kr232", ...); when known, the
 // image filter defaults to that model before the source/assembly and all-files
-// filters. A cancelled dialog is a refusal, not an error.
+// filters. A cancelled dialog is a refusal, not an error: the function returns
+// false and leaves `path` untouched.
 bool open_file_dialog(std::string& path, std::string_view initial_directory = {},
                       std::string_view target = {});
+
+// Selects a directory through the native folder picker (documented project
+// manager plan §5.1: OPEN PROJECT selects a folder, then resolves
+// `project.krproj`). `initial_directory` seeds the picker when non-empty; a
+// platform that cannot express it starts at the picker's own default. The
+// cancellation contract is the file picker's: a cancelled dialog, or a host with
+// no picker at all (the null presenter), returns false and leaves `path`
+// untouched. The picker only selects existing directories; creating the folder
+// for NEW PROJECT is the wizard's step, not the picker's.
+bool open_folder_dialog(std::string& path,
+                        std::string_view initial_directory = {});
 
 // The directory holding the running executable; empty when the platform cannot
 // report it. Used to find the toolchain and the project root beside the binary.

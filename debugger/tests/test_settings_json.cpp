@@ -239,6 +239,42 @@ KRDBG_TEST(settings_document_keeps_unknown_targets_and_ignores_unknown_keys) {
     CHECK_EQ(parsed.targets.count("kr999"), 1U);
 }
 
+KRDBG_TEST(settings_document_round_trips_recent_project_roots) {
+    const SettingsSchema schema = make_schema();
+    SettingsDocument document;
+    document.recent_project_roots = {"/repo/startrekng", "/repo/tetris"};
+    document.shared.values["vm.ram_mb"] = std::int64_t{128};
+    document.shared.origins["vm.ram_mb"] = SettingOrigin::User;
+
+    const std::string json =
+        krdbg::settings_json::document_to_json(schema, document);
+    // The history is a top-level user-document field beside the schema values.
+    CHECK(json.find("\"recent_projects\"") != std::string::npos);
+    CHECK(json.find("/repo/startrekng") != std::string::npos);
+
+    SettingsDocument parsed;
+    std::string error;
+    CHECK(krdbg::settings_json::document_from_json(json, schema, parsed, error));
+    CHECK(parsed.recent_project_roots == document.recent_project_roots);
+    CHECK_EQ(std::get<std::int64_t>(parsed.shared.values.at("vm.ram_mb")), 128);
+
+    // A document with no history writes no field, so existing profiles keep
+    // their previous file shape.
+    const std::string empty =
+        krdbg::settings_json::document_to_json(schema, SettingsDocument{});
+    CHECK(empty.find("recent_projects") == std::string::npos);
+
+    // An unknown entry shape from a newer host is ignored rather than failing
+    // the whole document: only string roots load.
+    SettingsDocument mixed;
+    CHECK(krdbg::settings_json::document_from_json(
+        "{\"version\":2,\"shared\":{\"values\":{}},"
+        "\"recent_projects\":[\"/repo/a\",{\"root\":\"/repo/b\"},3]}",
+        schema, mixed, error));
+    CHECK(mixed.recent_project_roots ==
+          std::vector<std::string>({"/repo/a"}));
+}
+
 KRDBG_TEST(settings_document_rejects_malformed_input) {
     const SettingsSchema schema = make_schema();
     SettingsDocument document;

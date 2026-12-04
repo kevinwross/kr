@@ -4,12 +4,18 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "krdbg/project.h"
+#include "project_host.h"
 
 using krdbg::DebuggerSurface;
 using krdbg::platform::Event;
@@ -18,8 +24,84 @@ using krdbg::SurfacePanel;
 
 namespace {
 
+// A project workflow test needs a real folder (the wizard scans it and writes
+// project.krproj into it). The focused tests write under the build tree, never
+// the system temp directory, and remove the folder when the test ends.
+std::filesystem::path surface_test_work_root() {
+#if defined(KRDBG_TEST_TEMP_DIR)
+    return std::filesystem::path(KRDBG_TEST_TEMP_DIR);
+#else
+    return std::filesystem::temp_directory_path();
+#endif
+}
+
+struct SurfaceTempDir {
+    std::filesystem::path path;
+
+    SurfaceTempDir() {
+        static unsigned counter = 0;
+        const auto stamp =
+            std::chrono::steady_clock::now().time_since_epoch().count();
+        path = surface_test_work_root() /
+               ("krdbg-surface-wizard-" + std::to_string(stamp) + "-" +
+                std::to_string(counter++));
+        std::error_code code;
+        std::filesystem::create_directories(path, code);
+        CHECK(!code);
+    }
+    ~SurfaceTempDir() {
+        std::error_code code;
+        std::filesystem::remove_all(path, code);
+    }
+    SurfaceTempDir(const SurfaceTempDir&) = delete;
+    SurfaceTempDir& operator=(const SurfaceTempDir&) = delete;
+
+    [[nodiscard]] std::string text() const { return path.generic_string(); }
+    [[nodiscard]] std::string child(std::string_view relative) const {
+        return (path / std::filesystem::path(std::string(relative)))
+            .generic_string();
+    }
+    void make_directory(std::string_view relative) const {
+        std::error_code code;
+        std::filesystem::create_directories(path / std::string(relative), code);
+        CHECK(!code);
+    }
+    void write(std::string_view relative, std::string_view content) const {
+        const std::filesystem::path file =
+            path / std::filesystem::path(std::string(relative));
+        std::error_code code;
+        std::filesystem::create_directories(file.parent_path(), code);
+        std::ofstream output(file, std::ios::binary);
+        output.write(content.data(), static_cast<std::streamsize>(content.size()));
+        output.flush();
+        CHECK(static_cast<bool>(output));
+    }
+};
+
+constexpr std::string_view kSurfaceMinimalProject = R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "alpha-project",
+  "sources": ["main.cpp"],
+  "targets": {"kr32": {}, "kr232": {}}
+})json";
+
+// Opens the New Project wizard with `root` as the folder the host picker
+// returned, without going through the chooser's button geometry.
+void open_new_project_wizard(krdbg::test::TestScene& scene,
+                             const std::string& root) {
+    scene.host.new_project_ok = true;
+    scene.host.new_project_root = root;
+    CHECK(scene.send_key('N'));
+    CHECK(scene.surface->project_wizard_visible());
+}
+
 int center_x(krdbg::Rect rect) { return rect.x + rect.width / 2; }
 int center_y(krdbg::Rect rect) { return rect.y + rect.height / 2; }
+
+void click_rect(krdbg::test::TestScene& scene, krdbg::Rect rect) {
+    CHECK(scene.click(center_x(rect), center_y(rect)));
+}
 int row_step() {
     return std::max(16, krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall) + 2);
 }
@@ -1686,4 +1768,318 @@ KRDBG_TEST(surface_memory_map_toggle_fits_the_minimum_window) {
     CHECK(toggle.x + toggle.width <= layout.memory.x + layout.memory.width);
     CHECK(scene.click(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2));
     CHECK(scene.surface->memory_map_visible());
+}
+
+// ---------------------------------------------------------------------------
+// Startup project section (docs/project-manager-plan.md §5.1, Phase 2B)
+// ---------------------------------------------------------------------------
+
+// The chooser shows OPEN PROJECT / NEW PROJECT beside the image/source actions,
+// describes the host's recent roots as PROJECTS rows (name + targets, or
+// "unavailable"), and routes every control through the host.
+KRDBG_TEST(surface_chooser_projects_and_actions_reach_the_host) {
+    SurfaceTempDir directory;
+    directory.make_directory("alpha");
+    directory.write("alpha/project.krproj", kSurfaceMinimalProject);
+    directory.make_directory("beta");  // no project document: unavailable
+    const std::string alpha =
+        krdbg::project::canonical_project_root(directory.child("alpha"));
+    const std::string beta =
+        krdbg::project::canonical_project_root(directory.child("beta"));
+
+    krdbg::test::TestScene scene(false);
+    scene.host.recent_roots = {alpha, beta};
+    scene.surface->tick();
+    CHECK(scene.surface->chooser_visible());
+    const SurfaceLayout& layout = scene.surface->layout();
+    CHECK(!layout.chooser_open_project.empty());
+    CHECK(!layout.chooser_new_project.empty());
+    CHECK_EQ(layout.chooser_project_count, 2);
+
+    const std::vector<std::string> rows = scene.surface->chooser_project_rows();
+    CHECK_EQ(rows.size(), 2U);
+    CHECK_EQ(rows.at(0), std::string("alpha-project  kr32, kr232"));
+    CHECK_EQ(rows.at(1), std::string("beta  unavailable"));
+
+    // OPEN PROJECT and the P shortcut ask the host for a folder.
+    click_rect(scene, layout.chooser_open_project);
+    CHECK_EQ(scene.host.open_project_dialog_calls, 1);
+    CHECK(scene.send_key(0, 'P'));
+    CHECK_EQ(scene.host.open_project_dialog_calls, 2);
+    CHECK(scene.surface->chooser_visible());
+
+    // A PROJECTS row opens its root through the host.
+    click_rect(scene, layout.chooser_projects[0]);
+    CHECK_EQ(scene.host.open_project_calls, 1);
+    CHECK_EQ(scene.host.last_opened_project_root, alpha);
+    CHECK(scene.surface->chooser_message().find("opened") != std::string::npos);
+
+    // Up/Down select a row and Enter opens it, so the list is keyboard-reachable.
+    CHECK(scene.send_key(krdbg::platform::key::Down));
+    CHECK(scene.send_key(krdbg::platform::key::Down));
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK_EQ(scene.host.open_project_calls, 2);
+    CHECK_EQ(scene.host.last_opened_project_root, beta);
+
+    // A refused project action is reported inside the chooser, not by dropping
+    // the user onto the empty debugger surface.
+    scene.host.project_open_ok = false;
+    scene.host.project_open_error = "no project file here";
+    click_rect(scene, layout.chooser_open_project);
+    CHECK_EQ(scene.surface->chooser_message(),
+             std::string("no project file here"));
+    CHECK(scene.surface->chooser_visible());
+}
+
+// NEW PROJECT asks the host for a folder, then the wizard scans that folder: the
+// supported extensions are proposed selected, other files and hidden folders are
+// not, and NEXT walks the three pages.
+KRDBG_TEST(surface_new_project_wizard_scans_and_selects_sources) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    directory.write("lib/util.c", "int util(void) { return 0; }\n");
+    directory.write("boot/app.s", "nop\n");
+    directory.write("assets/readme.txt", "not a source\n");
+    directory.write(".krdbg/build/ignored.cpp", "not a source\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(scene, root);
+    CHECK_EQ(scene.host.new_project_calls, 1);
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("PROJECT"));
+    CHECK_EQ(scene.surface->project_wizard_root(), root);
+    CHECK_EQ(scene.surface->project_wizard_name(),
+             std::filesystem::path(root).filename().generic_string());
+
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("SOURCES"));
+    const std::vector<std::string> rows =
+        scene.surface->project_wizard_source_rows();
+    CHECK_EQ(rows.size(), 3U);
+    CHECK_EQ(rows.at(0), std::string("[x] boot/app.s"));
+    CHECK_EQ(rows.at(1), std::string("[x] lib/util.c"));
+    CHECK_EQ(rows.at(2), std::string("[x] main.cpp"));
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
+
+    // Clicking a row excludes it; the row text and the count both follow.
+    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().at(0),
+             std::string("[ ] boot/app.s"));
+
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("TARGETS"));
+    const std::vector<std::string> targets =
+        scene.surface->project_wizard_target_rows();
+    CHECK_EQ(targets.size(), 3U);
+    CHECK_EQ(targets.at(0), std::string("[x] kr32"));
+    CHECK_EQ(targets.at(1), std::string("[x] kr216"));
+    CHECK_EQ(targets.at(2), std::string("[x] kr232"));
+}
+
+// CREATE writes a valid project.krproj through the shared model, records the root
+// with the host and leaves the PROJECTS row behind in the chooser.
+KRDBG_TEST(surface_new_project_wizard_creates_a_valid_project) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    directory.write("lib/util.c", "int util(void) { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+    const std::string name = std::filesystem::path(root).filename().generic_string();
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(scene, root);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_source_rows[1]);  // main.cpp
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_target_checks[1]);  // kr216
+    CHECK(!scene.surface->project_wizard_target_enabled(1));
+    CHECK(scene.surface->project_wizard_target_enabled(0));
+    CHECK(scene.surface->project_wizard_target_enabled(2));
+    const std::vector<std::string> review = scene.surface->project_wizard_review();
+    CHECK(std::find(review.begin(), review.end(),
+                    std::string("targets   kr32, kr232")) != review.end());
+    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
+
+    CHECK(!scene.surface->project_wizard_visible());
+    CHECK(scene.surface->chooser_visible());
+    CHECK(std::filesystem::exists(directory.child("project.krproj")));
+
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(root);
+    CHECK(loaded.ok);
+    if (loaded.ok) {
+        CHECK_EQ(loaded.project.name, name);
+        CHECK(loaded.project.sources ==
+              std::vector<std::string>({"lib/util.c"}));
+        CHECK(loaded.project.targets.count("kr32") == 1U);
+        CHECK(loaded.project.targets.count("kr232") == 1U);
+        CHECK(loaded.project.targets.count("kr216") == 0U);
+    }
+    CHECK(std::find(scene.host.remembered_roots.begin(),
+                    scene.host.remembered_roots.end(),
+                    root) != scene.host.remembered_roots.end());
+
+    // The host's history now has the root, so the chooser offers it as a PROJECTS
+    // row on the next frame.
+    scene.surface->tick();
+    CHECK_EQ(scene.surface->layout().chooser_project_count, 1);
+    CHECK(scene.surface->chooser_visible());
+    const std::vector<std::string> projects = scene.surface->chooser_project_rows();
+    CHECK_EQ(projects.size(), 1U);
+    CHECK(projects.at(0).find(name) != std::string::npos);
+}
+
+// Validation keeps the wizard open, names the offending field and writes nothing;
+// fixing the field then creates the project.
+KRDBG_TEST(surface_new_project_wizard_reports_field_errors) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(scene, root);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    for (int index = 0; index < 3; ++index) {
+        click_rect(scene,
+                   scene.surface->layout().wizard_target_checks[
+                       static_cast<std::size_t>(index)]);
+    }
+    CHECK(!scene.surface->project_wizard_target_enabled(0));
+    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK(scene.surface->project_wizard_error().find("targets") !=
+          std::string::npos);
+    CHECK(!std::filesystem::exists(directory.child("project.krproj")));
+
+    // Fix the targets, then fail on the source selection instead.
+    for (int index = 0; index < 3; ++index) {
+        click_rect(scene,
+                   scene.surface->layout().wizard_target_checks[
+                       static_cast<std::size_t>(index)]);
+    }
+    click_rect(scene, scene.surface->layout().wizard_back);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 0);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK(scene.surface->project_wizard_error().find("sources") !=
+          std::string::npos);
+    CHECK(!std::filesystem::exists(directory.child("project.krproj")));
+
+    // Recover: select the source again and create.
+    click_rect(scene, scene.surface->layout().wizard_back);
+    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK(!scene.surface->project_wizard_visible());
+    CHECK(std::filesystem::exists(directory.child("project.krproj")));
+}
+
+// Every wizard page is usable from the keyboard: Tab edits the description, Enter
+// advances, Space toggles a selected row and Enter on the last page creates.
+KRDBG_TEST(surface_new_project_wizard_keyboard_navigation) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(scene, root);
+    // The default name is the folder leaf; the first character typed replaces it
+    // rather than appending to a name the user did not choose.
+    click_rect(scene, scene.surface->layout().wizard_name);
+    CHECK(scene.send_key(0, 'x'));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("x"));
+    CHECK(scene.send_key(krdbg::platform::key::Tab));
+    for (char character : std::string("demo")) {
+        CHECK(scene.send_key(0, static_cast<int>(
+                                     static_cast<unsigned char>(character))));
+    }
+    CHECK_EQ(scene.surface->project_wizard_description(), std::string("demo"));
+    CHECK(scene.send_key(krdbg::platform::key::Backspace));
+    CHECK_EQ(scene.surface->project_wizard_description(), std::string("dem"));
+
+    CHECK(scene.send_key(krdbg::platform::key::Enter));  // page 2: SOURCES
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK(scene.send_key(0, ' '));
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 0);
+    CHECK(scene.send_key(0, ' '));
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 1);
+    CHECK(scene.send_key(krdbg::platform::key::Enter));  // page 3: TARGETS
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK(scene.send_key(krdbg::platform::key::Down));
+    CHECK(scene.send_key(0, ' '));  // kr216 off
+    CHECK(!scene.surface->project_wizard_target_enabled(1));
+    CHECK(scene.send_key(krdbg::platform::key::Enter));  // CREATE
+    CHECK(!scene.surface->project_wizard_visible());
+
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(root);
+    CHECK(loaded.ok);
+    if (loaded.ok) {
+        CHECK_EQ(loaded.project.name, std::string("x"));
+        CHECK_EQ(loaded.project.description, std::string("dem"));
+        CHECK(loaded.project.targets.count("kr216") == 0U);
+    }
+}
+
+// CHOOSE FOLDER re-runs the host picker and rescans the new folder.
+KRDBG_TEST(surface_new_project_wizard_can_change_the_folder) {
+    SurfaceTempDir first;
+    first.write("one.cpp", "int a(void) { return 0; }\n");
+    SurfaceTempDir second;
+    second.write("one.cpp", "int a(void) { return 0; }\n");
+    second.write("two.c", "int b(void) { return 0; }\n");
+    const std::string second_root =
+        krdbg::project::canonical_project_root(second.text());
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(
+        scene, krdbg::project::canonical_project_root(first.text()));
+    scene.host.new_project_root = second_root;
+    click_rect(scene, scene.surface->layout().wizard_choose_folder);
+    CHECK_EQ(scene.host.new_project_calls, 2);
+    CHECK_EQ(scene.surface->project_wizard_root(), second_root);
+    CHECK_EQ(scene.surface->project_wizard_name(),
+             std::filesystem::path(second_root).filename().generic_string());
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
+}
+
+// A name that would turn an artifact name into a directory tree is a field error,
+// not a silently odd output path.
+KRDBG_TEST(surface_new_project_wizard_rejects_a_path_separator_in_the_name) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(scene, root);
+    click_rect(scene, scene.surface->layout().wizard_name);
+    CHECK(scene.send_key(0, '/'));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("/"));
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK(scene.surface->project_wizard_error().find("name") !=
+          std::string::npos);
+    CHECK(!std::filesystem::exists(directory.child("project.krproj")));
 }

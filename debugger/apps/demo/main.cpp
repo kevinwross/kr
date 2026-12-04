@@ -35,6 +35,7 @@
 #include "fake_target.h"
 #include "build_chain.h"
 #include "project_builder.h"
+#include "project_host.h"
 #include "settings_host.h"
 #include "settings_json.h"
 #include "tool_settings.h"
@@ -387,6 +388,134 @@ public:
         load_directory_ = std::move(directory);
     }
 
+    // --- Project manager host actions (docs/project-manager-plan.md §5.1) -----
+    // Phase 2B's startup chooser calls these through IHostServices: OPEN PROJECT
+    // is choose_project_folder() + open_project(), NEW PROJECT is
+    // choose_new_project_folder(), the PROJECTS list is recent_projects(), and a
+    // successful open leaves the model in opened_project() for the surface to
+    // build/load. The platform picker stays in the host, and the history lives in
+    // the user settings document (not the project file).
+    //
+    // A false return from one of the "choose" actions with an empty `error` is a
+    // cancellation, not a failure: nothing changed.
+    void set_project_directory(std::string directory) {
+        project_directory_ = std::move(directory);
+    }
+
+    bool choose_project_folder(std::string& folder) const {
+        return krdbg::platform::open_folder_dialog(folder, project_directory_);
+    }
+
+    bool open_project_dialog(std::string& error) {
+        std::string folder;
+        if (!choose_project_folder(folder)) {
+            return false;
+        }
+        return open_project(folder, error);
+    }
+
+    // OPEN PROJECT: discovery, document load/validation and the recent-root
+    // update. The project's first enabled target becomes the active target and
+    // the settings sections follow it, matching the command-line `--project`
+    // path. This action does not build or load an image.
+    bool open_project(const std::string& folder_or_file, std::string& error) {
+        const krdbg::project::OpenProjectResult opened =
+            projects_.open(folder_or_file);
+        if (!opened.ok) {
+            error = krdbg::project::first_project_error(opened.diagnostics);
+            if (error.empty()) {
+                error = "not a project folder";
+            }
+            return false;
+        }
+        opened_project_ = opened.project;
+        opened_location_ = opened.location;
+        project_directory_ = opened.location.root;
+        load_directory_ = opened.location.root;
+        projects_.store(user_document_);
+        std::string save_error;
+        if (!save_user_document(save_error)) {
+            show_error("cannot save recent projects: " + save_error);
+        }
+        std::string target;
+        for (const std::string& id : krdbg::project::target_ids()) {
+            if (opened.project.targets.find(id) !=
+                opened.project.targets.end()) {
+                target = id;
+                break;
+            }
+        }
+        if (!target.empty()) {
+            std::string activate_error;
+            if (!activate_target(target, opened.location.root,
+                                 activate_error)) {
+                show_error("settings: " + activate_error);
+            }
+        }
+        return true;
+    }
+
+    const std::optional<krdbg::project::Project>& opened_project() const {
+        return opened_project_;
+    }
+    const krdbg::project::ProjectLocation& opened_project_location() const {
+        return opened_location_;
+    }
+
+    // NEW PROJECT: choose the wizard's folder. A folder that already holds a
+    // project is an error naming the document (the wizard offers to open it
+    // instead), not a new-project root.
+    bool choose_new_project_folder(std::string& folder, std::string& error) {
+        std::string chosen;
+        if (!krdbg::platform::open_folder_dialog(chosen, project_directory_)) {
+            return false;
+        }
+        const krdbg::project::NewProjectFolderResult validated =
+            krdbg::project::validate_new_project_folder(chosen);
+        if (!validated.ok) {
+            error = krdbg::project::first_project_error(validated.diagnostics);
+            if (error.empty()) {
+                error = "not a usable project folder";
+            }
+            return false;
+        }
+        new_project_root_ = validated.root;
+        project_directory_ = validated.root;
+        folder = validated.root;
+        return true;
+    }
+
+    const std::string& new_project_root() const { return new_project_root_; }
+
+    // Called by the New Project wizard after it writes `project.krproj`: the new
+    // root becomes the most recent project and a later settings save persists it.
+    bool remember_project_root(const std::string& root, std::string& error) {
+        if (!projects_.record(root)) {
+            error = "\"" + root + "\" is not an existing folder";
+            return false;
+        }
+        project_directory_ = krdbg::project::canonical_project_root(root);
+        projects_.store(user_document_);
+        return save_user_document(error);
+    }
+
+    std::vector<krdbg::project::RecentProjectEntry> recent_projects() const {
+        return projects_.recent_projects();
+    }
+
+    const std::vector<std::string>& recent_project_roots() const {
+        return projects_.recent_roots();
+    }
+
+    bool forget_recent_project(const std::string& root, std::string& error) {
+        if (!projects_.forget(root)) {
+            error = "\"" + root + "\" is not in the recent project list";
+            return false;
+        }
+        projects_.store(user_document_);
+        return save_user_document(error);
+    }
+
     bool choose_and_load(std::string& error) override {
         if (!load_callback) {
             error = "LOAD needs a host-provided path";
@@ -490,6 +619,11 @@ public:
             return false;
         }
         normalize_documents();
+        // The recent-project history is a user-document field, not a schema
+        // value; reading it through the store validates/dedups/bounds it, and
+        // storing it back means the next settings save rewrites the cleaned list.
+        projects_.load(user_document_);
+        projects_.store(user_document_);
         return true;
     }
 
@@ -601,6 +735,13 @@ public:
     }
 
     std::string load_directory_;
+    // Where the project folder pickers start: the current project root (or the
+    // configured source root before one is open), set by run() and by an open.
+    std::string project_directory_;
+    std::string new_project_root_;
+    std::optional<krdbg::project::Project> opened_project_;
+    krdbg::project::ProjectLocation opened_location_;
+    krdbg::project::ProjectHost projects_;
     std::function<bool(const std::string&, std::string&)> load_callback;
     std::function<bool(std::string&)> reload_callback;
     std::function<bool(std::string&)> kernel_callback;
@@ -1162,6 +1303,10 @@ int run(std::span<const std::string_view> arguments) {
     // ancestor of the path named on the command line.
     DemoHost host;
     host.set_load_directory(options.source_root);
+    // OPEN PROJECT's picker starts at the current project root when one was named
+    // on the command line, else at the configured source root.
+    host.set_project_directory(
+        project.has_value() ? project_location.root : options.source_root);
     const std::string settings_path = settings_file_path();
     host.set_settings_path(settings_path);
 
@@ -1219,6 +1364,17 @@ int run(std::span<const std::string_view> arguments) {
     }
     if (!host.apply_layers(settings_error)) {
         host.show_error("settings: " + settings_error);
+    }
+
+    // A project named on the command line is an opened project, so an interactive
+    // session adds it to the startup chooser's history. Headless scripted runs
+    // leave the user profile alone: automation must not rewrite recent state.
+    if (project.has_value() && !options.headless) {
+        std::string remember_error;
+        if (!host.remember_project_root(project_location.root,
+                                        remember_error)) {
+            host.show_error("recent projects: " + remember_error);
+        }
     }
 
     // Source roots for an adapter load: the command-line root plus the settings'

@@ -77,6 +77,14 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
     return false;
 }
 
+bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
+    // The headless presenter has no folder picker. Like a cancelled dialog it is
+    // a refusal, not an error, and the caller's path is left untouched.
+    (void)path;
+    (void)initial_directory;
+    return false;
+}
+
 std::filesystem::path executable_directory() {
     return {};
 }

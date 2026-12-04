@@ -3,6 +3,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "krdbg/settings.h"
 
@@ -17,6 +18,14 @@ struct SettingsDocument {
     std::uint32_t version = 2;
     SettingsSnapshot shared;
     std::map<std::string, SettingsSnapshot> targets;
+    // The startup chooser's recent-project history: project roots, most recent
+    // first (docs/project-manager-plan.md §5.1). This is a user-document field
+    // beside the schema values, not one of them: it is host history the user never
+    // edits as a setting, so it does not appear in the settings dialog, and the
+    // project document (`.krdbg/settings.json`) never carries it. A missing field
+    // is an empty history, so existing version-2 files read unchanged; the host
+    // validates, dedups and bounds the list when it uses it (project_host.h).
+    std::vector<std::string> recent_project_roots;
     // True when the file was the pre-section flat form. The host rewrites it in
     // document form on the next save.
     bool legacy_flat = false;

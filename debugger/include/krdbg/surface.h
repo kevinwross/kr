@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "krdbg/canvas.h"
 #include "krdbg/session.h"
@@ -106,11 +107,34 @@ struct SurfaceLayout {
     // host is running the interactive frame loop. Hit-tested by the interaction
     // tests instead of copying layout constants.
     Rect chooser_panel;
+    Rect chooser_open_project;
+    Rect chooser_new_project;
     Rect chooser_open_image;
     Rect chooser_open_source;
     Rect chooser_quit;
+    // The PROJECTS rows (recent project roots) and the RECENT FILES rows. Their
+    // counts are how many are actually drawn: the card hides rows that do not fit
+    // its height, and the hit tests use the same counts.
+    std::array<Rect, 5> chooser_projects{};
+    int chooser_project_count = 0;
     std::array<Rect, 5> chooser_recent{};
     int chooser_recent_count = 0;
+    // The RECENT FILES heading. The project rows are fixed under their own
+    // heading; this section follows however many project rows are drawn, so a
+    // short PROJECTS list does not leave a hole in the card.
+    Rect chooser_recent_heading;
+
+    // New Project wizard controls (valid while project_wizard_visible()).
+    Rect wizard_panel;
+    Rect wizard_choose_folder;
+    Rect wizard_name;
+    Rect wizard_description;
+    Rect wizard_back;
+    Rect wizard_next;  // NEXT on the first two pages, CREATE on the last.
+    Rect wizard_cancel;
+    std::array<Rect, 10> wizard_source_rows{};
+    int wizard_source_count = 0;
+    std::array<Rect, 3> wizard_target_checks{};
 };
 
 // The host owns everything VM- or platform-specific. krdbg calls only this
@@ -141,6 +165,52 @@ public:
     virtual SettingsSnapshot settings_values() const = 0;
     virtual SettingsApplyResult apply_settings(const SettingsSnapshot& values,
                                                SettingsLayer layer) = 0;
+
+    // --- Project workflow (docs/project-manager-plan.md §5.1, Phase 2B) ------
+    //
+    // The startup chooser routes OPEN PROJECT, every PROJECTS row and the New
+    // Project wizard's folder step through these. The host owns the folder
+    // pickers, project discovery/validation, the recent-root history and its
+    // persistence; the surface draws the chooser and the wizard, and writes the
+    // project document through the shared project model. A false return with an
+    // empty `error` is a cancelled picker, not a failure: the chooser stays as it
+    // was. The demo host's Phase 2A methods have exactly these signatures, so
+    // they override these defaults (the base declarations are what makes the
+    // route virtual); a host without project actions gets the defaults, which
+    // report that the action is unavailable.
+    virtual bool open_project_dialog(std::string& error) {
+        error = "project folders are not available in this host";
+        return false;
+    }
+    // Opens one known root: a PROJECTS row.
+    virtual bool open_project(const std::string& root, std::string& error) {
+        (void)root;
+        error = "project folders are not available in this host";
+        return false;
+    }
+    virtual bool choose_new_project_folder(std::string& root,
+                                           std::string& error) {
+        (void)root;
+        error = "project folders are not available in this host";
+        return false;
+    }
+    // After the wizard has written `<root>/project.krproj`: record the root in
+    // the user's recent-project history and persist it.
+    virtual bool remember_project_root(const std::string& root,
+                                       std::string& error) {
+        (void)root;
+        error = "project folders are not available in this host";
+        return false;
+    }
+    // The PROJECTS rows, most recent first: canonical project roots from the
+    // user's history. The surface describes each root (name, enabled targets,
+    // available) from the shared project model, so the host only owns the history
+    // itself. The default has no history; the demo host's Phase 2A accessor has
+    // this exact signature and overrides it.
+    virtual const std::vector<std::string>& recent_project_roots() const {
+        static const std::vector<std::string> kNoRoots;
+        return kNoRoots;
+    }
 };
 
 // Owns layout, panel state, hit-testing and painting. It is usable headlessly:
@@ -166,6 +236,41 @@ public:
     // so the committed empty-state golden keeps the plain "no program loaded"
     // layout while the windowed application starts on the chooser.
     [[nodiscard]] bool chooser_visible() const;
+
+    // The chooser's inline message under the action buttons: the last project
+    // action's failure, or the notice left after a successful creation. Empty
+    // when there is nothing to say. Kept in the chooser (never the status bar) so
+    // a failed OPEN PROJECT leaves the user where they were.
+    [[nodiscard]] std::string chooser_message() const;
+
+    // The PROJECTS rows exactly as drawn: "<name>  <targets>" for a loadable
+    // project and "<name>  unavailable" for a root whose folder no longer holds
+    // one. In host order (most recent first). Empty when there are no projects.
+    [[nodiscard]] std::vector<std::string> chooser_project_rows() const;
+
+    // --- New Project wizard (Phase 2B) ---------------------------------------
+    // The wizard is a modal page over the startup chooser. Its state is
+    // observable so interaction tests can follow navigation without pixels; the
+    // draw path is the only other consumer, so the two cannot drift.
+    [[nodiscard]] bool project_wizard_visible() const;
+    // 0 = PROJECT, 1 = SOURCES, 2 = TARGETS.
+    [[nodiscard]] int project_wizard_page() const;
+    [[nodiscard]] std::string project_wizard_page_title() const;
+    [[nodiscard]] std::string project_wizard_root() const;
+    [[nodiscard]] std::string project_wizard_name() const;
+    [[nodiscard]] std::string project_wizard_description() const;
+    // The current field/banner error: "field: message" when the failure belongs
+    // to a field, the message alone otherwise. Empty while the wizard is valid.
+    [[nodiscard]] std::string project_wizard_error() const;
+    // The SOURCES page rows exactly as drawn ("[x] path"), in scan order.
+    [[nodiscard]] std::vector<std::string> project_wizard_source_rows() const;
+    [[nodiscard]] int project_wizard_selected_sources() const;
+    // The TARGETS page rows exactly as drawn ("[x] kr32"), in canonical order.
+    [[nodiscard]] std::vector<std::string> project_wizard_target_rows() const;
+    [[nodiscard]] bool project_wizard_target_enabled(int index) const;
+    // The review block on the TARGETS page, one line per fact, ending with the
+    // artifact the enabled targets would write.
+    [[nodiscard]] std::vector<std::string> project_wizard_review() const;
 
     // The status bar's left-hand text: the stop reason when one is known, the PC
     // while paused, or the error. Read-only; hosts and headless scenario tests

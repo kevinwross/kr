@@ -20,6 +20,10 @@ endif()
 # in surface/CMakeLists.txt so the merged root's existing krdbg_core picks it up
 # too.
 target_sources(krdbg_core PRIVATE src/core/project.cpp)
+# The host-side project actions (Phase 2A): the user-settings-backed recent-root
+# history, OPEN PROJECT's discovery action and the New Project folder validation.
+# Registered here for the same reason as the model above.
+target_sources(krdbg_core PRIVATE src/core/project_host.cpp)
 
 # The project build engine (Phase 1B) is host code: it resolves one enabled
 # target's sources/runtime and runs the installed krc/krld for the whole project.
@@ -88,6 +92,8 @@ if(KRDBG_BUILD_TESTS)
         tests/test_settings_host.cpp
         tests/test_project.cpp
         tests/test_project_builder.cpp
+        tests/test_project_host.cpp
+        tests/test_picker.cpp
         tests/test_scroll.cpp
         tests/test_surface.cpp
         tests/test_display_dirty.cpp

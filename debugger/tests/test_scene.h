@@ -65,6 +65,56 @@ public:
         return apply_result;
     }
 
+    // --- Project workflow (Phase 2B) ----------------------------------------
+    // The surface routes OPEN PROJECT / PROJECTS rows / NEW PROJECT / the wizard's
+    // folder step through these exact IHostServices signatures. A test sets the
+    // fields before a scene opens; nothing here touches the filesystem, so the
+    // surface's own wizard creation is the only code under test that writes.
+    bool open_project_dialog(std::string& error) override {
+        ++open_project_dialog_calls;
+        if (!project_open_ok) {
+            error = project_open_error;
+            last_error = error;
+            return false;
+        }
+        return true;
+    }
+    bool open_project(const std::string& root, std::string& error) override {
+        ++open_project_calls;
+        last_opened_project_root = root;
+        if (!project_open_ok) {
+            error = project_open_error;
+            last_error = error;
+            return false;
+        }
+        return true;
+    }
+    bool choose_new_project_folder(std::string& root, std::string& error) override {
+        ++new_project_calls;
+        if (!new_project_ok) {
+            error = new_project_error;
+            last_error = error;
+            return false;
+        }
+        root = new_project_root;
+        return true;
+    }
+    bool remember_project_root(const std::string& root, std::string& error) override {
+        remembered_roots.push_back(root);
+        if (!remember_project_ok) {
+            error = "cannot save recent projects";
+            return false;
+        }
+        if (std::find(recent_roots.begin(), recent_roots.end(), root) ==
+            recent_roots.end()) {
+            recent_roots.insert(recent_roots.begin(), root);
+        }
+        return true;
+    }
+    const std::vector<std::string>& recent_project_roots() const override {
+        return recent_roots;
+    }
+
     bool kernel_supported = false;
     bool last_load_source = false;
     int load_calls = 0;
@@ -79,6 +129,19 @@ public:
     int apply_calls = 0;
     SettingsLayer last_layer = SettingsLayer::User;
     bool reload_ok = true;
+
+    bool project_open_ok = true;
+    std::string project_open_error;
+    int open_project_dialog_calls = 0;
+    int open_project_calls = 0;
+    std::string last_opened_project_root;
+    bool new_project_ok = false;
+    std::string new_project_root;
+    std::string new_project_error;
+    int new_project_calls = 0;
+    bool remember_project_ok = true;
+    std::vector<std::string> remembered_roots;
+    std::vector<std::string> recent_roots;
 };
 
 // Owns the session, host and surface in the order the surface needs. `loaded`

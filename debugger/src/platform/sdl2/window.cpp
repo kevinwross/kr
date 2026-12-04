@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "krdbg/picker.h"
 #include "krdbg/window.h"
 
 #include <algorithm>
@@ -85,9 +86,10 @@ int modified_letter(SDL_Keycode keycode, Uint16 modifiers) {
     return static_cast<int>(keycode);
 }
 
-// Runs one fixed picker command and reads the single path line it prints. An
-// empty line, a cancellation and a missing program all report "no path" so the
-// caller can fall back to the next picker.
+// Runs one fixed picker command and reads the single path line it prints. The
+// output interpretation (non-zero exit, empty line, missing program) is the
+// shared picker_output_path() contract, so the file and folder pickers agree
+// about cancellation and a test can exercise it without a display.
 bool run_picker(const char* command, std::string& path) {
     FILE* pipe = ::popen(command, "r");
     if (pipe == nullptr) {
@@ -100,15 +102,8 @@ bool run_picker(const char* command, std::string& path) {
     }
     while (std::fgetc(pipe) != EOF) {
     }
-    const bool exited_cleanly = ::pclose(pipe) == 0;
-    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
-        line.pop_back();
-    }
-    if (!exited_cleanly || line.empty()) {
-        return false;
-    }
-    path = std::move(line);
-    return true;
+    const int exit_code = ::pclose(pipe);
+    return picker_output_path(exit_code, line, path);
 }
 
 class SdlWindow final : public IWindow {
@@ -537,6 +532,21 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
         "kdialog --getopenfilename . 'Source and assembly files (*.c *.cc "
         "*.cpp *.cxx *.s)|All files (*)' 2>/dev/null";
     return run_picker(zenity.c_str(), path) || run_picker(kdialog.c_str(), path);
+}
+
+bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
+    // OPEN PROJECT's picker on Linux: zenity first, kdialog second, exactly one
+    // fixed command per tool with the initial directory single-quoted by
+    // folder_picker_commands(). A cancelled dialog and a missing program are the
+    // same answer, "the user chose nothing", so the caller keeps the current
+    // project and the path is left untouched.
+    for (const std::string& command :
+         folder_picker_commands(initial_directory)) {
+        if (run_picker(command.c_str(), path)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::filesystem::path executable_directory() {

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
@@ -148,6 +149,58 @@ void expect_golden(const char* name, std::uint64_t hash) {
     }
     CHECK_EQ(actual, read_golden(name));
 }
+
+// A fixed project folder for the chooser/wizard goldens. The hashes must not
+// depend on the machine: the chooser draws a project by name (not its path), and
+// the wizard names a folder by its last two path components, so a fixed folder
+// under the build tree renders the same text on every Windows checkout (and on
+// Linux, where the last two components are the same after the mirror build).
+// Each golden test recreates the folder so a previous run cannot leak into it.
+std::filesystem::path golden_project_dir(std::string_view name) {
+#if defined(KRDBG_TEST_TEMP_DIR)
+    const std::filesystem::path root(KRDBG_TEST_TEMP_DIR);
+#else
+    const std::filesystem::path root = std::filesystem::temp_directory_path();
+#endif
+    const std::filesystem::path path = root / std::string(name);
+    std::error_code code;
+    std::filesystem::remove_all(path, code);
+    std::filesystem::create_directories(path, code);
+    if (code) {
+        krdbg::test::fail(__FILE__, __LINE__,
+                          "cannot create golden project folder");
+    }
+    return path;
+}
+
+void golden_write(const std::filesystem::path& path, std::string_view relative,
+                  std::string_view content) {
+    const std::filesystem::path file = path / std::filesystem::path(std::string(relative));
+    std::error_code code;
+    std::filesystem::create_directories(file.parent_path(), code);
+    std::ofstream output(file, std::ios::binary);
+    output.write(content.data(), static_cast<std::streamsize>(content.size()));
+    output.flush();
+    CHECK(static_cast<bool>(output));
+}
+
+constexpr std::string_view kGoldenAlphaProject = R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "alpha-project",
+  "sources": ["main.cpp"],
+  "targets": {"kr32": {}, "kr232": {}}
+})json";
+
+// The wizard's fixed golden folder: a tiny source tree with one file per page row
+// the scan shows.
+std::filesystem::path golden_wizard_folder() {
+    const std::filesystem::path root = golden_project_dir("krdbg-wizard-golden");
+    golden_write(root, "main.cpp", "int main() { return 0; }\n");
+    golden_write(root, "lib/device.cpp", "int device(void) { return 0; }\n");
+    golden_write(root, "boot/start.s", "nop\n");
+    return root;
+}
 } // namespace
 
 KRDBG_TEST(golden_empty_state_matches_the_committed_hash) {
@@ -243,4 +296,107 @@ KRDBG_TEST(golden_display_state_matches_the_committed_hash) {
     krdbg::test::TestScene scene(true, false, false, true, true, true);
     CHECK(scene.surface->display_tab_active());
     expect_golden("display.hash", scene.render_hash());
+}
+
+// The startup chooser with no history: the project section is offered, the
+// PROJECTS list says there is nothing yet, and RECENT FILES is still the
+// session's own list.
+KRDBG_TEST(golden_chooser_empty_projects_matches_the_committed_hash) {
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    CHECK(scene.surface->chooser_visible());
+    CHECK_EQ(scene.surface->layout().chooser_project_count, 0);
+    expect_golden("chooser.hash", scene.render_hash());
+}
+
+// The startup chooser with recent project roots: one loadable project (name and
+// enabled targets) and one unavailable folder, both drawn as PROJECTS rows.
+KRDBG_TEST(golden_chooser_projects_matches_the_committed_hash) {
+    const std::filesystem::path sample = golden_project_dir("krdbg-chooser-golden");
+    const std::filesystem::path alpha = sample / "alpha";
+    const std::filesystem::path beta = sample / "beta";
+    std::error_code code;
+    std::filesystem::create_directories(beta, code);
+    golden_write(alpha, "project.krproj", kGoldenAlphaProject);
+
+    krdbg::test::TestScene scene(false);
+    scene.host.recent_roots = {alpha.generic_string(), beta.generic_string()};
+    scene.surface->tick();
+    CHECK_EQ(scene.surface->layout().chooser_project_count, 2);
+    expect_golden("chooser-projects.hash", scene.render_hash());
+}
+
+// The wizard in sequence: PROJECT (folder/name/description), SOURCES (the scan
+// with every supported unit selected), TARGETS (all three machines enabled and
+// the review block that becomes project.krproj).
+KRDBG_TEST(golden_new_project_wizard_project_page_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_wizard_folder();
+    krdbg::test::TestScene scene(false);
+    scene.host.new_project_ok = true;
+    scene.host.new_project_root = root.generic_string();
+    scene.surface->tick();
+    CHECK(scene.send_key(0, 'N'));
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    expect_golden("wizard-project.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_new_project_wizard_sources_page_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_wizard_folder();
+    krdbg::test::TestScene scene(false);
+    scene.host.new_project_ok = true;
+    scene.host.new_project_root = root.generic_string();
+    scene.surface->tick();
+    CHECK(scene.send_key(0, 'N'));
+    const krdbg::Rect next = scene.surface->layout().wizard_next;
+    CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
+    expect_golden("wizard-sources.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_new_project_wizard_targets_page_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_wizard_folder();
+    krdbg::test::TestScene scene(false);
+    scene.host.new_project_ok = true;
+    scene.host.new_project_root = root.generic_string();
+    scene.surface->tick();
+    CHECK(scene.send_key(0, 'N'));
+    const krdbg::Rect next = scene.surface->layout().wizard_next;
+    CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
+    CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK(scene.surface->project_wizard_target_enabled(0));
+    CHECK(scene.surface->project_wizard_target_enabled(1));
+    CHECK(scene.surface->project_wizard_target_enabled(2));
+    expect_golden("wizard-targets.hash", scene.render_hash());
+}
+
+// The validation banner: no target selected, CREATE refused and the field error
+// printed above the footer instead of leaving the wizard.
+KRDBG_TEST(golden_new_project_wizard_validation_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_wizard_folder();
+    krdbg::test::TestScene scene(false);
+    scene.host.new_project_ok = true;
+    scene.host.new_project_root = root.generic_string();
+    scene.surface->tick();
+    CHECK(scene.send_key(0, 'N'));
+    // Re-read the primary button between clicks: NEXT and CREATE are different
+    // widths, so a rectangle captured on an earlier page can miss the button.
+    const auto click_primary = [&scene]() {
+        const krdbg::Rect next = scene.surface->layout().wizard_next;
+        CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
+    };
+    click_primary();  // PROJECT -> SOURCES
+    click_primary();  // SOURCES -> TARGETS
+    for (int index = 0; index < 3; ++index) {
+        const krdbg::Rect check =
+            scene.surface->layout().wizard_target_checks[
+                static_cast<std::size_t>(index)];
+        CHECK(scene.click(check.x + check.width / 2, check.y + check.height / 2));
+    }
+    click_primary();  // CREATE
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK(scene.surface->project_wizard_error().find("targets") !=
+          std::string::npos);
+    expect_golden("wizard-validation.hash", scene.render_hash());
 }

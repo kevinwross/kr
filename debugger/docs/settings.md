@@ -62,6 +62,12 @@ One JSON document with a `shared` section and one section per stable target id
 - A value id the current schema does not own is ignored on load. An unknown
   target section is retained as loaded and written back, so a newer host's
   targets are not destroyed by an older save.
+- The user document also carries the host's recent-project history as a
+  top-level `"recent_projects"` array of project roots, most recent first. It is
+  host history, not an editable setting: it is not a schema value, it never
+  appears in the settings dialog, and the project document (`.krdbg/settings.json`)
+  never carries it. A missing field is an empty history, so existing files read
+  unchanged; a file with no history writes no field.
 - Files are UTF-8 JSON. Section and value order in the file is not significant.
 
 ## The one build target

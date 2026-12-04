@@ -1,6 +1,7 @@
 #include "krdbg/surface.h"
 
 #include "krdbg/disassembly.h"
+#include "krdbg/project.h"
 
 #include <algorithm>
 #include <array>
@@ -55,8 +56,22 @@ int settings_group_height() {
     return std::max(22, Canvas::text_height(FontRole::MonoSmall) + 4);
 }
 constexpr int kPanelCount = 9;
-// The chooser shows this many most-recently loaded paths.
+// The chooser shows this many most-recently loaded paths and this many recent
+// project roots. The card hides rows that do not fit its height, so these are
+// upper bounds, not promises.
 constexpr int kMaxRecentFiles = 5;
+constexpr int kMaxChooserProjects = 5;
+
+// Startup chooser hit results. The actions are low single digits; each row group
+// has its own base so a hit is both a class and an index.
+constexpr int kChooserHitNone = -1;
+constexpr int kChooserHitOpenProject = 0;
+constexpr int kChooserHitNewProject = 1;
+constexpr int kChooserHitOpenImage = 2;
+constexpr int kChooserHitOpenSource = 3;
+constexpr int kChooserHitQuit = 4;
+constexpr int kChooserHitProjectBase = 10;
+constexpr int kChooserHitRecentBase = 20;
 
 constexpr Color kRunGreen{96, 214, 126, 255};
 
@@ -245,6 +260,127 @@ int panel_index(SurfacePanel panel) {
 // screen.
 constexpr std::string_view kTargetSettingId = "cc.target";
 
+// The startup chooser and the New Project wizard name a project root by its last
+// two path components: the card has no room for an absolute path, and the tail is
+// what distinguishes one project folder from another. The path is drawn in the
+// host's preferred separator, like every other displayed path.
+std::string display_folder(std::string_view root) {
+    if (root.empty()) {
+        return "(no folder)";
+    }
+    const std::filesystem::path path(host_path(root));
+    std::vector<std::string> parts;
+    for (const std::filesystem::path& part : path) {
+        const std::string text = part.generic_string();
+        // The iterator yields "/" as a component of a POSIX-rooted path and "C:"
+        // for a drive root; neither is a folder name, so skip the separators.
+        if (text.empty() || text == "/" || text == "\\") {
+            continue;
+        }
+        parts.push_back(text);
+    }
+    if (parts.empty()) {
+        return host_path(root);
+    }
+    std::string leaf = parts.back();
+    if (parts.size() >= 2) {
+        leaf = parts[parts.size() - 2] + "/" + leaf;
+    }
+    return leaf;
+}
+
+// The project's default display name: the folder's leaf name. The project model's
+// resolve_name() falls back the same way, so an empty name field writes a
+// document whose name still reads as the folder.
+std::string project_leaf_name(std::string_view root) {
+    if (root.empty()) {
+        return "project";
+    }
+    const std::string leaf =
+        std::filesystem::path(host_path(root)).filename().generic_string();
+    return leaf.empty() ? std::string("project") : leaf;
+}
+
+// The simple-path source extensions (docs/project-manager-plan.md §3): `.c`,
+// `.cc`, `.cpp`, `.cxx` and `.s`, case-insensitively.
+bool is_project_source_extension(std::string_view extension) {
+    std::string lower(extension);
+    for (char& ch : lower) {
+        ch = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return lower == ".c" || lower == ".cc" || lower == ".cpp" ||
+           lower == ".cxx" || lower == ".s";
+}
+
+// The SOURCES page scan: every regular file under `root` with a source
+// extension, as a portable root-relative path. Hidden entries are skipped, so the
+// wizard never proposes `.krdbg/build` objects, `.git` contents or dotfiles. An
+// unreadable subdirectory is skipped rather than failing the whole scan; the
+// create step validates whatever the user selects.
+std::vector<std::string> scan_project_sources(std::string_view root) {
+    std::vector<std::string> sources;
+    std::error_code code;
+    const std::filesystem::path base(host_path(root));
+    if (!std::filesystem::is_directory(base, code) || code) {
+        return sources;
+    }
+    std::filesystem::recursive_directory_iterator it(
+        base, std::filesystem::directory_options::skip_permission_denied, code);
+    const std::filesystem::recursive_directory_iterator end;
+    while (!code && it != end) {
+        const std::filesystem::directory_entry& entry = *it;
+        const std::string name = entry.path().filename().generic_string();
+        if (!name.empty() && name.front() == '.') {
+            std::error_code directory_code;
+            if (entry.is_directory(directory_code)) {
+                it.disable_recursion_pending();
+            }
+            it.increment(code);
+            continue;
+        }
+        std::error_code file_code;
+        if (entry.is_regular_file(file_code) &&
+            is_project_source_extension(entry.path().extension().generic_string())) {
+            const std::filesystem::path relative = entry.path().lexically_relative(base);
+            if (!relative.empty()) {
+                sources.push_back(relative.generic_string());
+            }
+        }
+        it.increment(code);
+    }
+    std::sort(sources.begin(), sources.end());
+    return sources;
+}
+
+// The first error diagnostic as the wizard's one-line banner: "field: message"
+// when the failure belongs to a field, the message otherwise. Empty when the
+// document is valid.
+std::string first_project_error_text(const project::Diagnostics& diagnostics) {
+    for (const project::Diagnostic& item : diagnostics.items) {
+        if (item.severity == project::DiagnosticSeverity::Error) {
+            return project::format_diagnostic(item);
+        }
+    }
+    for (const project::Diagnostic& item : diagnostics.items) {
+        return project::format_diagnostic(item);
+    }
+    return {};
+}
+
+// "kr32, kr232" — the PROJECTS row's target column and the review line's
+// summary, in canonical target order.
+std::string join_targets(const std::vector<std::string>& targets) {
+    std::string text;
+    for (const std::string& target : targets) {
+        if (!text.empty()) {
+            text += ", ";
+        }
+        text += target;
+    }
+    return text;
+}
+
 } // namespace
 
 struct DebuggerSurface::Impl {
@@ -348,12 +484,73 @@ struct DebuggerSurface::Impl {
     void draw_chooser(Canvas& canvas);
     [[nodiscard]] bool chooser_shown() const;
     [[nodiscard]] int chooser_recent_count() const;
+    [[nodiscard]] int chooser_project_count() const;
     [[nodiscard]] int chooser_hit(int x, int y) const;
     void chooser_mouse(const platform::Event& event);
     bool chooser_key(const platform::Event& event);
     void chooser_open();
+    void chooser_open_project();
+    void chooser_open_project_at(int index);
+    void chooser_new_project();
     void chooser_load_recent(int index);
     void remember_recent(const std::string& path);
+
+    // --- PROJECTS rows and the New Project wizard (Phase 2B) -----------------
+    // A PROJECTS row: a canonical recent root described from the shared project
+    // model. `available` is false when the folder no longer holds a loadable
+    // project document; the row keeps its name so the chooser can still say where
+    // the project was.
+    struct ProjectRow {
+        std::string root;
+        std::string name;
+        std::string targets;
+        bool available = false;
+    };
+    void refresh_chooser_projects();
+    [[nodiscard]] std::vector<std::string> chooser_project_rows() const;
+
+    struct ProjectWizardState {
+        bool open = false;
+        int page = 0;  // 0 = PROJECT, 1 = SOURCES, 2 = TARGETS
+        std::string root;
+        std::string name;
+        std::string description;
+        struct SourceRow {
+            std::string path;
+            bool selected = true;
+        };
+        std::vector<SourceRow> sources;
+        std::array<bool, 3> targets{{true, true, true}};
+        // Page 0 focuses the name or the description field; pages 1 and 2 keep a
+        // keyboard cursor over the rows so every page is usable without a mouse.
+        int field = 0;
+        // The name starts as the folder's leaf name. The first typed character
+        // replaces it (rather than appending to a name the user did not choose),
+        // and an explicit edit stops treating it as a default.
+        bool name_pristine = true;
+        int source_cursor = 0;
+        int target_cursor = 0;
+        std::string error;
+    };
+    [[nodiscard]] bool wizard_visible() const { return wizard.open; }
+    void start_project_wizard(std::string root);
+    void wizard_rescan_sources();
+    void wizard_next();
+    void wizard_back();
+    void wizard_cancel();
+    void wizard_choose_folder();
+    void wizard_create_project();
+    void wizard_toggle_source(int index);
+    void wizard_toggle_target(int index);
+    [[nodiscard]] std::vector<std::string> wizard_source_rows() const;
+    [[nodiscard]] std::vector<std::string> wizard_target_rows() const;
+    [[nodiscard]] std::vector<std::string> wizard_review_lines() const;
+    [[nodiscard]] project::Project wizard_project_model() const;
+    [[nodiscard]] int wizard_selected_source_count() const;
+    void draw_project_wizard(Canvas& canvas);
+    bool wizard_key(const platform::Event& event);
+    void wizard_click(const platform::Event& event);
+    [[nodiscard]] const char* wizard_primary_label() const;
     [[nodiscard]] std::vector<const SettingDescriptor*> visible_settings() const;
     // The group list only names groups the current advanced/search filter can
     // put at least one row in; an empty group (a retired setting's group) or a
@@ -603,6 +800,18 @@ struct DebuggerSurface::Impl {
     bool interactive = false;
     bool quit_requested = false;
     int chooser_hover = -1;
+    // The PROJECTS rows are described from the host's recent roots on demand, not
+    // every frame: describing a root parses its project document. `projects_dirty`
+    // is set by every action that can change the history and by the first tick.
+    bool projects_dirty = true;
+    int chooser_project_selected = -1;
+    std::vector<ProjectRow> chooser_project_rows_cache;
+    // The chooser's inline message: the last project action's failure or the
+    // notice after a successful creation. It stays in the card, so a refusal does
+    // not drop the user out of the chooser.
+    std::string chooser_message;
+    bool chooser_message_error = false;
+    ProjectWizardState wizard;
     std::vector<std::string> recent_files;
     // Per-source text, so switching between files does not re-read the disk and
     // a source dropped from view keeps its scroll-independent text (M7.16).
@@ -826,29 +1035,117 @@ void DebuggerSurface::Impl::recompute_layout() {
                                  button_height};
 
     // The startup chooser is a centred card independent of the debugger panels;
-    // its controls are fixed here so interaction tests hit-test the layout.
+    // its controls are fixed here so interaction tests hit-test the layout. The
+    // rows it cannot fit at the current window height are simply not drawn or
+    // hit-tested: the counts below are the contract for both.
     const int chooser_width = std::min(std::max(460, w * 42 / 100), w - 60);
-    const int chooser_height = std::min(500, h - 60);
+    // The card is as tall as its sections need (up to a modal maximum), so an
+    // empty history does not leave half a card of dead space.
+    const int chooser_natural_height =
+        276 + std::min(chooser_project_count(), kMaxChooserProjects) * 24 +
+        (chooser_project_count() == 0 ? 30 : 22) +
+        std::min(chooser_recent_count(), kMaxRecentFiles) * 26 + 74;
+    const int chooser_height =
+        std::max(360, std::min({560, h - 60,
+                                std::max(420, chooser_natural_height)}));
     layout.chooser_panel = Rect{(w - chooser_width) / 2,
                                 (h - chooser_height) / 2, chooser_width,
                                 chooser_height};
     const int chooser_left = layout.chooser_panel.x + 36;
     const int chooser_inner = chooser_width - 72;
-    const int chooser_button_y = layout.chooser_panel.y + 126;
+    const int chooser_button_y = layout.chooser_panel.y + 122;
     const int chooser_half = (chooser_inner - 12) / 2;
-    layout.chooser_open_image =
+    layout.chooser_open_project =
         Rect{chooser_left, chooser_button_y, chooser_half, 30};
-    layout.chooser_open_source =
+    layout.chooser_new_project =
         Rect{chooser_left + chooser_half + 12, chooser_button_y,
              chooser_inner - chooser_half - 12, 30};
+    layout.chooser_open_image =
+        Rect{chooser_left, chooser_button_y + 36, chooser_half, 30};
+    layout.chooser_open_source =
+        Rect{chooser_left + chooser_half + 12, chooser_button_y + 36,
+             chooser_inner - chooser_half - 12, 30};
     layout.chooser_quit =
-        Rect{chooser_left, chooser_button_y + 42, 140, 30};
-    const int chooser_row_y = layout.chooser_panel.y + 294;
+        Rect{chooser_left, chooser_button_y + 72, 140, 30};
+    const int chooser_project_y = layout.chooser_panel.y + 276;
+    const int chooser_footer_top =
+        layout.chooser_panel.y + chooser_height - 56;
+    // The rows fit the space between the fixed top section and the footer. The
+    // PROJECTS list keeps the rows it has and RECENT FILES takes what is left: a
+    // session list is easier to drop a row from than the project history.
+    const int chooser_span =
+        std::max(0, chooser_footer_top - chooser_project_y);
+    int project_rows =
+        std::min(chooser_project_count(), kMaxChooserProjects);
+    int project_height = project_rows * 24 + (project_rows == 0 ? 30 : 22);
+    if (project_height > chooser_span) {
+        project_rows = std::max(0, (chooser_span - 22) / 24);
+        project_height = project_rows * 24 + (project_rows == 0 ? 30 : 22);
+    }
+    const int recent_y = chooser_project_y + project_height;
+    layout.chooser_project_count = project_rows;
+    for (int index = 0; index < kMaxRecentFiles; ++index) {
+        layout.chooser_projects[static_cast<std::size_t>(index)] =
+            Rect{chooser_left, chooser_project_y + index * 24, chooser_inner,
+                 22};
+    }
+    layout.chooser_recent_count = std::min(
+        {chooser_recent_count(), kMaxRecentFiles,
+         std::max(0, (chooser_footer_top - recent_y) / 26)});
+    layout.chooser_recent_heading =
+        Rect{chooser_left, recent_y - 16, chooser_inner, 14};
     for (int index = 0; index < kMaxRecentFiles; ++index) {
         layout.chooser_recent[static_cast<std::size_t>(index)] =
-            Rect{chooser_left, chooser_row_y + index * 26, chooser_inner, 22};
+            Rect{chooser_left, recent_y + index * 26, chooser_inner, 22};
     }
-    layout.chooser_recent_count = chooser_recent_count();
+
+    // The New Project wizard is a modal card centred like the chooser. The
+    // per-page rects are computed once; only the row counts depend on the
+    // wizard's state, and both the draw path and the hit tests read them.
+    const int wizard_width = std::min(std::max(560, w * 52 / 100), w - 80);
+    const int wizard_height = std::min(560, h - 80);
+    layout.wizard_panel = Rect{(w - wizard_width) / 2,
+                               (h - wizard_height) / 2, wizard_width,
+                               wizard_height};
+    const int wizard_left = layout.wizard_panel.x + 28;
+    const int wizard_inner = wizard_width - 56;
+    layout.wizard_choose_folder =
+        Rect{wizard_left + wizard_inner - 132, layout.wizard_panel.y + 96, 132,
+             26};
+    layout.wizard_name =
+        Rect{wizard_left, layout.wizard_panel.y + 144, wizard_inner, 24};
+    layout.wizard_description =
+        Rect{wizard_left, layout.wizard_panel.y + 190, wizard_inner, 24};
+    const int wizard_source_y = layout.wizard_panel.y + 100;
+    for (int index = 0; index < 10; ++index) {
+        layout.wizard_source_rows[static_cast<std::size_t>(index)] =
+            Rect{wizard_left, wizard_source_y + index * 22, wizard_inner, 20};
+    }
+    for (int index = 0; index < 3; ++index) {
+        layout.wizard_target_checks[static_cast<std::size_t>(index)] =
+            Rect{wizard_left, layout.wizard_panel.y + 100 + index * 28,
+                 wizard_inner, 24};
+    }
+    const int wizard_footer_y =
+        layout.wizard_panel.y + wizard_height - 42;
+    const auto wizard_button = [&](Rect& rect, std::string_view label) {
+        const int width = std::max(96, Canvas::text_width(label, FontRole::Ui) + 28);
+        rect = Rect{wizard_left + wizard_inner - width, wizard_footer_y, width, 28};
+    };
+    // Footer order from the right: CANCEL, the primary action, BACK.
+    wizard_button(layout.wizard_cancel, "CANCEL");
+    const int cancel_left = layout.wizard_cancel.x;
+    const int primary_width =
+        std::max(96, Canvas::text_width(wizard_primary_label(), FontRole::Ui) + 28);
+    layout.wizard_next = Rect{cancel_left - 12 - primary_width, wizard_footer_y,
+                              primary_width, 28};
+    layout.wizard_back = Rect{layout.wizard_next.x - 12 - 96, wizard_footer_y,
+                              96, 28};
+    layout.wizard_source_count = static_cast<int>(wizard.sources.size());
+    layout.wizard_source_count = std::min(
+        layout.wizard_source_count,
+        std::max(0, (wizard_footer_y - 44 - wizard_source_y) / 22));
+
 
     popup_rect = Rect{(w - 360) / 2, (h - 120) / 2, 360, 120};
     clamp_scrolls();
@@ -1966,7 +2263,7 @@ std::string DebuggerSurface::Impl::status_line() const {
 }
 
 bool DebuggerSurface::Impl::chooser_shown() const {
-    return interactive && !program.loaded && error_text.empty();
+    return interactive && !program.loaded && error_text.empty() && !wizard.open;
 }
 
 int DebuggerSurface::Impl::chooser_recent_count() const {
@@ -1974,22 +2271,39 @@ int DebuggerSurface::Impl::chooser_recent_count() const {
                          static_cast<int>(recent_files.size()));
 }
 
+int DebuggerSurface::Impl::chooser_project_count() const {
+    return std::min<int>(kMaxChooserProjects,
+                         static_cast<int>(chooser_project_rows_cache.size()));
+}
+
 int DebuggerSurface::Impl::chooser_hit(int x, int y) const {
+    if (layout.chooser_open_project.contains(x, y)) {
+        return kChooserHitOpenProject;
+    }
+    if (layout.chooser_new_project.contains(x, y)) {
+        return kChooserHitNewProject;
+    }
     if (layout.chooser_open_image.contains(x, y)) {
-        return 0;
+        return kChooserHitOpenImage;
     }
     if (layout.chooser_open_source.contains(x, y)) {
-        return 1;
+        return kChooserHitOpenSource;
     }
     if (layout.chooser_quit.contains(x, y)) {
-        return 2;
+        return kChooserHitQuit;
     }
-    for (int index = 0; index < chooser_recent_count(); ++index) {
-        if (layout.chooser_recent[static_cast<std::size_t>(index)].contains(x, y)) {
-            return 10 + index;
+    for (int index = 0; index < layout.chooser_project_count; ++index) {
+        if (layout.chooser_projects[static_cast<std::size_t>(index)].contains(x,
+                                                                             y)) {
+            return kChooserHitProjectBase + index;
         }
     }
-    return -1;
+    for (int index = 0; index < layout.chooser_recent_count; ++index) {
+        if (layout.chooser_recent[static_cast<std::size_t>(index)].contains(x, y)) {
+            return kChooserHitRecentBase + index;
+        }
+    }
+    return kChooserHitNone;
 }
 
 void DebuggerSurface::Impl::chooser_mouse(const platform::Event& event) {
@@ -1997,12 +2311,19 @@ void DebuggerSurface::Impl::chooser_mouse(const platform::Event& event) {
         return;
     }
     const int hit = chooser_hit(event.x, event.y);
-    if (hit == 2) {
+    if (hit == kChooserHitQuit) {
         quit_requested = true;
-    } else if (hit >= 10) {
-        chooser_load_recent(hit - 10);
-    } else if (hit >= 0) {
+    } else if (hit == kChooserHitOpenProject) {
+        chooser_open_project();
+    } else if (hit == kChooserHitNewProject) {
+        chooser_new_project();
+    } else if (hit == kChooserHitOpenImage ||
+               hit == kChooserHitOpenSource) {
         chooser_open();
+    } else if (hit >= kChooserHitRecentBase) {
+        chooser_load_recent(hit - kChooserHitRecentBase);
+    } else if (hit >= kChooserHitProjectBase) {
+        chooser_open_project_at(hit - kChooserHitProjectBase);
     }
 }
 
@@ -2010,11 +2331,39 @@ bool DebuggerSurface::Impl::chooser_key(const platform::Event& event) {
     if (event.key == platform::key::Escape) {
         return false;
     }
+    // Up/Down walk the PROJECTS rows and Enter opens the selected one; with no
+    // selection Enter keeps its old meaning and opens an image or source.
+    if (event.key == platform::key::Up || event.key == platform::key::Down) {
+        const int count = layout.chooser_project_count;
+        if (count > 0) {
+            if (chooser_project_selected < 0) {
+                chooser_project_selected = 0;
+            } else if (event.key == platform::key::Down) {
+                chooser_project_selected = (chooser_project_selected + 1) % count;
+            } else {
+                chooser_project_selected = (chooser_project_selected + count - 1) % count;
+            }
+        }
+        return true;
+    }
     if (event.key == platform::key::Enter) {
-        chooser_open();
+        if (chooser_project_selected >= 0 &&
+            chooser_project_selected < layout.chooser_project_count) {
+            chooser_open_project_at(chooser_project_selected);
+        } else {
+            chooser_open();
+        }
         return true;
     }
     const int character = event_character(event);
+    if (is_letter(character, 'P')) {
+        chooser_open_project();
+        return true;
+    }
+    if (is_letter(character, 'N')) {
+        chooser_new_project();
+        return true;
+    }
     if (is_letter(character, 'O')) {
         chooser_open();
         return true;
@@ -2029,11 +2378,116 @@ void DebuggerSurface::Impl::chooser_open() {
     running = false;
     session->pause();
     error_text.clear();
+    chooser_message.clear();
+    chooser_message_error = false;
     std::string error;
     if (!host->choose_and_load(error) && !error.empty()) {
         error_text = error;
         host->show_error(error);
     }
+}
+
+void DebuggerSurface::Impl::refresh_chooser_projects() {
+    chooser_project_rows_cache.clear();
+    const std::vector<std::string>& roots = host->recent_project_roots();
+    for (const std::string& root : roots) {
+        if (chooser_project_rows_cache.size() >=
+            static_cast<std::size_t>(kMaxChooserProjects)) {
+            break;
+        }
+        ProjectRow row;
+        row.root = root;
+        row.name = project_leaf_name(root);
+        const project::LoadResult loaded = project::load_project(root);
+        row.available = loaded.ok;
+        if (loaded.ok) {
+            row.name = project::resolve_name(loaded.project, root);
+            std::vector<std::string> targets;
+            for (const std::string& id : project::target_ids()) {
+                if (loaded.project.targets.find(id) !=
+                    loaded.project.targets.end()) {
+                    targets.push_back(id);
+                }
+            }
+            row.targets = join_targets(targets);
+        }
+        chooser_project_rows_cache.push_back(std::move(row));
+    }
+    if (chooser_project_selected >=
+        static_cast<int>(chooser_project_rows_cache.size())) {
+        chooser_project_selected = -1;
+    }
+    projects_dirty = false;
+    recompute_layout();
+}
+
+std::vector<std::string> DebuggerSurface::Impl::chooser_project_rows() const {
+    std::vector<std::string> rows;
+    for (const ProjectRow& row : chooser_project_rows_cache) {
+        if (!row.available) {
+            rows.push_back(row.name + "  unavailable");
+        } else if (row.targets.empty()) {
+            rows.push_back(row.name);
+        } else {
+            rows.push_back(row.name + "  " + row.targets);
+        }
+    }
+    return rows;
+}
+
+void DebuggerSurface::Impl::chooser_open_project() {
+    chooser_message.clear();
+    chooser_message_error = false;
+    std::string error;
+    if (!host->open_project_dialog(error)) {
+        if (!error.empty()) {
+            chooser_message = error;
+            chooser_message_error = true;
+        }
+        return;
+    }
+    // The surface does not build or load the project here (Phase 1's project
+    // build/CLI path owns that); a successful open only updates the history row,
+    // so the chooser re-describes the roots.
+    chooser_message = "project opened";
+    projects_dirty = true;
+    refresh_chooser_projects();
+}
+
+void DebuggerSurface::Impl::chooser_open_project_at(int index) {
+    if (index < 0 || index >= layout.chooser_project_count) {
+        return;
+    }
+    const ProjectRow row =
+        chooser_project_rows_cache[static_cast<std::size_t>(index)];
+    chooser_message.clear();
+    chooser_message_error = false;
+    std::string error;
+    if (!host->open_project(row.root, error)) {
+        chooser_message = error.empty()
+                              ? "cannot open \"" + display_folder(row.root) + "\""
+                              : error;
+        chooser_message_error = true;
+        return;
+    }
+    chooser_message = "opened " + row.name;
+    projects_dirty = true;
+    refresh_chooser_projects();
+}
+
+void DebuggerSurface::Impl::chooser_new_project() {
+    chooser_message.clear();
+    chooser_message_error = false;
+    std::string root;
+    std::string error;
+    if (!host->choose_new_project_folder(root, error)) {
+        if (!error.empty()) {
+            chooser_message = error;
+            chooser_message_error = true;
+        }
+        return;
+    }
+    start_project_wizard(std::move(root));
 }
 
 void DebuggerSurface::Impl::chooser_load_recent(int index) {
@@ -2046,6 +2500,8 @@ void DebuggerSurface::Impl::chooser_load_recent(int index) {
     running = false;
     session->pause();
     error_text.clear();
+    chooser_message.clear();
+    chooser_message_error = false;
     std::string error;
     if (!host->load_path(path, error) && !error.empty()) {
         error_text = error;
@@ -2083,30 +2539,79 @@ void DebuggerSurface::Impl::draw_chooser(Canvas& canvas) {
 
     canvas.text(left, card.y + 100, "START A SESSION", ui::theme::kDim,
                 FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.chooser_open_project, "OPEN PROJECT",
+                        chooser_hover == kChooserHitOpenProject);
+    draw_chooser_button(canvas, layout.chooser_new_project, "NEW PROJECT",
+                        chooser_hover == kChooserHitNewProject);
     draw_chooser_button(canvas, layout.chooser_open_image, "OPEN IMAGE",
-                        chooser_hover == 0);
+                        chooser_hover == kChooserHitOpenImage);
     draw_chooser_button(canvas, layout.chooser_open_source, "OPEN SOURCE",
-                        chooser_hover == 1);
-    draw_chooser_button(canvas, layout.chooser_quit, "QUIT", chooser_hover == 2);
-    canvas.text(left, card.y + 212, "Enter or O opens a file. Q quits.",
+                        chooser_hover == kChooserHitOpenSource);
+    draw_chooser_button(canvas, layout.chooser_quit, "QUIT",
+                        chooser_hover == kChooserHitQuit);
+    canvas.text(left, card.y + 232,
+                clip("P project   N new project   O file   Q quit", inner,
+                     FontRole::MonoSmall),
                 ui::theme::kDim, FontRole::MonoSmall);
 
-    canvas.fill(Rect{left, card.y + 234, inner, 1}, ui::theme::kBorder);
-    canvas.text(left, card.y + 244, "TARGET", ui::theme::kDim,
+    canvas.fill(Rect{left, card.y + 252, inner, 1}, ui::theme::kBorder);
+    canvas.text(left, card.y + 260, "PROJECTS", ui::theme::kDim,
                 FontRole::MonoSmall);
-    canvas.text(left + 64, card.y + 244,
-                clip(session->layout().name, inner - 64, FontRole::MonoSmall),
-                ui::theme::kText, FontRole::MonoSmall);
-    canvas.text(left, card.y + 268, "RECENT FILES", ui::theme::kDim,
-                FontRole::MonoSmall);
-
-    if (recent_files.empty()) {
-        canvas.text(left, card.y + 290, "(no files loaded in this session)",
+    if (layout.chooser_project_count == 0) {
+        canvas.text(left, layout.chooser_projects[0].y, "(no recent projects)",
                     ui::theme::kDim, FontRole::MonoSmall);
     } else {
-        for (int index = 0; index < chooser_recent_count(); ++index) {
+        for (int index = 0; index < layout.chooser_project_count; ++index) {
+            const Rect row =
+                layout.chooser_projects[static_cast<std::size_t>(index)];
+            const bool selected = chooser_project_selected == index;
+            if (chooser_hover == kChooserHitProjectBase + index || selected) {
+                canvas.fill(row, ui::theme::kPanelAlt);
+            }
+            if (selected) {
+                canvas.frame(row, ui::theme::kAccent);
+            }
+            const ProjectRow& project =
+                chooser_project_rows_cache[static_cast<std::size_t>(index)];
+            // The row text is drawn as "<name>  <targets>" (or "unavailable");
+            // the name and the status column are clipped separately so a long
+            // name never pushes the status off the card.
+            const std::string status = project.available
+                                           ? (project.targets.empty()
+                                                  ? std::string()
+                                                  : project.targets)
+                                           : std::string("unavailable");
+            const int status_width =
+                status.empty()
+                    ? 0
+                    : Canvas::text_width(status, FontRole::MonoSmall) + 12;
+            canvas.text(row.x + 6, row.y + 3,
+                        clip(project.name, row.width - status_width - 12,
+                             FontRole::MonoSmall),
+                        project.available ? ui::theme::kText : ui::theme::kDim,
+                        FontRole::MonoSmall);
+            if (!status.empty()) {
+                canvas.text(row.x + row.width - status_width + 6, row.y + 3,
+                            status,
+                            project.available ? ui::theme::kStats
+                                              : ui::theme::kBad,
+                            FontRole::MonoSmall);
+            }
+        }
+    }
+
+    canvas.fill(Rect{left, layout.chooser_recent_heading.y - 4, inner, 1},
+                ui::theme::kBorder);
+    canvas.text(left, layout.chooser_recent_heading.y, "RECENT FILES",
+                ui::theme::kDim, FontRole::MonoSmall);
+    if (recent_files.empty()) {
+        canvas.text(left, layout.chooser_recent[0].y + 3,
+                    "(no files loaded in this session)", ui::theme::kDim,
+                    FontRole::MonoSmall);
+    } else {
+        for (int index = 0; index < layout.chooser_recent_count; ++index) {
             const Rect row = layout.chooser_recent[static_cast<std::size_t>(index)];
-            if (chooser_hover == 10 + index) {
+            if (chooser_hover == kChooserHitRecentBase + index) {
                 canvas.fill(row, ui::theme::kPanelAlt);
             }
             canvas.text(row.x + 6, row.y + 3,
@@ -2116,11 +2621,533 @@ void DebuggerSurface::Impl::draw_chooser(Canvas& canvas) {
         }
     }
 
+    if (!chooser_message.empty()) {
+        canvas.text(left, card.y + card.height - 52,
+                    clip(chooser_message, inner, FontRole::MonoSmall),
+                    chooser_message_error ? ui::theme::kBad
+                                          : ui::theme::kStats,
+                    FontRole::MonoSmall);
+    }
     const std::string footer =
         "--load <path> on the command line also starts a session";
     canvas.text(left, card.y + card.height - 28,
                 clip(footer, inner, FontRole::MonoSmall), ui::theme::kDim,
                 FontRole::MonoSmall);
+}
+
+const char* DebuggerSurface::Impl::wizard_primary_label() const {
+    return wizard.page == 2 ? "CREATE" : "NEXT";
+}
+
+void DebuggerSurface::Impl::start_project_wizard(std::string root) {
+    wizard = ProjectWizardState{};
+    wizard.open = true;
+    wizard.root = std::move(root);
+    wizard.name = project_leaf_name(wizard.root);
+    wizard.page = 0;
+    wizard.field = 0;
+    wizard_rescan_sources();
+    refresh_chooser_projects();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::wizard_rescan_sources() {
+    wizard.sources.clear();
+    for (const std::string& path : scan_project_sources(wizard.root)) {
+        ProjectWizardState::SourceRow row;
+        row.path = path;
+        row.selected = true;
+        wizard.sources.push_back(std::move(row));
+    }
+    wizard.source_cursor = 0;
+}
+
+int DebuggerSurface::Impl::wizard_selected_source_count() const {
+    return static_cast<int>(
+        std::count_if(wizard.sources.begin(), wizard.sources.end(),
+                      [](const ProjectWizardState::SourceRow& row) {
+                          return row.selected;
+                      }));
+}
+
+std::vector<std::string> DebuggerSurface::Impl::wizard_source_rows() const {
+    std::vector<std::string> rows;
+    for (const ProjectWizardState::SourceRow& source : wizard.sources) {
+        rows.push_back(std::string(source.selected ? "[x] " : "[ ] ") +
+                       source.path);
+    }
+    return rows;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::wizard_target_rows() const {
+    std::vector<std::string> rows;
+    const std::vector<std::string>& ids = project::target_ids();
+    for (std::size_t index = 0; index < ids.size() && index < 3; ++index) {
+        rows.push_back(std::string(wizard.targets[index] ? "[x] " : "[ ] ") +
+                       ids[index]);
+    }
+    return rows;
+}
+
+project::Project DebuggerSurface::Impl::wizard_project_model() const {
+    project::Project model;
+    model.name = wizard.name;
+    model.description = wizard.description;
+    model.build_root = std::string(project::kDefaultBuildRoot);
+    for (const ProjectWizardState::SourceRow& source : wizard.sources) {
+        if (source.selected) {
+            model.sources.push_back(source.path);
+        }
+    }
+    const std::vector<std::string>& ids = project::target_ids();
+    for (std::size_t index = 0; index < ids.size() && index < 3; ++index) {
+        if (wizard.targets[index]) {
+            model.targets[ids[index]] =
+                project::default_target_profile(ids[index]);
+        }
+    }
+    return model;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::wizard_review_lines() const {
+    const project::Project model = wizard_project_model();
+    const std::string name = project::resolve_name(model, wizard.root);
+    std::vector<std::string> rows;
+    rows.push_back("name      " + name);
+    rows.push_back("folder    " + display_folder(wizard.root));
+    rows.push_back("sources   " +
+                   std::to_string(wizard_selected_source_count()) +
+                   " selected");
+    std::vector<std::string> enabled;
+    const std::vector<std::string>& ids = project::target_ids();
+    for (std::size_t index = 0; index < ids.size() && index < 3; ++index) {
+        if (wizard.targets[index]) {
+            enabled.push_back(ids[index]);
+        }
+    }
+    rows.push_back("targets   " + join_targets(enabled));
+    rows.push_back("project   project.krproj at the folder root");
+    for (const std::string& id : enabled) {
+        rows.push_back("artifact  " + project::resolve_output(model, id));
+    }
+    return rows;
+}
+
+void DebuggerSurface::Impl::wizard_toggle_source(int index) {
+    if (index < 0 || index >= static_cast<int>(wizard.sources.size())) {
+        return;
+    }
+    wizard.sources[static_cast<std::size_t>(index)].selected =
+        !wizard.sources[static_cast<std::size_t>(index)].selected;
+    wizard.error.clear();
+}
+
+void DebuggerSurface::Impl::wizard_toggle_target(int index) {
+    if (index < 0 || index >= 3) {
+        return;
+    }
+    wizard.targets[static_cast<std::size_t>(index)] =
+        !wizard.targets[static_cast<std::size_t>(index)];
+    wizard.error.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::wizard_choose_folder() {
+    std::string root;
+    std::string error;
+    if (!host->choose_new_project_folder(root, error)) {
+        if (!error.empty()) {
+            wizard.error = error;
+        }
+        return;
+    }
+    wizard.root = std::move(root);
+    wizard.name = project_leaf_name(wizard.root);
+    wizard.name_pristine = true;
+    wizard.error.clear();
+    wizard_rescan_sources();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::wizard_next() {
+    wizard.error.clear();
+    if (wizard.page == 0) {
+        if (wizard.root.empty()) {
+            wizard.error = "folder: choose a project folder";
+            return;
+        }
+        wizard.page = 1;
+    } else if (wizard.page == 1) {
+        wizard.page = 2;
+    } else {
+        wizard_create_project();
+        return;
+    }
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::wizard_back() {
+    wizard.error.clear();
+    if (wizard.page > 0) {
+        --wizard.page;
+        recompute_layout();
+    }
+}
+
+void DebuggerSurface::Impl::wizard_cancel() {
+    wizard = ProjectWizardState{};
+    chooser_message.clear();
+    chooser_message_error = false;
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::wizard_create_project() {
+    wizard.error.clear();
+    // The wizard's own rule first: a project with no source unit is not a
+    // project the simple path can build. The project model then validates the
+    // document itself (targets, paths, values); save_project_file() adds the
+    // root-aware checks and writes atomically, so nothing is written on failure.
+    project::Project model = wizard_project_model();
+    project::Diagnostics diagnostics = project::validate_project(model, wizard.root);
+    if (wizard_selected_source_count() == 0) {
+        diagnostics.add_error(
+            project::DiagnosticCode::InvalidValue, "sources",
+            "select at least one source file for the project");
+    }
+    // The name is not a stored path, but it names the default artifacts
+    // (`<build_root>/<target>/debug/<name>.<target>`), so a separator would turn
+    // one image name into an unexpected directory tree.
+    if (wizard.name.find('/') != std::string::npos ||
+        wizard.name.find('\\') != std::string::npos) {
+        diagnostics.add_error(
+            project::DiagnosticCode::InvalidValue, "name",
+            "the project name must not contain a path separator");
+    }
+    if (diagnostics.has_errors()) {
+        wizard.error = first_project_error_text(diagnostics);
+        return;
+    }
+    const std::string root = wizard.root;
+    const std::string file = project::resolve_project_file(root);
+    if (!project::save_project_file(file, model, diagnostics)) {
+        wizard.error = first_project_error_text(diagnostics);
+        if (wizard.error.empty()) {
+            wizard.error = "cannot write " + std::string(project::kProjectFileName);
+        }
+        return;
+    }
+    const std::string name = project::resolve_name(model, root);
+
+    // The document is written; the wizard is done. Recording the root in the
+    // user's recent-project history is the host's step, and a failure there is
+    // reported but does not undo the project just created.
+    wizard = ProjectWizardState{};
+    projects_dirty = true;
+    chooser_message = "created " + name + " (" + std::string(project::kProjectFileName) + ")";
+    chooser_message_error = false;
+    std::string remember_error;
+    if (!host->remember_project_root(root, remember_error)) {
+        if (!remember_error.empty()) {
+            chooser_message = "project created; recent projects: " + remember_error;
+            chooser_message_error = true;
+        }
+    }
+    refresh_chooser_projects();
+    recompute_layout();
+}
+
+bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
+    if (event.key == platform::key::Escape) {
+        wizard_cancel();
+        return true;
+    }
+    // Enter is the primary action on every page; the footer labels it NEXT or
+    // CREATE so the keyboard and the button always agree.
+    if (event.key == platform::key::Enter) {
+        wizard_next();
+        return true;
+    }
+    if (wizard.page == 0) {
+        if (event.key == platform::key::Tab) {
+            wizard.field = wizard.field == 0 ? 1 : 0;
+            return true;
+        }
+        if (event.key == platform::key::Up || event.key == platform::key::Down) {
+            wizard.field = wizard.field == 0 ? 1 : 0;
+            return true;
+        }
+        std::string& text = wizard.field == 0 ? wizard.name : wizard.description;
+        if (event.key == platform::key::Backspace) {
+            if (!text.empty()) {
+                text.pop_back();
+            }
+            if (wizard.field == 0) {
+                wizard.name_pristine = false;
+            }
+            return true;
+        }
+        const int character = event_character(event);
+        if (character >= 32 && character < 127) {
+            if (wizard.field == 0 && wizard.name_pristine) {
+                text.clear();
+                wizard.name_pristine = false;
+            }
+            text.push_back(static_cast<char>(character));
+        }
+        return true;
+    }
+    if (wizard.page == 1) {
+        const int count = static_cast<int>(wizard.sources.size());
+        if (event.key == platform::key::Up && count > 0) {
+            wizard.source_cursor = std::max(0, wizard.source_cursor - 1);
+            return true;
+        }
+        if (event.key == platform::key::Down && count > 0) {
+            wizard.source_cursor =
+                std::min(count - 1, wizard.source_cursor + 1);
+            return true;
+        }
+        if (event_character(event) == ' ') {
+            wizard_toggle_source(wizard.source_cursor);
+            return true;
+        }
+        return true;
+    }
+    if (event.key == platform::key::Up) {
+        wizard.target_cursor = std::max(0, wizard.target_cursor - 1);
+        return true;
+    }
+    if (event.key == platform::key::Down) {
+        wizard.target_cursor = std::min(2, wizard.target_cursor + 1);
+        return true;
+    }
+    if (event_character(event) == ' ') {
+        wizard_toggle_target(wizard.target_cursor);
+        return true;
+    }
+    return true;
+}
+
+void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
+    if (event.button != 0) {
+        return;
+    }
+    if (layout.wizard_cancel.contains(event.x, event.y)) {
+        wizard_cancel();
+        return;
+    }
+    if (layout.wizard_next.contains(event.x, event.y)) {
+        wizard_next();
+        return;
+    }
+    if (wizard.page > 0 &&
+        layout.wizard_back.contains(event.x, event.y)) {
+        wizard_back();
+        return;
+    }
+    if (wizard.page == 0) {
+        if (layout.wizard_choose_folder.contains(event.x, event.y)) {
+            wizard_choose_folder();
+            return;
+        }
+        if (layout.wizard_name.contains(event.x, event.y)) {
+            wizard.field = 0;
+            return;
+        }
+        if (layout.wizard_description.contains(event.x, event.y)) {
+            wizard.field = 1;
+            return;
+        }
+        return;
+    }
+    if (wizard.page == 1) {
+        for (int index = 0; index < layout.wizard_source_count; ++index) {
+            if (layout.wizard_source_rows[static_cast<std::size_t>(index)]
+                    .contains(event.x, event.y)) {
+                wizard.source_cursor = index;
+                wizard_toggle_source(index);
+                return;
+            }
+        }
+        return;
+    }
+    for (int index = 0; index < 3; ++index) {
+        if (layout.wizard_target_checks[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            wizard.target_cursor = index;
+            wizard_toggle_target(index);
+            return;
+        }
+    }
+}
+
+void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
+    canvas.fill(Rect{0, 0, width, height}, ui::theme::kBackground);
+    const Rect card = layout.wizard_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kBorder);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+
+    const int left = card.x + 28;
+    const int inner = card.width - 56;
+    canvas.text(left, card.y + 16, "NEW PROJECT", ui::theme::kText,
+                FontRole::UiBold, 2);
+    std::string page_label;
+    switch (wizard.page) {
+    case 0: page_label = "1/3  PROJECT"; break;
+    case 1: page_label = "2/3  SOURCES"; break;
+    default: page_label = "3/3  TARGETS"; break;
+    }
+    canvas.text(card.x + card.width - 28 -
+                    Canvas::text_width(page_label, FontRole::MonoSmall),
+                card.y + 22, page_label, ui::theme::kDim, FontRole::MonoSmall);
+    canvas.fill(Rect{left, card.y + 52, inner, 1}, ui::theme::kBorder);
+
+    if (wizard.page == 0) {
+        canvas.text(left, card.y + 64, "FOLDER", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 82,
+                    clip(display_folder(wizard.root), inner - 160,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+        draw_chooser_button(canvas, layout.wizard_choose_folder,
+                            "CHOOSE FOLDER", false);
+
+        canvas.text(left, card.y + 122, "NAME", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        const bool name_focused = wizard.field == 0;
+        canvas.fill(layout.wizard_name,
+                    name_focused ? ui::theme::kPanelAlt : ui::theme::kPanel);
+        canvas.frame(layout.wizard_name,
+                     name_focused ? ui::theme::kAccent : ui::theme::kBorder);
+        canvas.text(layout.wizard_name.x + 6, layout.wizard_name.y + 4,
+                    clip(wizard.name, layout.wizard_name.width - 12,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+
+        canvas.text(left, card.y + 170, "DESCRIPTION", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        const bool description_focused = wizard.field == 1;
+        canvas.fill(layout.wizard_description,
+                    description_focused ? ui::theme::kPanelAlt
+                                        : ui::theme::kPanel);
+        canvas.frame(layout.wizard_description,
+                     description_focused ? ui::theme::kAccent
+                                         : ui::theme::kBorder);
+        canvas.text(layout.wizard_description.x + 6,
+                    layout.wizard_description.y + 4,
+                    clip(wizard.description,
+                         layout.wizard_description.width - 12,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+
+        canvas.text(left, card.y + 228, "BUILD ROOT", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 246,
+                    host_path(project::kDefaultBuildRoot), ui::theme::kText,
+                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 264,
+                    "build artifacts stay under the project folder",
+                    ui::theme::kDim, FontRole::MonoSmall);
+    } else if (wizard.page == 1) {
+        const std::string count =
+            std::to_string(wizard_selected_source_count()) + " / " +
+            std::to_string(wizard.sources.size()) + " selected";
+        canvas.text(left, card.y + 64, "SOURCES", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(card.x + card.width - 28 -
+                        Canvas::text_width(count, FontRole::MonoSmall),
+                    card.y + 64, count, ui::theme::kStats,
+                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 82,
+                    clip("EVERY .c .cc .cpp .cxx .s FILE UNDER " +
+                             display_folder(wizard.root),
+                         inner, FontRole::MonoSmall),
+                    ui::theme::kDim, FontRole::MonoSmall);
+        const std::vector<std::string> rows = wizard_source_rows();
+        if (layout.wizard_source_count == 0) {
+            canvas.text(left, card.y + 100,
+                        "(no supported source files found in this folder)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+        } else {
+            for (int index = 0; index < layout.wizard_source_count; ++index) {
+                const Rect row =
+                    layout.wizard_source_rows[static_cast<std::size_t>(index)];
+                const bool current = wizard.source_cursor == index;
+                if (current) {
+                    canvas.frame(row, ui::theme::kAccent);
+                }
+                canvas.text(row.x + 6, row.y + 3,
+                            clip(rows[static_cast<std::size_t>(index)],
+                                 row.width - 12, FontRole::MonoSmall),
+                            wizard.sources[static_cast<std::size_t>(index)]
+                                    .selected
+                                ? ui::theme::kText
+                                : ui::theme::kDim,
+                            FontRole::MonoSmall);
+            }
+        }
+        // The page hint sits one line above the footer's keyboard hint; the two
+        // are separate rows so they never overdraw.
+        canvas.text(left, layout.wizard_next.y - 46,
+                    "click a file, or Space, to include or exclude it",
+                    ui::theme::kDim, FontRole::MonoSmall);
+    } else {
+        canvas.text(left, card.y + 64, "TARGETS", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 82,
+                    "all three machines are enabled by default",
+                    ui::theme::kDim, FontRole::MonoSmall);
+        const std::vector<std::string> rows = wizard_target_rows();
+        for (std::size_t index = 0;
+             index < rows.size() &&
+             index < layout.wizard_target_checks.size();
+             ++index) {
+            const Rect row =
+                layout.wizard_target_checks[index];
+            if (wizard.target_cursor == static_cast<int>(index)) {
+                canvas.frame(row, ui::theme::kAccent);
+            }
+            canvas.text(row.x + 6, row.y + 4,
+                        clip(rows[index], row.width - 12, FontRole::MonoSmall),
+                        wizard.targets[index] ? ui::theme::kText
+                                             : ui::theme::kDim,
+                        FontRole::MonoSmall);
+        }
+        canvas.fill(Rect{left, card.y + 196, inner, 1}, ui::theme::kBorder);
+        canvas.text(left, card.y + 204, "REVIEW", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        const std::vector<std::string> review = wizard_review_lines();
+        int y = card.y + 224;
+        for (const std::string& line : review) {
+            canvas.text(left, y, clip(line, inner, FontRole::MonoSmall),
+                        ui::theme::kText, FontRole::MonoSmall);
+            y += 16;
+            if (y > layout.wizard_next.y - 24) {
+                break;
+            }
+        }
+    }
+
+    // The banner sits above the footer so the field that failed never moves; the
+    // footer's primary label already names the action that failed.
+    if (!wizard.error.empty()) {
+        canvas.text(left, layout.wizard_next.y - 26,
+                    clip("error: " + wizard.error, inner,
+                         FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+    } else {
+        canvas.text(left, layout.wizard_next.y - 26,
+                    "Enter: " + std::string(wizard_primary_label()) +
+                        ".  Esc: cancel.",
+                    ui::theme::kDim, FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.wizard_cancel, "CANCEL", false);
+    draw_chooser_button(canvas, layout.wizard_next, wizard_primary_label(),
+                        false);
+    if (wizard.page > 0) {
+        draw_chooser_button(canvas, layout.wizard_back, "BACK", false);
+    }
 }
 
 void DebuggerSurface::Impl::draw_scrollbar(Canvas& canvas, SurfacePanel panel) {
@@ -2994,6 +4021,10 @@ void DebuggerSurface::Impl::draw_tooltip(Canvas& canvas) {
 
 void DebuggerSurface::Impl::render(Canvas& canvas) {
     canvas.clear(ui::theme::kBackground);
+    if (wizard.open) {
+        draw_project_wizard(canvas);
+        return;
+    }
     if (chooser_shown()) {
         draw_chooser(canvas);
         return;
@@ -3175,6 +4206,10 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
 }
 
 void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
+    if (wizard.open) {
+        wizard_click(event);
+        return;
+    }
     if (chooser_shown()) {
         chooser_mouse(event);
         return;
@@ -3720,6 +4755,12 @@ void DebuggerSurface::Impl::mouse_up() {
 }
 
 void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
+    if (wizard.open) {
+        // The wizard has no hover feedback; keep a stale chooser hover from
+        // surviving behind the modal.
+        chooser_hover = kChooserHitNone;
+        return;
+    }
     if (chooser_shown()) {
         chooser_hover = chooser_hit(event.x, event.y);
         return;
@@ -4969,6 +6010,9 @@ bool DebuggerSurface::Impl::settings_key(const platform::Event& event) {
 
 
 bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
+    if (wizard.open) {
+        return wizard_key(event);
+    }
     if (chooser_shown()) {
         return chooser_key(event);
     }
@@ -5456,6 +6500,13 @@ void DebuggerSurface::set_program_info(ProgramInfo program) {
     const bool changed = impl_->program.loaded != program.loaded;
     impl_->program = std::move(program);
     impl_->source_cache.clear();
+    if (impl_->program.loaded) {
+        // A load ends any chooser/wizard state: the debugger now owns the screen.
+        impl_->wizard = Impl::ProjectWizardState{};
+        impl_->projects_dirty = true;
+    } else {
+        impl_->projects_dirty = true;
+    }
     if (impl_->program.loaded && !impl_->program.path.empty() &&
         impl_->program.path.front() != '<') {
         // The host reports a successful load here; an embedded program uses a
@@ -5509,6 +6560,69 @@ bool DebuggerSurface::chooser_visible() const {
     return impl_->chooser_shown();
 }
 
+std::string DebuggerSurface::chooser_message() const {
+    return impl_->chooser_message;
+}
+
+std::vector<std::string> DebuggerSurface::chooser_project_rows() const {
+    return impl_->chooser_project_rows();
+}
+
+bool DebuggerSurface::project_wizard_visible() const {
+    return impl_->wizard.open;
+}
+
+int DebuggerSurface::project_wizard_page() const {
+    return impl_->wizard.page;
+}
+
+std::string DebuggerSurface::project_wizard_page_title() const {
+    switch (impl_->wizard.page) {
+    case 0: return "PROJECT";
+    case 1: return "SOURCES";
+    default: return "TARGETS";
+    }
+}
+
+std::string DebuggerSurface::project_wizard_root() const {
+    return impl_->wizard.root;
+}
+
+std::string DebuggerSurface::project_wizard_name() const {
+    return impl_->wizard.name;
+}
+
+std::string DebuggerSurface::project_wizard_description() const {
+    return impl_->wizard.description;
+}
+
+std::string DebuggerSurface::project_wizard_error() const {
+    return impl_->wizard.error;
+}
+
+std::vector<std::string> DebuggerSurface::project_wizard_source_rows() const {
+    return impl_->wizard_source_rows();
+}
+
+int DebuggerSurface::project_wizard_selected_sources() const {
+    return impl_->wizard_selected_source_count();
+}
+
+std::vector<std::string> DebuggerSurface::project_wizard_target_rows() const {
+    return impl_->wizard_target_rows();
+}
+
+bool DebuggerSurface::project_wizard_target_enabled(int index) const {
+    if (index < 0 || index >= 3) {
+        return false;
+    }
+    return impl_->wizard.targets[static_cast<std::size_t>(index)];
+}
+
+std::vector<std::string> DebuggerSurface::project_wizard_review() const {
+    return impl_->wizard_review_lines();
+}
+
 std::string DebuggerSurface::status_text() const {
     return impl_->status_line();
 }
@@ -5553,7 +6667,16 @@ void DebuggerSurface::tick() {
     // That is the documented split the startup chooser uses to tell the
     // interactive application from a golden capture.
     impl_->interactive = true;
+    if (impl_->wizard.open) {
+        return;
+    }
     if (impl_->chooser_shown()) {
+        // Describing a recent root parses its project document, so the chooser
+        // refreshes the PROJECTS rows when an action changed the history, not
+        // every frame.
+        if (impl_->projects_dirty) {
+            impl_->refresh_chooser_projects();
+        }
         return;
     }
     if (impl_->video_tab && impl_->session->video() != nullptr &&

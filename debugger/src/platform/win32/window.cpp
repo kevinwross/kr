@@ -15,9 +15,15 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commdlg.h>
+#include <objbase.h>
+#include <shobjidl.h>
 
-// The LOAD button's picker comes from comdlg32.
+// The LOAD button's picker comes from comdlg32; the folder picker is the modern
+// shell IFileOpenDialog (ole32 + shell32), which is the one that takes an
+// initial folder without turning it into the root of the browse tree.
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "shell32.lib")
 
 #include <algorithm>
 #include <cmath>
@@ -739,6 +745,22 @@ std::wstring wide(const std::string& text) {
     return converted;
 }
 
+std::string narrow(const wchar_t* text) {
+    if (text == nullptr || text[0] == L'\0') {
+        return {};
+    }
+    const int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0,
+                                           nullptr, nullptr);
+    if (length <= 1) {
+        return {};
+    }
+    std::string converted(static_cast<std::size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text, -1, converted.data(), length, nullptr,
+                        nullptr);
+    converted.resize(static_cast<std::size_t>(length - 1));
+    return converted;
+}
+
 } // namespace
 
 bool open_file_dialog(std::string& path, std::string_view initial_directory,
@@ -792,6 +814,72 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
     WideCharToMultiByte(CP_UTF8, 0, buffer, -1, text.data(), length, nullptr, nullptr);
     text.resize(static_cast<std::size_t>(length - 1));
     path = std::move(text);
+    return true;
+}
+
+bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
+    // OPEN PROJECT's picker: a folder-only IFileOpenDialog. The dialog is a COM
+    // object, so the apartment is initialised here; RPC_E_CHANGED_MODE means the
+    // host already initialised the thread differently, which the shell dialog
+    // still accepts. A cancelled dialog is a refusal and leaves `path` untouched,
+    // exactly like the file picker.
+    const HRESULT initialised = CoInitializeEx(
+        nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(initialised) && initialised != RPC_E_CHANGED_MODE) {
+        return false;
+    }
+    const bool uninit_on_exit = SUCCEEDED(initialised);
+
+    std::string chosen;
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT status = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                                      CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(&dialog));
+    if (SUCCEEDED(status) && dialog != nullptr) {
+        dialog->SetTitle(L"Open a project folder");
+        FILEOPENDIALOGOPTIONS options = 0;
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_PICKFOLDERS |
+                               FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                               FOS_NOCHANGEDIR);
+        }
+        // SetFolder() starts the browser in the current project's folder but
+        // still lets the user navigate anywhere, unlike a rooted SHBrowseForFolder
+        // dialog. An unparsable seed is ignored and the picker starts at its own
+        // default.
+        const std::wstring initial = wide(std::string(initial_directory));
+        if (!initial.empty()) {
+            IShellItem* folder = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(
+                    initial.c_str(), nullptr, IID_PPV_ARGS(&folder))) &&
+                folder != nullptr) {
+                dialog->SetFolder(folder);
+                folder->Release();
+            }
+        }
+        status = dialog->Show(nullptr);
+        if (SUCCEEDED(status)) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+                PWSTR file_path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,
+                                                   &file_path)) &&
+                    file_path != nullptr) {
+                    chosen = narrow(file_path);
+                    CoTaskMemFree(file_path);
+                }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if (uninit_on_exit) {
+        CoUninitialize();
+    }
+    if (chosen.empty()) {
+        return false;
+    }
+    path = std::move(chosen);
     return true;
 }
 
