@@ -511,7 +511,8 @@ std::unique_ptr<IVideoWindow> create_video_window() {
     return std::make_unique<SdlVideoWindow>();
 }
 
-bool open_file_dialog(std::string& path, std::string_view initial_directory) {
+bool open_file_dialog(std::string& path, std::string_view initial_directory,
+                      std::string_view target) {
     // LOAD's picker on Linux. The commands are fixed literals: no user data
     // reaches the shell, and each picker runs only if the previous one produced
     // no path. A cancelled dialog and a missing program are the same answer,
@@ -519,8 +520,23 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory) {
     // picker tools have no portable initial-directory argument, so it is not
     // forwarded here (the demo still opens at the project root on Win32).
     (void)initial_directory;
-    return run_picker("zenity --file-selection 2>/dev/null", path) ||
-           run_picker("kdialog --getopenfilename 2>/dev/null", path);
+    std::string target_filter;
+    if (target == "kr32" || target == "kr216" || target == "kr232") {
+        target_filter = " --file-filter='" + std::string(target) +
+                        " images | *." + std::string(target) + "'";
+    }
+    const std::string source_filter =
+        " --file-filter='Source and assembly files | *.c *.cc *.cpp *.cxx *.s'";
+    const std::string machine_filter =
+        " --file-filter='All machine images | *.kr32 *.kr216 *.kr232 *.bin'";
+    const std::string all_filter = " --file-filter='All files | *'";
+    const std::string zenity = "zenity --file-selection" + target_filter +
+                               source_filter + machine_filter + all_filter +
+                               " 2>/dev/null";
+    const std::string kdialog =
+        "kdialog --getopenfilename . 'Source and assembly files (*.c *.cc "
+        "*.cpp *.cxx *.s)|All files (*)' 2>/dev/null";
+    return run_picker(zenity.c_str(), path) || run_picker(kdialog.c_str(), path);
 }
 
 std::filesystem::path executable_directory() {

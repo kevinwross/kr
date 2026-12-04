@@ -741,14 +741,37 @@ std::wstring wide(const std::string& text) {
 
 } // namespace
 
-bool open_file_dialog(std::string& path, std::string_view initial_directory) {
-    // The picker the LOAD button needs: a native dialog filtered to the image
-    // types this build can load. A cancelled dialog is a refusal, not an error.
+bool open_file_dialog(std::string& path, std::string_view initial_directory,
+                      std::string_view target) {
+    // The picker the LOAD button needs. The first filter is the active model's
+    // image type, so a kr216 session starts on *.kr216; source and assembly
+    // filters follow, and All files remains available for anything else.
+    std::wstring filters;
+    const auto add_filter = [&filters](const std::wstring& label,
+                                       const std::wstring& pattern) {
+        filters += label;
+        filters.push_back(L'\0');
+        filters += pattern;
+        filters.push_back(L'\0');
+    };
+    const std::wstring machine_all =
+        L"*.kr32;*.kr216;*.kr232;*.bin";
+    if (target == "kr32" || target == "kr216" || target == "kr232") {
+        add_filter(wide(std::string(target)) + L" images",
+                   L"*." + wide(std::string(target)));
+    } else {
+        add_filter(L"Machine images", machine_all);
+    }
+    add_filter(L"Source and assembly files",
+               L"*.c;*.cc;*.cpp;*.cxx;*.s");
+    add_filter(L"All machine images", machine_all);
+    add_filter(L"All files", L"*.*");
+    filters.push_back(L'\0');
+
     wchar_t buffer[4096] = {};
     OPENFILENAMEW dialog = {};
     dialog.lStructSize = sizeof dialog;
-    dialog.lpstrFilter =
-        L"Machine images\0*.kr232;*.kr16;*.kr32;*.kr216;*.bin\0All files\0*.*\0";
+    dialog.lpstrFilter = filters.c_str();
     dialog.lpstrFile = buffer;
     dialog.nMaxFile = static_cast<DWORD>(std::size(buffer));
     dialog.lpstrTitle = L"Load a program";

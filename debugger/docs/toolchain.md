@@ -76,6 +76,20 @@ krdbg_demo --headless --kernel
 default is the process working directory. Paths are normalized to `/` before
 resolution.
 
+## Load dialog filters
+
+The LOAD button opens the platform picker with these filters, in order:
+
+1. the active model's image type (`.kr216` in a kr216 session, `.kr32` in
+   kr32, `.kr232` in kr232); with no active target, all machine images;
+2. `Source and assembly files` — `.c`, `.cc`, `.cpp`, `.cxx` and `.s`;
+3. `All machine images` — `.kr32`, `.kr216`, `.kr232` and `.bin`;
+4. `All files`.
+
+The active model filter is selected by default, so a kr232 session starts on
+its own image type while C, C++ and assembly sources remain one choice away.
+Linux uses the same filter order through `zenity` (with a `kdialog` fallback).
+
 ## Build recipes
 
 - KR32 C/C++: `krc --target=kr32 --sysroot=<prefix>/share/krc/sysroot -O0 -c

@@ -391,7 +391,8 @@ public:
             return false;
         }
         std::string chosen;
-        if (krdbg::platform::open_file_dialog(chosen, load_directory_)) {
+        if (krdbg::platform::open_file_dialog(chosen, load_directory_,
+                                              active_target_)) {
             return load_callback(chosen, error);
         }
         const std::string configured = environment_value("KRDBG_LOAD_PATH");

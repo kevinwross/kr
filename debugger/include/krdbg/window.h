@@ -100,8 +100,11 @@ public:
 // M0 stubs: the host wires the picker and the clipboard when LOAD and the COM
 // panel land (M5 and M2).
 // Opens the native picker, starting in `initial_directory` when it is not empty.
-// A cancelled dialog is a refusal, not an error.
-bool open_file_dialog(std::string& path, std::string_view initial_directory = {});
+// `target` is the active VM id ("kr32", "kr216", "kr232", ...); when known, the
+// image filter defaults to that model before the source/assembly and all-files
+// filters. A cancelled dialog is a refusal, not an error.
+bool open_file_dialog(std::string& path, std::string_view initial_directory = {},
+                      std::string_view target = {});
 
 // The directory holding the running executable; empty when the platform cannot
 // report it. Used to find the toolchain and the project root beside the binary.
