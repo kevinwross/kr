@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "krdbg/canvas.h"
+#include "krdbg/project.h"
 #include "krdbg/session.h"
 #include "krdbg/settings.h"
 #include "krdbg/window.h"
@@ -21,6 +22,24 @@ struct ProgramInfo {
     std::string name;   // display name, usually the file name
     std::uint64_t entry = 0;
     bool loaded = false;
+};
+
+// One target's row in the project manager's Build tab
+// (docs/project-manager-plan.md §5.3, Phase 3). The host runs the project
+// builder (or cleaner) for the requested targets and reports each one. Paths are
+// project-relative, exactly as the document writes them. A failed build must not
+// erase another target's last good image; `preserved_image` names an image the
+// failure left in place, so the editor can show that the old artifact still
+// loads even though the new build failed.
+struct ProjectBuildStatus {
+    std::string target;
+    bool ok = false;
+    bool clean = false;
+    std::string image;
+    std::string preserved_image;
+    std::string error;
+
+    bool operator==(const ProjectBuildStatus&) const = default;
 };
 
 // A focusable pane. `None` means no panel has focus.
@@ -55,6 +74,7 @@ struct SurfaceLayout {
     Rect toolbar_reset;
     Rect toolbar_load;
     Rect toolbar_build;
+    Rect toolbar_project;
     Rect toolbar_kernel;
     Rect toolbar_clr;
     Rect toolbar_video;
@@ -135,6 +155,33 @@ struct SurfaceLayout {
     std::array<Rect, 10> wizard_source_rows{};
     int wizard_source_count = 0;
     std::array<Rect, 3> wizard_target_checks{};
+
+    // Project manager editor controls (valid while project_editor_visible()).
+    // The tabs are General/Sources/Targets/Libraries/Build; the content rows are
+    // the active tab's clickable rows and their count is what the draw path and
+    // the hit tests both use, like the wizard's row counts.
+    Rect project_editor_panel;
+    std::array<Rect, 5> project_editor_tabs{};
+    Rect project_editor_content;
+    std::array<Rect, 16> project_editor_rows{};
+    int project_editor_row_count = 0;
+    Rect project_editor_add_files;
+    Rect project_editor_add_folder;
+    Rect project_editor_remove;
+    Rect project_editor_move_up;
+    Rect project_editor_move_down;
+    std::array<Rect, 3> project_editor_target_checks{};
+    Rect project_editor_build;
+    Rect project_editor_build_all;
+    Rect project_editor_clean;
+    Rect project_editor_save;
+    Rect project_editor_save_as;
+    Rect project_editor_cancel;
+    // Dirty-close confirmation: SAVE / DISCARD / CANCEL over the editor.
+    Rect project_editor_confirm_panel;
+    Rect project_editor_confirm_save;
+    Rect project_editor_confirm_discard;
+    Rect project_editor_confirm_cancel;
 };
 
 // The host owns everything VM- or platform-specific. krdbg calls only this
@@ -211,6 +258,68 @@ public:
         static const std::vector<std::string> kNoRoots;
         return kNoRoots;
     }
+
+    // --- Project manager editor (docs/project-manager-plan.md §5.3, Phase 3) --
+    //
+    // The surface owns the editor's draft model, its tabs, Save/Save As
+    // validation and dirty state; the host owns the actions that need a display
+    // or the build engine. The loaded project (`--project`, OPEN PROJECT, a
+    // PROJECTS row) is exposed here so the toolbar's PROJECT/BUILD entry can copy
+    // it into a draft. The surface never re-parses the document.
+    virtual const project::Project* open_project() const { return nullptr; }
+    virtual project::ProjectLocation open_project_location() const { return {}; }
+
+    // Save writes the draft at its current root/file. Save As writes it into the
+    // user-picked new root and reports the resulting location; every path is
+    // validated against that root by the shared writer, so a source that would
+    // escape the new root blocks the write. A false return leaves the document on
+    // disk untouched and fills `error` (or `diagnostics` for a field failure).
+    virtual bool save_project(const project::Project& /*project*/,
+                              const project::ProjectLocation& /*location*/,
+                              project::Diagnostics& /*diagnostics*/,
+                              std::string& error) {
+        error = "saving projects is not available in this host";
+        return false;
+    }
+    virtual bool save_project_as(const project::Project& /*project*/,
+                                 const std::string& /*root*/,
+                                 project::ProjectLocation& /*location*/,
+                                 project::Diagnostics& /*diagnostics*/,
+                                 std::string& error) {
+        error = "saving projects is not available in this host";
+        return false;
+    }
+
+    // The editor's pickers. A cancelled picker returns false with an empty
+    // `error`, exactly like the startup chooser's pickers; the draft is untouched.
+    // Add Files selects one source per invocation; Add Folder selects a folder
+    // whose supported units are added. Both leave path conversion/validation to
+    // the surface.
+    virtual bool choose_folder_dialog(std::string& /*folder*/,
+                                      std::string& error) {
+        error = "project folders are not available in this host";
+        return false;
+    }
+    virtual bool choose_source_file_dialog(std::string& /*file*/,
+                                           std::string& error) {
+        error = "project sources are not available in this host";
+        return false;
+    }
+
+    // Builds (or cleans) the named enabled targets and reports one row apiece.
+    // `error` is a document-wide failure beside the rows, such as a missing
+    // toolchain. A clean removes only the target's build directory; a failed
+    // build reports `preserved_image` when the previous image is still there.
+    virtual bool build_project(const project::Project& /*project*/,
+                               const project::ProjectLocation& /*location*/,
+                               const std::vector<std::string>& /*targets*/,
+                               bool /*clean*/,
+                               std::vector<ProjectBuildStatus>& results,
+                               std::string& error) {
+        results.clear();
+        error = "the project build is not available in this host";
+        return false;
+    }
 };
 
 // Owns layout, panel state, hit-testing and painting. It is usable headlessly:
@@ -271,6 +380,40 @@ public:
     // The review block on the TARGETS page, one line per fact, ending with the
     // artifact the enabled targets would write.
     [[nodiscard]] std::vector<std::string> project_wizard_review() const;
+
+    // --- Project manager editor (Phase 3) ------------------------------------
+    //
+    // The editor's state is observable so interaction tests drive it through the
+    // same click/key paths the window uses, and the draw path is the only other
+    // consumer. Everything is read-only.
+    [[nodiscard]] bool project_editor_visible() const;
+    // 0 = General, 1 = Sources, 2 = Targets, 3 = Libraries, 4 = Build.
+    [[nodiscard]] int project_editor_tab() const;
+    [[nodiscard]] std::string project_editor_tab_title() const;
+    [[nodiscard]] std::string project_editor_root() const;
+    [[nodiscard]] std::string project_editor_name() const;
+    // The draft's current failure as "field: message" (or the message alone);
+    // empty while the draft validates and no action failed.
+    [[nodiscard]] std::string project_editor_error() const;
+    [[nodiscard]] bool project_editor_dirty() const;
+    // True while the dirty-close SAVE / DISCARD / CANCEL confirmation is up.
+    [[nodiscard]] bool project_editor_confirm_visible() const;
+    // The active tab's rows exactly as drawn.
+    [[nodiscard]] std::vector<std::string> project_editor_rows() const;
+    // The SOURCES tab's ordered source rows, exactly as drawn.
+    [[nodiscard]] std::vector<std::string> project_editor_source_rows() const;
+    [[nodiscard]] int project_editor_source_count() const;
+    // The TARGETS tab: the enable rows ("[x] kr32") and the selected target's
+    // override rows ("output  ..."). Both are exactly as drawn.
+    [[nodiscard]] std::vector<std::string> project_editor_target_rows() const;
+    [[nodiscard]] std::vector<std::string> project_editor_override_rows() const;
+    // The LIBRARIES tab: per enabled target, its automatic or manual runtime and
+    // library selection.
+    [[nodiscard]] std::vector<std::string> project_editor_library_rows() const;
+    // The BUILD tab: per target build/clean result and the last-good image.
+    [[nodiscard]] std::vector<std::string> project_editor_build_rows() const;
+    // The BUILD tab's one-line status (empty before any build).
+    [[nodiscard]] std::string project_editor_build_status() const;
 
     // The status bar's left-hand text: the stop reason when one is known, the PC
     // while paused, or the error. Read-only; hosts and headless scenario tests

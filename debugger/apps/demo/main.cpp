@@ -516,6 +516,194 @@ public:
         return save_user_document(error);
     }
 
+    // --- Project manager editor actions (docs/project-manager-plan.md §5.3) --
+    // The surface owns the editor's draft, tabs and validation. These are the
+    // steps that need a display or the build engine: the project model it edits,
+    // the save writer, the pickers and the native build/clean.
+
+    // The project a `--project` run opened. OPEN PROJECT and the PROJECTS rows
+    // set this too, through open_project()/open_project_as() below.
+    void set_open_project(const krdbg::project::Project& project,
+                          const krdbg::project::ProjectLocation& location) {
+        opened_project_ = project;
+        opened_location_ = location;
+    }
+
+    const krdbg::project::Project* open_project() const override {
+        return opened_project_.has_value() ? &*opened_project_ : nullptr;
+    }
+    krdbg::project::ProjectLocation open_project_location() const override {
+        return opened_location_;
+    }
+
+    // Save writes the draft at its current root through the one shared writer;
+    // the model's validation has already run in the surface, so a failure here
+    // is a field/resolution failure the surface reports.
+    bool save_project(const krdbg::project::Project& project,
+                      const krdbg::project::ProjectLocation& location,
+                      krdbg::project::Diagnostics& diagnostics,
+                      std::string& error) override {
+        if (!krdbg::project::save_project_file(location.file, project,
+                                               diagnostics)) {
+            error = krdbg::project::first_project_error(diagnostics);
+            return false;
+        }
+        opened_project_ = project;
+        opened_location_ = location;
+        return true;
+    }
+
+    // Save As writes the same draft into a folder the user picked and makes it
+    // the open project: the new root becomes the debug source root and the most
+    // recent project. The writer validates every path against the new root, so a
+    // source that would escape it is refused with its field.
+    bool save_project_as(const krdbg::project::Project& project,
+                         const std::string& new_root,
+                         krdbg::project::ProjectLocation& location,
+                         krdbg::project::Diagnostics& diagnostics,
+                         std::string& error) override {
+        const std::string root =
+            krdbg::project::canonical_project_root(new_root);
+        std::error_code code;
+        if (root.empty() ||
+            !std::filesystem::is_directory(std::filesystem::path(root), code) ||
+            code) {
+            error = "\"" + new_root + "\" is not an existing project folder";
+            return false;
+        }
+        location.root = root;
+        location.file = krdbg::project::resolve_project_file(root);
+        if (!krdbg::project::save_project_file(location.file, project,
+                                               diagnostics)) {
+            error = krdbg::project::first_project_error(diagnostics);
+            return false;
+        }
+        opened_project_ = project;
+        opened_location_ = location;
+        project_directory_ = root;
+        load_directory_ = root;
+        std::string settings_error;
+        if (projects_.record(root)) {
+            projects_.store(user_document_);
+            if (!save_user_document(settings_error)) {
+                show_error("cannot save recent projects: " + settings_error);
+            }
+        }
+        return true;
+    }
+
+    // The editor's pickers start where the project lives. A cancelled dialog is
+    // a false with an empty error, like OPEN PROJECT's picker.
+    bool choose_folder_dialog(std::string& folder,
+                              std::string& error) override {
+        (void)error;
+        return krdbg::platform::open_folder_dialog(folder, project_directory_);
+    }
+    bool choose_source_file_dialog(std::string& file,
+                                   std::string& error) override {
+        (void)error;
+        return krdbg::platform::open_file_dialog(file, project_directory_,
+                                                 active_target_);
+    }
+
+    // Build/clean every requested target through the Phase-1 project builder.
+    // The editor's build is always the native project build: an external command
+    // needs the explicit trust confirmation that Phase 4 owns, so it is not run
+    // from this path. A failed target reports the previous image it left in
+    // place, and clean removes only the target's build directory.
+    bool build_project(const krdbg::project::Project& project,
+                       const krdbg::project::ProjectLocation& location,
+                       const std::vector<std::string>& targets, bool clean,
+                       std::vector<krdbg::ProjectBuildStatus>& results,
+                       std::string& error) override {
+        results.clear();
+        const std::string config = "debug";
+        if (clean) {
+            const std::string build_root =
+                krdbg::project::resolve_build_root(project);
+            for (const std::string& target : targets) {
+                krdbg::ProjectBuildStatus status;
+                status.target = target;
+                status.clean = true;
+                const std::string relative =
+                    build_root + "/" + target + "/" + config;
+                if (!krdbg::project::path_is_inside_root(location.root,
+                                                         relative)) {
+                    status.error =
+                        "refusing to clean outside the project root";
+                    results.push_back(std::move(status));
+                    continue;
+                }
+                const std::string directory =
+                    krdbg::project::resolve_relative_path(location.root,
+                                                          relative);
+                std::error_code code;
+                std::filesystem::remove_all(directory, code);
+                status.ok = !code;
+                if (code) {
+                    status.error = "cannot clean " + directory;
+                }
+                results.push_back(std::move(status));
+            }
+            return true;
+        }
+
+        krdbg::host::ToolchainPaths paths;
+        std::string prefix = environment_value("KRDBG_KRC_PREFIX");
+        if (prefix.empty()) {
+            prefix = krdbg::embed::default_toolchain_prefix();
+        }
+        if (prefix.empty()) {
+            error = "project builds need the krc toolchain; pass --toolchain "
+                    "<prefix> or set KRDBG_KRC_PREFIX";
+            return false;
+        }
+        std::string toolchain_error;
+        if (!krdbg::host::discover_toolchain(prefix, paths, toolchain_error)) {
+            error = "project builds need a toolchain: " + toolchain_error;
+            return false;
+        }
+        const krdbg::host::ProjectBuilder builder(paths);
+        for (const std::string& target : targets) {
+            krdbg::ProjectBuildStatus status;
+            status.target = target;
+            krdbg::host::ProjectBuildOptions options;
+            options.target = target;
+            options.config = config;
+            options.source_root = location.root;
+            const std::string relative_image =
+                krdbg::project::resolve_output(project, target, location.root);
+            const std::string absolute_image =
+                krdbg::project::resolve_relative_path(location.root,
+                                                      relative_image);
+            std::error_code code;
+            const bool had_image =
+                !absolute_image.empty() &&
+                std::filesystem::exists(absolute_image, code) && !code;
+            const krdbg::host::ProjectBuildResult built = builder.build(
+                project, location, options,
+                krdbg::host::ProjectBuildMode::Native);
+            status.ok = built.ok;
+            if (built.ok) {
+                status.image = relative_image;
+            } else {
+                status.error = built.error;
+                if (status.error.empty() && built.plan.diagnostics.has_errors()) {
+                    status.error =
+                        krdbg::project::first_project_error(built.plan.diagnostics);
+                }
+                if (status.error.empty()) {
+                    status.error = "the " + target + " build failed";
+                }
+                if (had_image) {
+                    status.preserved_image = relative_image;
+                }
+            }
+            results.push_back(std::move(status));
+        }
+        return true;
+    }
+
     bool choose_and_load(std::string& error) override {
         if (!load_callback) {
             error = "LOAD needs a host-provided path";
@@ -1329,6 +1517,12 @@ int run(std::span<const std::string_view> arguments) {
         project_seed = options.source_root;
     }
     host.set_project_seed_path(project_seed);
+    // A `--project` run is an open project for the editor: the PROJECT/BUILD
+    // toolbar entry and the manager's Save/build act on the same model the
+    // command line validated.
+    if (project.has_value()) {
+        host.set_open_project(*project, project_location);
+    }
 
     std::string settings_error;
     if (!host.load_documents(settings_error)) {

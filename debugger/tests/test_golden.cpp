@@ -400,3 +400,122 @@ KRDBG_TEST(golden_new_project_wizard_validation_matches_the_committed_hash) {
           std::string::npos);
     expect_golden("wizard-validation.hash", scene.render_hash());
 }
+
+// ---------------------------------------------------------------------------
+// Project manager editor (Phase 3). The editor shows the root as its last two
+// path components (like the chooser/wizard), so these hashes are independent of
+// the checkout location; per-platform values still differ by font rasterization
+// as every other golden does.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view kGoldenEditorProject = R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "editor-project",
+  "description": "golden project manager editor",
+  "sources": ["main.cpp", "lib/util.c"],
+  "targets": {"kr32": {}, "kr232": {}}
+})json";
+
+std::filesystem::path golden_editor_folder() {
+    const std::filesystem::path root =
+        golden_project_dir("krdbg-editor-golden");
+    golden_write(root, "project.krproj", kGoldenEditorProject);
+    golden_write(root, "main.cpp", "int main() { return 0; }\n");
+    golden_write(root, "lib/util.c", "int util(void) { return 0; }\n");
+    return root;
+}
+
+// Attaches the folder's project to the fake host and opens the editor through the
+// loaded surface's PROJECT toolbar entry.
+void open_golden_editor(krdbg::test::TestScene& scene,
+                        const std::filesystem::path& root) {
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(root.generic_string());
+    CHECK(loaded.ok);
+    scene.host.opened_project = loaded.project;
+    scene.host.opened_location = loaded.location;
+    scene.surface->resize(scene.surface->width(), scene.surface->height());
+    const krdbg::Rect project = scene.surface->layout().toolbar_project;
+    CHECK(!project.empty());
+    CHECK(scene.click(project.x + project.width / 2,
+                      project.y + project.height / 2));
+    CHECK(scene.surface->project_editor_visible());
+}
+
+void click_golden_editor_tab(krdbg::test::TestScene& scene, int tab) {
+    const krdbg::Rect rect =
+        scene.surface->layout().project_editor_tabs[static_cast<std::size_t>(tab)];
+    CHECK(scene.click(rect.x + rect.width / 2, rect.y + rect.height / 2));
+}
+
+void click_golden_editor_row(krdbg::test::TestScene& scene, int row) {
+    CHECK(row < scene.surface->layout().project_editor_row_count);
+    const krdbg::Rect rect = scene.surface->layout().project_editor_rows[
+        static_cast<std::size_t>(row)];
+    CHECK(scene.click(rect.x + rect.width / 2, rect.y + rect.height / 2));
+}
+
+} // namespace
+
+KRDBG_TEST(golden_project_editor_general_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    CHECK_EQ(scene.surface->project_editor_tab(), 0);
+    expect_golden("project-editor-general.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_sources_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 1);
+    CHECK_EQ(scene.surface->project_editor_tab(), 1);
+    expect_golden("project-editor-sources.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_targets_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 2);
+    CHECK_EQ(scene.surface->project_editor_tab(), 2);
+    expect_golden("project-editor-targets.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_libraries_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 3);
+    CHECK_EQ(scene.surface->project_editor_tab(), 3);
+    expect_golden("project-editor-libraries.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_build_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 4);
+    const krdbg::Rect build = scene.surface->layout().project_editor_build_all;
+    CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("build: 2 ok, 0 failed"));
+    expect_golden("project-editor-build.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_dirty_confirm_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_row(scene, 0);  // the name field
+    CHECK(scene.send_key(0, 'x'));
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK(scene.surface->project_editor_dirty());
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(scene.surface->project_editor_confirm_visible());
+    expect_golden("project-editor-confirm.hash", scene.render_hash());
+}

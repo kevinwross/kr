@@ -381,6 +381,107 @@ std::string join_targets(const std::vector<std::string>& targets) {
     return text;
 }
 
+// The enabled target ids of a project in canonical order: the editor's target
+// checkboxes and its selected-target cursor both read this.
+std::vector<std::string> enabled_target_ids(const project::Project& model) {
+    std::vector<std::string> ids;
+    for (const std::string& id : project::target_ids()) {
+        if (model.targets.find(id) != model.targets.end()) {
+            ids.push_back(id);
+        }
+    }
+    return ids;
+}
+
+// The editor's field diagnostics are the shared model's, plus the one rule the
+// model deliberately leaves to the naming side: `name` is not a stored path, but
+// it names the default artifact (`<build_root>/<target>/debug/<name>.<target>`),
+// so a separator would turn one image name into a directory tree.
+project::Diagnostics validate_editor_draft(const project::Project& model,
+                                           std::string_view root) {
+    project::Diagnostics diagnostics = project::validate_project(model, root);
+    if (model.name.find('/') != std::string::npos ||
+        model.name.find('\\') != std::string::npos) {
+        diagnostics.add_error(
+            project::DiagnosticCode::InvalidValue, "name",
+            "the project name must not contain a path separator");
+    }
+    return diagnostics;
+}
+
+// The root-relative portable spelling of `absolute` when it stays under `root`;
+// empty when the path is outside the project (external sources are Phase 4's
+// explicit `external` list, not the editor's Add Files).
+std::string relative_to_root(std::string_view root,
+                             std::string_view absolute) {
+    if (root.empty() || absolute.empty()) {
+        return {};
+    }
+    if (!project::is_absolute_path(absolute)) {
+        return {};
+    }
+    std::error_code code;
+    const std::filesystem::path base =
+        std::filesystem::absolute(std::filesystem::path(host_path(root)), code)
+            .lexically_normal();
+    if (code) {
+        return {};
+    }
+    const std::filesystem::path file =
+        std::filesystem::path(host_path(absolute)).lexically_normal();
+    const std::filesystem::path relative = file.lexically_relative(base);
+    if (relative.empty()) {
+        return {};
+    }
+    const std::filesystem::path first = *relative.begin();
+    if (first == ".." || first == ".") {
+        return {};
+    }
+    return relative.generic_string();
+}
+
+// A comma-separated list field (include paths, defines) as the editor shows and
+// edits it. The document stores one array element per entry; the editor's
+// single-line control splits and trims so a typed "A=1, B=2" is two entries.
+std::string join_list_field(const std::vector<std::string>& values) {
+    std::string text;
+    for (const std::string& value : values) {
+        if (!text.empty()) {
+            text += ", ";
+        }
+        text += value;
+    }
+    return text;
+}
+
+std::vector<std::string> split_list_field(std::string_view text) {
+    std::vector<std::string> values;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t comma = text.find(',', start);
+        const std::size_t end =
+            comma == std::string_view::npos ? text.size() : comma;
+        std::size_t begin = start;
+        std::size_t finish = end;
+        while (begin < finish &&
+               (text[begin] == ' ' || text[begin] == '\t')) {
+            ++begin;
+        }
+        while (finish > begin &&
+               (text[finish - 1] == ' ' || text[finish - 1] == '\t')) {
+            --finish;
+        }
+        if (finish > begin) {
+            values.emplace_back(text.substr(begin, finish - begin));
+        }
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return values;
+}
+
 } // namespace
 
 struct DebuggerSurface::Impl {
@@ -443,6 +544,7 @@ struct DebuggerSurface::Impl {
         Reset,
         Load,
         Build,
+        Project,
         Kernel,
         StepOver,
         StepIn,
@@ -551,6 +653,87 @@ struct DebuggerSurface::Impl {
     bool wizard_key(const platform::Event& event);
     void wizard_click(const platform::Event& event);
     [[nodiscard]] const char* wizard_primary_label() const;
+
+    // --- Project manager editor (Phase 3) -----------------------------------
+    //
+    // The editor edits a copy of the open project: `saved` is the committed
+    // document, `draft` the user's working copy, and the dirty state is the
+    // model inequality. The document is re-parsed only by the host's load; this
+    // layer reuses the model's validator and the host's writer, never a parser.
+    enum class TargetField {
+        Output = 0,
+        Optimization,
+        Entry,
+        Base,
+        FarCalls,
+        Includes,
+        Defines,
+    };
+    struct ProjectEditorState {
+        bool open = false;
+        int tab = 0;  // 0 General, 1 Sources, 2 Targets, 3 Libraries, 4 Build
+        project::Project draft;
+        project::Project saved;
+        project::ProjectLocation location;
+        project::Diagnostics diagnostics;
+        // The last action failure or the first field diagnostic; empty while the
+        // draft is clean and the last action succeeded.
+        std::string error;
+        int general_field = 0;  // 0 name, 1 description, 2 build root
+        int source_cursor = 0;
+        int source_selected = -1;
+        int target_cursor = 0;  // index into enabled_target_ids(draft)
+        int target_row = 0;     // 0..2 enable, 3+ = TargetField override row
+        // One text edit in progress. `edit_field` is the tab-specific field index
+        // (general 0..2, targets TargetField) and `edit_buffer` is what the user
+        // is typing; Enter commits, Escape reverts.
+        bool editing = false;
+        int edit_field = -1;
+        std::string edit_buffer;
+        // Dirty-close confirmation (SAVE / DISCARD / CANCEL).
+        bool confirm = false;
+        int confirm_focus = 0;
+        // Build tab state. `last_good_images` records the last image a target
+        // built successfully, so a later failure can name what still loads.
+        std::vector<ProjectBuildStatus> build_results;
+        std::map<std::string, std::string> last_good_images;
+        std::string build_error;
+        std::string build_status;
+    };
+    ProjectEditorState editor;
+    [[nodiscard]] bool project_editor_available() const;
+    [[nodiscard]] bool project_editor_visible() const { return editor.open; }
+    [[nodiscard]] bool project_editor_dirty() const;
+    void open_project_editor(int tab);
+    void close_project_editor();
+    void project_editor_request_close();
+    void draw_project_editor(Canvas& canvas);
+    void draw_project_editor_confirm(Canvas& canvas);
+    bool project_editor_key(const platform::Event& event);
+    void project_editor_click(const platform::Event& event);
+    void project_editor_toggle_target(int index);
+    void project_editor_add_sources();
+    void project_editor_add_folder();
+    void project_editor_remove_source();
+    void project_editor_move_source(int delta);
+    void project_editor_begin_edit(int field);
+    void project_editor_commit_edit();
+    void project_editor_cancel_edit();
+    [[nodiscard]] std::string editor_field_value(int tab, int field) const;
+    void editor_set_field(int tab, int field, const std::string& value);
+    [[nodiscard]] std::vector<std::string> editor_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_source_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_target_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_override_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_library_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_build_rows() const;
+    [[nodiscard]] std::string editor_target_id() const;
+    [[nodiscard]] const project::TargetProfile* editor_profile() const;
+    project::TargetProfile* editor_profile();
+    bool project_editor_validate();
+    bool project_editor_save();
+    bool project_editor_save_as();
+    void project_editor_run_build(bool clean, bool all_targets);
     [[nodiscard]] std::vector<const SettingDescriptor*> visible_settings() const;
     // The group list only names groups the current advanced/search filter can
     // put at least one row in; an empty group (a retired setting's group) or a
@@ -896,6 +1079,13 @@ void DebuggerSurface::Impl::recompute_layout() {
     place(layout.toolbar_reset, "RESET");
     place(layout.toolbar_load, "LOAD");
     place(layout.toolbar_build, "BUILD");
+    // PROJECT is the manager's entry on a loaded project. Without an open
+    // project the button is absent and BUILD keeps its single-source meaning.
+    if (project_editor_available()) {
+        place(layout.toolbar_project, "PROJECT");
+    } else {
+        layout.toolbar_project = Rect{};
+    }
     layout.kernel_visible = host->supports_kernel_load();
     if (layout.kernel_visible) {
         place(layout.toolbar_kernel, "KERNEL");
@@ -1146,6 +1336,166 @@ void DebuggerSurface::Impl::recompute_layout() {
         layout.wizard_source_count,
         std::max(0, (wizard_footer_y - 44 - wizard_source_y) / 22));
 
+    // The project manager editor is a modal card like the wizard. Its tab strip
+    // and action buttons are fixed; the content rows are the active tab's rows,
+    // and both the draw path and the hit tests read the same count.
+    const int editor_width = std::min(1040, w - 40);
+    const int editor_height = std::min(720, h - 40);
+    layout.project_editor_panel =
+        Rect{(w - editor_width) / 2, (h - editor_height) / 2, editor_width,
+             editor_height};
+    const int editor_left = layout.project_editor_panel.x + 28;
+    const int editor_inner = editor_width - 56;
+    const std::array<std::string_view, 5> editor_tab_labels{
+        "GENERAL", "SOURCES", "TARGETS", "LIBRARIES", "BUILD"};
+    int editor_tab_x = editor_left;
+    for (std::size_t index = 0; index < editor_tab_labels.size(); ++index) {
+        const int tab_width =
+            Canvas::text_width(editor_tab_labels[index], FontRole::MonoSmall) +
+            24;
+        layout.project_editor_tabs[index] =
+            Rect{editor_tab_x, layout.project_editor_panel.y + 78, tab_width,
+                 26};
+        editor_tab_x += tab_width + 4;
+    }
+    layout.project_editor_content =
+        Rect{editor_left, layout.project_editor_panel.y + 108, editor_inner,
+             editor_height - 164};
+    // The row origin depends on the tab: General/Sources/Targets keep a section
+    // label or action strip above their rows; Libraries and Build are lists.
+    int editor_row_y = layout.project_editor_panel.y + 118;
+    int editor_row_step = 26;
+    switch (editor.tab) {
+    case 1:
+        editor_row_y = layout.project_editor_panel.y + 148;
+        editor_row_step = 22;
+        break;
+    case 2:
+        editor_row_y = layout.project_editor_panel.y + 210;
+        editor_row_step = 22;
+        break;
+    case 3:
+        editor_row_y = layout.project_editor_panel.y + 126;
+        editor_row_step = 22;
+        break;
+    case 4:
+        editor_row_y = layout.project_editor_panel.y + 156;
+        editor_row_step = 22;
+        break;
+    default:
+        break;
+    }
+    const std::vector<std::string> editor_content_rows = editor_rows();
+    layout.project_editor_row_count = std::min<int>(
+        static_cast<int>(editor_content_rows.size()),
+        static_cast<int>(layout.project_editor_rows.size()));
+    layout.project_editor_row_count =
+        std::min(layout.project_editor_row_count,
+                 std::max(0, (layout.project_editor_panel.y + editor_height -
+                              50 - editor_row_y) /
+                                 editor_row_step));
+    for (int index = 0; index < layout.project_editor_row_count; ++index) {
+        layout.project_editor_rows[static_cast<std::size_t>(index)] =
+            Rect{editor_left, editor_row_y + index * editor_row_step,
+                 editor_inner, editor_row_step - 2};
+    }
+    if (editor.tab == 2) {
+        // The enable checkbox is the small left-hand zone of each target row;
+        // clicking the rest of the row selects that target's override profile.
+        // The full row stays in `project_editor_rows` for the row highlight.
+        for (int index = 0; index < 3; ++index) {
+            layout.project_editor_target_checks[static_cast<std::size_t>(index)] =
+                Rect{editor_left, layout.project_editor_panel.y + 114 +
+                                      index * 28,
+                     26, 24};
+            layout.project_editor_rows[static_cast<std::size_t>(index)] =
+                Rect{editor_left, layout.project_editor_panel.y + 114 +
+                                      index * 28,
+                     editor_inner, 24};
+        }
+    } else {
+        for (Rect& check : layout.project_editor_target_checks) {
+            check = Rect{};
+        }
+    }
+    const auto editor_button = [](Rect& rect, int x, int y,
+                                  std::string_view label) {
+        const int width =
+            std::max(84, Canvas::text_width(label, FontRole::MonoSmall) + 20);
+        rect = Rect{x, y, width, 24};
+        return width;
+    };
+    int editor_x = editor_left;
+    if (editor.tab == 1) {
+        editor_x += editor_button(layout.project_editor_add_files, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "ADD FILES") + 8;
+        editor_x += editor_button(layout.project_editor_add_folder, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "ADD FOLDER") + 8;
+        editor_x += editor_button(layout.project_editor_remove, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "REMOVE") + 8;
+        editor_x += editor_button(layout.project_editor_move_up, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "MOVE UP") + 8;
+        editor_x += editor_button(layout.project_editor_move_down, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "MOVE DOWN") + 8;
+    } else {
+        layout.project_editor_add_files = Rect{};
+        layout.project_editor_add_folder = Rect{};
+        layout.project_editor_remove = Rect{};
+        layout.project_editor_move_up = Rect{};
+        layout.project_editor_move_down = Rect{};
+    }
+    if (editor.tab == 4) {
+        editor_x += editor_button(layout.project_editor_build, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "BUILD") + 8;
+        editor_x += editor_button(layout.project_editor_build_all, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "BUILD ALL") + 8;
+        editor_x += editor_button(layout.project_editor_clean, editor_x,
+                                  layout.project_editor_panel.y + 114,
+                                  "CLEAN") + 8;
+    } else {
+        layout.project_editor_build = Rect{};
+        layout.project_editor_build_all = Rect{};
+        layout.project_editor_clean = Rect{};
+    }
+    const int editor_footer_y =
+        layout.project_editor_panel.y + editor_height - 44;
+    int editor_right = layout.project_editor_panel.x + editor_width - 28;
+    const auto editor_footer_button = [&](Rect& rect, std::string_view label) {
+        const int width =
+            std::max(84, Canvas::text_width(label, FontRole::MonoSmall) + 20);
+        editor_right -= width;
+        rect = Rect{editor_right, editor_footer_y, width, 28};
+        editor_right -= 10;
+    };
+    editor_footer_button(layout.project_editor_cancel, "CANCEL");
+    editor_footer_button(layout.project_editor_save_as, "SAVE AS");
+    editor_footer_button(layout.project_editor_save, "SAVE");
+
+    // The dirty-close confirmation is a smaller card centred over the editor.
+    const int confirm_width = std::min(520, editor_width - 80);
+    const int confirm_height = 168;
+    layout.project_editor_confirm_panel =
+        Rect{(w - confirm_width) / 2, (h - confirm_height) / 2, confirm_width,
+             confirm_height};
+    int confirm_right = layout.project_editor_confirm_panel.x + confirm_width - 24;
+    const int confirm_y = layout.project_editor_confirm_panel.y + confirm_height - 48;
+    const auto confirm_button = [&](Rect& rect, std::string_view label) {
+        const int width =
+            std::max(90, Canvas::text_width(label, FontRole::MonoSmall) + 20);
+        confirm_right -= width;
+        rect = Rect{confirm_right, confirm_y, width, 28};
+        confirm_right -= 10;
+    };
+    confirm_button(layout.project_editor_confirm_cancel, "CANCEL");
+    confirm_button(layout.project_editor_confirm_discard, "DISCARD");
+    confirm_button(layout.project_editor_confirm_save, "SAVE");
 
     popup_rect = Rect{(w - 360) / 2, (h - 120) / 2, 360, 120};
     clamp_scrolls();
@@ -2155,6 +2505,10 @@ void DebuggerSurface::Impl::draw_toolbar(Canvas& canvas) {
                 ui::theme::kBorder);
     draw_button(canvas, layout.toolbar_build, "BUILD", ui::theme::kText,
                 ui::theme::kBorder);
+    if (!layout.toolbar_project.empty()) {
+        draw_button(canvas, layout.toolbar_project, "PROJECT", ui::theme::kText,
+                    ui::theme::kBorder);
+    }
     if (layout.kernel_visible) {
         draw_button(canvas, layout.toolbar_kernel, "KERNEL", ui::theme::kText,
                     ui::theme::kBorder);
@@ -2263,7 +2617,8 @@ std::string DebuggerSurface::Impl::status_line() const {
 }
 
 bool DebuggerSurface::Impl::chooser_shown() const {
-    return interactive && !program.loaded && error_text.empty() && !wizard.open;
+    return interactive && !program.loaded && error_text.empty() && !wizard.open &&
+           !editor.open;
 }
 
 int DebuggerSurface::Impl::chooser_recent_count() const {
@@ -2447,11 +2802,15 @@ void DebuggerSurface::Impl::chooser_open_project() {
         return;
     }
     // The surface does not build or load the project here (Phase 1's project
-    // build/CLI path owns that); a successful open only updates the history row,
-    // so the chooser re-describes the roots.
+    // build/CLI path owns that); a successful open updates the history row and
+    // opens the project manager so the user lands on the project, not the empty
+    // debugger surface.
     chooser_message = "project opened";
     projects_dirty = true;
     refresh_chooser_projects();
+    if (project_editor_available()) {
+        open_project_editor(0);
+    }
 }
 
 void DebuggerSurface::Impl::chooser_open_project_at(int index) {
@@ -2473,6 +2832,9 @@ void DebuggerSurface::Impl::chooser_open_project_at(int index) {
     chooser_message = "opened " + row.name;
     projects_dirty = true;
     refresh_chooser_projects();
+    if (project_editor_available()) {
+        open_project_editor(0);
+    }
 }
 
 void DebuggerSurface::Impl::chooser_new_project() {
@@ -3148,6 +3510,1109 @@ void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
     if (wizard.page > 0) {
         draw_chooser_button(canvas, layout.wizard_back, "BACK", false);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Project manager editor (docs/project-manager-plan.md §5.3, Phase 3)
+// ---------------------------------------------------------------------------
+
+bool DebuggerSurface::Impl::project_editor_available() const {
+    return host->open_project() != nullptr;
+}
+
+bool DebuggerSurface::Impl::project_editor_dirty() const {
+    return !(editor.draft == editor.saved);
+}
+
+void DebuggerSurface::Impl::open_project_editor(int tab) {
+    const project::Project* open = host->open_project();
+    if (open == nullptr) {
+        return;
+    }
+    editor = ProjectEditorState{};
+    editor.open = true;
+    editor.tab = std::clamp(tab, 0, 4);
+    editor.draft = *open;
+    editor.saved = *open;
+    editor.location = host->open_project_location();
+    // The editor is the active modal, so a stale wizard cannot draw behind it.
+    wizard = ProjectWizardState{};
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::close_project_editor() {
+    editor = ProjectEditorState{};
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_request_close() {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (project_editor_dirty()) {
+        editor.confirm = true;
+        editor.confirm_focus = 0;
+        recompute_layout();
+        return;
+    }
+    close_project_editor();
+}
+
+std::string DebuggerSurface::Impl::editor_target_id() const {
+    const std::vector<std::string> ids = enabled_target_ids(editor.draft);
+    if (ids.empty()) {
+        return {};
+    }
+    const int index =
+        std::clamp(editor.target_cursor, 0, static_cast<int>(ids.size()) - 1);
+    return ids[static_cast<std::size_t>(index)];
+}
+
+const project::TargetProfile* DebuggerSurface::Impl::editor_profile() const {
+    const std::string id = editor_target_id();
+    if (id.empty()) {
+        return nullptr;
+    }
+    const auto found = editor.draft.targets.find(id);
+    return found == editor.draft.targets.end() ? nullptr : &found->second;
+}
+
+project::TargetProfile* DebuggerSurface::Impl::editor_profile() {
+    const std::string id = editor_target_id();
+    if (id.empty()) {
+        return nullptr;
+    }
+    const auto found = editor.draft.targets.find(id);
+    return found == editor.draft.targets.end() ? nullptr : &found->second;
+}
+
+std::string DebuggerSurface::Impl::editor_field_value(int tab, int field) const {
+    if (tab == 0) {
+        switch (field) {
+        case 0: return editor.draft.name;
+        case 1: return editor.draft.description;
+        case 2: return editor.draft.build_root;
+        default: return {};
+        }
+    }
+    if (tab == 2) {
+        const project::TargetProfile* profile = editor_profile();
+        if (profile == nullptr) {
+            return {};
+        }
+        switch (static_cast<TargetField>(field)) {
+        case TargetField::Output: return profile->output;
+        case TargetField::Optimization: return profile->optimization;
+        case TargetField::Entry: return profile->entry;
+        case TargetField::Base: return profile->base;
+        case TargetField::FarCalls: return profile->far_calls ? "on" : "off";
+        case TargetField::Includes:
+            return join_list_field(profile->include_paths);
+        case TargetField::Defines: return join_list_field(profile->defines);
+        }
+        return {};
+    }
+    return {};
+}
+
+void DebuggerSurface::Impl::editor_set_field(int tab, int field,
+                                             const std::string& value) {
+    if (tab == 0) {
+        switch (field) {
+        case 0: editor.draft.name = value; break;
+        case 1: editor.draft.description = value; break;
+        case 2: editor.draft.build_root = value; break;
+        default: break;
+        }
+        return;
+    }
+    if (tab == 2) {
+        project::TargetProfile* profile = editor_profile();
+        if (profile == nullptr) {
+            return;
+        }
+        switch (static_cast<TargetField>(field)) {
+        case TargetField::Output: profile->output = value; break;
+        case TargetField::Optimization: profile->optimization = value; break;
+        case TargetField::Entry: profile->entry = value; break;
+        case TargetField::Base: profile->base = value; break;
+        case TargetField::FarCalls:
+            profile->far_calls =
+                value == "on" || value == "true" || value == "1";
+            break;
+        case TargetField::Includes:
+            profile->include_paths = split_list_field(value);
+            break;
+        case TargetField::Defines: profile->defines = split_list_field(value); break;
+        }
+    }
+}
+
+bool DebuggerSurface::Impl::project_editor_validate() {
+    editor.diagnostics =
+        validate_editor_draft(editor.draft, editor.location.root);
+    if (editor.diagnostics.has_errors()) {
+        editor.error = first_project_error_text(editor.diagnostics);
+        return false;
+    }
+    editor.error.clear();
+    return true;
+}
+
+void DebuggerSurface::Impl::project_editor_begin_edit(int field) {
+    editor.editing = true;
+    editor.edit_field = field;
+    editor.edit_buffer = editor_field_value(editor.tab, field);
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_commit_edit() {
+    if (!editor.editing) {
+        return;
+    }
+    const int tab = editor.tab;
+    const int field = editor.edit_field;
+    const std::string value = editor.edit_buffer;
+    editor.editing = false;
+    editor.edit_field = -1;
+    editor.edit_buffer.clear();
+    editor_set_field(tab, field, value);
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_cancel_edit() {
+    editor.editing = false;
+    editor.edit_field = -1;
+    editor.edit_buffer.clear();
+    recompute_layout();
+}
+
+std::vector<std::string> DebuggerSurface::Impl::editor_source_rows() const {
+    return editor.draft.sources;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::editor_target_rows() const {
+    std::vector<std::string> rows;
+    for (const std::string& id : project::target_ids()) {
+        rows.push_back(std::string(editor.draft.targets.find(id) !=
+                                           editor.draft.targets.end()
+                                       ? "[x] "
+                                       : "[ ] ") +
+                       id);
+    }
+    return rows;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::editor_override_rows() const {
+    const std::string id = editor_target_id();
+    if (id.empty()) {
+        return {"(no enabled target)"};
+    }
+    const project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return {"(no enabled target)"};
+    }
+    const auto field_row = [&](const char* label, TargetField field) {
+        const bool active =
+            editor.editing && editor.edit_field == static_cast<int>(field);
+        std::string value = active
+                                ? editor.edit_buffer + "_"
+                                : editor_field_value(2, static_cast<int>(field));
+        if (field == TargetField::Entry || field == TargetField::Base) {
+            if (value.empty()) {
+                value = "(toolchain default)";
+            }
+        } else if (field == TargetField::Output) {
+            if (value.empty()) {
+                value = "(default) " + project::resolve_output(editor.draft, id);
+            }
+        } else if (field == TargetField::Includes ||
+                   field == TargetField::Defines) {
+            if (value.empty()) {
+                value = "(none)";
+            }
+        }
+        return std::string(label) + ": " + value;
+    };
+    std::vector<std::string> rows;
+    rows.push_back(field_row("output", TargetField::Output));
+    rows.push_back(field_row("optimization", TargetField::Optimization));
+    rows.push_back(field_row("entry", TargetField::Entry));
+    rows.push_back(field_row("base", TargetField::Base));
+    rows.push_back(field_row("far_calls", TargetField::FarCalls));
+    rows.push_back(field_row("includes", TargetField::Includes));
+    rows.push_back(field_row("defines", TargetField::Defines));
+    return rows;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::editor_library_rows() const {
+    std::vector<std::string> rows;
+    for (const std::string& id : enabled_target_ids(editor.draft)) {
+        const auto found = editor.draft.targets.find(id);
+        if (found == editor.draft.targets.end()) {
+            continue;
+        }
+        const project::TargetProfile& profile = found->second;
+        std::string runtime;
+        if (profile.runtime == project::AutoMode::Auto) {
+            runtime = "runtime automatic (standard)";
+        } else {
+            runtime = "runtime manual (" +
+                      (profile.runtime_units.empty()
+                           ? std::string("none")
+                           : join_list_field(profile.runtime_units)) +
+                      ")";
+        }
+        std::string libraries;
+        if (profile.libraries == project::AutoMode::Auto) {
+            libraries = "libraries automatic (standard)";
+        } else {
+            libraries = "libraries manual (" +
+                        (profile.library_objects.empty()
+                             ? std::string("none")
+                             : join_list_field(profile.library_objects)) +
+                        ")";
+        }
+        rows.push_back(id + ": " + runtime + ", " + libraries);
+    }
+    if (rows.empty()) {
+        rows.push_back("(no enabled target)");
+    }
+    return rows;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::editor_build_rows() const {
+    std::vector<std::string> rows;
+    for (const ProjectBuildStatus& status : editor.build_results) {
+        if (status.clean) {
+            rows.push_back(status.target + ": clean" +
+                           (status.ok ? "" : " failed: " + status.error));
+            continue;
+        }
+        if (status.ok) {
+            rows.push_back(status.target + ": built " + status.image);
+            continue;
+        }
+        std::string preserved = status.preserved_image;
+        if (preserved.empty()) {
+            const auto found = editor.last_good_images.find(status.target);
+            if (found != editor.last_good_images.end()) {
+                preserved = found->second;
+            }
+        }
+        std::string row = status.target + ": failed: " +
+                          (status.error.empty() ? "build failed" : status.error);
+        if (!preserved.empty()) {
+            row += " (kept last good image " + preserved + ")";
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::editor_rows() const {
+    switch (editor.tab) {
+    case 0: {
+        const auto general_row = [&](const char* label, int field) {
+            const bool active = editor.editing && editor.edit_field == field;
+            return std::string(label) + ": " +
+                   (active ? editor.edit_buffer + "_"
+                           : editor_field_value(0, field));
+        };
+        return {general_row("name", 0), general_row("description", 1),
+                general_row("build root", 2)};
+    }
+    case 1:
+        return editor_source_rows();
+    case 2: {
+        std::vector<std::string> rows = editor_target_rows();
+        const std::vector<std::string> overrides = editor_override_rows();
+        rows.insert(rows.end(), overrides.begin(), overrides.end());
+        return rows;
+    }
+    case 3:
+        return editor_library_rows();
+    default:
+        return editor_build_rows();
+    }
+}
+
+void DebuggerSurface::Impl::project_editor_toggle_target(int index) {
+    const std::vector<std::string>& ids = project::target_ids();
+    if (index < 0 || index >= static_cast<int>(ids.size())) {
+        return;
+    }
+    const std::string& id = ids[static_cast<std::size_t>(index)];
+    if (editor.draft.targets.find(id) != editor.draft.targets.end()) {
+        editor.draft.targets.erase(id);
+    } else {
+        editor.draft.targets[id] = project::default_target_profile(id);
+    }
+    const std::vector<std::string> enabled = enabled_target_ids(editor.draft);
+    editor.target_cursor =
+        enabled.empty()
+            ? 0
+            : std::clamp(editor.target_cursor, 0,
+                         static_cast<int>(enabled.size()) - 1);
+    if (editor.target_row >= 3 &&
+        static_cast<std::size_t>(editor.target_row - 3) >=
+            static_cast<std::size_t>(TargetField::Defines) + 1) {
+        editor.target_row = 0;
+    }
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_add_sources() {
+    std::string file;
+    std::string error;
+    if (!host->choose_source_file_dialog(file, error)) {
+        if (!error.empty()) {
+            editor.error = error;
+        }
+        return;
+    }
+    const std::string relative = relative_to_root(editor.location.root, file);
+    if (relative.empty()) {
+        editor.error = "\"" + host_path(file) +
+                       "\" is outside the project root; external sources need "
+                       "an explicit external entry";
+        return;
+    }
+    if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
+                  relative) != editor.draft.sources.end()) {
+        editor.error = "sources: \"" + relative + "\" is already listed";
+        return;
+    }
+    editor.draft.sources.push_back(relative);
+    editor.source_selected = static_cast<int>(editor.draft.sources.size()) - 1;
+    editor.source_cursor = editor.source_selected;
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_add_folder() {
+    std::string folder;
+    std::string error;
+    if (!host->choose_folder_dialog(folder, error)) {
+        if (!error.empty()) {
+            editor.error = error;
+        }
+        return;
+    }
+    int added = 0;
+    int outside = 0;
+    for (const std::string& unit : scan_project_sources(folder)) {
+        const std::string absolute =
+            project::resolve_relative_path(folder, unit);
+        const std::string relative =
+            relative_to_root(editor.location.root, absolute);
+        if (relative.empty()) {
+            ++outside;
+            continue;
+        }
+        if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
+                      relative) != editor.draft.sources.end()) {
+            continue;
+        }
+        editor.draft.sources.push_back(relative);
+        ++added;
+    }
+    if (added == 0) {
+        editor.error = outside > 0
+                           ? "the selected folder is outside the project root; "
+                             "external sources need an explicit external entry"
+                           : "the selected folder holds no new supported sources";
+        return;
+    }
+    editor.source_selected = static_cast<int>(editor.draft.sources.size()) - 1;
+    editor.source_cursor = editor.source_selected;
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_remove_source() {
+    int index = editor.source_selected >= 0 ? editor.source_selected
+                                            : editor.source_cursor;
+    if (index < 0 ||
+        index >= static_cast<int>(editor.draft.sources.size())) {
+        return;
+    }
+    editor.draft.sources.erase(editor.draft.sources.begin() + index);
+    editor.source_selected = -1;
+    editor.source_cursor =
+        editor.draft.sources.empty()
+            ? 0
+            : std::min(index,
+                       static_cast<int>(editor.draft.sources.size()) - 1);
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_move_source(int delta) {
+    int index = editor.source_selected >= 0 ? editor.source_selected
+                                            : editor.source_cursor;
+    const int count = static_cast<int>(editor.draft.sources.size());
+    if (index < 0 || index >= count) {
+        return;
+    }
+    const int destination = index + delta;
+    if (destination < 0 || destination >= count) {
+        return;
+    }
+    std::swap(editor.draft.sources[static_cast<std::size_t>(index)],
+              editor.draft.sources[static_cast<std::size_t>(destination)]);
+    editor.source_selected = destination;
+    editor.source_cursor = destination;
+    recompute_layout();
+}
+
+bool DebuggerSurface::Impl::project_editor_save() {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (!project_editor_validate()) {
+        return false;
+    }
+    project::Diagnostics diagnostics;
+    std::string error;
+    if (!host->save_project(editor.draft, editor.location, diagnostics, error)) {
+        if (diagnostics.has_errors()) {
+            editor.diagnostics = std::move(diagnostics);
+            editor.error = first_project_error_text(editor.diagnostics);
+        } else {
+            editor.error =
+                error.empty() ? "cannot save the project" : error;
+        }
+        recompute_layout();
+        return false;
+    }
+    editor.saved = editor.draft;
+    editor.error.clear();
+    editor.build_status =
+        "saved " + std::string(project::kProjectFileName);
+    recompute_layout();
+    return true;
+}
+
+bool DebuggerSurface::Impl::project_editor_save_as() {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    std::string root;
+    std::string pick_error;
+    if (!host->choose_folder_dialog(root, pick_error)) {
+        if (!pick_error.empty()) {
+            editor.error = pick_error;
+            recompute_layout();
+        }
+        return false;
+    }
+    if (root.empty()) {
+        editor.error = "save as: choose a project folder";
+        recompute_layout();
+        return false;
+    }
+    project::Diagnostics diagnostics =
+        validate_editor_draft(editor.draft, root);
+    if (diagnostics.has_errors()) {
+        editor.diagnostics = std::move(diagnostics);
+        editor.error = first_project_error_text(editor.diagnostics);
+        recompute_layout();
+        return false;
+    }
+    project::ProjectLocation location;
+    std::string error;
+    if (!host->save_project_as(editor.draft, root, location, diagnostics,
+                               error)) {
+        if (diagnostics.has_errors()) {
+            editor.diagnostics = std::move(diagnostics);
+            editor.error = first_project_error_text(editor.diagnostics);
+        } else {
+            editor.error = error.empty() ? "cannot save the project" : error;
+        }
+        recompute_layout();
+        return false;
+    }
+    editor.location = location;
+    editor.saved = editor.draft;
+    editor.error.clear();
+    editor.build_status = "saved as " + display_folder(location.root);
+    project_editor_validate();
+    recompute_layout();
+    return true;
+}
+
+void DebuggerSurface::Impl::project_editor_run_build(bool clean,
+                                                     bool all_targets) {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (!project_editor_validate()) {
+        editor.build_status = "not built: fix the field errors first";
+        return;
+    }
+    std::vector<std::string> targets;
+    if (all_targets) {
+        targets = enabled_target_ids(editor.draft);
+    } else {
+        const std::string id = editor_target_id();
+        if (!id.empty()) {
+            targets.push_back(id);
+        }
+    }
+    if (targets.empty()) {
+        editor.error = "targets: enable at least one target";
+        editor.build_status = "nothing to build";
+        recompute_layout();
+        return;
+    }
+    std::vector<ProjectBuildStatus> results;
+    std::string error;
+    host->build_project(editor.draft, editor.location, targets, clean, results,
+                        error);
+    editor.build_results = results;
+    editor.build_error = error;
+    if (results.empty()) {
+        editor.error = error.empty() ? "the project build produced no result"
+                                     : error;
+        editor.build_status = "nothing was built";
+        recompute_layout();
+        return;
+    }
+    int succeeded = 0;
+    for (const ProjectBuildStatus& status : results) {
+        if (status.ok) {
+            ++succeeded;
+        }
+        if (clean) {
+            if (status.ok) {
+                editor.last_good_images.erase(status.target);
+            }
+        } else if (status.ok) {
+            editor.last_good_images[status.target] = status.image;
+        }
+    }
+    editor.error = error;
+    const int failed = static_cast<int>(results.size()) - succeeded;
+    editor.build_status =
+        std::string(clean ? "clean" : "build") + ": " +
+        std::to_string(succeeded) + " ok, " + std::to_string(failed) + " failed";
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
+    if (event.button != 0) {
+        return;
+    }
+    if (editor.confirm) {
+        if (layout.project_editor_confirm_save.contains(event.x, event.y)) {
+            if (project_editor_save()) {
+                close_project_editor();
+            }
+            return;
+        }
+        if (layout.project_editor_confirm_discard.contains(event.x, event.y)) {
+            close_project_editor();
+            return;
+        }
+        if (layout.project_editor_confirm_cancel.contains(event.x, event.y)) {
+            editor.confirm = false;
+            recompute_layout();
+        }
+        return;
+    }
+    for (std::size_t index = 0; index < layout.project_editor_tabs.size();
+         ++index) {
+        if (!layout.project_editor_tabs[index].contains(event.x, event.y)) {
+            continue;
+        }
+        if (editor.editing) {
+            project_editor_commit_edit();
+        }
+        editor.tab = static_cast<int>(index);
+        editor.editing = false;
+        editor.edit_field = -1;
+        editor.edit_buffer.clear();
+        project_editor_validate();
+        recompute_layout();
+        return;
+    }
+    if (layout.project_editor_save.contains(event.x, event.y)) {
+        project_editor_save();
+        return;
+    }
+    if (layout.project_editor_save_as.contains(event.x, event.y)) {
+        project_editor_save_as();
+        return;
+    }
+    if (layout.project_editor_cancel.contains(event.x, event.y)) {
+        project_editor_request_close();
+        return;
+    }
+
+    // Any row click settles an in-progress edit; a click on the edited row then
+    // re-opens it with its committed value.
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (editor.tab == 0) {
+        for (int index = 0; index < 3; ++index) {
+            if (layout.project_editor_rows[static_cast<std::size_t>(index)]
+                    .contains(event.x, event.y)) {
+                editor.general_field = index;
+                project_editor_begin_edit(index);
+                return;
+            }
+        }
+        return;
+    }
+    if (editor.tab == 1) {
+        if (layout.project_editor_add_files.contains(event.x, event.y)) {
+            project_editor_add_sources();
+            return;
+        }
+        if (layout.project_editor_add_folder.contains(event.x, event.y)) {
+            project_editor_add_folder();
+            return;
+        }
+        if (layout.project_editor_remove.contains(event.x, event.y)) {
+            project_editor_remove_source();
+            return;
+        }
+        if (layout.project_editor_move_up.contains(event.x, event.y)) {
+            project_editor_move_source(-1);
+            return;
+        }
+        if (layout.project_editor_move_down.contains(event.x, event.y)) {
+            project_editor_move_source(1);
+            return;
+        }
+        for (int index = 0; index < layout.project_editor_row_count; ++index) {
+            if (layout.project_editor_rows[static_cast<std::size_t>(index)]
+                    .contains(event.x, event.y)) {
+                editor.source_selected = index;
+                editor.source_cursor = index;
+                recompute_layout();
+                return;
+            }
+        }
+        return;
+    }
+    if (editor.tab == 2) {
+        for (int index = 0; index < 3; ++index) {
+            if (layout.project_editor_target_checks[static_cast<std::size_t>(
+                    index)]
+                    .contains(event.x, event.y)) {
+                editor.target_row = index;
+                project_editor_toggle_target(index);
+                return;
+            }
+        }
+        // Clicking the rest of an enabled target's row selects it: the override
+        // rows below switch to that target's profile.
+        const std::vector<std::string>& target_ids = project::target_ids();
+        for (int index = 0; index < 3; ++index) {
+            if (!layout.project_editor_rows[static_cast<std::size_t>(index)]
+                     .contains(event.x, event.y)) {
+                continue;
+            }
+            editor.target_row = index;
+            if (editor.draft.targets.find(target_ids[static_cast<std::size_t>(
+                    index)]) != editor.draft.targets.end()) {
+                int enabled_index = 0;
+                for (int earlier = 0; earlier < index; ++earlier) {
+                    if (editor.draft.targets.find(
+                            target_ids[static_cast<std::size_t>(earlier)]) !=
+                        editor.draft.targets.end()) {
+                        ++enabled_index;
+                    }
+                }
+                editor.target_cursor = enabled_index;
+            }
+            recompute_layout();
+            return;
+        }
+        if (editor_profile() == nullptr) {
+            return;
+        }
+        for (int field = 0; field <= static_cast<int>(TargetField::Defines);
+             ++field) {
+            const int row = 3 + field;
+            if (row >= layout.project_editor_row_count ||
+                !layout.project_editor_rows[static_cast<std::size_t>(row)]
+                     .contains(event.x, event.y)) {
+                continue;
+            }
+            editor.target_row = row;
+            if (field == static_cast<int>(TargetField::FarCalls)) {
+                project::TargetProfile* profile = editor_profile();
+                if (profile != nullptr) {
+                    profile->far_calls = !profile->far_calls;
+                }
+                project_editor_validate();
+                recompute_layout();
+            } else {
+                project_editor_begin_edit(field);
+            }
+            return;
+        }
+        return;
+    }
+    if (editor.tab == 4) {
+        if (layout.project_editor_build.contains(event.x, event.y)) {
+            project_editor_run_build(false, false);
+            return;
+        }
+        if (layout.project_editor_build_all.contains(event.x, event.y)) {
+            project_editor_run_build(false, true);
+            return;
+        }
+        if (layout.project_editor_clean.contains(event.x, event.y)) {
+            project_editor_run_build(true, true);
+            return;
+        }
+    }
+}
+
+bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
+    if (editor.confirm) {
+        if (event.key == platform::key::Escape) {
+            editor.confirm = false;
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::Tab ||
+            event.key == platform::key::Left) {
+            editor.confirm_focus = (editor.confirm_focus + 2) % 3;
+            return true;
+        }
+        if (event.key == platform::key::Right) {
+            editor.confirm_focus = (editor.confirm_focus + 1) % 3;
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            if (editor.confirm_focus == 0) {
+                if (project_editor_save()) {
+                    close_project_editor();
+                }
+            } else if (editor.confirm_focus == 1) {
+                close_project_editor();
+            } else {
+                editor.confirm = false;
+                recompute_layout();
+            }
+            return true;
+        }
+        return true;
+    }
+    if (editor.editing) {
+        if (event.key == platform::key::Escape) {
+            project_editor_cancel_edit();
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            project_editor_commit_edit();
+            return true;
+        }
+        if (event.key == platform::key::Backspace) {
+            if (!editor.edit_buffer.empty()) {
+                editor.edit_buffer.pop_back();
+                recompute_layout();
+            }
+            return true;
+        }
+        const int character = event_character(event);
+        if (character >= 32 && character < 127) {
+            editor.edit_buffer.push_back(static_cast<char>(character));
+            recompute_layout();
+        }
+        return true;
+    }
+    if (event.key == platform::key::Escape) {
+        project_editor_request_close();
+        return true;
+    }
+    if (event.key == platform::key::Tab) {
+        editor.tab = (editor.tab + 1) % 5;
+        editor.editing = false;
+        editor.edit_field = -1;
+        project_editor_validate();
+        recompute_layout();
+        return true;
+    }
+    if (editor.tab == 0) {
+        if (event.key == platform::key::Up || event.key == platform::key::Down) {
+            editor.general_field = (editor.general_field + 2) % 3;
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            project_editor_begin_edit(editor.general_field);
+            return true;
+        }
+        return true;
+    }
+    if (editor.tab == 1) {
+        const int count = static_cast<int>(editor.draft.sources.size());
+        if (count == 0) {
+            return true;
+        }
+        if (event.key == platform::key::Up) {
+            editor.source_cursor = std::max(0, editor.source_cursor - 1);
+            editor.source_selected = editor.source_cursor;
+            return true;
+        }
+        if (event.key == platform::key::Down) {
+            editor.source_cursor =
+                std::min(count - 1, editor.source_cursor + 1);
+            editor.source_selected = editor.source_cursor;
+            return true;
+        }
+        if (event.key == platform::key::Delete ||
+            event.key == platform::key::Backspace) {
+            project_editor_remove_source();
+            return true;
+        }
+        return true;
+    }
+    if (editor.tab == 2) {
+        const bool has_profile = editor_profile() != nullptr;
+        const int rows = has_profile
+                             ? 3 + static_cast<int>(TargetField::Defines) + 1
+                             : 3;
+        if (event.key == platform::key::Up) {
+            editor.target_row = std::max(0, editor.target_row - 1);
+            return true;
+        }
+        if (event.key == platform::key::Down) {
+            editor.target_row = std::min(rows - 1, editor.target_row + 1);
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            if (editor.target_row >= 3 && has_profile) {
+                const int field = editor.target_row - 3;
+                if (field == static_cast<int>(TargetField::FarCalls)) {
+                    project::TargetProfile* profile = editor_profile();
+                    if (profile != nullptr) {
+                        profile->far_calls = !profile->far_calls;
+                    }
+                    project_editor_validate();
+                    recompute_layout();
+                } else {
+                    project_editor_begin_edit(field);
+                }
+            } else if (editor.target_row < 3) {
+                project_editor_toggle_target(editor.target_row);
+            }
+            return true;
+        }
+        if (event_character(event) == ' ') {
+            if (editor.target_row < 3) {
+                project_editor_toggle_target(editor.target_row);
+            } else if (has_profile && editor.target_row - 3 ==
+                                          static_cast<int>(
+                                              TargetField::FarCalls)) {
+                project::TargetProfile* profile = editor_profile();
+                if (profile != nullptr) {
+                    profile->far_calls = !profile->far_calls;
+                }
+                project_editor_validate();
+                recompute_layout();
+            }
+            return true;
+        }
+        return true;
+    }
+    if (editor.tab == 4 && event.key == platform::key::Enter) {
+        project_editor_run_build(false, true);
+        return true;
+    }
+    return true;
+}
+
+void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
+    canvas.fill(Rect{0, 0, width, height}, ui::theme::kBackground);
+    const Rect card = layout.project_editor_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kBorder);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+
+    const int left = card.x + 28;
+    const int inner = card.width - 56;
+    const std::string name =
+        project::resolve_name(editor.draft, editor.location.root);
+    canvas.text(left, card.y + 14, "PROJECT", ui::theme::kText,
+                FontRole::UiBold, 2);
+    canvas.text(left + Canvas::text_width("PROJECT", FontRole::UiBold) * 2 + 20,
+                card.y + 20, clip(name, inner - 300, FontRole::UiBold),
+                ui::theme::kText, FontRole::UiBold);
+    if (project_editor_dirty()) {
+        canvas.text(card.x + card.width - 28 -
+                        Canvas::text_width("UNSAVED CHANGES", FontRole::MonoSmall),
+                    card.y + 24, "UNSAVED CHANGES", ui::theme::kBad,
+                    FontRole::MonoSmall);
+    } else {
+        canvas.text(card.x + card.width - 28 -
+                        Canvas::text_width("SAVED", FontRole::MonoSmall),
+                    card.y + 24, "SAVED", ui::theme::kDim, FontRole::MonoSmall);
+    }
+    canvas.text(left, card.y + 44,
+                clip("Root: " + display_folder(editor.location.root) +
+                         "   [read-only]",
+                     inner, FontRole::MonoSmall),
+                ui::theme::kDim, FontRole::MonoSmall);
+    const std::string file =
+        editor.location.file.empty()
+            ? std::string(project::kProjectFileName)
+            : std::filesystem::path(host_path(editor.location.file))
+                  .filename()
+                  .generic_string();
+    canvas.text(left, card.y + 60,
+                "File: " + file + "   Target: " +
+                    (editor_target_id().empty() ? "(none)"
+                                                : editor_target_id()),
+                ui::theme::kDim, FontRole::MonoSmall);
+    canvas.fill(Rect{left, card.y + 74, inner, 1}, ui::theme::kBorder);
+
+    // The tab strip.
+    const std::array<std::string_view, 5> tab_labels{
+        "GENERAL", "SOURCES", "TARGETS", "LIBRARIES", "BUILD"};
+    for (std::size_t index = 0; index < tab_labels.size(); ++index) {
+        const bool active = editor.tab == static_cast<int>(index);
+        const Rect& tab = layout.project_editor_tabs[index];
+        canvas.fill(tab, active ? ui::theme::kPanelAlt : ui::theme::kPanel);
+        canvas.frame(tab, active ? ui::theme::kAccent : ui::theme::kBorder);
+        canvas.text(tab.x + 8, tab.y + 6, tab_labels[index],
+                    active ? ui::theme::kText : ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    canvas.fill(Rect{left, card.y + 104, inner, 1}, ui::theme::kBorder);
+
+    // The active tab's rows are drawn uniformly; the tab-specific action strips
+    // and section labels are drawn around them.
+    const std::vector<std::string> rows = editor_rows();
+    if (editor.tab == 1) {
+        draw_chooser_button(canvas, layout.project_editor_add_files, "ADD FILES",
+                            false);
+        draw_chooser_button(canvas, layout.project_editor_add_folder,
+                            "ADD FOLDER", false);
+        draw_chooser_button(canvas, layout.project_editor_remove, "REMOVE",
+                            false);
+        draw_chooser_button(canvas, layout.project_editor_move_up, "MOVE UP",
+                            false);
+        draw_chooser_button(canvas, layout.project_editor_move_down, "MOVE DOWN",
+                            false);
+        if (rows.empty()) {
+            canvas.text(left, card.y + 154, "(no sources; use ADD FILES)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+    }
+    if (editor.tab == 2) {
+        const std::string selected = editor_target_id();
+        if (!selected.empty()) {
+            canvas.text(left, card.y + 196,
+                        "OVERRIDES  " + selected +
+                            "   (click a target row to switch)",
+                        ui::theme::kAccent, FontRole::MonoSmall);
+        } else {
+            canvas.text(left, card.y + 196,
+                        "OVERRIDES  (enable a target to edit its profile)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+    }
+    if (editor.tab == 3) {
+        canvas.text(left, card.y + 108, "RUNTIME AND LIBRARIES", ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    if (editor.tab == 4) {
+        draw_chooser_button(canvas, layout.project_editor_build, "BUILD", false);
+        draw_chooser_button(canvas, layout.project_editor_build_all,
+                            "BUILD ALL", false);
+        draw_chooser_button(canvas, layout.project_editor_clean, "CLEAN", false);
+        const std::string status =
+            editor.build_status.empty() ? "not built yet" : editor.build_status;
+        canvas.text(left + 400, card.y + 118,
+                    clip(status, inner - 400, FontRole::MonoSmall),
+                    editor.build_status.empty() ? ui::theme::kDim
+                                                : ui::theme::kText,
+                    FontRole::MonoSmall);
+        if (rows.empty()) {
+            canvas.text(left, card.y + 162,
+                        "(no build or clean result yet)", ui::theme::kDim,
+                        FontRole::MonoSmall);
+        }
+    }
+    for (int index = 0; index < layout.project_editor_row_count; ++index) {
+        const Rect row =
+            layout.project_editor_rows[static_cast<std::size_t>(index)];
+        const bool selected =
+            (editor.tab == 1 && editor.source_selected == index) ||
+            (editor.tab == 2 && editor.target_row == index);
+        if (selected) {
+            canvas.fill(row, ui::theme::kPanelAlt);
+        }
+        const bool editing_row =
+            editor.editing &&
+            ((editor.tab == 0 && editor.edit_field == index) ||
+             (editor.tab == 2 && editor.target_row == index &&
+              index >= 3 && editor.edit_field == index - 3));
+        if (editing_row) {
+            canvas.frame(row, ui::theme::kAccent);
+        }
+        const std::string& text = rows[static_cast<std::size_t>(index)];
+        const bool primary = editor.tab != 2 || index < 3;
+        canvas.text(row.x + 6, row.y + 3, clip(text, row.width - 12,
+                                               FontRole::MonoSmall),
+                    primary ? ui::theme::kText : ui::theme::kStats,
+                    FontRole::MonoSmall);
+    }
+
+    if (!editor.error.empty()) {
+        canvas.text(left, layout.project_editor_save.y - 24,
+                    clip("error: " + editor.error, inner, FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+    } else if (!editor.build_error.empty()) {
+        canvas.text(left, layout.project_editor_save.y - 24,
+                    clip("build: " + editor.build_error, inner,
+                         FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+    } else {
+        canvas.text(left, layout.project_editor_save.y - 24,
+                    "Tab: next tab.  Enter: edit.  Esc: close (asks to save).",
+                    ui::theme::kDim, FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.project_editor_cancel, "CANCEL", false);
+    draw_chooser_button(canvas, layout.project_editor_save_as, "SAVE AS",
+                        false);
+    draw_chooser_button(canvas, layout.project_editor_save, "SAVE", false);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_confirm(Canvas& canvas) {
+    if (!editor.confirm) {
+        return;
+    }
+    const Rect card = layout.project_editor_confirm_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.text(card.x + 24, card.y + 20, "UNSAVED PROJECT CHANGES",
+                ui::theme::kText, FontRole::UiBold);
+    canvas.text(card.x + 24, card.y + 50,
+                "Save your changes before closing the project manager?",
+                ui::theme::kDim, FontRole::MonoSmall);
+    const std::string detail =
+        "dirty fields: " + project::resolve_name(editor.draft,
+                                                 editor.location.root);
+    canvas.text(card.x + 24, card.y + 70, clip(detail, card.width - 48,
+                                               FontRole::MonoSmall),
+                ui::theme::kStats, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.project_editor_confirm_save, "SAVE",
+                        editor.confirm_focus == 0);
+    draw_chooser_button(canvas, layout.project_editor_confirm_discard,
+                        "DISCARD", editor.confirm_focus == 1);
+    draw_chooser_button(canvas, layout.project_editor_confirm_cancel, "CANCEL",
+                        editor.confirm_focus == 2);
 }
 
 void DebuggerSurface::Impl::draw_scrollbar(Canvas& canvas, SurfacePanel panel) {
@@ -4021,6 +5486,11 @@ void DebuggerSurface::Impl::draw_tooltip(Canvas& canvas) {
 
 void DebuggerSurface::Impl::render(Canvas& canvas) {
     canvas.clear(ui::theme::kBackground);
+    if (editor.open) {
+        draw_project_editor(canvas);
+        draw_project_editor_confirm(canvas);
+        return;
+    }
     if (wizard.open) {
         draw_project_wizard(canvas);
         return;
@@ -4078,6 +5548,10 @@ DebuggerSurface::Impl::ToolbarAction DebuggerSurface::Impl::toolbar_at(int x,
     if (layout.toolbar_reset.contains(x, y)) return ToolbarAction::Reset;
     if (layout.toolbar_load.contains(x, y)) return ToolbarAction::Load;
     if (layout.toolbar_build.contains(x, y)) return ToolbarAction::Build;
+    if (!layout.toolbar_project.empty() &&
+        layout.toolbar_project.contains(x, y)) {
+        return ToolbarAction::Project;
+    }
     if (layout.kernel_visible && layout.toolbar_kernel.contains(x, y)) {
         return ToolbarAction::Kernel;
     }
@@ -4137,6 +5611,13 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         }
         return;
     case ToolbarAction::Build:
+        // On an open project BUILD opens the manager's Build tab; a single-source
+        // session keeps the rebuild-and-reload meaning (docs/project-manager-plan
+        // §5.4).
+        if (project_editor_available()) {
+            open_project_editor(4);
+            return;
+        }
         // BUILD rebuilds a source program and reloads it; RESET restarts what is
         // already loaded.
         running = false;
@@ -4145,6 +5626,11 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         if (!host->reload(error) && !error.empty()) {
             error_text = error;
             host->show_error(error);
+        }
+        return;
+    case ToolbarAction::Project:
+        if (project_editor_available()) {
+            open_project_editor(0);
         }
         return;
     case ToolbarAction::StepOver:
@@ -4206,6 +5692,10 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
 }
 
 void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
+    if (editor.open) {
+        project_editor_click(event);
+        return;
+    }
     if (wizard.open) {
         wizard_click(event);
         return;
@@ -4755,6 +6245,13 @@ void DebuggerSurface::Impl::mouse_up() {
 }
 
 void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
+    if (editor.open) {
+        // The editor has no hover feedback; keep the debugger's panel focus and
+        // tooltips from surviving behind the modal.
+        chooser_hover = kChooserHitNone;
+        tooltip_visible = false;
+        return;
+    }
     if (wizard.open) {
         // The wizard has no hover feedback; keep a stale chooser hover from
         // surviving behind the modal.
@@ -4793,7 +6290,11 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
         } else if (over(layout.toolbar_load)) {
             text = "Open an image or build a source file";
         } else if (over(layout.toolbar_build)) {
-            text = "Rebuild the loaded source and reload it";
+            text = project_editor_available()
+                       ? "Build the project target (project manager)"
+                       : "Rebuild the loaded source and reload it";
+        } else if (over(layout.toolbar_project)) {
+            text = "Project manager: sources, targets, libraries and build";
         } else if (over(layout.toolbar_kernel)) {
             text = "Load the kernel and user program";
         } else if (over(layout.toolbar_over)) {
@@ -4938,6 +6439,9 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
 }
 
 void DebuggerSurface::Impl::wheel(const platform::Event& event) {
+    if (editor.open) {
+        return;
+    }
     if (chooser_shown()) {
         return;
     }
@@ -6010,6 +7514,9 @@ bool DebuggerSurface::Impl::settings_key(const platform::Event& event) {
 
 
 bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
+    if (editor.open) {
+        return project_editor_key(event);
+    }
     if (wizard.open) {
         return wizard_key(event);
     }
@@ -6623,6 +8130,77 @@ std::vector<std::string> DebuggerSurface::project_wizard_review() const {
     return impl_->wizard_review_lines();
 }
 
+bool DebuggerSurface::project_editor_visible() const {
+    return impl_->editor.open;
+}
+
+int DebuggerSurface::project_editor_tab() const {
+    return impl_->editor.tab;
+}
+
+std::string DebuggerSurface::project_editor_tab_title() const {
+    switch (impl_->editor.tab) {
+    case 0: return "GENERAL";
+    case 1: return "SOURCES";
+    case 2: return "TARGETS";
+    case 3: return "LIBRARIES";
+    default: return "BUILD";
+    }
+}
+
+std::string DebuggerSurface::project_editor_root() const {
+    return impl_->editor.location.root;
+}
+
+std::string DebuggerSurface::project_editor_name() const {
+    return project::resolve_name(impl_->editor.draft,
+                                 impl_->editor.location.root);
+}
+
+std::string DebuggerSurface::project_editor_error() const {
+    return impl_->editor.error;
+}
+
+bool DebuggerSurface::project_editor_dirty() const {
+    return impl_->project_editor_dirty();
+}
+
+bool DebuggerSurface::project_editor_confirm_visible() const {
+    return impl_->editor.confirm;
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_rows() const {
+    return impl_->editor_rows();
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_source_rows() const {
+    return impl_->editor_source_rows();
+}
+
+int DebuggerSurface::project_editor_source_count() const {
+    return static_cast<int>(impl_->editor.draft.sources.size());
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_target_rows() const {
+    return impl_->editor_target_rows();
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_override_rows() const {
+    return impl_->editor_override_rows();
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_library_rows() const {
+    return impl_->editor_library_rows();
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_build_rows() const {
+    return impl_->editor_build_rows();
+}
+
+std::string DebuggerSurface::project_editor_build_status() const {
+    return impl_->editor.build_status;
+}
+
 std::string DebuggerSurface::status_text() const {
     return impl_->status_line();
 }
@@ -6667,6 +8245,9 @@ void DebuggerSurface::tick() {
     // That is the documented split the startup chooser uses to tell the
     // interactive application from a golden capture.
     impl_->interactive = true;
+    if (impl_->editor.open) {
+        return;
+    }
     if (impl_->wizard.open) {
         return;
     }

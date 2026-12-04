@@ -1,15 +1,20 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "fake_debug_info.h"
 #include "fake_target.h"
+#include "krdbg/project.h"
 #include "krdbg/session.h"
 #include "krdbg/surface.h"
+#include "project_host.h"
 
 namespace krdbg::test {
 
@@ -70,6 +75,16 @@ public:
     // folder step through these exact IHostServices signatures. A test sets the
     // fields before a scene opens; nothing here touches the filesystem, so the
     // surface's own wizard creation is the only code under test that writes.
+    // A test sets `project_open_project`/`project_open_location` before an OPEN
+    // PROJECT click; the successful host action then exposes it to the surface,
+    // which opens the project manager on it.
+    void adopt_opened_project() {
+        if (project_open_project.has_value()) {
+            opened_project = project_open_project;
+            opened_location = project_open_location;
+        }
+    }
+
     bool open_project_dialog(std::string& error) override {
         ++open_project_dialog_calls;
         if (!project_open_ok) {
@@ -77,6 +92,7 @@ public:
             last_error = error;
             return false;
         }
+        adopt_opened_project();
         return true;
     }
     bool open_project(const std::string& root, std::string& error) override {
@@ -87,6 +103,7 @@ public:
             last_error = error;
             return false;
         }
+        adopt_opened_project();
         return true;
     }
     bool choose_new_project_folder(std::string& root, std::string& error) override {
@@ -113,6 +130,116 @@ public:
     }
     const std::vector<std::string>& recent_project_roots() const override {
         return recent_roots;
+    }
+
+    // --- Project manager editor (Phase 3) ------------------------------------
+    // The fake host exposes an opened project, commits saves through the shared
+    // writer (so a surface test can assert the on-disk round-trip), routes the
+    // editor's pickers through configurable fields, and answers a build with
+    // scripted per-target results. Nothing here compiles a program.
+    const krdbg::project::Project* open_project() const override {
+        return opened_project.has_value() ? &*opened_project : nullptr;
+    }
+    krdbg::project::ProjectLocation open_project_location() const override {
+        return opened_location;
+    }
+    bool save_project(const krdbg::project::Project& project,
+                      const krdbg::project::ProjectLocation& location,
+                      krdbg::project::Diagnostics& diagnostics,
+                      std::string& error) override {
+        ++save_project_calls;
+        if (!save_ok) {
+            error = save_error;
+            return false;
+        }
+        if (!krdbg::project::save_project_file(location.file, project,
+                                               diagnostics)) {
+            error = "cannot write the project file";
+            return false;
+        }
+        opened_project = project;
+        opened_location = location;
+        saved_projects.push_back(project);
+        return true;
+    }
+    bool save_project_as(const krdbg::project::Project& project,
+                         const std::string& root,
+                         krdbg::project::ProjectLocation& location,
+                         krdbg::project::Diagnostics& diagnostics,
+                         std::string& error) override {
+        ++save_project_as_calls;
+        if (!save_as_ok) {
+            error = save_as_error;
+            return false;
+        }
+        const std::string canonical =
+            krdbg::project::canonical_project_root(root);
+        location.root = canonical;
+        location.file = krdbg::project::resolve_project_file(canonical);
+        if (!krdbg::project::save_project_file(location.file, project,
+                                               diagnostics)) {
+            error = "cannot write the project file";
+            return false;
+        }
+        opened_project = project;
+        opened_location = location;
+        ++save_as_writes;
+        return true;
+    }
+    bool choose_folder_dialog(std::string& folder,
+                              std::string& error) override {
+        ++choose_folder_calls;
+        if (!choose_folder_ok) {
+            error = choose_folder_error;
+            return false;
+        }
+        folder = chosen_folder;
+        return true;
+    }
+    bool choose_source_file_dialog(std::string& file,
+                                   std::string& error) override {
+        ++choose_source_file_calls;
+        if (!choose_source_file_ok) {
+            error = choose_source_file_error;
+            return false;
+        }
+        file = chosen_source_file;
+        return true;
+    }
+    bool build_project(const krdbg::project::Project& project,
+                       const krdbg::project::ProjectLocation& location,
+                       const std::vector<std::string>& targets, bool clean,
+                       std::vector<krdbg::ProjectBuildStatus>& results,
+                       std::string& error) override {
+        ++build_project_calls;
+        last_build_targets = targets;
+        last_build_clean = clean;
+        last_build_project = project;
+        last_build_location = location;
+        if (!build_ok) {
+            results.clear();
+            error = build_error;
+            return false;
+        }
+        results.clear();
+        for (const std::string& target : targets) {
+            krdbg::ProjectBuildStatus status;
+            status.target = target;
+            status.clean = clean;
+            status.ok = true;
+            status.image = krdbg::project::resolve_output(project, target,
+                                                          location.root);
+            if (!next_build_ok) {
+                status.ok = false;
+                status.error = next_build_error;
+                const auto preserved = preserved_images.find(target);
+                if (preserved != preserved_images.end()) {
+                    status.preserved_image = preserved->second;
+                }
+            }
+            results.push_back(std::move(status));
+        }
+        return true;
     }
 
     bool kernel_supported = false;
@@ -142,6 +269,38 @@ public:
     bool remember_project_ok = true;
     std::vector<std::string> remembered_roots;
     std::vector<std::string> recent_roots;
+
+    // --- Project manager editor state ---------------------------------------
+    std::optional<krdbg::project::Project> project_open_project;
+    krdbg::project::ProjectLocation project_open_location;
+    std::optional<krdbg::project::Project> opened_project;
+    krdbg::project::ProjectLocation opened_location;
+    int save_project_calls = 0;
+    int save_project_as_calls = 0;
+    int save_as_writes = 0;
+    bool save_ok = true;
+    std::string save_error;
+    bool save_as_ok = true;
+    std::string save_as_error;
+    std::vector<krdbg::project::Project> saved_projects;
+    int choose_folder_calls = 0;
+    bool choose_folder_ok = false;
+    std::string chosen_folder;
+    std::string choose_folder_error;
+    int choose_source_file_calls = 0;
+    bool choose_source_file_ok = false;
+    std::string chosen_source_file;
+    std::string choose_source_file_error;
+    int build_project_calls = 0;
+    bool build_ok = true;
+    std::string build_error;
+    bool next_build_ok = true;
+    std::string next_build_error;
+    std::map<std::string, std::string> preserved_images;
+    std::vector<std::string> last_build_targets;
+    bool last_build_clean = false;
+    krdbg::project::Project last_build_project;
+    krdbg::project::ProjectLocation last_build_location;
 };
 
 // Owns the session, host and surface in the order the surface needs. `loaded`

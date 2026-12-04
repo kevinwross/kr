@@ -1,10 +1,12 @@
-# Projects in the krdbg startup chooser (Phase 2B)
+# Projects in krdbg: startup, wizard and manager (Phases 2-3)
 
-The debugger's startup screen and New Project wizard described by
-[`docs/project-manager-plan.md`](../../docs/project-manager-plan.md) §5.1-5.2.
+The debugger's startup screen, New Project wizard and project manager editor
+described by
+[`docs/project-manager-plan.md`](../../docs/project-manager-plan.md) §5.1-5.3.
 This page covers the surface half: what the chooser draws, what the wizard does,
-and which host hooks the surface calls. The project document schema, path rules
-and the build engine are in [`project.cpp`](../src/core/project.cpp),
+what the editor edits, and which host hooks the surface calls. The project
+document schema, path rules and the build engine are in
+[`project.cpp`](../src/core/project.cpp),
 [`project_builder.cpp`](../src/host/project_builder.cpp) and
 [`docs/project-manager-plan.md`](../../docs/project-manager-plan.md) §2-3/§6.
 
@@ -95,11 +97,62 @@ new project becomes the most recent PROJECTS row. A failure to record the root i
 reported in the card, but the written document is kept. The wizard never copies
 or rewrites sources.
 
-Phase 2B deliberately stops here: the project-manager editor tabs, source
-reordering, per-target overrides, Save As and the build/load status UI are Phase 3
-work ([`docs/project-manager-plan.md`](../../docs/project-manager-plan.md) §5.3,
-§10). Opening a project resolves its model through the host; building and loading
-it stays on the Phase 1 project build/CLI path.
+## Project manager editor (Phase 3)
+
+A loaded project gets a **PROJECT** toolbar action beside BUILD; BUILD itself
+opens the same editor on the Build tab when a project is open (a single-source
+session keeps BUILD's rebuild-and-reload meaning). OPEN PROJECT and every
+PROJECTS row also open the editor once the host reports the opened project, so
+the startup chooser is the other entry.
+
+The editor is a modal card showing the project name, `Root: <last two path
+components> [read-only]` and the project file name. It edits a *draft* model;
+`saved` is the committed document and the difference between the two is the
+dirty state. Nothing is written until SAVE or SAVE AS succeeds, and the shared
+model validator (`project::validate_project` plus the name-separator rule) runs
+before either action, so a field error blocks Save and Build and is printed as
+`field: message` above the footer.
+
+```text
+PROJECT  editor-project                          UNSAVED CHANGES
+Root: krdbg-editor-golden   [read-only]
+[General] [Sources] [Targets] [Libraries] [Build]
+name: editor-project
+description: ...
+build root: .krdbg/build
+                     [SAVE] [SAVE AS] [CANCEL]
+```
+
+- **General** - name, description and build root. Click a row (or focus it and
+  press Enter) to edit; typed characters go to an edit buffer, Enter commits and
+  Escape reverts.
+- **Sources** - the shared ordered list. ADD FILES asks the host file picker and
+  stores the file root-relative; ADD FOLDER scans a picked folder with the same
+  recursive scan the wizard uses; REMOVE / MOVE UP / MOVE DOWN edit the order.
+  A file outside the root is refused with a diagnostic (external sources remain
+  the document's explicit `external` list, Phase 4). The saved document keeps
+  the editor's order.
+- **Targets** - the three enable checkboxes (`[x] kr32` etc.). The selected
+  target's override rows cover output, optimization, entry, base, far_calls,
+  include paths and defines; far_calls toggles on click, the list fields are
+  comma-separated, and an empty output/entry/base shows its resolved default.
+- **Libraries** - per enabled target, the automatic standard runtime and
+  libraries, or the manual object lists a document may already name. Phase 3
+  displays them; editing the manual lists is Phase 4.
+- **Build** - BUILD (the selected target), BUILD ALL and CLEAN run through the
+  host's project builder. Each target gets a result row (`built <path>`,
+  `failed: <diagnostic>` or `clean`) and the last-good image a later failure
+  kept is named in the row. Build is blocked while the draft has field errors.
+
+SAVE writes the root project file through `project::save_project_file()`, i.e.
+the Phase-1 writer and root-aware validation. SAVE AS asks the host for a folder,
+validates the draft against that new root (a source that escapes it is refused
+with its field and nothing is written), writes there, adopts the new root and
+reports it to the host. Closing with a dirty draft asks SAVE / DISCARD / CANCEL;
+SAVE that fails leaves the editor open with the field error.
+
+Phase 4 still owns external command confirmation/execution from the editor,
+manual library/runtime lists, the incremental cache and load-after-build.
 
 ## Host hooks
 
@@ -115,6 +168,11 @@ the `override` keyword, though adding it there is welcome):
 | NEW PROJECT, `N`, CHOOSE FOLDER | `choose_new_project_folder(std::string& root, std::string& error)` |
 | after CREATE | `remember_project_root(const std::string& root, std::string& error)` |
 | PROJECTS list | `recent_project_roots()` |
+| PROJECT toolbar, BUILD toolbar | `open_project()`, `open_project_location()` |
+| SAVE | `save_project(project, location, diagnostics, error)` |
+| SAVE AS / ADD FOLDER | `choose_folder_dialog(folder, error)`, then `save_project_as(...)` |
+| ADD FILES | `choose_source_file_dialog(file, error)` |
+| BUILD, BUILD ALL, CLEAN | `build_project(project, location, targets, clean, results, error)` |
 
 The host keeps the native folder pickers (`platform::open_folder_dialog`), the
 recent-root store and its persistence; the surface keeps layout, drawing, the
@@ -131,10 +189,25 @@ Interaction rows in [`tests/test_surface.cpp`](../tests/test_surface.cpp):
 - `surface_new_project_wizard_reports_field_errors`
 - `surface_new_project_wizard_keyboard_navigation`
 - `surface_new_project_wizard_can_change_the_folder`
+- `surface_project_editor_opens_from_toolbar_and_switches_tabs`
+- `surface_project_editor_opens_from_chooser_open_project`
+- `surface_project_editor_edits_sources_and_saves_ordered_list`
+- `surface_project_editor_target_overrides_persist`
+- `surface_project_editor_selects_a_target_for_overrides`
+- `surface_project_editor_validation_blocks_save_and_build`
+- `surface_project_editor_dirty_close_prompts`
+- `surface_project_editor_dirty_close_can_save`
+- `surface_project_editor_save_as_updates_the_root`
+- `surface_project_editor_save_as_refuses_an_escaping_source`
+- `surface_project_editor_libraries_show_automatic_and_manual`
+- `surface_project_editor_build_status_and_last_good_image`
 
 Golden rows in [`tests/test_golden.cpp`](../tests/test_golden.cpp):
 `chooser.hash`, `chooser-projects.hash`, `wizard-project.hash`,
-`wizard-sources.hash`, `wizard-targets.hash`, `wizard-validation.hash` (plus the
-per-platform `-linux` variants). The wizard goldens use a fixed folder under the
-test build tree and the card names a folder by its last two path components, so
-no absolute path enters a hash.
+`wizard-sources.hash`, `wizard-targets.hash`, `wizard-validation.hash`,
+`project-editor-general.hash`, `project-editor-sources.hash`,
+`project-editor-targets.hash`, `project-editor-libraries.hash`,
+`project-editor-build.hash`, `project-editor-confirm.hash` (plus the
+per-platform `-linux` variants). The wizard and editor goldens use a fixed folder
+under the test build tree and show a folder by its last two path components, so
+no absolute checkout path enters a hash.
