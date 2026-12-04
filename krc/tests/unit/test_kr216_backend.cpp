@@ -947,7 +947,7 @@ TEST_CASE("kr216 keeps the reload when a real label separates the pair") {
     CHECK(assembly.find("LD R2, " + address_text) != std::string::npos);
 }
 
-TEST_CASE("kr216 tests a materialized boolean against the zero register") {
+TEST_CASE("kr216 materializes a boolean comparison that has a second reader") {
     Module module(krc::target::TargetId::Kr216);
     const auto i16 = module.types().int_type(16);
     auto* function = module.add_function(
@@ -963,14 +963,20 @@ TEST_CASE("kr216 tests a materialized boolean against the zero register") {
                             module.constant_int(i16, 0), "cmp");
     builder.create_cond_br(compare, when_true, when_false);
     builder.set_insert_point(when_true);
-    builder.create_ret(module.constant_int(i16, 1));
+    // A second reader keeps the comparison materialized in its frame slot, so the
+    // branch cannot compare the operands itself.
+    auto* widened = builder.create(Opcode::ZExt, i16, {compare}, "widened");
+    builder.create_ret(widened);
     builder.set_insert_point(when_false);
     builder.create_ret(module.constant_int(i16, 2));
 
     const auto assembly = emit_assembly(module);
-    // Both the ICmp and the CondBr test against zero name R0; nothing encodes an
-    // immediate `#0` compare any more.
+    // The comparison still writes its 0/1 result (the diamond's two moves) and the
+    // branch reloads and tests it: both compares name R0, nothing encodes an
+    // immediate `#0` compare.
     CHECK(count_of(assembly, "CMP R2, R0") == 2u);
+    CHECK(count_of(assembly, "MOV R2, R0") == 1u);
+    CHECK(count_of(assembly, "MOV R2, R1") == 1u);
     CHECK(count_of(assembly, "CMP R2, #0") == 0u);
     // The CondBr still branches to the false successor on a zero test and jumps to
     // the true successor otherwise, so the polarity and both successors survive.
@@ -1000,4 +1006,206 @@ TEST_CASE("kr216 compares a multiply's sign words against R0") {
     CHECK(count_of(assembly, "CMP R4, R0") == 1u);
     CHECK(count_of(assembly, "CMP R5, #0") == 0u);
     CHECK(count_of(assembly, "CMP R4, #0") == 0u);
+}
+
+// --- Comparison fusion into a conditional branch ---------------------------
+//
+// A comparison whose only reader is a conditional branch is compared in the
+// branch itself: the branch loads the operands and tests them with the same
+// condition the materialized compare used, the inverse of the predicate names the
+// false label so the true successor is still first, and the ICmp's 0/1 frame
+// store, reload and true/false move diamond disappear. A comparison with another
+// reader, and a wide comparison, keep the materialized boolean.
+
+namespace {
+
+// One parameter, one comparison against a constant, and a two-way branch into
+// blocks that return distinct constants. `compared_bits` selects the compared
+// width, `true_block_first` the block layout order, and `reverse` swaps the
+// branch's successors, so a test can pin the true/false successor order
+// independently of the layout.
+struct FusionProbe {
+    Module module{krc::target::TargetId::Kr216};
+    TypePtr i16 = module.types().int_type(16);
+    TypePtr compared = module.types().int_type(16);
+    IRBuilder builder{module.types()};
+    Function* function = nullptr;
+    Value* parameter = nullptr;
+    BasicBlock* entry = nullptr;
+    BasicBlock* when_true = nullptr;
+    BasicBlock* when_false = nullptr;
+
+    explicit FusionProbe(unsigned compared_bits = 16,
+                         bool true_block_first = true)
+        : compared(module.types().int_type(compared_bits)) {
+        function = module.add_function(
+            "probe", module.types().function_type(i16, {compared}),
+            Linkage::External);
+        parameter = function->add_parameter(compared, "value");
+        entry = function->add_block("entry");
+        if (true_block_first) {
+            when_true = function->add_block("then");
+            when_false = function->add_block("else");
+        } else {
+            when_false = function->add_block("else");
+            when_true = function->add_block("then");
+        }
+    }
+
+    Value* constant(std::int64_t value) {
+        return module.constant_int(compared, value);
+    }
+
+    std::string emit(ICmpPredicate predicate, Value* right,
+                     bool reverse = false,
+                     krc::backend::OptimizationLevel level =
+                         krc::backend::OptimizationLevel::O0) {
+        builder.set_insert_point(entry);
+        auto* compare = builder.create_icmp(predicate, parameter, right, "cmp");
+        builder.create_cond_br(compare,
+                               reverse ? when_false : when_true,
+                               reverse ? when_true : when_false);
+        builder.set_insert_point(when_true);
+        builder.create_ret(module.constant_int(i16, 7));
+        builder.set_insert_point(when_false);
+        builder.create_ret(module.constant_int(i16, 9));
+        return emit_assembly(module, level);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("kr216 fuses a single-reader comparison into the conditional branch") {
+    FusionProbe probe;
+    const auto assembly = probe.emit(ICmpPredicate::Ne, probe.constant(0));
+    // The ICmp materialization is gone: no compare diamond labels, no frame store
+    // of a boolean (the parameter home is the only store), and no 0/1 move.
+    CHECK(assembly.find(".Lcmp.") == std::string::npos);
+    CHECK(count_of(assembly, "ST [") == 1u);
+    CHECK(count_of(assembly, "MOV R2, R0") == 0u);
+    CHECK(count_of(assembly, "MOV R2, R1") == 0u);
+    // The branch compares the parameter itself against the zero register...
+    CHECK(count_of(assembly, "CMP R2, R0") == 1u);
+    // ...and Ne is false when equal: the inverse BEQ names the false label while
+    // the true successor is still the first jump.
+    CHECK(assembly.find("BEQ .Lcond.false.probe.") != std::string::npos);
+    CHECK(assembly.find("JMP .Lprobe.then") != std::string::npos);
+    CHECK(assembly.find("JMP .Lprobe.else") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps the conditional branch successor order when fusing") {
+    FusionProbe direct;
+    const auto direct_assembly = direct.emit(ICmpPredicate::Eq, direct.constant(0));
+    // The true successor is the first successor, so its jump is emitted first.
+    const auto direct_true = direct_assembly.find("JMP .Lprobe.then");
+    const auto direct_false = direct_assembly.find("JMP .Lprobe.else");
+    REQUIRE(direct_true != std::string::npos);
+    REQUIRE(direct_false != std::string::npos);
+    CHECK(direct_true < direct_false);
+    // Eq is false when unequal: BNE names the false label.
+    CHECK(direct_assembly.find("BNE .Lcond.false.probe.") != std::string::npos);
+
+    FusionProbe reversed;
+    const auto reversed_assembly =
+        reversed.emit(ICmpPredicate::Eq, reversed.constant(0), true);
+    // Swapping the successors swaps the two jumps and nothing else: the block that
+    // was the false successor is now the first jump.
+    const auto reversed_else = reversed_assembly.find("JMP .Lprobe.else");
+    const auto reversed_then = reversed_assembly.find("JMP .Lprobe.then");
+    REQUIRE(reversed_else != std::string::npos);
+    REQUIRE(reversed_then != std::string::npos);
+    CHECK(reversed_else < reversed_then);
+    CHECK(reversed_assembly.find("BNE .Lcond.false.probe.") != std::string::npos);
+}
+
+TEST_CASE("kr216 fuses signed and unsigned predicates against their own condition") {
+    struct FusionCase {
+        ICmpPredicate predicate;
+        std::string_view expected;
+        std::string_view opposite;
+    };
+    const FusionCase cases[] = {
+        {ICmpPredicate::Slt, "BGE .Lcond.false.probe.", "BCS .Lcond.false.probe."},
+        {ICmpPredicate::Sge, "BLT .Lcond.false.probe.", "BCC .Lcond.false.probe."},
+        {ICmpPredicate::Ult, "BCS .Lcond.false.probe.", "BGE .Lcond.false.probe."},
+        {ICmpPredicate::Ule, "BHI .Lcond.false.probe.", "BLE .Lcond.false.probe."},
+    };
+    for (const auto& test : cases) {
+        FusionProbe probe;
+        const auto assembly = probe.emit(test.predicate, probe.constant(0));
+        // Signed predicates keep the signed conditions and unsigned ones the
+        // borrow/carry conditions; the inverse condition is what names the false
+        // label.
+        CHECK(assembly.find(test.expected) != std::string::npos);
+        CHECK(assembly.find(test.opposite) == std::string::npos);
+        CHECK(assembly.find(".Lcmp.") == std::string::npos);
+    }
+}
+
+TEST_CASE("kr216 keeps a wide comparison materialized in the conditional branch") {
+    FusionProbe probe{32};
+    const auto assembly = probe.emit(ICmpPredicate::Eq, probe.constant(0x10000));
+    // A wide comparison is not fused: its multi-word ordering would have to move
+    // into the branch, so it keeps the materialized boolean and the branch reloads
+    // and tests that boolean against zero.
+    CHECK(assembly.find(".Lcmp.branch.probe.") != std::string::npos);
+    CHECK(assembly.find(".Lcmp.done.probe.") != std::string::npos);
+    CHECK(count_of(assembly, "MOV R2, R0") == 1u);
+    CHECK(count_of(assembly, "MOV R2, R1") == 1u);
+    // The word order is unchanged: the low word is 0 and is compared against R0
+    // before the high word, which is 1 and names R1.
+    const auto low = assembly.find("CMP R2, R0");
+    const auto high = assembly.find("CMP R2, R1");
+    REQUIRE(low != std::string::npos);
+    REQUIRE(high != std::string::npos);
+    CHECK(low < high);
+}
+
+TEST_CASE("kr216 fuses a comparison defined in another block into the branch") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "probe", module.types().function_type(i16, {i16, i16}), Linkage::External);
+    auto* left = function->add_parameter(i16, "a");
+    auto* right = function->add_parameter(i16, "b");
+    auto* entry = function->add_block("entry");
+    auto* decide = function->add_block("decide");
+    auto* when_true = function->add_block("then");
+    auto* when_false = function->add_block("else");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* compare = builder.create_icmp(ICmpPredicate::Slt, left, right, "cmp");
+    builder.create_br(decide);
+    builder.set_insert_point(decide);
+    builder.create_cond_br(compare, when_true, when_false);
+    builder.set_insert_point(when_true);
+    builder.create_ret(module.constant_int(i16, 7));
+    builder.set_insert_point(when_false);
+    builder.create_ret(module.constant_int(i16, 9));
+
+    const auto assembly = emit_assembly(module);
+    // The comparison is emitted where its only reader is, not where the ICmp
+    // stood: the entry block only jumps to `decide` and no boolean is materialized.
+    CHECK(assembly.find(".Lcmp.") == std::string::npos);
+    CHECK(count_of(assembly, "MOV R2, R0") == 0u);
+    CHECK(count_of(assembly, "MOV R2, R1") == 0u);
+    // Slt is false when a >= b: BGE names the false label.
+    CHECK(assembly.find("BGE .Lcond.false.probe.") != std::string::npos);
+    CHECK(assembly.find("JMP .Lprobe.then") != std::string::npos);
+    CHECK(assembly.find("JMP .Lprobe.else") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps the fused comparison through the -O2 text passes") {
+    FusionProbe probe;
+    const auto assembly = probe.emit(
+        ICmpPredicate::Ne, probe.constant(0), false,
+        krc::backend::OptimizationLevel::O2);
+    // The peephole passes run over the fused text and must not reintroduce the
+    // boolean: still one compare, no diamond labels and no 0/1 move.
+    CHECK(assembly.find(".Lcmp.") == std::string::npos);
+    CHECK(count_of(assembly, "CMP R2, R0") == 1u);
+    CHECK(count_of(assembly, "MOV R2, R0") == 0u);
+    CHECK(count_of(assembly, "MOV R2, R1") == 0u);
+    // Ne is false when equal, so the branch names the true block when unequal.
+    CHECK(assembly.find("BNE .Lprobe.then") != std::string::npos);
 }

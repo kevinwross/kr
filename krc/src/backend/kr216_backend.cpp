@@ -1000,6 +1000,43 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     }
 
     const auto folded_geps = collect_folded_geps(function);
+    // A comparison whose only reader is a conditional branch needs no
+    // materialized boolean. The branch emits the compare itself and the ICmp is
+    // skipped, which removes the 0/1 frame store, the reload of that store and
+    // the true/false move diamond around it. A comparison with any other reader
+    // keeps the materialized form, and a wide comparison is left to it too:
+    // moving the multi-word high-to-low ordering into the branch is a separate
+    // change, so only the one-word compare (every comparison in the measured
+    // code) fuses. The fused compare also names R0/R1 for a 0/1 constant, which
+    // is where the constant-register fold reaches the branch.
+    std::unordered_map<const ir::Value*, std::size_t> use_count;
+    for (const auto& block : function.blocks) {
+        if (!block) continue;
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) continue;
+            for (const ir::Value* operand : instruction->operands) {
+                if (operand != nullptr) ++use_count[operand];
+            }
+        }
+    }
+    std::unordered_set<const ir::Instruction*> direct_icmp;
+    for (const auto& block : function.blocks) {
+        if (!block) continue;
+        for (const auto& instruction : block->instructions) {
+            if (!instruction || instruction->opcode != ir::Opcode::CondBr ||
+                instruction->operands.empty()) {
+                continue;
+            }
+            const auto* condition =
+                dynamic_cast<const ir::Instruction*>(instruction->operands[0]);
+            if (condition != nullptr && condition->opcode == ir::Opcode::ICmp &&
+                condition->operands.size() >= 2 &&
+                !is_wide(condition->operands[0]->type) &&
+                use_count[condition] == 1) {
+                direct_icmp.insert(condition);
+            }
+        }
+    }
     const auto memory_operand = [](std::string_view reg, std::int64_t offset) {
         std::string address = "[";
         address += reg;
@@ -1582,6 +1619,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 break;
             }
             case ir::Opcode::ICmp: {
+                if (direct_icmp.count(instruction.get()) != 0) {
+                    // The CondBr emits this comparison directly.
+                    break;
+                }
                 if (is_wide(instruction->operands[0]->type)) {
                     if (instruction->icmp_predicate != ir::ICmpPredicate::Eq &&
                         instruction->icmp_predicate != ir::ICmpPredicate::Ne) {
@@ -1856,6 +1897,48 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 if (instruction->successors.size() < 2) {
                     error = "kr216 conditional branch needs two destinations";
                     return;
+                }
+                {
+                    const auto* condition =
+                        instruction->operands.empty()
+                            ? nullptr
+                            : dynamic_cast<const ir::Instruction*>(
+                                  instruction->operands[0]);
+                    if (condition != nullptr && direct_icmp.count(condition) != 0) {
+                        // The comparison's only reader: compare its operands here
+                        // and branch straight to the two successors. The inverse
+                        // of the predicate names the false label, so the true
+                        // successor stays first, exactly as the
+                        // materialized-boolean path below branches on its zero
+                        // test.
+                        load_word(condition->operands[0], "R2");
+                        const auto compared =
+                            compare_second_register(condition->operands[1]);
+                        out += "    CMP R2, " + compared + "\n";
+                        std::string inverse = "BNE";
+                        switch (condition->icmp_predicate) {
+                        case ir::ICmpPredicate::Eq: inverse = "BNE"; break;
+                        case ir::ICmpPredicate::Ne: inverse = "BEQ"; break;
+                        case ir::ICmpPredicate::Ult: inverse = "BCS"; break;
+                        case ir::ICmpPredicate::Ule: inverse = "BHI"; break;
+                        case ir::ICmpPredicate::Ugt: inverse = "BLS"; break;
+                        case ir::ICmpPredicate::Uge: inverse = "BCC"; break;
+                        case ir::ICmpPredicate::Slt: inverse = "BGE"; break;
+                        case ir::ICmpPredicate::Sle: inverse = "BGT"; break;
+                        case ir::ICmpPredicate::Sgt: inverse = "BLE"; break;
+                        case ir::ICmpPredicate::Sge: inverse = "BLT"; break;
+                        }
+                        const auto false_label = ".Lcond.false." +
+                                                 function.name + "." +
+                                                 std::to_string(synthetic_label++);
+                        out += "    " + inverse + " " + false_label + "\n";
+                        out += "    JMP " + label_for(*instruction->successors[0]) +
+                               "\n";
+                        out += false_label + ":\n";
+                        out += "    JMP " + label_for(*instruction->successors[1]) +
+                               "\n";
+                        break;
+                    }
                 }
                 load_word(instruction->operands[0], "R2");
                 compare_zero("R2");
