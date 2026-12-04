@@ -119,7 +119,8 @@ public:
     bool remember_project_root(const std::string& root, std::string& error) override {
         remembered_roots.push_back(root);
         if (!remember_project_ok) {
-            error = "cannot save recent projects";
+            error = remember_project_error.empty() ? "cannot save recent projects"
+                                                   : remember_project_error;
             return false;
         }
         if (std::find(recent_roots.begin(), recent_roots.end(), root) ==
@@ -340,6 +341,7 @@ public:
     std::string new_project_error;
     int new_project_calls = 0;
     bool remember_project_ok = true;
+    std::string remember_project_error;
     std::vector<std::string> remembered_roots;
     std::vector<std::string> recent_roots;
 

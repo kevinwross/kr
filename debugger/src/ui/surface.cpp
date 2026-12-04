@@ -1262,15 +1262,17 @@ void DebuggerSurface::Impl::recompute_layout() {
     // its controls are fixed here so interaction tests hit-test the layout. The
     // rows it cannot fit at the current window height are simply not drawn or
     // hit-tested: the counts below are the contract for both.
-    const int chooser_width = std::min(std::max(460, w * 42 / 100), w - 60);
+    const int chooser_width =
+        std::min(std::max(560, w * 60 / 100), w - 40);
     // The card is as tall as its sections need (up to a modal maximum), so an
     // empty history does not leave half a card of dead space.
     const int chooser_natural_height =
         276 + std::min(chooser_project_count(), kMaxChooserProjects) * 24 +
         (chooser_project_count() == 0 ? 30 : 22) +
-        std::min(chooser_recent_count(), kMaxRecentFiles) * 26 + 74;
+        std::min(chooser_recent_count(), kMaxRecentFiles) * 26 + 74 +
+        (chooser_message.empty() ? 0 : 36);
     const int chooser_height =
-        std::max(360, std::min({560, h - 60,
+        std::max(360, std::min({620, h - 40,
                                 std::max(420, chooser_natural_height)}));
     layout.chooser_panel = Rect{(w - chooser_width) / 2,
                                 (h - chooser_height) / 2, chooser_width,
@@ -1293,7 +1295,8 @@ void DebuggerSurface::Impl::recompute_layout() {
         Rect{chooser_left, chooser_button_y + 72, 140, 30};
     const int chooser_project_y = layout.chooser_panel.y + 276;
     const int chooser_footer_top =
-        layout.chooser_panel.y + chooser_height - 56;
+        layout.chooser_panel.y + chooser_height -
+        (chooser_message.empty() ? 56 : 94);
     // The rows fit the space between the fixed top section and the footer. The
     // PROJECTS list keeps the rows it has and RECENT FILES takes what is left: a
     // session list is easier to drop a row from than the project history.
@@ -3057,11 +3060,46 @@ void DebuggerSurface::Impl::draw_chooser(Canvas& canvas) {
     }
 
     if (!chooser_message.empty()) {
-        canvas.text(left, card.y + card.height - 52,
-                    clip(chooser_message, inner, FontRole::MonoSmall),
-                    chooser_message_error ? ui::theme::kBad
-                                          : ui::theme::kStats,
-                    FontRole::MonoSmall);
+        // Wrap long diagnostics (usually a settings-file path) instead of
+        // clipping them at the card edge. Two lines are reserved by the layout;
+        // a third is allowed to use the gap above them.
+        std::vector<std::string> lines;
+        std::string current;
+        std::size_t begin = 0;
+        while (begin < chooser_message.size() && lines.size() < 3) {
+            const std::size_t space = chooser_message.find(' ', begin);
+            const std::size_t end =
+                space == std::string::npos ? chooser_message.size() : space;
+            const std::string word = chooser_message.substr(begin, end - begin);
+            const std::string candidate =
+                current.empty() ? word : current + " " + word;
+            if (!current.empty() &&
+                Canvas::text_width(candidate, FontRole::MonoSmall) > inner) {
+                lines.push_back(current);
+                current = word;
+            } else {
+                current = candidate;
+            }
+            if (space == std::string::npos) {
+                break;
+            }
+            begin = space + 1;
+        }
+        if (!current.empty() && lines.size() < 3) {
+            lines.push_back(current);
+        }
+        const int line_step =
+            Canvas::text_height(FontRole::MonoSmall) + 2;
+        const int last_y = card.y + card.height - 52;
+        const int first_y = last_y - static_cast<int>(lines.size() - 1) * line_step;
+        for (std::size_t index = 0; index < lines.size(); ++index) {
+            canvas.text(left,
+                        first_y + static_cast<int>(index) * line_step,
+                        clip(lines[index], inner, FontRole::MonoSmall),
+                        chooser_message_error ? ui::theme::kBad
+                                              : ui::theme::kStats,
+                        FontRole::MonoSmall);
+        }
     }
     const std::string footer =
         "--load <path> on the command line also starts a session";

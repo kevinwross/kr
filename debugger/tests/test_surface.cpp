@@ -1974,6 +1974,35 @@ KRDBG_TEST(surface_new_project_wizard_creates_a_valid_project) {
     CHECK(projects.at(0).find(name) != std::string::npos);
 }
 
+// A failed recent-project save must keep the project and show the complete
+// diagnostic; the startup card widens and wraps long paths instead of clipping
+// them at the panel edge.
+KRDBG_TEST(surface_new_project_wizard_shows_full_recent_save_error) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+    const std::string long_error =
+        "cannot write C:\\Users\\kevin\\AppData\\Roaming\\krdbg\\settings.json";
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    scene.host.remember_project_ok = false;
+    scene.host.remember_project_error = long_error;
+    open_new_project_wizard(scene, root);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
+
+    CHECK(!scene.surface->project_wizard_visible());
+    CHECK(scene.surface->chooser_visible());
+    CHECK(std::filesystem::exists(directory.child("project.krproj")));
+    CHECK(scene.surface->chooser_message().find(long_error) !=
+          std::string::npos);
+    CHECK(scene.surface->layout().chooser_panel.width >= 800);
+    CHECK(scene.render_hash() != 0U);
+}
+
 // Validation keeps the wizard open, names the offending field and writes nothing;
 // fixing the field then creates the project.
 KRDBG_TEST(surface_new_project_wizard_reports_field_errors) {
