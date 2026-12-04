@@ -5215,3 +5215,5 @@ Newest entries at the bottom. Use the local time zone.
 - **2026-12-03T21:50:00-08:00** — **kr32 null and LEA+ADD folding.** Null comparisons inline zero; GEP constant offsets fold into the base LEA, with a guarded text pass for bitcast residue. Null sites 24→0 and LEA+ADD pairs 39→0; four-source -O2 drops 65 instructions.
 
 - **2026-12-03T22:24:00-08:00** — **Boolean-chain collapse and block reordering.** Collapsed link-shaped joins, added single-branch materialization for returned/wide comparisons and a greedy block layout. Four sources 4801→4687 instructions/22972→22060 bytes; libc 15414→14828 and 81→0 diamonds; irreducible pairs 39→0 audit, 213→43 libc.
+
+- **2026-12-03T22:55:00-08:00** — **kr32 -O1 alloca coalescing.** An -O1-only layout alias removes parameter-home duplicates while preserving V/W records; 127/127 candidates, instructions 5380→4874 and frame 6496→5536 on the audit set. O2/Os output is byte-identical.

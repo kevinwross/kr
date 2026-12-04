@@ -438,6 +438,91 @@ TEST_CASE("KR216 keeps a loaded parameter alloca") {
           std::string::npos);
 }
 
+// The `-O1`-only parameter home. Four parameters make the duplicate home visible
+// in the frame: one word each is 24 bytes, while a second word per parameter
+// plus the alloca's own pointer word is 56. A one-parameter function rounds to
+// the same frame either way.
+constexpr const char* kFourParameters =
+    "int passthrough4(int a, int b, int c, int d) { return 0; }\n";
+
+const krc::ir::Function* find_ir_function(const krc::ir::Module& module,
+                                       std::string_view name) {
+    for (const auto& function : module.functions()) {
+        if (function && function->name == std::string(name)) {
+            return function.get();
+        }
+    }
+    return nullptr;
+}
+
+TEST_CASE("KR32 coalesces a store-only parameter alloca at -O1") {
+    const auto generated = generate(kFourParameters);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    const auto* function = find_ir_function(*generated.module, "passthrough4");
+    REQUIRE(function != nullptr);
+    // One object word per parameter and no alloca words at all.
+    CHECK(backend.frame_bytes(*function) == 24u);
+    CHECK(assembly->find("ADJSP #-24") != std::string::npos);
+    CHECK(assembly->find("ADJSP #-56") == std::string::npos);
+    // The parameter's own `V` record keeps naming the ABI home, so the debugger
+    // sees the same slot with or without the duplicate copy.
+    CHECK(backend.debug_info().find("V passthrough4 a 8 i32 4") !=
+          std::string::npos);
+    CHECK(backend.debug_info().find("V passthrough4 d 20 i32 4") !=
+          std::string::npos);
+    // The copy read the ABI home; with the alias it is the only read of that
+    // home in this function, so it disappears too.
+    CHECK(assembly->find("LOAD R0, [R7 + 8]") == std::string::npos);
+}
+
+TEST_CASE("KR32 keeps a loaded parameter alloca at -O1") {
+    const auto generated = generate("int read_two(int *p, int *q) { return *p + *q; }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    const auto* function = find_ir_function(*generated.module, "read_two");
+    REQUIRE(function != nullptr);
+    // Two parameter homes, two alloca objects and two pointer words; at `-O1`
+    // the loaded values themselves stay in registers, so only the alloca homes
+    // are reserved. The loads read those allocas and the copy stays.
+    CHECK(backend.frame_bytes(*function) == 40u);
+    CHECK(assembly->find("ADJSP #-40") != std::string::npos);
+}
+
+TEST_CASE("KR32 leaves the store-only parameter alloca to -O1") {
+    // The transform is -O1-only: -O0 is the frame-per-value level, and -O2/-Os
+    // remove the alloca in the IR pipeline before the backend sees it, so a
+    // store-only alloca that does reach this backend at either level keeps its
+    // second home rather than silently changing the level's output.
+    for (const auto level : {krc::backend::OptimizationLevel::O0,
+                             krc::backend::OptimizationLevel::O2}) {
+        const auto generated = generate(kFourParameters);
+        REQUIRE(generated.module);
+        const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+        krc::backend::Kr32Backend backend(*generated.module, profile, level);
+        std::string assembly_error;
+        const auto assembly = backend.emit(assembly_error);
+        REQUIRE_MESSAGE(assembly, assembly_error);
+        const auto* function = find_ir_function(*generated.module, "passthrough4");
+        REQUIRE(function != nullptr);
+        CHECK(backend.frame_bytes(*function) == 56u);
+        CHECK(assembly->find("ADJSP #-56") != std::string::npos);
+        CHECK(assembly->find("ADJSP #-24") == std::string::npos);
+    }
+}
+
 TEST_CASE("KR216 folds constant compare operands into R0 and R1") {
     const auto generated = generate_for(
         "int eq_zero(int x) { return x == 0; }\n"

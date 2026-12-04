@@ -573,6 +573,112 @@ std::string Kr32Backend::escape_string(const std::vector<std::uint8_t>& bytes) c
     return result;
 }
 
+std::unordered_map<const ir::Instruction*, const ir::Instruction*>
+Kr32Backend::parameter_alloca_aliases(const ir::Function& function) const {
+    std::unordered_map<const ir::Instruction*, const ir::Instruction*> aliases;
+    // The promotion that removes these allocas at `-O2`/`-Os` would delete the
+    // recorded variable's debug home; `-O1` keeps the home and aliases the object
+    // onto it instead, so the transform belongs to the level that lacks the pass.
+    if (level_ != OptimizationLevel::O1 || function.parameters.empty() ||
+        (function.type != nullptr && function.type->variadic) ||
+        function.blocks.empty()) {
+        return aliases;
+    }
+    std::unordered_set<const ir::Value*> parameters;
+    for (const auto& parameter : function.parameters) {
+        if (parameter != nullptr) {
+            parameters.insert(parameter.get());
+        }
+    }
+    // A candidate has exactly one use, so count every operand and phi edge of
+    // every alloca: a load, an address escape or a second store all refuse it.
+    std::unordered_map<const ir::Value*, std::size_t> uses;
+    std::unordered_map<const ir::Instruction*, const ir::Instruction*> stores;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr) {
+                continue;
+            }
+            for (std::size_t index = 0; index < instruction->operands.size(); ++index) {
+                const auto* alloca =
+                    dynamic_cast<const ir::Instruction*>(instruction->operands[index]);
+                if (alloca == nullptr || alloca->opcode != ir::Opcode::Alloca) {
+                    continue;
+                }
+                ++uses[alloca];
+                if (instruction->opcode == ir::Opcode::Store && index == 1) {
+                    stores.emplace(alloca, instruction.get());
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                const auto* alloca =
+                    dynamic_cast<const ir::Instruction*>(incoming.first);
+                if (alloca != nullptr && alloca->opcode == ir::Opcode::Alloca) {
+                    ++uses[alloca];
+                }
+            }
+        }
+    }
+    const ir::BasicBlock* entry = function.blocks.front().get();
+    std::unordered_map<const ir::Value*, std::size_t> claimed;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr || instruction->opcode != ir::Opcode::Alloca ||
+                instruction->allocated_type == nullptr || instruction->is_volatile) {
+                continue;
+            }
+            if (uses[instruction.get()] != 1 || block.get() != entry) {
+                continue;
+            }
+            const auto store = stores.find(instruction.get());
+            if (store == stores.end() || store->second == nullptr ||
+                store->second->operands.size() < 2 || store->second->is_volatile) {
+                continue;
+            }
+            const ir::Value* source = store->second->operands[0];
+            if (source == nullptr || source->kind != ir::ValueKind::Parameter ||
+                parameters.count(source) == 0 || source->type == nullptr) {
+                continue;
+            }
+            // The object is the parameter's own storage: IRGen names it
+            // `<parameter>.addr`, allocates the parameter's type, and the debug
+            // record for that name is the parameter's `V` record, which already
+            // points at the ABI home. A narrower object fits inside the four-byte
+            // home; a wider one, a float (whose slot is read differently) or an
+            // aggregate is refused.
+            if (instruction->name != source->name + ".addr" ||
+                !ir::same_type(instruction->allocated_type, source->type)) {
+                continue;
+            }
+            if (source->type->kind != ir::TypeKind::Integer &&
+                source->type->kind != ir::TypeKind::Pointer) {
+                continue;
+            }
+            if (is_wide(source->type)) {
+                continue;
+            }
+            std::string size_error;
+            const auto size = size_of(source->type, size_error);
+            if (!size_error.empty() || size > 4) {
+                continue;
+            }
+            ++claimed[source];
+            aliases.emplace(instruction.get(), store->second);
+        }
+    }
+    // Two allocas for one parameter would alias one home twice: refuse both
+    // rather than pick which one owns it.
+    for (auto alias = aliases.begin(); alias != aliases.end();) {
+        const ir::Value* source = alias->second->operands[0];
+        if (claimed[source] != 1) {
+            alias = aliases.erase(alias);
+        } else {
+            ++alias;
+        }
+    }
+    return aliases;
+}
+
 Kr32Backend::FrameLayout Kr32Backend::layout_function(const ir::Function& function) const {
     FrameLayout layout;
     std::string error;
@@ -649,9 +755,27 @@ Kr32Backend::FrameLayout Kr32Backend::layout_function(const ir::Function& functi
         offset += static_cast<std::uint32_t>(std::max<std::uint64_t>(4, size_of(parameter->type, error)));
     }
 
+    // `-O1`: a store-only parameter alloca aliases the parameter's ABI home. The
+    // decision is taken after the home is placed and before any alloca reserves,
+    // and it removes both words the duplicate home used: the object and the
+    // alloca's own pointer slot, which nothing reads once its single store is
+    // suppressed.
+    for (const auto& [alloca, store] : parameter_alloca_aliases(function)) {
+        const auto home = layout.slots.find(store->operands[0]);
+        if (home == layout.slots.end()) {
+            continue;
+        }
+        layout.coalesced_allocas.insert(alloca);
+        layout.coalesced_stores.insert(store);
+        layout.alloca_offsets.emplace(alloca, home->second);
+    }
+
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction->opcode == ir::Opcode::Alloca) {
+                if (layout.coalesced_allocas.count(instruction.get()) != 0) {
+                    continue;
+                }
                 const auto object_size = size_of(instruction->allocated_type, error);
                 const auto object_alignment = align_of(instruction->allocated_type);
                 offset = static_cast<std::uint32_t>(round_up(offset, object_alignment));
@@ -1896,6 +2020,13 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
             // The comparison, the 0/1 store or the alloca a threaded diamond
             // consumed: the plan decided the edge in the branch itself.
             if (dropped_instructions_.count(instruction.get()) != 0) {
+                continue;
+            }
+            // The `-O1` parameter home: the alloca owns no storage and the copy
+            // store writes the value the prologue already wrote to the same
+            // address, so neither instruction has code of its own.
+            if (layout.coalesced_allocas.count(instruction.get()) != 0 ||
+                layout.coalesced_stores.count(instruction.get()) != 0) {
                 continue;
             }
             // A read this loop keeps in its pinned register has no code of its
