@@ -911,7 +911,10 @@ place.
 | Release archive (build twice, compare, unpack, run) | PASS on Windows and Linux |
 
 The row-count table in `scripts/row-counts.tsv` is asserted by every gate; the
-sanitizer row's two-row difference is the two release path-hygiene rows.
+sanitizer row's two-row difference is the two release path-hygiene rows. The
+current table is 1222 rows for `[default]` and 1220 for `[sanitize]`
+(2026-12-03); the tables above record the counts at their stated certification
+dates.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

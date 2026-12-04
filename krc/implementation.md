@@ -495,6 +495,19 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-03T22:58:00-08:00 — batch gate (Windows + WSL, existing build trees)
+Revision: e17c8d8
+
+windows-msvc-debug    PASS 1222/1222
+windows-msvc-release  PASS 1222/1222
+linux-gcc-debug       PASS 1222/1222
+linux-sanitize        PASS 1220/1220
+not verified: linux-gcc-release, linux-clang-debug, native Linux x64, Linux ARM64
+
+The sanitizer total is two lower because the release path-hygiene rows do not
+run there. This batch did not delete the build trees first; the clean-build
+milestone row remains a separate step.
+
 2026-12-01T08:55:00-08:00 — new defaults: --max-steps=0 and --display=window (Windows + Linux), family gate; ARM64 suspended
 Revision: surface contract commit plus this record; kr232 defaults commit; kr216 defaults commit
 
