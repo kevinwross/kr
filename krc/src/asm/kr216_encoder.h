@@ -13,6 +13,7 @@ namespace krc::asmkr216 {
 // kr216 instruction encodings, ../kr216/kr216-isa.md (frozen 1.0). The encoder emits bytes;
 // each function validates its operands and reports why it refused rather than guessing.
 inline constexpr std::uint8_t kRegisterCount = 16;
+inline constexpr std::uint8_t kProgramCounter = 14;
 inline constexpr std::uint8_t kStackPointer = 15;
 
 struct Encoding {
@@ -75,6 +76,12 @@ struct Encoding {
 // Normal-class division: 0xD9 DIV, 0xDA DIVS, two bytes (`RRRR BBBB`).
 [[nodiscard]] bool encode_normal_div(std::uint8_t opcode, std::uint8_t rd, std::uint8_t rs,
                                      Encoding& out, std::string& error);
+// Normal-class LEA (op 14): 0xCE `LEA Rd, [Rb+d8]`, `RRRR BBBB` then a signed d8.
+// The assembler picks this form only for a base inside the signed-byte range; SP and PC
+// take the F1 op-4/op-3 d16 forms and a wider displacement the generic F0 mode 6.
+[[nodiscard]] bool encode_normal_lea_d8(std::uint8_t rd, std::uint8_t base,
+                                        std::int32_t displacement, Encoding& out,
+                                        std::string& error);
 
 // Further Normal-class forms: 0xC7 ADD imm8, 0xC8 SUB imm8, 0xCF JMP absolute,
 // 0xDC LEAVE #mask.

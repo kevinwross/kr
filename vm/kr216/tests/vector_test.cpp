@@ -6,7 +6,8 @@
 // the expected text is the canonical rendering rather than the document's decimal assembly
 // spelling; the assembler accepts the hex spelling for every numeric operand. A negative
 // displacement such as `[r5-0x4]` is display-only in both spellings: the assembler's
-// `[rB+disp]` form takes only a non-negative displacement.
+// `[rB+disp]` form takes only a non-negative displacement, except for `lea`, whose
+// negative displacement forms are accepted.
 //
 // A wrong length or a wrong operand order fails here rather than in the emulator's state
 // tests.

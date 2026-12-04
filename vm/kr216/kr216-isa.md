@@ -910,6 +910,12 @@ Notes on the vectors:
 - `neg r2` and `not r2` are Compact ops 29 and 30 with `Rb = R0`.
 - Generic `st` keeps the data register in specifier 1 (mode 0, R2 = `0x02`) and the address
   in specifier 2 (mode 5, R3 = `0x53`), with the single `d8` extension last.
+- `lea` accepts the whole address set: `[Rb]`, `[Rb]+`, `-[Rb]`, `[Rb+d8]` and `[Rb+d16]`.
+  SP and PC name the `F1` op-4/op-3 d16 forms, which is why the vector above is `F1 42 06 00`
+  rather than a three-byte Normal form; any other base inside −128…127 takes Normal op 14
+  and a wider displacement the generic `F0` mode-6 form. The canonical disassembly spells
+  displacements in hex, so a negative `d8` comes back as `lea r2, [r3-0x4]` and a `d16`
+  field as its raw unsigned value.
 
 ## Appendix B — First-byte map
 

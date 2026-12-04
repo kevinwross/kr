@@ -1,6 +1,10 @@
 #include "doctest.h"
 #include "asm/kr216_encoder.h"
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
 using namespace krc::asmkr216;
 
 TEST_CASE("kr216 Register class emits the ISA bytes") {
@@ -549,4 +553,172 @@ TEST_CASE("kr216 records global labels and accepts the text section") {
     CHECK(program.labels[0].first == "_start");
     CHECK(program.labels[1].first == "helper");
     CHECK(program.labels[1].second == 4);
+}
+
+TEST_CASE("kr216 Normal-class LEA emits the ISA bytes") {
+    Encoding out;
+    std::string error;
+    REQUIRE(encode_normal_lea_d8(2, 3, 4, out, error));  // lea r2, [r3+4]
+    CHECK(out.size == 3);
+    CHECK(out.bytes[0] == 0xCE);  // Normal class, op 14
+    CHECK(out.bytes[1] == 0x23);
+    CHECK(out.bytes[2] == 0x04);
+    REQUIRE(encode_normal_lea_d8(4, 13, -2, out, error));  // lea r4, [fp-2]
+    CHECK(out.bytes[1] == 0x4D);
+    CHECK(out.bytes[2] == 0xFE);
+    CHECK_FALSE(encode_normal_lea_d8(2, 3, 128, out, error));
+    CHECK_FALSE(encode_normal_lea_d8(16, 3, 0, out, error));
+}
+
+namespace {
+
+// The four LEA encodings decoded back to the canonical spelling the kr216 disassembler
+// prints (`vm/kr216/src/disasm.cpp`): address values are minimal uppercase hex with an
+// explicit displacement sign, and a d16 field is its raw 16-bit value. The VM decoder is
+// the authority; this mirror pins both directions in the unit suite without linking the
+// VM, and `kr216 dis` re-checks it below in the task record.
+std::string hex_text(std::uint32_t value) {
+    static constexpr char kDigits[] = "0123456789ABCDEF";
+    std::string digits;
+    do {
+        digits.insert(digits.begin(), kDigits[value & 0xF]);
+        value >>= 4;
+    } while (value != 0);
+    return "0x" + digits;
+}
+
+std::string register_text(std::uint8_t reg) {
+    switch (reg) {
+        case 11: return "flags";
+        case 12: return "efp";
+        case 13: return "fp";
+        case 14: return "pc";
+        case 15: return "sp";
+        default: return "r" + std::to_string(reg);
+    }
+}
+
+bool decode_lea_text(const Encoding& encoding, std::string& text) {
+    if (encoding.size == 4 && encoding.bytes[0] == 0xF1) {
+        const std::uint8_t opcode = static_cast<std::uint8_t>(encoding.bytes[1] >> 4);
+        const std::uint8_t rd = static_cast<std::uint8_t>(encoding.bytes[1] & 0x0F);
+        if (opcode != 3 && opcode != 4) return false;
+        const auto field =
+            static_cast<std::uint16_t>(encoding.bytes[2] | (encoding.bytes[3] << 8));
+        text = "lea " + register_text(rd) + ", [" + (opcode == 3 ? "pc" : "sp") + "+" +
+               hex_text(field) + "]";
+        return true;
+    }
+    if (encoding.size == 3 && encoding.bytes[0] == 0xCE) {
+        const std::uint8_t rd = static_cast<std::uint8_t>(encoding.bytes[1] >> 4);
+        const std::uint8_t base = static_cast<std::uint8_t>(encoding.bytes[1] & 0x0F);
+        const auto displacement = static_cast<std::int8_t>(encoding.bytes[2]);
+        const bool negative = displacement < 0;
+        const auto magnitude = static_cast<std::uint32_t>(
+            negative ? -static_cast<std::int32_t>(displacement) : displacement);
+        text = "lea " + register_text(rd) + ", [" + register_text(base) +
+               (negative ? "-" : "+") + hex_text(magnitude) + "]";
+        return true;
+    }
+    if (encoding.bytes[0] == 0xF0 && encoding.bytes[1] == 0x13 &&
+        (encoding.size == 4 || encoding.size == 6)) {
+        const std::uint8_t spec1 = encoding.bytes[2];
+        const std::uint8_t spec2 = encoding.bytes[3];
+        if ((spec1 & 0xF0) != 0) return false;
+        const std::uint8_t rd = static_cast<std::uint8_t>(spec1 & 0x0F);
+        const std::uint8_t mode = static_cast<std::uint8_t>(spec2 >> 4);
+        const std::uint8_t base = static_cast<std::uint8_t>(spec2 & 0x0F);
+        const std::string prefix = "lea " + register_text(rd) + ", ";
+        if (mode == 2 && encoding.size == 4) {
+            text = prefix + "[" + register_text(base) + "]";
+            return true;
+        }
+        if (mode == 3 && encoding.size == 4) {
+            text = prefix + "[" + register_text(base) + "]+";
+            return true;
+        }
+        if (mode == 4 && encoding.size == 4) {
+            text = prefix + "-[" + register_text(base) + "]";
+            return true;
+        }
+        if (mode == 6 && encoding.size == 6) {
+            const auto field =
+                static_cast<std::uint16_t>(encoding.bytes[4] | (encoding.bytes[5] << 8));
+            text = prefix + "[" + register_text(base) + "+" + hex_text(field) + "]";
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("kr216 assembler round-trips every LEA form") {
+    struct Row {
+        const char* text;
+        const char* canonical;
+        std::vector<std::uint8_t> bytes;
+    };
+    const std::vector<Row> rows = {
+        // Normal op 14 inside the signed-byte range; ±128 are the boundary displacements.
+        {"lea r2, [r3+4]", "lea r2, [r3+0x4]", {0xCE, 0x23, 0x04}},
+        {"lea r2, [ r3 + 4 ]", "lea r2, [r3+0x4]", {0xCE, 0x23, 0x04}},
+        {"lea r2, [r3+0x7F]", "lea r2, [r3+0x7F]", {0xCE, 0x23, 0x7F}},
+        {"lea r2, [r3-128]", "lea r2, [r3-0x80]", {0xCE, 0x23, 0x80}},
+        {"LEA R4, [FP-2]", "lea r4, [fp-0x2]", {0xCE, 0x4D, 0xFE}},
+        // F1 op 4: SP+d16, always the d16 form even where a d8 would fit (Appendix A).
+        {"lea r2, [sp+6]", "lea r2, [sp+0x6]", {0xF1, 0x42, 0x06, 0x00}},
+        {"lea r6, [sp-2]", "lea r6, [sp+0xFFFE]", {0xF1, 0x46, 0xFE, 0xFF}},
+        {"lea r2, [sp+0xFFFF]", "lea r2, [sp+0xFFFF]", {0xF1, 0x42, 0xFF, 0xFF}},
+        // F1 op 3: PC+d16; `r14` is the same register and canonicalises to `pc`.
+        {"lea r2, [pc+0x4000]", "lea r2, [pc+0x4000]", {0xF1, 0x32, 0x00, 0x40}},
+        {"lea r1, [r14-32768]", "lea r1, [pc+0x8000]", {0xF1, 0x31, 0x00, 0x80}},
+        // Generic F0 op 0x13: the address modes Normal cannot express.
+        {"lea r2, [r3]", "lea r2, [r3]", {0xF0, 0x13, 0x02, 0x23}},
+        {"lea r2, [r3]+", "lea r2, [r3]+", {0xF0, 0x13, 0x02, 0x33}},
+        {"lea r2, -[r3]", "lea r2, -[r3]", {0xF0, 0x13, 0x02, 0x43}},
+        // Generic mode 6 beyond d8; the field is the displacement modulo 65536.
+        {"lea r2, [r3+128]", "lea r2, [r3+0x80]", {0xF0, 0x13, 0x02, 0x63, 0x80, 0x00}},
+        {"lea r2, [r3-129]", "lea r2, [r3+0xFF7F]", {0xF0, 0x13, 0x02, 0x63, 0x7F, 0xFF}},
+        {"lea r2, [r3+0xFFFF]", "lea r2, [r3+0xFFFF]", {0xF0, 0x13, 0x02, 0x63, 0xFF, 0xFF}},
+    };
+
+    Encoding out;
+    std::string error;
+    for (const Row& row : rows) {
+        INFO(row.text);
+        REQUIRE_MESSAGE(assemble_line(row.text, out, error), row.text << ": " << error);
+        REQUIRE(static_cast<std::size_t>(out.size) == row.bytes.size());
+        for (std::size_t index = 0; index < row.bytes.size(); ++index) {
+            INFO(index);
+            CHECK(out.bytes[index] == row.bytes[index]);
+        }
+        // bytes -> decode -> text.
+        std::string decoded;
+        REQUIRE_MESSAGE(decode_lea_text(out, decoded), row.text);
+        CHECK(decoded == row.canonical);
+        // text -> bytes: the canonical spelling re-encodes to the same bytes.
+        Encoding again;
+        REQUIRE_MESSAGE(assemble_line(decoded, again, error), decoded << ": " << error);
+        REQUIRE(again.size == out.size);
+        for (std::size_t index = 0; index < out.size; ++index) {
+            INFO(index);
+            CHECK(again.bytes[index] == out.bytes[index]);
+        }
+    }
+}
+
+TEST_CASE("kr216 assembler refuses unsupported LEA operands") {
+    Encoding out;
+    std::string error;
+    // A bare absolute address has no LEA form: the ISA's absolute address is `[R0+d16]`,
+    // whose canonical spelling is the generic mode-6 form below.
+    CHECK_FALSE(assemble_line("lea r2, [0x4000]", out, error));
+    CHECK_FALSE(assemble_line("lea r2, 5", out, error));
+    CHECK_FALSE(assemble_line("lea r16, [r3]", out, error));
+    CHECK_FALSE(assemble_line("lea f1, [r3]", out, error));
+    CHECK_FALSE(assemble_line("lea r2, [r3+0x10000]", out, error));
+    CHECK_FALSE(assemble_line("lea r2, [r3-65535]", out, error));
+    CHECK_FALSE(assemble_line("lea r2, [sp-65535]", out, error));
+    CHECK_FALSE(assemble_line("lea r2, [r16+2]", out, error));
 }

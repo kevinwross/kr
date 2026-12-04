@@ -169,6 +169,11 @@ bool encode_normal_stb_d8(std::uint8_t rs, std::uint8_t base, std::int32_t displ
     return encode_normal_byte_d8(4, rs, base, displacement, out, error);
 }
 
+bool encode_normal_lea_d8(std::uint8_t rd, std::uint8_t base, std::int32_t displacement,
+                          Encoding& out, std::string& error) {
+    return encode_normal_byte_d8(14, rd, base, displacement, out, error);
+}
+
 bool encode_normal_div(std::uint8_t opcode, std::uint8_t rd, std::uint8_t rs, Encoding& out,
                        std::string& error) {
     if (opcode > 1) {
@@ -587,6 +592,84 @@ bool parse_bracketed_displacement(std::string_view text, std::uint8_t& base, std
     return true;
 }
 
+// A signed displacement: `parse_number` is unsigned, and the LEA d8/d16 forms accept a
+// signed spelling (`[rB-4]`) as well as a raw field value (`[rB+0xFFFE]`). The magnitude
+// stays within 0xFFFF because that is the widest field the ISA encodes; the range rule
+// belongs to the caller.
+bool parse_signed_number(std::string_view text, std::int32_t& out) {
+    text = trim(text);
+    bool negative = false;
+    if (!text.empty() && (text.front() == '+' || text.front() == '-')) {
+        negative = text.front() == '-';
+        text.remove_prefix(1);
+    }
+    std::uint16_t magnitude = 0;
+    if (!parse_number(trim(text), magnitude)) return false;
+    out = negative ? -static_cast<std::int32_t>(magnitude)
+                   : static_cast<std::int32_t>(magnitude);
+    return true;
+}
+
+// LEA's operand is always an address. `[SP+d16]` and `[PC+d16]` name the F1 op-4/op-3
+// forms, every other base takes Normal op 14 inside the signed-byte range and the generic
+// `F0` address modes outside it. The generic modes the canonical disassembly prints
+// (`[Rb]`, `[Rb]+`, `-[Rb]`, `[Rb+d16]`) are accepted as written.
+bool encode_lea_address(std::uint8_t rd, std::string_view text, Encoding& out,
+                        std::string& error) {
+    std::uint8_t base = 0;
+    if (text.size() > 3 && text.back() == '+' &&
+        parse_bracketed_register(text.substr(0, text.size() - 1), base)) {
+        return encode_f0(0x13, rd, static_cast<std::uint8_t>(0x30 | base), nullptr, 0, out,
+                         error);
+    }
+    if (text.size() > 3 && text.front() == '-' && parse_bracketed_register(text.substr(1), base)) {
+        return encode_f0(0x13, rd, static_cast<std::uint8_t>(0x40 | base), nullptr, 0, out,
+                         error);
+    }
+    if (text.size() < 3 || text.front() != '[' || text.back() != ']') {
+        error = "kr216: lea needs a bracketed address operand";
+        return false;
+    }
+    const auto inner = trim(text.substr(1, text.size() - 2));
+    const std::size_t split = inner.find_first_of("+-");
+    if (split == std::string_view::npos) {
+        if (!parse_register(inner, base)) {
+            error = "kr216: lea needs [rB], [rB+d8] or [rB+d16]";
+            return false;
+        }
+        return encode_f0(0x13, rd, static_cast<std::uint8_t>(0x20 | base), nullptr, 0, out,
+                         error);
+    }
+    if (!parse_register(trim(inner.substr(0, split)), base)) {
+        error = "kr216: lea needs [rB], [rB+d8] or [rB+d16]";
+        return false;
+    }
+    std::int32_t displacement = 0;
+    if (!parse_signed_number(inner.substr(split), displacement)) {
+        error = "kr216: lea displacement is not a number";
+        return false;
+    }
+    if (base == kProgramCounter || base == kStackPointer) {
+        if (displacement < -32768 || displacement > 65535) {
+            error = "kr216: lea d16 displacement out of range";
+            return false;
+        }
+        const std::uint8_t opcode = base == kProgramCounter ? 3 : 4;
+        return encode_f1(opcode, rd, static_cast<std::uint16_t>(displacement), out, error);
+    }
+    if (displacement >= -128 && displacement <= 127) {
+        return encode_normal_lea_d8(rd, base, displacement, out, error);
+    }
+    if (displacement < -32768 || displacement > 65535) {
+        error = "kr216: lea d16 displacement out of range";
+        return false;
+    }
+    const auto field = static_cast<std::uint16_t>(displacement);
+    const std::uint8_t extension[] = {static_cast<std::uint8_t>(field & 0xFF),
+                                      static_cast<std::uint8_t>(field >> 8)};
+    return encode_f0(0x13, rd, static_cast<std::uint8_t>(0x60 | base), extension, 2, out, error);
+}
+
 }  // namespace
 
 bool assemble_line(std::string_view line, Encoding& out, std::string& error) {
@@ -728,6 +811,13 @@ bool assemble_line(std::string_view line, Encoding& out, std::string& error) {
         }
         if (bracketed) return encode_ld_absolute(rd, value, out, error);
         return encode_ld_immediate(rd, value, out, error);
+    }
+    if (mnemonic == "lea") {
+        if (!parse_register(first, rd)) {
+            error = "kr216: lea needs a destination register";
+            return false;
+        }
+        return encode_lea_address(rd, second, out, error);
     }
     static const struct {
         const char* name;
