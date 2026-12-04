@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include "asm/kr216_encoder.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -524,6 +525,70 @@ TEST_CASE("kr216 keeps a branch that fits at two bytes") {
     REQUIRE(program.bytes.size() == 4);
     CHECK(program.bytes[0] == 0xA2);  // BNE, disp9 = +1
     CHECK(program.bytes[1] == 0x01);
+}
+
+TEST_CASE("kr216 keeps a BRA at the near end of the disp9 range") {
+    AssembledProgram program;
+    std::string error;
+    // The next instruction is at 2 and the target at 2 + 255: displacement +255,
+    // the largest the signed 9-bit field holds.
+    REQUIRE(assemble_text("bra near\n.space 255\nnear:\nret\n", program, error));
+    REQUIRE(program.bytes.size() == 258);
+    CHECK(program.bytes[0] == 0xBE);  // BRA, disp9 = +255
+    CHECK(program.bytes[1] == 0xFF);
+    CHECK(program.labels.size() == 1);
+    CHECK(program.labels[0].first == "near");
+    CHECK(program.labels[0].second == 257);
+    // The listing row for the branch carries just its two encoded bytes.
+    const auto row = std::find_if(
+        program.listing.begin(), program.listing.end(),
+        [](const krc::toolchain::ListingRow& line) { return line.text == "bra near"; });
+    REQUIRE(row != program.listing.end());
+    REQUIRE(row->bytes.size() == 2);
+    CHECK(row->bytes[0] == 0xBE);
+    CHECK(row->bytes[1] == 0xFF);
+}
+
+TEST_CASE("kr216 relaxes a BRA one byte past the disp9 range") {
+    AssembledProgram program;
+    std::string error;
+    // The branch would need displacement +256, so it becomes an absolute JMP to
+    // the target at 3 + 256.
+    REQUIRE(assemble_text("bra far\n.space 256\nfar:\nret\n", program, error));
+    REQUIRE(program.bytes.size() == 260);
+    CHECK(program.bytes[0] == 0xCF);  // BRA becomes JMP addr16
+    CHECK(program.bytes[1] == 0x03);
+    CHECK(program.bytes[2] == 0x01);
+    // The listing names the same statement and shows its widened three bytes.
+    const auto row = std::find_if(
+        program.listing.begin(), program.listing.end(),
+        [](const krc::toolchain::ListingRow& line) { return line.text == "bra far"; });
+    REQUIRE(row != program.listing.end());
+    REQUIRE(row->bytes.size() == 3);
+    CHECK(row->bytes[0] == 0xCF);
+}
+
+TEST_CASE("kr216 keeps a backward BRA at the far end of the disp9 range") {
+    AssembledProgram program;
+    std::string error;
+    // The branch is at 254, so its next instruction is at 256 and the target at
+    // 0: displacement -256, the most negative the field holds.
+    REQUIRE(assemble_text("near:\n.space 254\nbra near\nret\n", program, error));
+    REQUIRE(program.bytes.size() == 257);
+    CHECK(program.bytes[254] == 0xBF);  // BRA, disp9 = -256 (low nine bits 0x100)
+    CHECK(program.bytes[255] == 0x00);
+}
+
+TEST_CASE("kr216 relaxes a backward BRA one byte past the disp9 range") {
+    AssembledProgram program;
+    std::string error;
+    // The branch is at 255 and its next instruction would be at 257: displacement
+    // -257 is out of range, so the site widens to an absolute JMP to address 0.
+    REQUIRE(assemble_text("near:\n.space 255\nbra near\nret\n", program, error));
+    REQUIRE(program.bytes.size() == 259);
+    CHECK(program.bytes[255] == 0xCF);  // BRA becomes JMP addr16
+    CHECK(program.bytes[256] == 0x00);
+    CHECK(program.bytes[257] == 0x00);
 }
 
 TEST_CASE("kr216 accepts CRLF assembly input") {

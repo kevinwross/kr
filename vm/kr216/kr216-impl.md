@@ -464,3 +464,5 @@ The Windows row is `scripts/gate-windows.ps1 -Krc ../krcompiler/build/windows-ms
 - **2026-12-03T18:42:00-08:00** — **kr216 ICmp→CondBr fusion.** Narrow comparisons read only by a CondBr are fused into the branch, removing the boolean frame store, move pair and reload. 114 of 124 narrow diamonds fuse; the wide and extra-reader paths keep materialization. Four-source .text 20298→18324 bytes and 7301→6523 instructions.
 
 - **2026-12-03T21:15:00-08:00** — **kr216 indirect frame-address folding.** Generalizes the frame-address pass to SP/FP register setups, direct operand folding and one-LEA collapse; display.c 838→815 instructions, containers.cpp 2940→2889, with additional frame slots labelable.
+
+- **2026-12-03T21:50:00-08:00** — **kr216 JMP compaction and s8 compares.** Unconditional label branches now emit BRA and let the assembler relax to JMP; constants fitting s8 compare inline instead of through R3. Four-source 6296→6279 instructions and 21117→20752 text bytes. Fixtures regenerated.

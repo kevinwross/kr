@@ -562,9 +562,10 @@ TEST_CASE("kr216 keeps a parameter alloca in a function with a hidden return hom
 //
 // R0 reads as 0 and R1 as 1, so a compare against zero, one or null names the
 // constant register directly: the two-byte `CMP Rd, Rb` needs no `LD`/`MOV`
-// copy first. Every predicate keeps its own branch condition, a constant that is
-// neither zero nor one keeps the loaded scratch, a real register operand is
-// unchanged, and a wide constant is folded one 16-bit word at a time.
+// copy first. Any other constant whose 16-bit word fits the signed byte field is
+// encoded inline as `CMP Rd, #s8`, which removes the scratch load entirely; a
+// constant outside that range and a real register operand still use the scratch
+// register, and a wide constant is decided one 16-bit word at a time.
 
 namespace {
 
@@ -688,13 +689,47 @@ TEST_CASE("kr216 keeps the predicate when a zero or one compare is folded") {
     CHECK(signed_assembly.find("    BGT .Lcmp.true.") != std::string::npos);
 }
 
-TEST_CASE("kr216 keeps the loaded scratch for another constant") {
+TEST_CASE("kr216 encodes another constant as an s8 compare immediate") {
     CompareFixture fixture;
     const auto assembly =
         fixture.emit(ICmpPredicate::Eq, fixture.module.constant_int(fixture.i16, 5));
-    // 5 is not an architectural constant: it is loaded into the scratch register
-    // and the compare names it, exactly as before the fold.
-    CHECK(assembly.find("    LD R3, #5\n    CMP R2, R3") != std::string::npos);
+    // 5 is neither architectural constant, but it fits the inline signed byte
+    // field: the compare names the immediate and no scratch load is emitted.
+    CHECK(count_of(assembly, "CMP R2, #5") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R3") == 0u);
+    CHECK(assembly.find("LD R3, #5") == std::string::npos);
+}
+
+TEST_CASE("kr216 encodes the signed byte compare boundaries as immediates") {
+    CompareFixture high;
+    const auto high_assembly =
+        high.emit(ICmpPredicate::Eq, high.module.constant_int(high.i16, 127));
+    CHECK(count_of(high_assembly, "CMP R2, #127") == 1u);
+    CHECK(count_of(high_assembly, "CMP R2, R3") == 0u);
+
+    CompareFixture low;
+    const auto low_assembly =
+        low.emit(ICmpPredicate::Eq, low.module.constant_int(low.i16, -128));
+    CHECK(count_of(low_assembly, "CMP R2, #-128") == 1u);
+    CHECK(count_of(low_assembly, "CMP R2, R3") == 0u);
+}
+
+TEST_CASE("kr216 loads a constant the signed byte compare form cannot hold") {
+    CompareFixture above;
+    const auto above_assembly =
+        above.emit(ICmpPredicate::Eq, above.module.constant_int(above.i16, 128));
+    // 128 is one past the largest positive signed byte, so the scratch load
+    // stays and the compare names R3.
+    CHECK(count_of(above_assembly, "CMP R2, #128") == 0u);
+    CHECK(above_assembly.find("    LD R3, #128\n    CMP R2, R3") != std::string::npos);
+
+    CompareFixture below;
+    const auto below_assembly =
+        below.emit(ICmpPredicate::Eq, below.module.constant_int(below.i16, -129));
+    // -129 is 0xFF7F as a 16-bit word, which the signed byte field cannot carry.
+    CHECK(count_of(below_assembly, "CMP R2, #-129") == 0u);
+    CHECK(below_assembly.find("    LD R3, #65407\n    CMP R2, R3") !=
+          std::string::npos);
 }
 
 TEST_CASE("kr216 folds a wide constant compare word by word") {
@@ -745,6 +780,51 @@ TEST_CASE("kr216 folds a wide constant compare word by word") {
     CHECK(count_of(other_assembly, "CMP R2, R0") == 1u);
     CHECK(count_of(other_assembly, "CMP R2, R3") == 0u);
     CHECK(other_assembly.find("CMP R2, R0") < other_assembly.find("CMP R2, R1"));
+}
+
+TEST_CASE("kr216 folds a wide constant's words into signed byte immediates") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "wide_negative", module.types().function_type(i16, {i32}), Linkage::External);
+    auto* parameter = function->add_parameter(i32, "value");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    // -100 as i32 is low word 0xFF9C (-100 as a word) and high word 0xFFFF
+    // (-1): both fit the byte field, so neither word loads a scratch register.
+    auto* compare = builder.create_icmp(ICmpPredicate::Eq, parameter,
+                                        module.constant_int(i32, -100), "cmp");
+    auto* widened = builder.create(Opcode::ZExt, i16, {compare}, "widened");
+    builder.create_ret(widened);
+
+    const auto assembly = emit_assembly(module);
+    CHECK(count_of(assembly, "CMP R2, #-100\n") == 1u);
+    CHECK(count_of(assembly, "CMP R2, #-1\n") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R3") == 0u);
+}
+
+TEST_CASE("kr216 loads a wide constant word the signed byte form cannot hold") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "wide_mixed", module.types().function_type(i16, {i32}), Linkage::External);
+    auto* parameter = function->add_parameter(i32, "value");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    // 0x00000100: the low word 256 does not fit; the high word 0 is R0.
+    auto* compare = builder.create_icmp(ICmpPredicate::Eq, parameter,
+                                        module.constant_int(i32, 0x100), "cmp");
+    auto* widened = builder.create(Opcode::ZExt, i16, {compare}, "widened");
+    builder.create_ret(widened);
+
+    const auto assembly = emit_assembly(module);
+    CHECK(assembly.find("    LD R3, #256\n    CMP R2, R3") != std::string::npos);
+    CHECK(count_of(assembly, "CMP R2, R3") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R0") == 1u);
 }
 
 namespace {
@@ -981,8 +1061,8 @@ TEST_CASE("kr216 materializes a boolean comparison that has a second reader") {
     // The CondBr still branches to the false successor on a zero test and jumps to
     // the true successor otherwise, so the polarity and both successors survive.
     CHECK(assembly.find("BEQ .Lcond.false.probe.") != std::string::npos);
-    CHECK(assembly.find("JMP .Lprobe.then") != std::string::npos);
-    CHECK(assembly.find("JMP .Lprobe.else") != std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.then") != std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.else") != std::string::npos);
 }
 
 TEST_CASE("kr216 compares a multiply's sign words against R0") {
@@ -1089,16 +1169,16 @@ TEST_CASE("kr216 fuses a single-reader comparison into the conditional branch") 
     // ...and Ne is false when equal: the inverse BEQ names the false label while
     // the true successor is still the first jump.
     CHECK(assembly.find("BEQ .Lcond.false.probe.") != std::string::npos);
-    CHECK(assembly.find("JMP .Lprobe.then") != std::string::npos);
-    CHECK(assembly.find("JMP .Lprobe.else") != std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.then") != std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.else") != std::string::npos);
 }
 
 TEST_CASE("kr216 keeps the conditional branch successor order when fusing") {
     FusionProbe direct;
     const auto direct_assembly = direct.emit(ICmpPredicate::Eq, direct.constant(0));
     // The true successor is the first successor, so its jump is emitted first.
-    const auto direct_true = direct_assembly.find("JMP .Lprobe.then");
-    const auto direct_false = direct_assembly.find("JMP .Lprobe.else");
+    const auto direct_true = direct_assembly.find("BRA .Lprobe.then");
+    const auto direct_false = direct_assembly.find("BRA .Lprobe.else");
     REQUIRE(direct_true != std::string::npos);
     REQUIRE(direct_false != std::string::npos);
     CHECK(direct_true < direct_false);
@@ -1110,8 +1190,8 @@ TEST_CASE("kr216 keeps the conditional branch successor order when fusing") {
         reversed.emit(ICmpPredicate::Eq, reversed.constant(0), true);
     // Swapping the successors swaps the two jumps and nothing else: the block that
     // was the false successor is now the first jump.
-    const auto reversed_else = reversed_assembly.find("JMP .Lprobe.else");
-    const auto reversed_then = reversed_assembly.find("JMP .Lprobe.then");
+    const auto reversed_else = reversed_assembly.find("BRA .Lprobe.else");
+    const auto reversed_then = reversed_assembly.find("BRA .Lprobe.then");
     REQUIRE(reversed_else != std::string::npos);
     REQUIRE(reversed_then != std::string::npos);
     CHECK(reversed_else < reversed_then);
@@ -1191,8 +1271,8 @@ TEST_CASE("kr216 fuses a comparison defined in another block into the branch") {
     CHECK(count_of(assembly, "MOV R2, R1") == 0u);
     // Slt is false when a >= b: BGE names the false label.
     CHECK(assembly.find("BGE .Lcond.false.probe.") != std::string::npos);
-    CHECK(assembly.find("JMP .Lprobe.then") != std::string::npos);
-    CHECK(assembly.find("JMP .Lprobe.else") != std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.then") != std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.else") != std::string::npos);
 }
 
 TEST_CASE("kr216 keeps the fused comparison through the -O2 text passes") {
@@ -1208,6 +1288,41 @@ TEST_CASE("kr216 keeps the fused comparison through the -O2 text passes") {
     CHECK(count_of(assembly, "MOV R2, R1") == 0u);
     // Ne is false when equal, so the branch names the true block when unequal.
     CHECK(assembly.find("BNE .Lprobe.then") != std::string::npos);
+}
+
+// --- Unconditional branches -------------------------------------------------
+//
+// The emitter spells a branch to a label `BRA`, the two-byte rel9 form: the
+// assembler relaxes a site whose target is out of range to an absolute JMP (see
+// test_kr216_encoder.cpp), so the backend never has to know the distance.
+
+TEST_CASE("kr216 emits an unconditional label branch as BRA") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "jump", module.types().function_type(i16, {}), Linkage::External);
+    auto* entry = function->add_block("entry");
+    auto* target = function->add_block("target");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    builder.create_br(target);
+    builder.set_insert_point(target);
+    builder.create_ret(module.constant_int(i16, 3));
+
+    const auto assembly = emit_assembly(module);
+    CHECK(assembly.find("    BRA .Ljump.target") != std::string::npos);
+    // No absolute spelling reaches the text for a local target.
+    CHECK(assembly.find("JMP ") == std::string::npos);
+}
+
+TEST_CASE("kr216 keeps an unconditional branch compact through the -O2 text passes") {
+    FusionProbe probe;
+    const auto assembly = probe.emit(ICmpPredicate::Ne, probe.constant(0), false,
+                                     krc::backend::OptimizationLevel::O2);
+    // The text passes recognise the BRA spelling as control flow, so the
+    // branch the fused comparison leaves behind stays a label branch.
+    CHECK(count_of(assembly, "JMP ") == 0u);
+    CHECK(assembly.find("BRA .Lprobe.") != std::string::npos);
 }
 
 // --- Register-indirect frame-address folding ---------------------------------

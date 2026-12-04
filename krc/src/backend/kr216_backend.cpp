@@ -871,16 +871,18 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                bool high = false, std::uint32_t adjust = 0) {
         load_word_at(value, reg, high ? 1u : 0u, adjust);
     };
-    // A compare names a constant register directly: R0 reads as 0 and R1 as 1
-    // (docs/abi-kr216.md, `vm/kr216/kr216-isa.md`), so `CMP Rd, R0` is the
-    // compact two-byte form and needs no copy first. Without this, a compare
-    // against 0 or 1 materialised the constant with `LD Rx, #0` (rewritten to
-    // `MOV Rx, R0`) and compared against the scratch register, paying a move for
-    // the most common comparison in the generated code. `word` selects the
-    // 16-bit word of a wide constant; a word that is neither zero nor one is
-    // loaded into R3, the register the compare sites already used.
-    const auto compare_second_register = [&](const ir::Value* value,
-                                             std::uint32_t word = 0) -> std::string {
+    // A compare names its second operand directly when the encoding has a cheap
+    // form for it. R0 reads as 0 and R1 as 1 (docs/abi-kr216.md,
+    // `vm/kr216/kr216-isa.md`), so `CMP Rd, R0` is the compact two-byte form and
+    // needs no copy first. Any other constant whose 16-bit word fits the signed
+    // 8-bit inline field encodes as `CMP Rd, #s8` (three bytes) instead of a
+    // scratch load followed by a register compare (five bytes, two instructions);
+    // sign-extending the imm8 reproduces the word's bits, so the flags are the
+    // same as the register form. `word` selects the 16-bit word of a wide
+    // constant; a word with no inline form is loaded into R3, the register the
+    // compare sites already used.
+    const auto compare_second_operand = [&](const ir::Value* value,
+                                            std::uint32_t word = 0) -> std::string {
         if (value != nullptr && value->kind == ir::ValueKind::ConstantNull) {
             return "R0";
         }
@@ -890,6 +892,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 (static_cast<std::uint64_t>(constant->value) >> (word * 16)) & 0xFFFF);
             if (bits == 0) return "R0";
             if (bits == 1) return "R1";
+            const auto signed_word = static_cast<std::int16_t>(bits);
+            if (signed_word >= -128 && signed_word <= 127) {
+                return "#" + std::to_string(signed_word);
+            }
         }
         load_word_at(value, "R3", word);
         return "R3";
@@ -1256,7 +1262,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         load_word_at(instruction->operands[0], "R2", word);
                         load_word_at(instruction->operands[1], "R3", word);
                         out += "    SUB R2, R3\n";
-                        out += "    JMP " + done_label + "\n";
+                        out += "    BRA " + done_label + "\n";
                         out += borrow_label + ":\n";
                         load_word_at(instruction->operands[0], "R2", word);
                         load_word_at(instruction->operands[1], "R3", word);
@@ -1563,55 +1569,55 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 };
                 switch (instruction->fcmp_predicate) {
                 case ir::FCmpPredicate::False:
-                    jump("JMP", false_label);
+                    jump("BRA", false_label);
                     break;
                 case ir::FCmpPredicate::True:
-                    jump("JMP", true_label);
+                    jump("BRA", true_label);
                     break;
                 case ir::FCmpPredicate::Uno:
                     jump("BVS", true_label);
-                    jump("JMP", false_label);
+                    jump("BRA", false_label);
                     break;
                 case ir::FCmpPredicate::Ord:
                     jump("BVS", false_label);
-                    jump("JMP", true_label);
+                    jump("BRA", true_label);
                     break;
                 case ir::FCmpPredicate::Oeq:
                     jump("BVS", false_label);
                     jump("BEQ", true_label);
-                    jump("JMP", false_label);
+                    jump("BRA", false_label);
                     break;
                 case ir::FCmpPredicate::One:
                     jump("BVS", true_label);
                     jump("BNE", true_label);
-                    jump("JMP", false_label);
+                    jump("BRA", false_label);
                     break;
                 case ir::FCmpPredicate::Olt:
                     jump("BVS", false_label);
                     jump("BMI", true_label);
-                    jump("JMP", false_label);
+                    jump("BRA", false_label);
                     break;
                 case ir::FCmpPredicate::Ole:
                     jump("BVS", false_label);
                     jump("BEQ", true_label);
                     jump("BMI", true_label);
-                    jump("JMP", false_label);
+                    jump("BRA", false_label);
                     break;
                 case ir::FCmpPredicate::Ogt:
                     jump("BVS", false_label);
                     jump("BEQ", false_label);
                     jump("BMI", false_label);
-                    jump("JMP", true_label);
+                    jump("BRA", true_label);
                     break;
                 case ir::FCmpPredicate::Oge:
                     jump("BVS", false_label);
                     jump("BMI", false_label);
-                    jump("JMP", true_label);
+                    jump("BRA", true_label);
                     break;
                 }
                 out += true_label + ":\n";
                 out += "    LD R2, #1\n";
-                out += "    JMP " + done_label + "\n";
+                out += "    BRA " + done_label + "\n";
                 out += false_label + ":\n";
                 out += "    LD R2, #0\n";
                 out += done_label + ":\n";
@@ -1642,7 +1648,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         for (std::uint32_t word = words; word > 1; --word) {
                             load_word_at(instruction->operands[0], "R2", word - 1);
                             const auto compared =
-                                compare_second_register(instruction->operands[1], word - 1);
+                                compare_second_operand(instruction->operands[1], word - 1);
                             out += "    CMP R2, " + compared + "\n";
                             const bool high_signed = is_signed && word == words;
                             out += std::string(high_signed ? "    BGT " : "    BHI ") +
@@ -1652,7 +1658,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         }
                         load_word_at(instruction->operands[0], "R2", 0);
                         const auto compared =
-                            compare_second_register(instruction->operands[1], 0);
+                            compare_second_operand(instruction->operands[1], 0);
                         out += "    CMP R2, " + compared + "\n";
                         out += "    BHI " + greater_label + "\n";
                         out += "    BCC " + less_label + "\n";
@@ -1672,11 +1678,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                             predicate == ir::ICmpPredicate::Ule ||
                             predicate == ir::ICmpPredicate::Sle;
                         out += std::string("    LD R2, #") + (equal_true ? "1\n" : "0\n");
-                        out += "    JMP " + done_label + "\n";
+                        out += "    BRA " + done_label + "\n";
                         out += greater_label + ":\n";
                         out += std::string("    LD R2, #") +
                                (greater_true ? "1\n" : "0\n");
-                        out += "    JMP " + done_label + "\n";
+                        out += "    BRA " + done_label + "\n";
                         out += less_label + ":\n";
                         out += std::string("    LD R2, #") +
                                (less_true ? "1\n" : "0\n");
@@ -1695,12 +1701,12 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     for (std::uint32_t word = 0; word < words; ++word) {
                         load_word_at(instruction->operands[0], "R2", word);
                         const auto compared =
-                            compare_second_register(instruction->operands[1], word);
+                            compare_second_operand(instruction->operands[1], word);
                         out += "    CMP R2, " + compared + "\n";
                         out += "    BNE " + branch_label + "\n";
                     }
                     out += std::string("    LD R2, #") + (equality ? "1\n" : "0\n");
-                    out += "    JMP " + done_label + "\n";
+                    out += "    BRA " + done_label + "\n";
                     out += branch_label + ":\n";
                     out += std::string("    LD R2, #") + (equality ? "0\n" : "1\n");
                     out += done_label + ":\n";
@@ -1708,7 +1714,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     break;
                 }
                 load_word(instruction->operands[0], "R2");
-                const auto compared = compare_second_register(instruction->operands[1]);
+                const auto compared = compare_second_operand(instruction->operands[1]);
                 out += "    CMP R2, " + compared + "\n";
                 const auto true_label = ".Lcmp.true." + function.name + "." +
                                         std::to_string(synthetic_label);
@@ -1730,7 +1736,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 }
                 out += "    " + condition + " " + true_label + "\n";
                 out += "    LD R2, #0\n";
-                out += "    JMP " + end_label + "\n";
+                out += "    BRA " + end_label + "\n";
                 out += true_label + ":\n";
                 out += "    LD R2, #1\n";
                 out += end_label + ":\n";
@@ -1891,7 +1897,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     error = "kr216 branch has no destination";
                     return;
                 }
-                out += "    JMP " + label_for(*instruction->successors[0]) + "\n";
+                // BRA is the two-byte rel9 branch form; when the target is out of
+                // range the assembler relaxes the site to an absolute JMP, so a
+                // long jump pays three bytes and no more.
+                out += "    BRA " + label_for(*instruction->successors[0]) + "\n";
                 break;
             case ir::Opcode::CondBr:
                 if (instruction->successors.size() < 2) {
@@ -1913,7 +1922,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         // test.
                         load_word(condition->operands[0], "R2");
                         const auto compared =
-                            compare_second_register(condition->operands[1]);
+                            compare_second_operand(condition->operands[1]);
                         out += "    CMP R2, " + compared + "\n";
                         std::string inverse = "BNE";
                         switch (condition->icmp_predicate) {
@@ -1932,10 +1941,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                                  function.name + "." +
                                                  std::to_string(synthetic_label++);
                         out += "    " + inverse + " " + false_label + "\n";
-                        out += "    JMP " + label_for(*instruction->successors[0]) +
+                        out += "    BRA " + label_for(*instruction->successors[0]) +
                                "\n";
                         out += false_label + ":\n";
-                        out += "    JMP " + label_for(*instruction->successors[1]) +
+                        out += "    BRA " + label_for(*instruction->successors[1]) +
                                "\n";
                         break;
                     }
@@ -1946,9 +1955,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     const auto false_label = ".Lcond.false." + function.name + "." +
                                              std::to_string(synthetic_label++);
                     out += "    BEQ " + false_label + "\n";
-                    out += "    JMP " + label_for(*instruction->successors[0]) + "\n";
+                    out += "    BRA " + label_for(*instruction->successors[0]) + "\n";
                     out += false_label + ":\n";
-                    out += "    JMP " + label_for(*instruction->successors[1]) + "\n";
+                    out += "    BRA " + label_for(*instruction->successors[1]) + "\n";
                 }
                 break;
             case ir::Opcode::Call:
@@ -2134,7 +2143,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 }
                 if (invoke && !instruction->successors.empty() &&
                     instruction->successors[0]) {
-                    out += "    JMP " + label_for(*instruction->successors[0]) + "\n";
+                    out += "    BRA " + label_for(*instruction->successors[0]) + "\n";
                 }
                 break;
             }
@@ -2179,10 +2188,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         }
                     }
                 }
-                out += "    JMP " + ret_label + "\n";
+                out += "    BRA " + ret_label + "\n";
                 break;
             case ir::Opcode::Unreachable:
-                out += "    JMP " + ret_label + "\n";
+                out += "    BRA " + ret_label + "\n";
                 break;
             default:
                 error = "kr216 backend does not support opcode " +
@@ -2644,6 +2653,15 @@ std::string coalesce_store_values(std::string_view assembly) {
     return result;
 }
 
+// The backend spells an unconditional branch to a label `BRA` so the assembler
+// can use the two-byte rel9 form (and relax it to an absolute JMP when the
+// target is out of range). The text passes below pattern-match the
+// unconditional jump, so they accept both spellings: `JMP` still reaches them
+// from hand-written assembly and from text produced before a pass runs.
+bool is_unconditional_label_jump(std::string_view text) {
+    return text.rfind("JMP ", 0) == 0 || text.rfind("BRA ", 0) == 0;
+}
+
 std::string invert_branch_diamonds(std::string_view assembly) {
     std::istringstream input{std::string(assembly)};
     std::string line;
@@ -2706,7 +2724,7 @@ std::string invert_branch_diamonds(std::string_view assembly) {
             continue;
         }
         const auto jump_text = trim(lines[jump]);
-        if (jump_text.rfind("JMP ", 0) != 0) {
+        if (!is_unconditional_label_jump(jump_text)) {
             continue;
         }
         const auto body = trim(jump_text.substr(4));
@@ -2768,7 +2786,7 @@ std::string remove_kr216_redundant_jumps(std::string_view assembly) {
     std::vector<bool> dead(lines.size(), false);
     for (std::size_t index = 0; index < lines.size(); ++index) {
         const auto text = trim(lines[index]);
-        if (text.rfind("JMP ", 0) != 0) {
+        if (!is_unconditional_label_jump(text)) {
             continue;
         }
         const auto target = trim(text.substr(4));
@@ -3224,7 +3242,7 @@ std::string fold_bool_stores(std::string_view assembly) {
         }
         const auto jump = index + 1;
         if (jump >= lines.size() ||
-            trim(lines[jump]).rfind("JMP ", 0) != 0) {
+            !is_unconditional_label_jump(trim(lines[jump]))) {
             continue;
         }
         const auto end_label = std::string(trim(trim(lines[jump]).substr(4)));
