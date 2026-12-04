@@ -1,5 +1,6 @@
 #include "tool_settings.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -114,6 +115,32 @@ bool read(const SettingsSnapshot& values, const std::string& id, T& out,
 
 } // namespace
 
+const std::vector<std::string>& supported_targets() {
+    // The runnable VM targets of this host: the compiler's backend-capable
+    // profiles minus kr64, whose profile has no code generator. The tests compare
+    // this list with the compiler's target table so a new backend fails a test
+    // here rather than appearing in the dialog without a load path.
+    static const std::vector<std::string> targets = {"kr32", "kr216", "kr232"};
+    return targets;
+}
+
+bool is_supported_target(std::string_view target_id) {
+    const std::vector<std::string>& targets = supported_targets();
+    return std::find(targets.begin(), targets.end(), target_id) != targets.end();
+}
+
+std::string supported_targets_text() {
+    const std::vector<std::string>& targets = supported_targets();
+    std::string text;
+    for (std::size_t index = 0; index < targets.size(); ++index) {
+        if (index != 0) {
+            text += index + 1 == targets.size() ? " or " : ", ";
+        }
+        text += targets[index];
+    }
+    return text;
+}
+
 CompilerSettingsProvider::CompilerSettingsProvider(CompilerSettings initial)
     : settings_(std::move(initial)) {}
 
@@ -123,32 +150,31 @@ SettingsSchema CompilerSettingsProvider::schema() const {
         SettingsGroup{"build", "Build", "Compiler build options", 20},
         SettingsGroup{"codegen", "Code generation", "Compiler codegen options", 21},
     };
-    schema.settings = {
-        enum_setting("target", "build", "Target",
-                     "kr32", {"kr32", "kr16"},
-                     "Target architecture for the compiler."),
-        enum_setting("optimization", "codegen", "Optimization",
-                     "-O2", {"-O0", "-O1", "-O2"},
-                     "Compiler optimization level. -O2 may inline and change "
-                     "call stacks; it is the kr232 target default."),
-        list_setting("defines", "build", "Defines",
-                     "Preprocessor definitions passed to the compiler."),
-        list_setting("include_paths", "build", "Include paths",
-                     "Additional include search directories."),
-        bool_setting("warnings", "codegen", "Warnings",
-                     true, "Enable compiler warnings."),
-        bool_setting("debug_info", "codegen", "Debug info",
-                     true, "Emit debug information."),
-    };
+    SettingDescriptor target =
+        enum_setting("target", "build", "Target", "kr32", supported_targets(),
+                     "Build target for a source loaded with LOAD. The target of "
+                     "a loaded image is authoritative; this selection starts on "
+                     "that target and is used for the next source build.");
     // The target selector is app-level; everything else depends on the target
     // the code is being built for.
-    schema.settings[0].scope = SettingScope::Shared;
-    schema.settings[0].requires_restart = true;
+    target.scope = SettingScope::Shared;
+    target.requires_restart = true;
+    schema.settings = {
+        target,
+        enum_setting("optimization", "codegen", "Optimization",
+                     "-O2", {"-O0", "-O1", "-O2"},
+                     "Compiler optimization level passed to krc. -O2 is the "
+                     "compiler default and may inline and change call stacks; it "
+                     "is the family default."),
+        list_setting("defines", "build", "Defines",
+                     "Preprocessor definitions passed to krc as -DNAME or "
+                     "-DNAME=VALUE."),
+        list_setting("include_paths", "build", "Include paths",
+                     "Additional include search directories passed to krc as -I."),
+    };
     schema.settings[1].requires_restart = true;
     schema.settings[2].requires_restart = true;
     schema.settings[3].requires_restart = true;
-    schema.settings[4].requires_restart = true;
-    schema.settings[5].requires_restart = true;
     return schema;
 }
 
@@ -158,8 +184,6 @@ SettingsSnapshot CompilerSettingsProvider::values() const {
         {"optimization", settings_.optimization},
         {"defines", settings_.defines},
         {"include_paths", settings_.include_paths},
-        {"warnings", settings_.warnings},
-        {"debug_info", settings_.debug_info},
     });
 }
 
@@ -169,7 +193,7 @@ SettingsApplyResult CompilerSettingsProvider::apply(
     CompilerSettings next = settings_;
     for (const auto& [id, value] : values.values) {
         if (id != "target" && id != "optimization" && id != "defines" &&
-            id != "include_paths" && id != "warnings" && id != "debug_info") {
+            id != "include_paths") {
             continue;
         }
         const SettingDescriptor* descriptor = nullptr;
@@ -193,10 +217,6 @@ SettingsApplyResult CompilerSettingsProvider::apply(
             next.defines = std::get<std::vector<std::string>>(value);
         } else if (id == "include_paths") {
             next.include_paths = std::get<std::vector<std::string>>(value);
-        } else if (id == "warnings") {
-            next.warnings = std::get<bool>(value);
-        } else if (id == "debug_info") {
-            next.debug_info = std::get<bool>(value);
         }
         result.reload_required = true;
     }
@@ -216,8 +236,9 @@ SettingsSchema LinkerSettingsProvider::schema() const {
     };
     SettingDescriptor base =
         string_setting("base", "layout", "Base address", "0x10000",
-                       "Address where the image is linked. A kr232 container "
-                       "records its own base, so this value is inert for kr232.");
+                       "Address where krld links a kr32 image. A kr232 "
+                       "container records its own base and a kr216 image is "
+                       "self-addressed, so the value is inert for those two.");
     base.advanced = true;
     base.requires_restart = true;
     SettingDescriptor entry =
@@ -228,11 +249,9 @@ SettingsSchema LinkerSettingsProvider::schema() const {
         base,
         entry,
         bool_setting("map", "layout", "Map file", false,
-                     "Write a linker map."),
-        bool_setting("strip", "layout", "Strip", false,
-                     "Strip debug sections."),
+                     "Write a deterministic linker map beside the image."),
         bool_setting("gc_sections", "layout", "GC sections", false,
-                     "Drop unreachable sections."),
+                     "Drop unreachable text sections when linking."),
     };
     return schema;
 }
@@ -242,7 +261,6 @@ SettingsSnapshot LinkerSettingsProvider::values() const {
         {"base", settings_.base},
         {"entry", settings_.entry},
         {"map", settings_.map},
-        {"strip", settings_.strip},
         {"gc_sections", settings_.gc_sections},
     });
 }
@@ -252,14 +270,14 @@ SettingsApplyResult LinkerSettingsProvider::apply(
     SettingsApplyResult result;
     LinkerSettings next = settings_;
     for (const auto& [id, value] : values.values) {
-        if (id != "base" && id != "entry" && id != "map" && id != "strip" &&
+        if (id != "base" && id != "entry" && id != "map" &&
             id != "gc_sections") {
             continue;
         }
         SettingDescriptor descriptor =
             string_setting(id, "layout", id, "",
                            "Linker setting.");
-        if (id == "map" || id == "strip" || id == "gc_sections") {
+        if (id == "map" || id == "gc_sections") {
             descriptor = bool_setting(id, "layout", id, false, "Linker flag.");
         }
         if (!settings_validation::validate(descriptor, value,
@@ -273,8 +291,6 @@ SettingsApplyResult LinkerSettingsProvider::apply(
             next.entry = std::get<std::string>(value);
         } else if (id == "map") {
             next.map = std::get<bool>(value);
-        } else if (id == "strip") {
-            next.strip = std::get<bool>(value);
         } else if (id == "gc_sections") {
             next.gc_sections = std::get<bool>(value);
         }
@@ -294,30 +310,17 @@ SettingsSchema AssemblerSettingsProvider::schema() const {
     schema.groups = {
         SettingsGroup{"output", "Assembly", "Assembler output", 40},
     };
-    SettingDescriptor syntax =
-        enum_setting("syntax", "output", "Syntax", "krc", {"krc", "gnu"},
-                     "Assembler syntax accepted by the host.");
-    syntax.requires_restart = true;
-    SettingDescriptor base =
-        string_setting("base", "output", "Base address", "0x10000",
-                       "Assembler base address for raw sources. This host does "
-                       "not build sources for kr232, whose container records its "
-                       "own base, so the value is inert there.");
-    base.advanced = true;
-    base.requires_restart = true;
     schema.settings = {
-        syntax,
-        base,
         bool_setting("listing", "output", "Listing", false,
-                     "Write an assembler listing."),
+                     "Ask krc for a listing beside each object (krc -l). krc "
+                     "accepts one assembly syntax and has no assembler base "
+                     "option; a base is a link-time fact and is under Linker."),
     };
     return schema;
 }
 
 SettingsSnapshot AssemblerSettingsProvider::values() const {
     return snapshot_with({
-        {"syntax", settings_.syntax},
-        {"base", settings_.base},
         {"listing", settings_.listing},
     });
 }
@@ -327,30 +330,17 @@ SettingsApplyResult AssemblerSettingsProvider::apply(
     SettingsApplyResult result;
     AssemblerSettings next = settings_;
     for (const auto& [id, value] : values.values) {
-        if (id != "syntax" && id != "base" && id != "listing") {
+        if (id != "listing") {
             continue;
         }
-        SettingDescriptor descriptor =
-            string_setting(id, "output", id, "", "Assembler setting.");
-        if (id == "syntax") {
-            descriptor = enum_setting("syntax", "output", "Syntax", "krc",
-                                      {"krc", "gnu"}, "Assembler syntax.");
-        } else if (id == "listing") {
-            descriptor =
-                bool_setting("listing", "output", "Listing", false, "Listing.");
-        }
+        const SettingDescriptor descriptor =
+            bool_setting("listing", "output", "Listing", false, "Listing.");
         if (!settings_validation::validate(descriptor, value,
                                           result.errors[id])) {
             result.ok = false;
             continue;
         }
-        if (id == "syntax") {
-            next.syntax = std::get<std::string>(value);
-        } else if (id == "base") {
-            next.base = std::get<std::string>(value);
-        } else if (id == "listing") {
-            next.listing = std::get<bool>(value);
-        }
+        next.listing = std::get<bool>(value);
         result.reload_required = true;
     }
     if (result.ok) {
@@ -549,6 +539,11 @@ namespace {
 // listed: a developer's source-tree path or a machine-specific hardware number
 // belongs in a user or project settings file, never in this table.
 const std::vector<TargetDefaultValue> kKr32Defaults = {
+    {"cc.target",
+     std::string("kr32"),
+     TargetDefaultClass::Setting,
+     "The selected target starts on the active target, which the loaded image "
+     "or the command line fixes; with nothing loaded it is this machine."},
     {"cc.optimization",
      std::string("-O2"),
      TargetDefaultClass::Setting,
@@ -557,10 +552,6 @@ const std::vector<TargetDefaultValue> kKr32Defaults = {
      std::string("0x10000"),
      TargetDefaultClass::Setting,
      "kr32 linker default base, 0x10000."},
-    {"as.base",
-     std::string("0x10000"),
-     TargetDefaultClass::Setting,
-     "kr32 assembler default base, 0x10000."},
     {"vm.ram_mb",
      std::int64_t{128},
      TargetDefaultClass::Capability,
@@ -606,60 +597,12 @@ const std::vector<TargetDefaultValue> kKr32Defaults = {
      "kr32 reports a video device."},
 };
 
-const std::vector<TargetDefaultValue> kKr16Defaults = {
-    {"cc.optimization",
-     std::string("-O2"),
-     TargetDefaultClass::Setting,
-     "Family default: -O2 is the compiler default for every target."},
-    {"ld.base",
-     std::string("0x100"),
-     TargetDefaultClass::Setting,
-     "kr16 linker default base, 0x100."},
-    {"as.base",
-     std::string("0x100"),
-     TargetDefaultClass::Setting,
-     "kr16 assembler default base, 0x100."},
-    {"vm.time_slice",
-     std::int64_t{200000},
-     TargetDefaultClass::Setting,
-     "kr16's GUI advances 200000 instructions per 8 ms tick. krdbg has no "
-     "wall-clock guard, so this is an approximation of that slice, not a time "
-     "conversion; owner to confirm."},
-    {"vm.pointer_bits",
-     std::int64_t{16},
-     TargetDefaultClass::Capability,
-     "KR16 is a 16-bit target."},
-    {"vm.memory_kb",
-     std::int64_t{64},
-     TargetDefaultClass::Capability,
-     "kr16 address space, 64 KiB."},
-    {"vm.ram_kb",
-     std::int64_t{60},
-     TargetDefaultClass::Capability,
-     "kr16 usable RAM, 60 KiB inside the 64 KiB address space."},
-    {"vm.keyboard_fifo",
-     std::int64_t{64},
-     TargetDefaultClass::Capability,
-     "kr16 keyboard FIFO depth, 64."},
-    {"vm.console_input",
-     false,
-     TargetDefaultClass::Capability,
-     "kr16 console is output-only: no console input queue, unbounded output."},
-    {"vm.framebuffer_aperture_mb",
-     std::int64_t{0},
-     TargetDefaultClass::Capability,
-     "kr16 has no framebuffer."},
-    {"vm.framebuffer_default_mode",
-     std::string(),
-     TargetDefaultClass::Capability,
-     "kr16 has no framebuffer, so no default video mode."},
-    {"vm.has_video",
-     false,
-     TargetDefaultClass::Capability,
-     "kr16 reports no video device."},
-};
-
 const std::vector<TargetDefaultValue> kKr216Defaults = {
+    {"cc.target",
+     std::string("kr216"),
+     TargetDefaultClass::Setting,
+     "The selected target starts on the active target, which the loaded image "
+     "or the command line fixes; with nothing loaded it is this machine."},
     {"cc.optimization",
      std::string("-O2"),
      TargetDefaultClass::Setting,
@@ -667,8 +610,8 @@ const std::vector<TargetDefaultValue> kKr216Defaults = {
     {"ld.base",
      std::string("0x200"),
      TargetDefaultClass::Setting,
-     "kr216 linker default base, 0x200, from the adapter defaults sheet; the "
-     "host has no kr216 source build-on-load yet."},
+     "kr216's adapter default base sheet value, 0x200. A kr216 image is "
+     "self-addressed, so the linker base is inert for this target."},
     {"vm.pointer_bits",
      std::int64_t{16},
      TargetDefaultClass::Capability,
@@ -692,6 +635,11 @@ const std::vector<TargetDefaultValue> kKr216Defaults = {
 };
 
 const std::vector<TargetDefaultValue> kKr232Defaults = {
+    {"cc.target",
+     std::string("kr232"),
+     TargetDefaultClass::Setting,
+     "The selected target starts on the active target, which the loaded image "
+     "or the command line fixes; with nothing loaded it is this machine."},
     {"cc.optimization",
      std::string("-O2"),
      TargetDefaultClass::Setting,
@@ -769,7 +717,6 @@ const std::vector<TargetDefaultValue> kNoDefaults;
 const std::vector<TargetDefaultValue>& target_defaults(
     std::string_view target_id) {
     if (target_id == "kr32") return kKr32Defaults;
-    if (target_id == "kr16") return kKr16Defaults;
     if (target_id == "kr216") return kKr216Defaults;
     if (target_id == "kr232") return kKr232Defaults;
     return kNoDefaults;
@@ -783,6 +730,138 @@ std::optional<SettingValue> target_default(std::string_view target_id,
         }
     }
     return std::nullopt;
+}
+
+SettingsSchema legacy_document_schema(const SettingsSchema& schema) {
+    SettingsSchema tolerant = schema;
+    SettingDescriptor retired;
+    retired.id = "vm.target";
+    retired.group = "vm.retired";
+    retired.label = "Target (retired)";
+    retired.description =
+        "The retired duplicate of cc.target; loaded only so a document written "
+        "by an older host migrates instead of losing the selection.";
+    retired.type = SettingType::String;
+    retired.default_json = "\"\"";
+    retired.scope = SettingScope::Shared;
+    retired.read_only = true;
+    retired.advanced = true;
+    tolerant.settings.push_back(std::move(retired));
+    return tolerant;
+}
+
+namespace {
+
+// The retired id a document may still hold for the one build-target selection.
+constexpr const char* kLegacyTargetId = "vm.target";
+constexpr const char* kTargetSettingId = "cc.target";
+
+std::string section_label(const std::string& target) {
+    return target.empty() ? std::string("shared") : "targets." + target;
+}
+
+const std::string* string_value(const SettingsSnapshot& section,
+                                const std::string& id) {
+    const auto found = section.values.find(id);
+    if (found == section.values.end()) {
+        return nullptr;
+    }
+    return std::get_if<std::string>(&found->second);
+}
+
+void erase_value(SettingsSnapshot& section, const std::string& id) {
+    section.values.erase(id);
+    section.origins.erase(id);
+}
+
+// True when the shared section names a build target, valid or not.
+bool shared_names_target(const SettingsDocument& document) {
+    return document.shared.values.count(kTargetSettingId) != 0;
+}
+
+} // namespace
+
+std::vector<std::string> normalize_target_selection(
+    SettingsDocument& document, std::string_view authoritative_target) {
+    std::vector<std::string> diagnostics;
+    const std::string choices = supported_targets_text();
+
+    // Promotes one retired or misplaced id from `section` into the shared
+    // selection when it names a buildable target and no selection exists yet;
+    // drops it either way, so an unusable value cannot come back.
+    const auto migrate = [&](SettingsSnapshot& section, const std::string& label,
+                             const char* id) {
+        const std::string* text = string_value(section, id);
+        const bool valid = text != nullptr && is_supported_target(*text);
+        if (valid && !shared_names_target(document)) {
+            document.shared.values[kTargetSettingId] = *text;
+            if (const auto origin = section.origins.find(id);
+                origin != section.origins.end()) {
+                document.shared.origins[kTargetSettingId] = origin->second;
+            }
+            if (std::string_view(id) == kLegacyTargetId) {
+                diagnostics.push_back("migrated retired 'vm.target'='" + *text +
+                                      "' to 'cc.target'");
+            } else {
+                diagnostics.push_back("moved 'cc.target'='" + *text + "' from " +
+                                      label + " to the shared settings");
+            }
+        } else {
+            std::string shown = "ignored '" + std::string(id) + "'";
+            if (text != nullptr) {
+                shown += "='" + *text + "'";
+            }
+            shown += " in the " + label + " settings; the build target is '" +
+                     kTargetSettingId + "' and supported targets are " + choices;
+            diagnostics.push_back(shown);
+        }
+        erase_value(section, id);
+    };
+
+    // A retired selector in the shared section is the one that matters most: it
+    // is where the old host stored the build target.
+    if (document.shared.values.count(kLegacyTargetId) != 0) {
+        migrate(document.shared, section_label(""), kLegacyTargetId);
+    }
+    // A value this host cannot build for is stale, not a user choice.
+    if (document.shared.values.count(kTargetSettingId) != 0) {
+        const std::string* selected =
+            string_value(document.shared, kTargetSettingId);
+        if (selected == nullptr) {
+            diagnostics.push_back("ignored malformed 'cc.target' in the shared "
+                                  "settings; supported targets are " + choices);
+            erase_value(document.shared, kTargetSettingId);
+        } else if (!is_supported_target(*selected)) {
+            diagnostics.push_back("ignoring stale build target '" + *selected +
+                                  "'; supported targets are " + choices);
+            erase_value(document.shared, kTargetSettingId);
+        }
+    }
+    // `cc.target` is shared; a copy in a target section would be dead state.
+    for (auto& [target, section] : document.targets) {
+        const std::string label = section_label(target);
+        if (section.values.count(kLegacyTargetId) != 0) {
+            migrate(section, label, kLegacyTargetId);
+        }
+        if (section.values.count(kTargetSettingId) != 0) {
+            migrate(section, label, kTargetSettingId);
+        }
+    }
+
+    // The program already on screen (or the explicit --target) determined the
+    // machine; a persisted selection that disagrees is not a user choice the
+    // dialog may present. The file keeps its bytes until the host saves.
+    const std::string* selected =
+        string_value(document.shared, kTargetSettingId);
+    if (!authoritative_target.empty() && selected != nullptr &&
+        *selected != authoritative_target) {
+        diagnostics.push_back(
+            "the loaded image target '" + std::string(authoritative_target) +
+            "' is authoritative; ignoring the persisted build target '" +
+            *selected + "'");
+        erase_value(document.shared, kTargetSettingId);
+    }
+    return diagnostics;
 }
 
 } // namespace krdbg

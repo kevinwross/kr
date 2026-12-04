@@ -334,25 +334,15 @@ public:
         slice_setting.unit = "instructions";
         schema.settings.push_back(slice_setting);
         // There is no guest environment: the retired vm.env setting was stored
-        // but no consumer ever passed it anywhere.
-        krdbg::SettingDescriptor target_setting;
-        target_setting.id = "target";
-        target_setting.group = "run";
-        target_setting.label = "Target";
-        target_setting.description =
-            "Build target for a source loaded with LOAD.";
-        target_setting.type = krdbg::SettingType::String;
-        target_setting.default_json = "\"kr32\"";
-        // The build-target selector is app-level: every target shares it.
-        target_setting.scope = krdbg::SettingScope::Shared;
-        schema.settings.push_back(target_setting);
+        // but no consumer ever passed it anywhere. The build target is likewise
+        // not a VM setting: the compiler owns the one `cc.target` selection, and
+        // the loaded image target is authoritative over it.
         return schema;
     }
 
     krdbg::SettingsSnapshot values() const override {
         krdbg::SettingsSnapshot snapshot;
         snapshot.values["time_slice"] = time_slice;
-        snapshot.values["target"] = target;
         return snapshot;
     }
 
@@ -361,7 +351,7 @@ public:
         krdbg::SettingsApplyResult result;
         const krdbg::SettingsSchema current = schema();
         for (const auto& [id, value] : next.values) {
-            if (id != "time_slice" && id != "target") {
+            if (id != "time_slice") {
                 continue;
             }
             const auto found = std::find_if(
@@ -378,18 +368,13 @@ public:
                 result.errors[id] = error;
                 continue;
             }
-            if (id == "time_slice") {
-                time_slice = std::get<std::int64_t>(value);
-            } else if (id == "target") {
-                target = std::get<std::string>(value);
-            }
+            time_slice = std::get<std::int64_t>(value);
             result.reload_required = true;
         }
         return result;
     }
 
     std::int64_t time_slice = 100000;
-    std::string target = "kr32";
 };
 
 class DemoHost final : public krdbg::IHostServices {
@@ -474,52 +459,59 @@ public:
     void set_active_target(std::string target_id) {
         active_target_ = std::move(target_id);
     }
+    // The target the program on screen fixed: a loaded image's machine, a source
+    // build's target, or the explicit command-line --target. While it is set, a
+    // persisted `cc.target` that disagrees is not a user choice the dialog may
+    // present; `normalize_documents` drops it with a diagnostic.
+    void set_authoritative_target(std::string target_id) {
+        active_target_ = std::move(target_id);
+        authoritative_target_ = std::move(target_id);
+    }
     const std::string& active_target() const { return active_target_; }
 
     // Reads the user document and the project document the seed path names. A
-    // missing file is not an error; a malformed one is.
+    // missing file is not an error; a malformed one is. Documents are parsed
+    // against the legacy-tolerant schema and normalised at once, so a stale
+    // target value never becomes the session's selection.
     bool load_documents(std::string& error) {
         user_document_ = {};
         if (!settings_path_.empty() &&
             std::filesystem::exists(settings_path_)) {
             if (!krdbg::settings_json::load_document_file(
-                    settings_path_, aggregator_.schema(), user_document_,
+                    settings_path_, document_schema(), user_document_,
                     error)) {
                 return false;
             }
         }
-        return load_project_document(project_seed_path_, error);
+        if (!load_project_document(project_seed_path_, error)) {
+            return false;
+        }
+        normalize_documents();
+        return true;
     }
 
     // The target the user last selected, from the shared section the layers
-    // resolve first. Empty when no document names one.
+    // resolve first. Empty when no document names a supported target.
     std::string last_used_target() const {
-        const auto from = [](const krdbg::SettingsSnapshot& section,
-                             std::string& out) {
-            for (const char* id : {"vm.target", "cc.target"}) {
-                const auto found = section.values.find(id);
-                if (found == section.values.end()) {
-                    continue;
-                }
-                if (const auto* text =
-                        std::get_if<std::string>(&found->second);
-                    text != nullptr && !text->empty()) {
-                    out = *text;
-                    return;
-                }
+        const auto from = [](const krdbg::SettingsSnapshot& section) {
+            const auto found = section.values.find("cc.target");
+            if (found == section.values.end()) {
+                return std::string{};
             }
+            const auto* text = std::get_if<std::string>(&found->second);
+            return text != nullptr && krdbg::is_supported_target(*text)
+                       ? *text
+                       : std::string{};
         };
-        std::string target;
-        from(user_document_.shared, target);
         // Project shared outranks user shared, so it wins as the last selection.
-        std::string project;
-        from(project_document_.shared, project);
-        return project.empty() ? target : project;
+        const std::string project = from(project_document_.shared);
+        return project.empty() ? from(user_document_.shared) : project;
     }
 
     // Applies the documents for the active target: user shared, user target,
     // project shared, project target over the code and target defaults.
     bool apply_layers(std::string& error) {
+        normalize_documents();
         aggregator_.set_active_target(active_target_);
         const krdbg::SettingsApplyResult result =
             aggregator_.apply_layer_documents(&user_document_,
@@ -535,9 +527,12 @@ public:
     // Switches to `target_id`, re-discovers the project file from the path being
     // loaded, and re-resolves the layers. An empty path is a load with no file
     // behind it (an embedded kernel), so the previous project document goes.
+    // The target a load names is authoritative: it is the machine of the program
+    // being debugged, not a preference.
     bool activate_target(const std::string& target_id,
                          const std::string& loaded_path, std::string& error) {
         active_target_ = target_id;
+        authoritative_target_ = target_id;
         return load_project_document(loaded_path, error) && apply_layers(error);
     }
 
@@ -562,6 +557,15 @@ public:
             error = "'" + id + "' is a read-only target capability";
             return false;
         }
+        // Validate before mutating the document: a rejected --set must leave the
+        // persisted selection alone. The normalisation pass would otherwise drop
+        // an invalid target with a note and report the command as successful.
+        std::string value_error;
+        if (!krdbg::settings_validation::validate(*descriptor, value,
+                                                  value_error)) {
+            error = value_error;
+            return false;
+        }
         krdbg::SettingsSnapshot* home = &user_document_.shared;
         if (descriptor->scope == krdbg::SettingScope::Target &&
             !active_target_.empty()) {
@@ -577,6 +581,16 @@ public:
         }
         home->values[id] = value;
         home->origins[id] = krdbg::SettingOrigin::User;
+        if (id == "cc.target") {
+            // An explicit selection is the build target from now on. Switching
+            // the active target here also sends a following --set for a
+            // target-scoped setting to the section it belongs to.
+            if (const auto* text = std::get_if<std::string>(&value);
+                text != nullptr && krdbg::is_supported_target(*text)) {
+                active_target_ = *text;
+                authoritative_target_ = *text;
+            }
+        }
         if (!apply_layers(error)) {
             return false;
         }
@@ -599,6 +613,29 @@ public:
     krdbg::SettingsAggregator aggregator_;
 
 private:
+    // Documents are parsed against the aggregated schema plus the retired
+    // `vm.target` id, so an older user file migrates its selection instead of
+    // losing it as an unknown key. The synthetic descriptor never reaches the
+    // dialog.
+    krdbg::SettingsSchema document_schema() const {
+        return krdbg::legacy_document_schema(aggregator_.schema());
+    }
+
+    // Migrates a retired or stale target selection, and drops a persisted
+    // selection the authoritative target contradicts; each change is reported so
+    // the user can see why the value changed instead of finding it silently
+    // rewritten on screen.
+    void normalize_documents() {
+        for (const std::string& note : krdbg::normalize_target_selection(
+                 user_document_, authoritative_target_)) {
+            show_error("settings (user): " + note);
+        }
+        for (const std::string& note : krdbg::normalize_target_selection(
+                 project_document_, authoritative_target_)) {
+            show_error("settings (project): " + note);
+        }
+    }
+
     bool load_project_document(const std::string& path, std::string& error) {
         project_document_ = {};
         if (path.empty()) {
@@ -610,7 +647,7 @@ private:
             return true;
         }
         if (!krdbg::settings_json::load_document_file(
-                project_path, aggregator_.schema(), project_document_, error)) {
+                project_path, document_schema(), project_document_, error)) {
             error = project_path + ": " + error;
             return false;
         }
@@ -668,6 +705,9 @@ private:
 
     std::string project_seed_path_;
     std::string active_target_;
+    // The target a load or the command line fixed; empty means no program has
+    // decided the machine yet, so a persisted selection is a real choice.
+    std::string authoritative_target_;
     krdbg::SettingsDocument user_document_;
     krdbg::SettingsDocument project_document_;
 };
@@ -967,6 +1007,13 @@ int run(std::span<const std::string_view> arguments) {
                      "krdbg: --kr232-kernel and --kr232-program go together\n");
         return 2;
     }
+    if (options.build_target_set &&
+        !krdbg::is_supported_target(options.build_target)) {
+        std::fprintf(stderr, "krdbg: unsupported target '%s' (expected %s)\n",
+                     options.build_target.c_str(),
+                     krdbg::supported_targets_text().c_str());
+        return 2;
+    }
 
     // The settings host resolves the user document and the project document
     // before any load. The user file is `%APPDATA%\krdbg\settings.json` (or the
@@ -998,8 +1045,9 @@ int run(std::span<const std::string_view> arguments) {
         host.show_error("settings: " + settings_error);
     }
     // Before a load the active target is the command-line build target, the
-    // image the command line names, or the target the user last selected. After
-    // a load that target switches to what the loaded program actually is.
+    // image the command line names, or the target the user last selected. The
+    // first two are authoritative; the last one is a persisted selection. After a
+    // load the target switches to what the loaded program actually is.
     const auto command_line_image_target = [&options]() -> std::string {
         if (!options.kr232_image.empty() || !options.kr232_program_path.empty()) {
             return "kr232";
@@ -1015,10 +1063,15 @@ int run(std::span<const std::string_view> arguments) {
     std::string startup_target = options.build_target_set
                                      ? options.build_target
                                      : command_line_image_target();
+    const bool startup_target_authoritative = !startup_target.empty();
     if (startup_target.empty()) {
         startup_target = host.last_used_target();
     }
-    host.set_active_target(startup_target);
+    if (startup_target_authoritative) {
+        host.set_authoritative_target(startup_target);
+    } else {
+        host.set_active_target(startup_target);
+    }
     if (!host.apply_layers(settings_error)) {
         host.show_error("settings: " + settings_error);
     }
@@ -1356,11 +1409,9 @@ int run(std::span<const std::string_view> arguments) {
         };
         std::string target_name;
         if (source) {
-            target_name = options.build_target_set ? options.build_target
-                                                   : picked_string("vm.target");
-            if (target_name.empty()) {
-                target_name = picked_string("cc.target");
-            }
+            target_name = options.build_target_set
+                              ? options.build_target
+                              : picked_string("cc.target");
             if (target_name.empty()) {
                 target_name = options.build_target;
             }
@@ -1368,10 +1419,19 @@ int run(std::span<const std::string_view> arguments) {
                        std::filesystem::path(lower).extension().string());
                    named.has_value()) {
             // One table, owned by the compiler: a new VM needs no row here, and
-            // an unknown suffix falls back to the configured build target.
+            // an unknown suffix falls back to the selected build target.
             target_name = std::string(krc::target::get_target(*named).name);
         } else {
-            target_name = options.build_target;
+            target_name = picked_string("cc.target");
+            if (target_name.empty()) {
+                target_name = options.build_target;
+            }
+        }
+        if (!krdbg::is_supported_target(target_name)) {
+            error = "unsupported target '" + target_name +
+                    "' (this debugger builds and loads " +
+                    krdbg::supported_targets_text() + ")";
+            return false;
         }
         if (!host.activate_target(target_name, path, error)) {
             return false;
@@ -1384,6 +1444,15 @@ int run(std::span<const std::string_view> arguments) {
             if (found != live.values.end()) {
                 if (const auto* text = std::get_if<std::string>(&found->second)) {
                     return *text;
+                }
+            }
+            return fallback;
+        };
+        const auto setting_bool = [&live](std::string_view id, bool fallback) {
+            const auto found = live.values.find(std::string(id));
+            if (found != live.values.end()) {
+                if (const auto* flag = std::get_if<bool>(&found->second)) {
+                    return *flag;
                 }
             }
             return fallback;
@@ -1414,6 +1483,15 @@ int run(std::span<const std::string_view> arguments) {
             // The family default is -O2 for every target; a user or project
             // value overrides it.
             build_options.optimization = setting_string("cc.optimization", "-O2");
+            // Settings the dialog shows must be the settings the compiler sees;
+            // anything not passed here would be a control nobody reads.
+            build_options.defines = setting_list("cc.defines");
+            build_options.include_paths = setting_list("cc.include_paths");
+            build_options.base = setting_string("ld.base", build_options.base);
+            build_options.entry = setting_string("ld.entry", build_options.entry);
+            build_options.map = setting_bool("ld.map", false);
+            build_options.gc_sections = setting_bool("ld.gc_sections", false);
+            build_options.listing = setting_bool("as.listing", false);
             build_options.source_root =
                 options.source_root_set
                     ? options.source_root

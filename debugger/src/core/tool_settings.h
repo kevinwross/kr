@@ -7,19 +7,35 @@
 #include <vector>
 
 #include "krdbg/settings.h"
+#include "settings_json.h"
 
 namespace krdbg {
+
+// The VM targets this host can build for and load: the compiler's runnable
+// targets. kr16 is out of scope for the tree; kr64 has a profile but no code
+// generator. `cc.target` is the one build-target selection the dialog shows;
+// `BuildOptions` and the load path validate against the same list, so a value
+// the selector cannot produce never reaches a tool. The tests assert this list
+// against the compiler's target table, so a new backend cannot slip in here
+// unnoticed.
+const std::vector<std::string>& supported_targets();
+bool is_supported_target(std::string_view target_id);
+// "kr32, kr216 or kr232", for one-line diagnostics.
+std::string supported_targets_text();
 
 // Compiler settings exposed to the schema-driven dialog and the host build
 // chain. IDs and groups are local to the provider; SettingsAggregator prefixes
 // them with `cc.` so the dialog sees stable, collision-free ids.
+//
+// Only settings the build chain actually passes to krc are published: target,
+// optimization, defines and include paths. krc always emits warnings and debug
+// information and exposes no switch for either, so a Warnings/Debug-info toggle
+// here would be a value nobody reads.
 struct CompilerSettings {
     std::string target = "kr32";
     std::string optimization = "-O2";
     std::vector<std::string> defines;
     std::vector<std::string> include_paths;
-    bool warnings = true;
-    bool debug_info = true;
 };
 
 class CompilerSettingsProvider final : public ISettingsProvider {
@@ -37,11 +53,15 @@ private:
     CompilerSettings settings_;
 };
 
+// Linker settings the host passes to krld. `base` is honoured only for a kr32
+// image: a kr232 container records its own base and a kr216 image is
+// self-addressed, so the value is inert there. `strip` is not published because
+// krld exposes no way to drop debug sections; a toggle would be a value nothing
+// reads.
 struct LinkerSettings {
     std::string base = "0x10000";
     std::string entry = "_start";
     bool map = false;
-    bool strip = false;
     bool gc_sections = false;
 };
 
@@ -60,9 +80,10 @@ private:
     LinkerSettings settings_;
 };
 
+// The assembler settings the host can honour. krc has one assembly syntax and
+// no assembler base option (a base is a link-time fact, so it lives in
+// LinkerSettings); the listing is the one genuinely supportable control.
 struct AssemblerSettings {
-    std::string syntax = "krc";
-    std::string base = "0x10000";
     bool listing = false;
 };
 
@@ -156,13 +177,36 @@ struct TargetDefaultValue {
 };
 
 // The per-target defaults table, keyed by the stable target id the compiler
-// publishes ("kr32", "kr16", "kr216", "kr232"). Only values that are known are
-// listed: a developer's source-tree path or a machine-specific memory size is
-// user/project configuration, never a baked default. An unknown target has no
-// rows; the descriptor defaults then apply.
+// publishes ("kr32", "kr216", "kr232"). Only values that are known are listed: a
+// developer's source-tree path or a machine-specific memory size is user/project
+// configuration, never a baked default. An unknown target has no rows; the
+// descriptor defaults then apply.
 const std::vector<TargetDefaultValue>& target_defaults(std::string_view target_id);
 
 std::optional<SettingValue> target_default(std::string_view target_id,
                                            std::string_view setting_id);
+
+// The schema settings documents are parsed against: the aggregated schema plus
+// the retired `vm.target` id. A document written by an older host still carries
+// that duplicate selector; parsing it against this schema keeps the value so
+// `normalize_target_selection` can migrate it instead of dropping it as an
+// unknown key. The synthetic descriptor never becomes part of the live schema,
+// so the dialog cannot show it.
+SettingsSchema legacy_document_schema(const SettingsSchema& schema);
+
+// Normalises the one build-target selection in a user or project document:
+// - a valid retired `vm.target` (or a `cc.target` left in a target section) is
+//   promoted to the shared `cc.target`;
+// - a value this host cannot build for (kr16, kr64, a typo) is dropped;
+// - when `authoritative_target` is non-empty (the loaded image or an explicit
+//   --target), a persisted selection it contradicts is dropped, because the
+//   program on screen has already fixed the machine.
+// Returns one diagnostic per change, suitable for the host's error channel. The
+// function is idempotent: the second call on a normalised document is silent.
+// Until the host saves, the file keeps its bytes; a save then writes the
+// normalised document.
+std::vector<std::string> normalize_target_selection(
+    SettingsDocument& document,
+    std::string_view authoritative_target = {});
 
 } // namespace krdbg

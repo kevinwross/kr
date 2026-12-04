@@ -79,7 +79,19 @@ inline bool validate(const SettingDescriptor& descriptor,
                 return true;
             }
         }
+        // Name the alternatives: the value is a typo or a stale id from a host
+        // whose choices changed, and the message has to say what is accepted.
+        std::string allowed;
+        for (const std::string& choice : descriptor.choices) {
+            if (!allowed.empty()) {
+                allowed += ", ";
+            }
+            allowed += choice;
+        }
         error = "not one of the listed values";
+        if (!allowed.empty()) {
+            error += " (" + allowed + ")";
+        }
         return false;
     }
     case SettingType::StringList:

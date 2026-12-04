@@ -21,13 +21,18 @@ bool discover_toolchain(const std::filesystem::path& prefix,
 struct BuildOptions {
     std::string target = "kr32";
     std::string optimization = "-O2";
+    // Passed to krc as -DNAME or -DNAME=VALUE, in order.
     std::vector<std::string> defines;
+    // Passed to krc as -I, in order.
     std::vector<std::string> include_paths;
+    // Linker options, passed to krld. `base` is honoured for kr32 only.
     std::string base = "0x10000";
     std::string entry = "_start";
     bool map = false;
-    bool strip = false;
     bool gc_sections = false;
+    // Passed to krc as -l on every compile, writing a listing beside each
+    // object.
+    bool listing = false;
     std::string source_root;
 };
 
@@ -36,6 +41,10 @@ struct BuildResult {
     std::filesystem::path image;
     std::string log;
     std::string error;
+    // Every process the build ran, executable and arguments, in order. The
+    // focused tests assert the settings that reach the command line without
+    // having to scrape the tool output.
+    std::vector<std::vector<std::string>> commands;
 };
 
 class BuildChain {

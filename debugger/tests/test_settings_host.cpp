@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -17,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include "krc/target/target.h"
 #include "krdbg/session.h"
 #include "krdbg/surface.h"
 #include "build_chain.h"
@@ -26,6 +28,22 @@
 namespace {
 
 using namespace krdbg;
+
+std::string environment_value(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) == 0 && value != nullptr) {
+        std::string result(value);
+        std::free(value);
+        return result;
+    }
+    return {};
+#else
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string{} : std::string(value);
+#endif
+}
 
 class FakeVmProvider final : public ISettingsProvider {
 public:
@@ -261,8 +279,17 @@ KRDBG_TEST(settings_aggregator_prefixes_tool_groups_and_settings) {
     CHECK(has_setting("cc.target"));
     CHECK(has_setting("cc.optimization"));
     CHECK(has_setting("ld.base"));
-    CHECK(has_setting("as.syntax"));
+    CHECK(has_setting("as.listing"));
     CHECK(has_setting("dbg.source_roots"));
+    // A control nothing reads is not a setting: krc always warns and always
+    // emits debug info, and has one assembly syntax and no assembler base
+    // switch, so none of those may be published.
+    CHECK(!has_setting("cc.warnings"));
+    CHECK(!has_setting("cc.debug_info"));
+    CHECK(!has_setting("ld.strip"));
+    CHECK(!has_setting("as.syntax"));
+    CHECK(!has_setting("as.base"));
+    CHECK(!has_setting("vm.target"));
 
     const SettingsSnapshot& values = aggregator.values();
     CHECK(std::holds_alternative<std::int64_t>(
@@ -332,7 +359,7 @@ KRDBG_TEST(settings_aggregator_refreshes_the_schema_after_load) {
     FakeVmProvider vm;
     CompilerSettingsProvider cc;
     SettingsAggregator aggregator({&vm, &cc});
-    CHECK_EQ(aggregator.schema().settings.size(), 8U);
+    CHECK_EQ(aggregator.schema().settings.size(), 6U);
     vm.extended = true;
     std::string error;
     CHECK(aggregator.refresh(error));
@@ -609,13 +636,12 @@ KRDBG_TEST(settings_read_only_capabilities_come_from_target_defaults) {
         return flag == nullptr ? -1 : (*flag ? 1 : 0);
     };
     CHECK_EQ(target_int("kr32", "vm.keyboard_fifo"), 64);
-    CHECK_EQ(target_int("kr16", "vm.keyboard_fifo"), 64);
     CHECK_EQ(target_int("kr232", "vm.console_queue"), 16);
-    CHECK_EQ(target_bool("kr16", "vm.has_video"), 0);
     CHECK_EQ(target_bool("kr232", "vm.has_video"), 1);
     CHECK_EQ(target_int("kr32", "vm.pointer_bits"), 32);
-    CHECK_EQ(target_int("kr16", "vm.pointer_bits"), 16);
     CHECK_EQ(target_int("kr216", "vm.memory_kb"), 64);
+    // kr16 is out of scope: it has no defaults rows and no selector choice.
+    CHECK(target_defaults("kr16").empty());
 }
 
 KRDBG_TEST(settings_presentation_preferences_are_shared) {
@@ -704,4 +730,375 @@ KRDBG_TEST(build_chain_rejects_an_unknown_optimization_level) {
     const host::BuildResult result = chain.build("example.c", options);
     CHECK(!result.ok);
     CHECK(result.error.find("optimization") != std::string::npos);
+}
+
+// --- The one build-target selection --------------------------------------
+
+KRDBG_TEST(settings_target_choices_are_the_buildable_targets) {
+    CompilerSettingsProvider cc;
+    LinkerSettingsProvider ld;
+    AssemblerSettingsProvider assembler;
+    DebugSettingsProvider dbg;
+    SettingsAggregator aggregator({&cc, &ld, &assembler, &dbg});
+    const auto target = std::find_if(
+        aggregator.schema().settings.begin(), aggregator.schema().settings.end(),
+        [](const SettingDescriptor& descriptor) {
+            return descriptor.id == "cc.target";
+        });
+    CHECK(target != aggregator.schema().settings.end());
+    if (target == aggregator.schema().settings.end()) {
+        return;
+    }
+    CHECK(target->type == SettingType::Enum);
+    CHECK(target->scope == SettingScope::Shared);
+    CHECK(target->requires_restart);
+    CHECK_EQ(target->choices.size(), 3U);
+    CHECK(std::find(target->choices.begin(), target->choices.end(), "kr32") !=
+          target->choices.end());
+    CHECK(std::find(target->choices.begin(), target->choices.end(), "kr216") !=
+          target->choices.end());
+    CHECK(std::find(target->choices.begin(), target->choices.end(), "kr232") !=
+          target->choices.end());
+    CHECK(std::find(target->choices.begin(), target->choices.end(), "kr16") ==
+          target->choices.end());
+    CHECK(std::find(target->choices.begin(), target->choices.end(), "kr64") ==
+          target->choices.end());
+    CHECK_EQ(supported_targets().size(), 3U);
+    CHECK(is_supported_target("kr32"));
+    CHECK(is_supported_target("kr216"));
+    CHECK(is_supported_target("kr232"));
+    CHECK(!is_supported_target("kr16"));
+    CHECK(!is_supported_target("kr64"));
+    // One selector: no other per-tool provider publishes a target concept.
+    for (const SettingDescriptor& descriptor : aggregator.schema().settings) {
+        CHECK(descriptor.id == "cc.target" ||
+              descriptor.id.find(".target") == std::string::npos);
+    }
+    // The host's "buildable" list is the compiler's runnable profiles. A new
+    // backend fails this row rather than appearing in the dialog without a load
+    // path.
+    for (const krc::target::TargetProfile& profile :
+         krc::target::target_profiles()) {
+        const bool runnable = profile.backend_available &&
+                              profile.id != krc::target::TargetId::Kr64;
+        CHECK_EQ(is_supported_target(profile.name), runnable);
+    }
+}
+
+KRDBG_TEST(settings_clean_profile_defaults_every_field_to_the_loaded_target) {
+    CompilerSettingsProvider cc;
+    LinkerSettingsProvider ld;
+    AssemblerSettingsProvider assembler;
+    DebugSettingsProvider dbg;
+    SettingsAggregator aggregator({&cc, &ld, &assembler, &dbg});
+    // No user and no project document: every value comes from the code and the
+    // target defaults, so every badge is D and the target row names the machine
+    // whose defaults are in force.
+    for (const std::string& target : supported_targets()) {
+        aggregator.set_active_target(target);
+        const SettingsApplyResult result =
+            aggregator.apply_layer_documents(nullptr, nullptr);
+        CHECK(result.ok);
+        for (const SettingDescriptor& descriptor :
+             aggregator.schema().settings) {
+            CHECK(aggregator.values().origins.at(descriptor.id) ==
+                  SettingOrigin::Default);
+        }
+        CHECK_EQ(std::get<std::string>(
+                     aggregator.values().values.at("cc.target")),
+                 target);
+    }
+}
+
+KRDBG_TEST(settings_retired_vm_target_migrates_to_cc_target) {
+    CompilerSettingsProvider cc;
+    SettingsAggregator aggregator({&cc});
+    const SettingsSchema tolerant = legacy_document_schema(aggregator.schema());
+    SettingsDocument document;
+    std::string error;
+    CHECK(settings_json::document_from_json(
+        R"({"version":2,"shared":{"values":{"vm.target":"kr216"},)"
+        R"("origins":{"vm.target":"user"}},"targets":{}})",
+        tolerant, document, error));
+    // The retired duplicate parses only against the tolerant schema; the live
+    // schema does not publish it, so the dialog can never show it.
+    CHECK_EQ(document.shared.values.count("vm.target"), 1U);
+    bool live_schema_has_it = false;
+    for (const SettingDescriptor& descriptor : aggregator.schema().settings) {
+        live_schema_has_it = live_schema_has_it || descriptor.id == "vm.target";
+    }
+    CHECK(!live_schema_has_it);
+
+    const std::vector<std::string> notes = normalize_target_selection(document);
+    CHECK_EQ(notes.size(), 1U);
+    CHECK(notes.front().find("migrated retired 'vm.target'") !=
+          std::string::npos);
+    CHECK_EQ(document.shared.values.count("vm.target"), 0U);
+    CHECK_EQ(std::get<std::string>(document.shared.values.at("cc.target")),
+             std::string("kr216"));
+
+    const SettingsApplyResult applied =
+        aggregator.apply_layer_documents(&document, nullptr);
+    CHECK(applied.ok);
+    CHECK_EQ(std::get<std::string>(
+                 aggregator.values().values.at("cc.target")),
+             std::string("kr216"));
+    CHECK_EQ(aggregator.values().origins.at("cc.target"), SettingOrigin::User);
+}
+
+KRDBG_TEST(settings_stale_target_value_is_rejected_with_a_diagnostic) {
+    CompilerSettingsProvider cc;
+    SettingsAggregator aggregator({&cc});
+    aggregator.set_active_target("kr32");
+    const SettingsSchema tolerant = legacy_document_schema(aggregator.schema());
+    SettingsDocument document;
+    std::string error;
+    CHECK(settings_json::document_from_json(
+        R"({"version":2,"shared":{"values":{"cc.target":"kr16"},)"
+        R"("origins":{"cc.target":"user"}},)"
+        R"("targets":{"kr16":{"values":{"cc.target":"kr16"}}}})",
+        tolerant, document, error));
+    const std::vector<std::string> notes = normalize_target_selection(document);
+    bool stale_named = false;
+    for (const std::string& note : notes) {
+        stale_named = stale_named ||
+                      note.find("stale build target 'kr16'") != std::string::npos;
+    }
+    CHECK(stale_named);
+    CHECK_EQ(document.shared.values.count("cc.target"), 0U);
+    // A copy in a target section - including the dead kr16 section - is not a
+    // selection either.
+    CHECK_EQ(document.targets.at("kr16").values.count("cc.target"), 0U);
+
+    const SettingsApplyResult applied =
+        aggregator.apply_layer_documents(&document, nullptr);
+    CHECK(applied.ok);
+    // The stale value is not shown as a user selection: the clean default for
+    // the active target applies.
+    CHECK_EQ(std::get<std::string>(
+                 aggregator.values().values.at("cc.target")),
+             std::string("kr32"));
+    CHECK_EQ(aggregator.values().origins.at("cc.target"), SettingOrigin::Default);
+}
+
+KRDBG_TEST(settings_authoritative_target_overrides_a_persisted_selection) {
+    CompilerSettingsProvider cc;
+    SettingsAggregator aggregator({&cc});
+    SettingsDocument document;
+    document.shared.values["cc.target"] = std::string("kr216");
+    document.shared.origins["cc.target"] = SettingOrigin::User;
+    const std::vector<std::string> notes =
+        normalize_target_selection(document, "kr232");
+    CHECK_EQ(notes.size(), 1U);
+    CHECK(notes.front().find("kr232") != std::string::npos);
+    CHECK(notes.front().find("authoritative") != std::string::npos);
+    CHECK_EQ(document.shared.values.count("cc.target"), 0U);
+
+    aggregator.set_active_target("kr232");
+    const SettingsApplyResult applied =
+        aggregator.apply_layer_documents(&document, nullptr);
+    CHECK(applied.ok);
+    // With the persisted value gone, the loaded image's target is the default.
+    CHECK_EQ(std::get<std::string>(
+                 aggregator.values().values.at("cc.target")),
+             std::string("kr232"));
+    CHECK_EQ(aggregator.values().origins.at("cc.target"), SettingOrigin::Default);
+}
+
+KRDBG_TEST(settings_target_selection_persists_and_set_rejects_a_stale_value) {
+    CompilerSettingsProvider cc;
+    SettingsAggregator aggregator({&cc});
+    // `--set cc.target=...` is a typed snapshot with an explicit User origin.
+    SettingsSnapshot snapshot = aggregator.values();
+    snapshot.values["cc.target"] = std::string("kr216");
+    snapshot.origins["cc.target"] = SettingOrigin::User;
+    CHECK(aggregator.apply(snapshot, SettingsLayer::User).ok);
+    CHECK_EQ(cc.settings().target, std::string("kr216"));
+    CHECK_EQ(aggregator.values().origins.at("cc.target"), SettingOrigin::User);
+
+    // A stale value is rejected transactionally, naming the choices, and the
+    // provider keeps the last accepted value.
+    SettingsSnapshot stale = aggregator.values();
+    stale.values["cc.target"] = std::string("kr16");
+    stale.origins["cc.target"] = SettingOrigin::User;
+    const SettingsApplyResult rejected =
+        aggregator.apply(stale, SettingsLayer::User);
+    CHECK(!rejected.ok);
+    CHECK_EQ(rejected.errors.count("cc.target"), 1U);
+    if (rejected.errors.count("cc.target") != 0U) {
+        CHECK(rejected.errors.at("cc.target").find("kr216") !=
+              std::string::npos);
+    }
+    CHECK_EQ(cc.settings().target, std::string("kr216"));
+
+    // The shared document round-trips the selection and never carries the
+    // retired duplicate.
+    const std::filesystem::path work =
+        std::filesystem::current_path() / "build" / "krdbg-target-persist";
+    std::filesystem::remove_all(work);
+    std::filesystem::create_directories(work);
+    const std::filesystem::path path = work / "settings.json";
+    SettingsDocument document;
+    document.shared.values["cc.target"] = std::string("kr232");
+    document.shared.origins["cc.target"] = SettingOrigin::User;
+    std::string error;
+    CHECK(settings_json::save_document_file(path.string(),
+                                            aggregator.schema(), document,
+                                            error));
+    SettingsDocument reloaded;
+    CHECK(settings_json::load_document_file(
+        path.string(), legacy_document_schema(aggregator.schema()), reloaded,
+        error));
+    CHECK_EQ(std::get<std::string>(reloaded.shared.values.at("cc.target")),
+             std::string("kr232"));
+    CHECK_EQ(reloaded.shared.values.count("vm.target"), 0U);
+    CHECK_EQ(normalize_target_selection(reloaded).size(), 0U);
+    std::filesystem::remove_all(work);
+}
+
+// --- Build options reach the tools ---------------------------------------
+
+KRDBG_TEST(build_chain_rejects_targets_the_debugger_cannot_build) {
+    host::BuildChain chain(host::ToolchainPaths{});
+    host::BuildOptions options;
+    options.target = "kr16";
+    const host::BuildResult result = chain.build("example.c", options);
+    CHECK(!result.ok);
+    CHECK(result.error.find("unsupported target 'kr16'") != std::string::npos);
+    CHECK(result.error.find("kr32, kr216 or kr232") != std::string::npos);
+    CHECK(result.commands.empty());
+
+    options.target = "kr64";
+    const host::BuildResult kr64 = chain.build("example.c", options);
+    CHECK(!kr64.ok);
+    CHECK(kr64.error.find("unsupported target 'kr64'") != std::string::npos);
+}
+
+KRDBG_TEST(build_chain_passes_compiler_settings_to_the_krc_command_line) {
+    // A toolchain path that does not exist: the process cannot start, but the
+    // command the chain composed is recorded before it runs.
+    host::ToolchainPaths paths;
+    paths.krc = "krc-not-installed";
+    paths.krld = "krld-not-installed";
+    host::BuildChain chain(paths);
+    host::BuildOptions options;
+    options.target = "kr32";
+    options.defines = {"KRDBG_SETTINGS_PROBE=7", "KRDBG_SECOND"};
+    options.include_paths = {"C:/include/one", "include/two"};
+    options.listing = true;
+    const host::BuildResult result = chain.build("settings_probe.c", options);
+    CHECK(!result.ok);
+    CHECK(!result.commands.empty());
+    if (result.commands.empty()) {
+        return;
+    }
+    const std::vector<std::string>& command = result.commands.front();
+    const auto has = [&command](const std::string& token) {
+        return std::find(command.begin(), command.end(), token) !=
+               command.end();
+    };
+    CHECK_EQ(command.front(), std::string("krc-not-installed"));
+    CHECK(has("--target=kr32"));
+    CHECK(has("-DKRDBG_SETTINGS_PROBE=7"));
+    CHECK(has("-DKRDBG_SECOND"));
+    CHECK(has("-IC:/include/one"));
+    CHECK(has("-Iinclude/two"));
+    CHECK(has("-l"));
+}
+
+KRDBG_TEST(build_chain_compiles_a_probe_with_settings_and_reports_the_commands) {
+    const std::string prefix = environment_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        // No installed toolchain in this configure: the command-line row above
+        // still covers the wiring, and the suite stays green.
+        return;
+    }
+    host::ToolchainPaths paths;
+    std::string error;
+    CHECK(host::discover_toolchain(prefix, paths, error));
+    if (!host::discover_toolchain(prefix, paths, error)) {
+        return;
+    }
+    host::BuildChain chain(paths);
+
+    const std::filesystem::path work =
+        std::filesystem::current_path() / "build" / "team-settings-core-host";
+    std::filesystem::remove_all(work);
+    std::filesystem::create_directories(work);
+    {
+        std::ofstream header(work / "settings_core_probe.h");
+        header << "#define KRDBG_SETTINGS_PROBE 37\n";
+        std::ofstream source(work / "settings_core_probe.c");
+        source << "#include \"settings_core_probe.h\"\n"
+                  "int main(void) {\n"
+                  "    return KRDBG_SETTINGS_PROBE;\n"
+                  "}\n";
+    }
+
+    host::BuildOptions options;
+    options.target = "kr32";
+    // The source cannot find the header without the configured include path, so
+    // a green build proves cc.include_paths reached krc. (cc.defines is asserted
+    // on the composed command line above: the krc 0.2.0 driver has no -D option
+    // yet, so an end-to-end build cannot carry one.)
+    options.include_paths = {work.string()};
+    options.listing = true;
+    options.map = true;
+    options.gc_sections = true;
+    options.base = "0x10000";
+    options.entry = "_start";
+    options.source_root = std::filesystem::path(KRDBG_SOURCE_ROOT).string();
+
+    const host::BuildResult result =
+        chain.build(work / "settings_core_probe.c", options);
+    for (const std::vector<std::string>& command : result.commands) {
+        std::string line;
+        for (const std::string& argument : command) {
+            if (!line.empty()) {
+                line += ' ';
+            }
+            line += argument;
+        }
+        std::fprintf(stderr, "[ krc command ] %s\n", line.c_str());
+    }
+    CHECK(result.ok);
+    if (!result.ok) {
+        std::fprintf(stderr, "build failed: %s\n%s\n", result.error.c_str(),
+                     result.log.c_str());
+        return;
+    }
+    bool saw_compile = false;
+    bool saw_link = false;
+    for (const std::vector<std::string>& command : result.commands) {
+        if (command.empty()) {
+            continue;
+        }
+        const std::string executable = command.front();
+        const auto has = [&command](const std::string& token) {
+            return std::find(command.begin(), command.end(), token) !=
+                   command.end();
+        };
+        if (executable.find("krc") != std::string::npos) {
+            saw_compile = true;
+            CHECK(has("--target=kr32"));
+            CHECK(has("-I" + work.string()));
+            CHECK(has("-l"));
+        } else if (executable.find("krld") != std::string::npos) {
+            saw_link = true;
+            CHECK(has("--base=0x10000"));
+            CHECK(has("--entry=_start"));
+            CHECK(has("--gc-sections"));
+            CHECK(has("--map=" + result.image.string() + ".map"));
+            CHECK(has("--source-root=" + options.source_root));
+        }
+    }
+    CHECK(saw_compile);
+    CHECK(saw_link);
+    // ld.map and as.listing are not just command-line tokens: the files exist.
+    const std::filesystem::path object =
+        std::filesystem::current_path() / "build" / "krdbg-host" /
+        "settings_core_probe.kro";
+    CHECK(std::filesystem::exists(object.string() + ".lst"));
+    CHECK(std::filesystem::exists(result.image.string() + ".map"));
+    std::filesystem::remove_all(work);
 }

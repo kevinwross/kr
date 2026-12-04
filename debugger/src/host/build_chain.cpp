@@ -8,6 +8,7 @@
 
 #include "krc/target/target.h"
 #include "process.h"
+#include "tool_settings.h"
 
 namespace krdbg::host {
 namespace {
@@ -84,9 +85,9 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         result.error = "unsupported source type '" + extension + "'";
         return result;
     }
-    if (options.target != "kr32" && options.target != "kr16" &&
-        options.target != "kr216" && options.target != "kr232") {
-        result.error = "unsupported target '" + options.target + "'";
+    if (!krdbg::is_supported_target(options.target)) {
+        result.error = "unsupported target '" + options.target +
+                       "' (expected " + krdbg::supported_targets_text() + ")";
         return result;
     }
     // -O2 is the compiler default and the family default for source builds.
@@ -138,11 +139,25 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
     for (const std::string& include : options.include_paths) {
         common.push_back("-I" + include);
     }
+    if (options.listing) {
+        common.push_back("-l");
+    }
+
+    // Every process the build starts is recorded before it runs, so a failed
+    // tool can name the exact command and the settings tests can assert what
+    // reached the command line without scraping the output.
+    const auto run = [&result](const std::filesystem::path& executable,
+                               const std::vector<std::string>& arguments) {
+        std::vector<std::string> command;
+        command.push_back(executable.string());
+        command.insert(command.end(), arguments.begin(), arguments.end());
+        result.commands.push_back(std::move(command));
+        return run_process(executable, arguments);
+    };
 
     std::vector<std::string> runtime;
     if (options.target == "kr232") {
-        // The startup is assembled here because the prefix ships its source, the
-        // same way the kr16 branch does.
+        // The startup is assembled here because the prefix ships its source.
         const std::filesystem::path crt_object =
             output_directory / (stem + "-crt0.kro");
         std::vector<std::string> crt = common;
@@ -150,7 +165,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         crt.push_back((paths_.sysroot / "kr232" / "lib" / "crt0.s").string());
         crt.push_back("-o");
         crt.push_back(crt_object.string());
-        const ProcessResult crt_compiled = run_process(paths_.krc, crt);
+        const ProcessResult crt_compiled = run(paths_.krc, crt);
         append(result.log, crt_compiled.output);
         if (crt_compiled.exit_code != 0) {
             result.error = "krc failed to assemble the kr232 startup";
@@ -191,7 +206,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             compile.push_back(source.string());
             compile.push_back("-o");
             compile.push_back(object.string());
-            const ProcessResult compiled = run_process(paths_.krc, compile);
+            const ProcessResult compiled = run(paths_.krc, compile);
             append(result.log, compiled.output);
             if (compiled.exit_code != 0) {
                 result.error = "krc failed";
@@ -216,7 +231,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             compile.push_back(runtime_source.string());
             compile.push_back("-o");
             compile.push_back(runtime_object.string());
-            const ProcessResult compiled = run_process(paths_.krc, compile);
+            const ProcessResult compiled = run(paths_.krc, compile);
             append(result.log, compiled.output);
             if (compiled.exit_code != 0) {
                 result.error = std::string("krc failed to compile the kr216 runtime ") + name;
@@ -229,10 +244,16 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         link.push_back("-o");
         link.push_back(image.string());
         link.push_back("--entry=" + options.entry);
+        if (options.gc_sections) {
+            link.push_back("--gc-sections");
+        }
+        if (options.map) {
+            link.push_back("--map=" + image.string() + ".map");
+        }
         if (!options.source_root.empty()) {
             link.push_back("--source-root=" + options.source_root);
         }
-        const ProcessResult linked = run_process(paths_.krld, link);
+        const ProcessResult linked = run(paths_.krld, link);
         append(result.log, linked.output);
         if (linked.exit_code != 0) {
             result.error = "krld failed";
@@ -247,67 +268,9 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         };
     }
 
-    if (options.target == "kr16") {
-        if (assembly) {
-            std::vector<std::string> assemble = common;
-            assemble.push_back("--emit-object");
-            assemble.push_back("-c");
-            assemble.push_back(source.string());
-            assemble.push_back("-o");
-            assemble.push_back(object.string());
-            const ProcessResult compiled =
-                run_process(paths_.krc, assemble);
-            append(result.log, compiled.output);
-            if (compiled.exit_code != 0) {
-                result.error = "krc failed";
-                return result;
-            }
-            const std::filesystem::path crt_object =
-                output_directory / (stem + "-crt0.kro");
-            std::vector<std::string> crt = common;
-            crt.push_back("--emit-object");
-            crt.push_back("-c");
-            crt.push_back((paths_.sysroot / "kr16" / "lib" / "crt0.s").string());
-            crt.push_back("-o");
-            crt.push_back(crt_object.string());
-            const ProcessResult crt_compiled = run_process(paths_.krc, crt);
-            append(result.log, crt_compiled.output);
-            if (crt_compiled.exit_code != 0) {
-                result.error = "krc failed to assemble the KR16 startup";
-                return result;
-            }
-            std::vector<std::string> link = {
-                object.string(),
-                crt_object.string(),
-                "-o", image.string(),
-                "--base=0x100",
-                "--entry=_start",
-            };
-            if (!options.source_root.empty()) {
-                link.push_back("--source-root=" + options.source_root);
-            }
-            const ProcessResult linked =
-                run_process(paths_.krld, link);
-            append(result.log, linked.output);
-            if (linked.exit_code != 0) {
-                result.error = "krld failed";
-                return result;
-            }
-        } else {
-            std::vector<std::string> compile = common;
-            compile.push_back("-c");
-            compile.push_back(source.string());
-            compile.push_back("-o");
-            compile.push_back(image.string());
-            const ProcessResult compiled =
-                run_process(paths_.krc, compile);
-            append(result.log, compiled.output);
-            if (compiled.exit_code != 0) {
-                result.error = "krc failed";
-                return result;
-            }
-        }
-    } else if (options.target != "kr216") {
+    if (options.target != "kr216") {
+        // kr32 and kr232 link their object with the prefix's runtime objects;
+        // kr216 took its own path above.
         std::vector<std::string> objects;
         if (assembly) {
             objects.push_back(source.string());
@@ -318,7 +281,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             compile.push_back("-o");
             compile.push_back(object.string());
             const ProcessResult compiled =
-                run_process(paths_.krc, compile);
+                run(paths_.krc, compile);
             append(result.log, compiled.output);
             if (compiled.exit_code != 0) {
                 result.error = "krc failed";
@@ -336,6 +299,9 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             link.push_back("--base=" + options.base);
         }
         link.push_back("--entry=" + options.entry);
+        if (options.gc_sections) {
+            link.push_back("--gc-sections");
+        }
         if (options.map) {
             link.push_back("--map=" + image.string() + ".map");
         }
@@ -343,7 +309,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             link.push_back("--source-root=" + options.source_root);
         }
         const ProcessResult linked =
-            run_process(paths_.krld, link);
+            run(paths_.krld, link);
         append(result.log, linked.output);
         bool link_ok = linked.exit_code == 0;
         if (!link_ok && options.target == "kr232" && !assembly) {
@@ -368,7 +334,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                 compile.push_back(runtime_source.string());
                 compile.push_back("-o");
                 compile.push_back(runtime_object.string());
-                const ProcessResult compiled = run_process(paths_.krc, compile);
+                const ProcessResult compiled = run(paths_.krc, compile);
                 append(result.log, compiled.output);
                 if (compiled.exit_code != 0) {
                     return std::filesystem::path{};
@@ -388,7 +354,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                 far_program.push_back("-o");
                 far_program.push_back(object.string());
                 const ProcessResult recompiled =
-                    run_process(paths_.krc, far_program);
+                    run(paths_.krc, far_program);
                 append(result.log, recompiled.output);
                 if (recompiled.exit_code == 0) {
                     fallback.insert(fallback.end(), runtime.begin(), runtime.end());
@@ -402,6 +368,9 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                     fallback.push_back("-o");
                     fallback.push_back(image.string());
                     fallback.push_back("--entry=" + options.entry);
+                    if (options.gc_sections) {
+                        fallback.push_back("--gc-sections");
+                    }
                     if (options.map) {
                         fallback.push_back("--map=" + image.string() + ".map");
                     }
@@ -409,7 +378,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                         fallback.push_back("--source-root=" + options.source_root);
                     }
                     const ProcessResult retried =
-                        run_process(paths_.krld, fallback);
+                        run(paths_.krld, fallback);
                     append(result.log, retried.output);
                     link_ok = retried.exit_code == 0;
                 }
