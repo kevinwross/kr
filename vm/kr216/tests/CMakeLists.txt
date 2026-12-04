@@ -9,6 +9,12 @@ add_executable(kr216_vector_test vector_test.cpp)
 target_link_libraries(kr216_vector_test PRIVATE kr216_core kr216_warnings)
 add_test(NAME kr216_vectors COMMAND kr216_vector_test)
 
+# Address-aware disassembly: resolved branch targets and the structured operands the
+# debugger's label resolver consumes.
+add_executable(kr216_disasm_test disasm_test.cpp)
+target_link_libraries(kr216_disasm_test PRIVATE kr216_core kr216_warnings)
+add_test(NAME kr216_disasm COMMAND kr216_disasm_test)
+
 add_executable(kr216_machine_test machine_test.cpp)
 target_link_libraries(kr216_machine_test PRIVATE kr216_core kr216_warnings)
 add_test(NAME kr216_machine COMMAND kr216_machine_test)
@@ -152,7 +158,9 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
                 -DVM=$<TARGET_FILE:kr216>
                 "-DARGS=dis|${hello_image}"
                 -DEXPECT_EXIT=0
-                "-DSTDOUT_CONTAINS=:"
+                # The listing knows the load address, so crt0's `bcs +8` at 0x0208
+                # renders its absolute target rather than the displacement.
+                "-DSTDOUT_CONTAINS=bcs 0x0212"
                 -P ${KR216_CHECK_CLI})
     set_tests_properties(kr216_dis_command PROPERTIES DEPENDS kr216_guest_hello)
     add_test(NAME kr216_size_command

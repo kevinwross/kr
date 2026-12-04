@@ -1,12 +1,15 @@
 #include "test_framework.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "krdbg/disassembly.h"
 #include "krdbg/session.h"
 #include "kr216_adapter.h"
 
@@ -59,6 +62,34 @@ public:
 private:
     std::filesystem::path path_;
 };
+
+const krdbg::FunctionInfo* find_function(const krdbg::DebugInfo& info,
+                                         const std::string& name) {
+    for (const krdbg::FunctionInfo& function : info.functions) {
+        if (function.name == name) {
+            return &function;
+        }
+    }
+    return nullptr;
+}
+
+// A global's address as the payload records it, so a test does not pin the image
+// layout the compiler happened to produce.
+std::uint64_t symbol_address(const krdbg::DebugInfo& info, const std::string& name) {
+    for (const krdbg::SymbolInfo& symbol : info.symbols) {
+        if (symbol.name == name) {
+            return symbol.address;
+        }
+    }
+    return 0;
+}
+
+// The four-digit uppercase address form the kr216 disassembler prints.
+std::string hex16(std::uint64_t value) {
+    char buffer[16] = {};
+    std::snprintf(buffer, sizeof buffer, "0x%04X", static_cast<unsigned>(value));
+    return buffer;
+}
 
 } // namespace
 
@@ -403,6 +434,204 @@ KRDBG_TEST(kr216_adapter_disassembles_variable_lengths) {
     CHECK_EQ(address, scratch + 11U);
 
     CHECK(!target.disassemble(0x10000ULL, view));
+}
+
+// The debugger disassembles with the instruction's address, so a relative branch
+// renders and exposes its absolute target, and the view carries the structured
+// operands the shared label resolver consumes.
+KRDBG_TEST(kr216_adapter_resolves_branch_targets_and_constants) {
+    Loaded loaded = load("loaded.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr ||
+        !loaded.program.info.has_value()) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.program.target;
+    const std::uint64_t scratch = 0x400;
+
+    // `beq +6` at 0x0400 resolves to 0x0408; without the address it would stay
+    // `+0x6` for the executor.
+    const std::uint8_t code[] = {0xA0, 0x06,                    // beq +6
+                                 0xD0, 0x00, 0x02,              // call 0x0200
+                                 0x52, 0x34, 0x12,              // ld r2, #0x1234
+                                 0x66, 0x00, 0x40,              // ld r6, [0x4000]
+                                 0xC0, 0x4F, 0x03};             // ld r4, [sp+0x3]
+    CHECK(target.write_memory(scratch, code));
+
+    krdbg::InstructionView view;
+    CHECK(target.disassemble(scratch, view));
+    CHECK_EQ(view.mnemonic, std::string("beq"));
+    CHECK(view.has_target);
+    CHECK_EQ(view.target, scratch + 2U + 6U);
+    CHECK_EQ(view.operands, hex16(scratch + 2U + 6U));
+
+    CHECK(target.disassemble(scratch + 2, view));
+    CHECK_EQ(view.mnemonic, std::string("call"));
+    CHECK(view.has_target);
+    CHECK_EQ(view.target, 0x0200U);
+    CHECK_EQ(view.operands, std::string("0x0200"));
+
+    // A 16-bit literal and an absolute address operand are constants for a
+    // global-symbol lookup.
+    CHECK(target.disassemble(scratch + 5, view));
+    CHECK(view.has_constant);
+    CHECK_EQ(view.constant, 0x1234U);
+    CHECK(!view.has_target);
+    CHECK_EQ(view.operands, std::string("r2, #0x1234"));
+    CHECK(target.disassemble(scratch + 8, view));
+    CHECK(view.has_constant);
+    CHECK_EQ(view.constant, 0x4000U);
+    CHECK_EQ(view.operands, std::string("r6, [0x4000]"));
+
+    // `[sp+0x3]` is a frame access, but 0x0400 names no debug function in this
+    // fixture, so there is no frame size to map the slot and it stays unlabelled.
+    CHECK(target.disassemble(scratch + 11, view));
+    CHECK_EQ(view.operands, std::string("r4, [sp+0x3]"));
+    CHECK(!view.has_frame_offset);
+}
+
+// A function entry, a global name and an interior branch through the real adapter
+// and the real KDBG payload: the resolver consumes the structured fields, not the
+// rendered text.
+KRDBG_TEST(kr216_adapter_labels_functions_and_globals) {
+    Loaded loaded = load("session.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr ||
+        !loaded.program.info.has_value()) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.program.target;
+    const krdbg::DebugInfo& info = *loaded.program.info;
+    const krdbg::FunctionInfo* outer = find_function(info, "outer");
+    const krdbg::FunctionInfo* add = find_function(info, "add");
+    CHECK(outer != nullptr);
+    CHECK(add != nullptr);
+    if (outer == nullptr || add == nullptr) {
+        return;
+    }
+
+    // outer calls add: the resolved target names the callee.
+    const std::uint64_t counter = symbol_address(info, "g_counter");
+    CHECK(counter != 0U);
+    bool saw_target = false;
+    bool saw_global = false;
+    for (std::uint64_t address = outer->begin; address < outer->end;) {
+        krdbg::InstructionView view;
+        if (!target.disassemble(address, view) || view.length == 0) {
+            break;
+        }
+        if (view.has_target && view.target == add->begin) {
+            saw_target = true;
+            CHECK_EQ(view.operands, hex16(add->begin));
+            CHECK_EQ(krdbg::instruction_comment(info, view), std::string("add"));
+        }
+        // outer loads the address of the g_counter global.
+        if (view.has_constant && view.constant == counter) {
+            saw_global = true;
+            CHECK_EQ(krdbg::instruction_comment(info, view), std::string("g_counter"));
+        }
+        address += view.length;
+    }
+    CHECK(saw_target);
+    CHECK(saw_global);
+
+    // A branch inside the current function is not labelled: the panel already shows
+    // where it goes. The encoding is hand-written so the test does not depend on the
+    // optimizer leaving an interior jump in a fixture: `bra +0` at add's entry jumps
+    // two bytes ahead, still inside add.
+    const std::uint8_t interior[] = {0xBE, 0x00};
+    CHECK(target.write_memory(add->begin, interior));
+    krdbg::InstructionView inside;
+    CHECK(target.disassemble(add->begin, inside));
+    CHECK(inside.has_target);
+    CHECK_EQ(inside.target, add->begin + 2U);
+    CHECK(krdbg::instruction_comment(info, inside).empty());
+}
+
+// The frame-slot labels: the kr216 producer records a distance from the frame's
+// top, the adapter negates it to a frame-pointer-relative offset, and an SP-based
+// operand is mapped the same way through the function's ENTER frame size.
+KRDBG_TEST(kr216_adapter_labels_frame_slots) {
+    Loaded loaded = load("session.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr ||
+        !loaded.program.info.has_value()) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.program.target;
+    const krdbg::DebugInfo& info = *loaded.program.info;
+    const krdbg::FunctionInfo* add = find_function(info, "add");
+    CHECK(add != nullptr);
+    if (add == nullptr) {
+        return;
+    }
+
+    // At -O0 the ABI puts parameters a and b in slots 0 and 2, and the producer
+    // records each as a distance from the frame's top; the adapter publishes the
+    // negated, frame-pointer-relative offset and the resolver names them. The
+    // expected offsets are derived from the payload, not pinned to one frame size.
+    const std::int64_t frame = static_cast<std::int64_t>(add->frame);
+    CHECK(frame > 0);
+    bool saw_parameter = false;
+    bool saw_second = false;
+    for (std::uint64_t address = add->begin; address < add->end;) {
+        krdbg::InstructionView view;
+        if (!target.disassemble(address, view) || view.length == 0) {
+            break;
+        }
+        if (view.has_frame_offset && view.frame_offset == -frame) {
+            saw_parameter = true;
+            CHECK(view.operands.find("sp+0x0") != std::string::npos);
+            CHECK_EQ(krdbg::instruction_comment(info, view), std::string("a"));
+        }
+        if (view.has_frame_offset && view.frame_offset == -(frame - 2)) {
+            saw_second = true;
+            CHECK_EQ(krdbg::instruction_comment(info, view), std::string("b"));
+        }
+        address += view.length;
+    }
+    CHECK(saw_parameter);
+    CHECK(saw_second);
+
+    // A slot with no variable stays unlabelled: address a compiler temporary and
+    // the resolver finds no name. The slot is chosen against the recorded
+    // variables so the assertion does not silently collide with one.
+    std::vector<std::int64_t> recorded_offsets;
+    for (const krdbg::VariableInfo& variable : info.variables) {
+        if (variable.function == add->identity() &&
+            variable.location.kind == krdbg::LocationKind::FrameOffset) {
+            recorded_offsets.push_back(variable.location.frame_offset);
+        }
+    }
+    const auto owned = [&recorded_offsets](std::int64_t offset) {
+        return std::find(recorded_offsets.begin(), recorded_offsets.end(), offset) !=
+               recorded_offsets.end();
+    };
+    std::int64_t slot = 4;
+    while (slot < frame && owned(slot - frame)) {
+        slot += 2;
+    }
+    CHECK(!owned(slot - frame));
+    const std::uint8_t temporary[] = {0xC1, 0x2F, static_cast<std::uint8_t>(slot)};
+    CHECK(target.write_memory(add->begin, temporary));
+    krdbg::InstructionView view;
+    CHECK(target.disassemble(add->begin, view));
+    CHECK(view.has_frame_offset);
+    CHECK_EQ(view.frame_offset, slot - frame);
+    CHECK(krdbg::instruction_comment(info, view).empty());
+
+    // The code generator addresses slots through SP and folds only some of them
+    // into `[sp+N]`; the FP form maps directly. A hand-written `st [fp-0x2], r2`
+    // inside add names the same slot as the recorded `sum` local (its recorded
+    // distance from the frame's top is 2).
+    const std::uint8_t store[] = {0xC1, 0x2D, 0xFE};
+    const std::uint64_t address = add->end - 3;
+    CHECK(target.write_memory(address, store));
+    CHECK(target.disassemble(address, view));
+    CHECK_EQ(view.operands, std::string("[fp-0x2], r2"));
+    CHECK(view.has_frame_offset);
+    CHECK_EQ(view.frame_offset, static_cast<std::int64_t>(-2));
+    CHECK_EQ(krdbg::instruction_comment(info, view), std::string("sum"));
 }
 
 // A debugger range is all-or-nothing and respects the machine's two faulting

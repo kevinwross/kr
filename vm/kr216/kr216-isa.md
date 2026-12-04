@@ -834,7 +834,10 @@ revision; changing one is an ISA change and takes the plan's change policy.
 
 ## Appendix A — Encoding vectors
 
-`asm -> bytes`, all little-endian.
+`asm -> bytes`, all little-endian. The Assembly column is assembler input; the
+canonical disassembly prints numeric operands in hex and shows relative
+branch/jump/call operands as resolved 16-bit addresses when the instruction
+address is known.
 
 | Assembly | Bytes |
 |---|---|

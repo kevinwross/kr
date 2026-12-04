@@ -399,7 +399,8 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
                     code[offset] = at >= section.address && at < end ? machine.read_memory(at) : 0;
                 }
                 kr216::Instruction instruction;
-                if (kr216::decode(code, sizeof code, instruction) != kr216::DecodeStatus::Ok) {
+                if (kr216::decode(code, sizeof code, instruction, address) !=
+                    kr216::DecodeStatus::Ok) {
                     std::printf("%04X  ?\n", address);
                     break;
                 }

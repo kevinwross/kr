@@ -94,7 +94,9 @@ std::string register_name(std::uint8_t reg) noexcept {
     }
 }
 
-std::string hex(std::int32_t value, int digits) {
+// Every numeric operand the disassembler writes is hexadecimal. A fixed width keeps
+// addresses, masks and resolved targets aligned; an immediate or offset is minimal.
+std::string hex(std::uint32_t value, int digits) {
     char buffer[16] = {};
     if (digits == 0) {
         std::snprintf(buffer, sizeof buffer, "%X", static_cast<unsigned>(value));
@@ -104,7 +106,17 @@ std::string hex(std::int32_t value, int digits) {
     return std::string("0x") + buffer;
 }
 
-std::string format_operand(const Operand& operand) {
+// A signed value keeps an explicit minus sign rather than wrapping to a
+// width-dependent pattern. `force_sign` writes the `+` of a displacement.
+std::string signed_hex(std::int32_t value, bool force_sign = false) {
+    const bool negative = value < 0;
+    const auto magnitude = static_cast<std::uint32_t>(
+        negative ? -static_cast<std::int64_t>(value) : static_cast<std::int64_t>(value));
+    std::string text = negative ? "-" : (force_sign ? "+" : "");
+    return text + hex(magnitude, 0);
+}
+
+std::string format_operand(const Operand& operand, const Instruction& instruction) {
     switch (operand.kind) {
     case OperandKind::None:
         return {};
@@ -113,18 +125,18 @@ std::string format_operand(const Operand& operand) {
     case OperandKind::FpRegister:
         return "f" + std::to_string(operand.reg);
     case OperandKind::Immediate:
-        if (operand.format == OperandFormat::Address) return hex(operand.value, 4);
-        if (operand.format == OperandFormat::Decimal || operand.value < 0) {
-            return "#" + std::to_string(operand.value);
+        if (operand.format == OperandFormat::Address) {
+            return hex(static_cast<std::uint32_t>(operand.value), 4);
         }
-        return "#" + hex(operand.value, 0);
+        return "#" + signed_hex(operand.value);
     case OperandKind::Mask:
-        return operand.value == 0 ? "#0" : "#" + hex(operand.value, 4);
+        return operand.value == 0 ? "#0"
+                                  : "#" + hex(static_cast<std::uint32_t>(operand.value), 4);
     case OperandKind::Address: {
         const std::string base = register_name(operand.reg);
         switch (operand.mode) {
         case AddressMode::Absolute:
-            return "[" + hex(operand.value, 4) + "]";
+            return "[" + hex(static_cast<std::uint32_t>(operand.value), 4) + "]";
         case AddressMode::Indirect:
             return "[" + base + "]";
         case AddressMode::PostIncrement:
@@ -135,12 +147,18 @@ std::string format_operand(const Operand& operand) {
         case AddressMode::Displacement16:
             break;
         }
-        return "[" + base + (operand.value >= 0 ? "+" : "") + std::to_string(operand.value) + "]";
+        return "[" + base + signed_hex(operand.value, true) + "]";
     }
     case OperandKind::Condition:
         return condition_name(operand.value);
     case OperandKind::Relative:
-        return (operand.value >= 0 ? "+" : "") + std::to_string(operand.value);
+        // A resolved target replaces the displacement when the caller knew the
+        // instruction address. The displacement is what the executor applies, so
+        // it stays in the operand whether or not a target was resolved.
+        if (instruction.has_target) {
+            return hex(instruction.target, 4);
+        }
+        return signed_hex(operand.value, true);
     }
     return {};
 }
@@ -166,12 +184,12 @@ std::string disassemble(const Instruction& instruction) {
         operands += operand;
     };
     if (instruction.op == Op::Bcc) {
-        append(format_operand(instruction.b));
+        append(format_operand(instruction.b, instruction));
     } else if (instruction.op == Op::Setcc) {
-        append(format_operand(instruction.a));
+        append(format_operand(instruction.a, instruction));
     } else {
-        append(format_operand(instruction.a));
-        append(format_operand(instruction.b));
+        append(format_operand(instruction.a, instruction));
+        append(format_operand(instruction.b, instruction));
     }
     if (!operands.empty()) text += " " + operands;
     return text;

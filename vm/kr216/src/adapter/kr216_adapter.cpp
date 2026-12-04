@@ -121,6 +121,17 @@ bool valid_debug_range(std::uint64_t address, std::size_t size) {
     return address > kNullPageEnd && address + size <= kReservedBase;
 }
 
+// The function whose debug range contains `address`, or null for hand-written code
+// such as crt0 that carries no KDBG records.
+const FunctionInfo* function_at(const DebugInfo& info, std::uint64_t address) {
+    for (const FunctionInfo& function : info.functions) {
+        if (address >= function.begin && address < function.end) {
+            return &function;
+        }
+    }
+    return nullptr;
+}
+
 // The kr216 console is three 16-bit registers at 0xFF00 (OUT), 0xFF02 (IN) and
 // 0xFF04 (STATUS), kr216-isa.md section 14. The machine's own I/O dispatch
 // consumes IN and latches STATUS, and its public surface is the accumulated
@@ -502,7 +513,9 @@ public:
                 static_cast<std::uint16_t>(start + index));
         }
         kr216::Instruction instruction;
-        const auto status = kr216::decode(bytes, available, instruction);
+        // The address makes a relative branch render and expose its absolute target.
+        const auto status = kr216::decode(bytes, available, instruction,
+                                          static_cast<std::uint32_t>(address));
         out = InstructionView{};
         out.address = address;
         out.bytes.fill(0);
@@ -525,6 +538,18 @@ public:
                            ? ""
                            : trim_copy(text.substr(space + 1));
         out.help = text;
+        // Structured operands for the shared label resolver: a resolved control-flow
+        // target or an absolute address selects a function/global name, and a frame
+        // slot selects the containing function's debug variable.
+        out.has_target = instruction.has_target;
+        out.target = instruction.target;
+        out.has_constant = instruction.has_constant;
+        out.constant = instruction.constant;
+        if (instruction.has_frame_access) {
+            const bool frame_relative = frame_offset_for(instruction, address,
+                                                         out.frame_offset);
+            out.has_frame_offset = frame_relative;
+        }
         return true;
     }
 
@@ -607,6 +632,32 @@ public:
     DebugPath debug_path() const { return debug_path_; }
 
 private:
+    // Maps a load/store slot onto the offset the shared label resolver compares with
+    // KDBG variable records. Loading the payload negated the producer's distance from
+    // the frame's top, so a record's offset is relative to the unwound frame base
+    // (FP). An FP-based operand already is; an SP-based one is relative to the ENTER
+    // frame base, so the containing function's frame size is subtracted. The mapping
+    // is static: it assumes SP sits at the ENTER frame base, which holds between
+    // statements, and a slot outside a debug function has no frame size to subtract,
+    // so it stays unlabelled.
+    bool frame_offset_for(const kr216::Instruction& instruction,
+                          std::uint64_t address, std::int64_t& offset) const {
+        if (instruction.frame_base == 13) {  // FP: the operand is already frame-relative
+            offset = instruction.frame_displacement;
+            return true;
+        }
+        if (instruction.frame_base != 15) {  // SP: needs the function's frame size
+            return false;
+        }
+        const FunctionInfo* function = function_at(info_, address);
+        if (function == nullptr) {
+            return false;
+        }
+        offset = static_cast<std::int64_t>(instruction.frame_displacement) -
+                 static_cast<std::int64_t>(function->frame);
+        return true;
+    }
+
     static std::string hex_byte(std::uint8_t value) {
         static const char* digits = "0123456789abcdef";
         std::string text;

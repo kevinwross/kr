@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace kr216 {
@@ -71,9 +72,10 @@ enum class OperandKind : std::uint8_t {
     Relative,
 };
 
-// How an operand's value is written. Negative values always print in decimal; `Number`
-// prints a non-negative value as minimal hex, `Mask` as four digits, `Address` as four.
-enum class OperandFormat : std::uint8_t { Decimal, Number, Mask, Address };
+// How an operand's value is written. Every form is hexadecimal; `Number` prints a
+// signed value (`#0x2A`, `#-0x4`), `Mask` four digits (`#0x0300`, and `#0` for an
+// empty mask) and `Address` four digits without a `#` (`0x0200`).
+enum class OperandFormat : std::uint8_t { Number, Mask, Address };
 
 struct Operand {
     OperandKind kind = OperandKind::None;
@@ -91,6 +93,22 @@ struct Instruction {
     Operand a{};
     Operand b{};
     bool valid = false;
+
+    // Operand facts a debugger resolves against KDBG information without parsing the
+    // rendered text. `has_target` is an absolute control-flow destination: a branch's
+    // resolved target (only when decode() was given the instruction address) or a
+    // jump/call's encoded absolute address. `has_constant` is an absolute address
+    // operand -- a 16-bit literal or a `[addr16]` address -- for a global-symbol
+    // lookup. `has_frame_access` marks a load, store or LEA through FP or SP plus a
+    // displacement; the debugger maps that slot onto the containing function's debug
+    // variable offsets.
+    bool has_target = false;
+    std::uint32_t target = 0;
+    bool has_constant = false;
+    std::uint32_t constant = 0;
+    bool has_frame_access = false;
+    std::uint8_t frame_base = 0;       // 13 (FP) or 15 (SP)
+    std::int32_t frame_displacement = 0;
 };
 
 enum class DecodeStatus : std::uint8_t {
@@ -102,9 +120,17 @@ enum class DecodeStatus : std::uint8_t {
 // Decodes one instruction from `bytes`. On `Ok` the length is in `out.length`; on
 // `IllegalInstruction` the encoding raises trap vector 2; on `NeedMoreBytes` nothing is
 // consumed and the caller must extend the buffer.
-DecodeStatus decode(const std::uint8_t* bytes, std::size_t size, Instruction& out) noexcept;
+//
+// When `address` is supplied, a relative branch's operand is resolved to its absolute
+// target in that address space and the disassembler renders the target instead of the
+// displacement; without it the executor keeps the relative form. The address also
+// decides nothing else: absolute constants and frame accesses are recorded either way.
+DecodeStatus decode(const std::uint8_t* bytes, std::size_t size, Instruction& out,
+                    std::optional<std::uint32_t> address = std::nullopt) noexcept;
 
-// Canonical assembly text for a decoded instruction, matching kr216-isa.md's Appendix A.
+// Canonical assembly text for a decoded instruction, matching kr216-isa.md's Appendix A
+// with every numeric operand in hexadecimal. A relative branch renders `+0x6` unless
+// decode() resolved its target, in which case it renders the absolute address.
 std::string disassemble(const Instruction& instruction);
 
 }  // namespace kr216

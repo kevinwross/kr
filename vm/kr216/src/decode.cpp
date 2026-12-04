@@ -59,6 +59,21 @@ Operand make_address(AddressMode mode, std::uint8_t base,
     return operand;
 }
 
+// Records an encoded absolute control-flow destination, for the debugger's label
+// resolver. A branch's target is relative and needs the address, so it is resolved
+// in annotate() instead.
+void mark_target(Instruction& out, std::uint16_t address) noexcept {
+    out.has_target = true;
+    out.target = address;
+}
+
+// Records an absolute address operand, so a debugger can name a global whose address
+// the instruction spells out.
+void mark_constant(Instruction& out, std::uint16_t address) noexcept {
+    out.has_constant = true;
+    out.constant = address;
+}
+
 // ---- small readers -----------------------------------------------------------------
 
 std::uint16_t read_u16(const std::uint8_t* bytes) noexcept {
@@ -143,14 +158,17 @@ DecodeStatus decode_register(std::uint8_t first, const std::uint8_t* bytes, std:
         out.op = Op::Ld;
         out.a = make_register(reg);
         out.b = make_immediate(payload, OperandFormat::Number);
+        mark_constant(out, payload);
     } else if (first <= 0x6F) {  // LD Rd, [addr16]
         out.op = Op::Ld;
         out.a = make_register(reg);
         out.b = make_address(AddressMode::Absolute, 0, payload);
+        mark_constant(out, payload);
     } else {  // ST [addr16], Rd
         out.op = Op::St;
         out.a = make_address(AddressMode::Absolute, 0, payload);
         out.b = make_register(reg);
+        mark_constant(out, payload);
     }
     return DecodeStatus::Ok;
 }
@@ -388,10 +406,12 @@ DecodeStatus decode_normal(std::uint8_t first, const std::uint8_t* bytes, std::s
     case 15:
         out.op = Op::Jmp;
         out.a = make_immediate(payload, OperandFormat::Address);
+        mark_target(out, payload);
         break;
     case 16:
         out.op = Op::Call;
         out.a = make_immediate(payload, OperandFormat::Address);
+        mark_target(out, payload);
         break;
     case 17:
     case 18:
@@ -414,7 +434,7 @@ DecodeStatus decode_normal(std::uint8_t first, const std::uint8_t* bytes, std::s
         if (base != 0) return illegal(out);
         out.op = code == 20 ? Op::Shl : (code == 21 ? Op::Shr : Op::Sar);
         out.a = make_register(r);
-        out.b = make_immediate(p1, OperandFormat::Decimal);
+        out.b = make_immediate(p1, OperandFormat::Number);
         break;
     case 23: {
         const std::uint16_t mask = read_u16(bytes + 1);
@@ -470,16 +490,19 @@ DecodeStatus decode_f1(const std::uint8_t* bytes, std::size_t size, Instruction&
         out.op = Op::Ldbu;
         out.a = make_register(r);
         out.b = make_address(AddressMode::Absolute, 0, field);
+        mark_constant(out, field);
         break;
     case 1:
         out.op = Op::Ldbs;
         out.a = make_register(r);
         out.b = make_address(AddressMode::Absolute, 0, field);
+        mark_constant(out, field);
         break;
     case 2:
         out.op = Op::Stb;
         out.a = make_address(AddressMode::Absolute, 0, field);
         out.b = make_register(r);
+        mark_constant(out, field);
         break;
     case 3:
         out.op = Op::Lea;
@@ -624,7 +647,7 @@ DecodeStatus decode_enter(std::uint8_t first, const std::uint8_t* bytes, std::si
     out.length = static_cast<std::uint8_t>(length);
     out.valid = true;
     out.op = Op::Enter;
-    out.a = make_immediate(frame, OperandFormat::Decimal);
+    out.a = make_immediate(frame, OperandFormat::Number);
     out.b = make_mask(mask);
     return DecodeStatus::Ok;
 }
@@ -766,35 +789,74 @@ DecodeStatus decode_f0(const std::uint8_t* bytes, std::size_t size, Instruction&
         out.b = one;
         break;
     case Role::Unary:
+        out.a = one;
+        break;
     case Role::Jump:
         out.a = one;
+        // The generic jump/call encodes an absolute address in mode 1; a register
+        // or memory operand has no static target.
+        if (one.kind == OperandKind::Immediate) {
+            mark_target(out, static_cast<std::uint16_t>(one.value));
+        }
         break;
     }
     return DecodeStatus::Ok;
 }
 
+// Fills the operands the debugger resolves against KDBG information without parsing
+// the rendered text. A frame slot comes from the encoding; a relative branch's target
+// needs the instruction address, so it is resolved only when one was supplied.
+void annotate(Instruction& out, std::optional<std::uint32_t> address) noexcept {
+    const Operand* const operands[] = {&out.a, &out.b};
+    for (const Operand* operand : operands) {
+        if (operand->kind != OperandKind::Address) continue;
+        if (operand->mode != AddressMode::Displacement8 &&
+            operand->mode != AddressMode::Displacement16) {
+            continue;
+        }
+        if (operand->reg != 13 && operand->reg != 15) continue;
+        out.has_frame_access = true;
+        out.frame_base = operand->reg;
+        out.frame_displacement = operand->value;
+        break;
+    }
+    if (!address.has_value()) return;
+    for (const Operand* operand : operands) {
+        if (operand->kind != OperandKind::Relative) continue;
+        // PC wraps at 16 bits, so the sum is taken modulo the address space.
+        out.has_target = true;
+        out.target = (*address + out.length +
+                      static_cast<std::uint32_t>(operand->value)) & 0xFFFFu;
+        break;
+    }
+}
+
 }  // namespace
 
-DecodeStatus decode(const std::uint8_t* bytes, std::size_t size, Instruction& out) noexcept {
+DecodeStatus decode(const std::uint8_t* bytes, std::size_t size, Instruction& out,
+                    std::optional<std::uint32_t> address) noexcept {
     out = Instruction{};
     if (bytes == nullptr || size == 0) return need_more(out);
     const std::uint8_t first = bytes[0];
+    DecodeStatus status = DecodeStatus::IllegalInstruction;
     switch (classify(first)) {
-    case LengthClass::Short: return decode_short(first, out);
-    case LengthClass::Register: return decode_register(first, bytes, size, out);
-    case LengthClass::Compact: return decode_compact(first, bytes, size, out);
-    case LengthClass::Normal: return decode_normal(first, bytes, size, out);
-    case LengthClass::Generic: return decode_f0(bytes, size, out);
-    case LengthClass::LongInteger: return decode_f1(bytes, size, out);
-    case LengthClass::FpRegister: return decode_f3(bytes, size, out);
-    case LengthClass::FpLoadStore: return decode_f4(bytes, size, out);
-    case LengthClass::FpConvert: return decode_f5(bytes, size, out);
-    case LengthClass::FpStack: return decode_f6(bytes, size, out);
+    case LengthClass::Short: status = decode_short(first, out); break;
+    case LengthClass::Register: status = decode_register(first, bytes, size, out); break;
+    case LengthClass::Compact: status = decode_compact(first, bytes, size, out); break;
+    case LengthClass::Normal: status = decode_normal(first, bytes, size, out); break;
+    case LengthClass::Generic: status = decode_f0(bytes, size, out); break;
+    case LengthClass::LongInteger: status = decode_f1(bytes, size, out); break;
+    case LengthClass::FpRegister: status = decode_f3(bytes, size, out); break;
+    case LengthClass::FpLoadStore: status = decode_f4(bytes, size, out); break;
+    case LengthClass::FpConvert: status = decode_f5(bytes, size, out); break;
+    case LengthClass::FpStack: status = decode_f6(bytes, size, out); break;
     case LengthClass::EnterShort:
-    case LengthClass::EnterLong: return decode_enter(first, bytes, size, out);
+    case LengthClass::EnterLong: status = decode_enter(first, bytes, size, out); break;
     case LengthClass::Reserved: break;
     }
-    return illegal(out);
+    if (status != DecodeStatus::Ok) return status;
+    annotate(out, address);
+    return status;
 }
 
 }  // namespace kr216

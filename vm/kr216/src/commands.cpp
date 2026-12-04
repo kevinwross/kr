@@ -32,9 +32,11 @@ void disassemble_section(const std::vector<std::uint8_t>& bytes,
     while (offset < section.size) {
         const std::uint8_t* code = bytes.data() + section.offset + offset;
         const std::size_t available = section.size - offset;
-        Instruction instruction;
-        const auto status = decode(code, available, instruction);
         const auto address = static_cast<std::uint16_t>(section.address + offset);
+        Instruction instruction;
+        // The listing knows the load address, so a relative branch shows its
+        // absolute target rather than a displacement.
+        const auto status = decode(code, available, instruction, address);
         if (status != DecodeStatus::Ok) {
             std::printf("%04X: %02X", address, code[0]);
             std::printf("                    %s\n",
