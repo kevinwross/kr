@@ -343,6 +343,38 @@ if(KRDBG_BUILD_TESTS)
                 PASS_REGULAR_EXPRESSION "kr216_scenario_tictactoe_display")
         endif()
     endif()
+    # Memory-usage phase 3: the real adapters' spans reach the State summary.
+    # `--dump memory` prints the summary's exact text, and each golden records
+    # the fixture's own section, stack-window and device values. The
+    # zero-initialized storage differs by machine: the kr216 backend emits a
+    # `.bss` section, while the kr32 backend places zero-initialized globals in
+    # `.data` and the kr232 assembler has no `.bss` directive. Only the kr216
+    # fixture therefore carries a bss row; the others report their data span
+    # rather than inventing an empty section.
+    if(KRDBG_KR32_ADAPTER AND KRDBG_KR216_ADAPTER AND KRDBG_KR232_ADAPTER)
+        add_test(NAME krdbg_kr32_memory_dump
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/goldens/memory-kr32.txt
+                "-DARGUMENTS=--headless|--kr32|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.kr32|--dump|memory|--no-stop-at-main"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_memory_dump.cmake")
+        add_test(NAME krdbg_kr216_memory_dump
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/goldens/memory-kr216.txt
+                "-DARGUMENTS=--headless|--kr216|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr216/session.kr216|--dump|memory|--no-stop-at-main"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_memory_dump.cmake")
+        add_test(NAME krdbg_kr232_memory_dump
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/goldens/memory-kr232.txt
+                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/session.kr232|--dump|memory|--no-stop-at-main"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_memory_dump.cmake")
+        set_tests_properties(
+            krdbg_kr32_memory_dump krdbg_kr216_memory_dump
+            krdbg_kr232_memory_dump PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         # ARM64 runs the functional checks and records its own hash separately
         # (PLAN.md M0.7.4); the x64 golden comparison stays an x64 check.
@@ -396,6 +428,14 @@ endif()
     add_test(NAME krdbg_version COMMAND krdbg_demo --version)
     set_tests_properties(krdbg_version PROPERTIES
         PASS_REGULAR_EXPRESSION "krdbg ${PROJECT_VERSION}")
+    # Memory-usage phase 1: the State panel's MEMORY rows are readable without a
+    # screenshot through the headless dump. The fallback classifies the fake
+    # layout from SP, so the stack's used count is known while its peak is not.
+    add_test(NAME krdbg_memory_dump
+        COMMAND krdbg_demo --headless --state loaded --dump memory)
+    set_tests_properties(krdbg_memory_dump PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        PASS_REGULAR_EXPRESSION "data  F00/1000 peak \\?")
     add_test(NAME krdbg_settings_persist
         COMMAND ${CMAKE_COMMAND}
             -DEXE=$<TARGET_FILE:krdbg_demo>

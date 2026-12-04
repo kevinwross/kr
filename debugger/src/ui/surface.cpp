@@ -14,6 +14,7 @@
 #include <fstream>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -72,6 +73,15 @@ std::string hex_value(std::uint64_t value, unsigned bits) {
     const unsigned digits = std::clamp((bits + 3U) / 4U, 1U, 16U);
     char buffer[24] = {};
     std::snprintf(buffer, sizeof(buffer), "%0*llX", static_cast<int>(digits),
+                  static_cast<unsigned long long>(value));
+    return buffer;
+}
+
+// A compact hexadecimal byte count for the MEMORY rows: no padding, so a
+// 4 KiB span reads as "1000" whether the target is 16- or 32-bit.
+std::string hex_size(std::uint64_t value) {
+    char buffer[24] = {};
+    std::snprintf(buffer, sizeof(buffer), "%llX",
                   static_cast<unsigned long long>(value));
     return buffer;
 }
@@ -245,7 +255,15 @@ struct DebuggerSurface::Impl {
     };
 
     struct StateRow {
-        enum class Kind { Blank, Context, Group, Register, Flag, Matrix };
+        enum class Kind {
+            Blank,
+            Context,
+            Group,
+            Register,
+            Flag,
+            Matrix,
+            Memory,
+        };
 
         Kind kind = Kind::Blank;
         int row_index = 0;
@@ -374,6 +392,15 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] std::vector<std::string> memory_lines() const;
     [[nodiscard]] std::vector<std::string> lines_for(SurfacePanel panel) const;
     [[nodiscard]] std::vector<StateRow> state_rows() const;
+    // The MEMORY rows the State panel draws, without the group heading. Shared
+    // by state_rows() and memory_summary_text() so the headless dump and the
+    // panel cannot drift.
+    [[nodiscard]] std::vector<std::string> memory_usage_lines() const;
+    // The Memory pane's MAP rows: one span per row with its address range and
+    // its used/reserved counts. The pane draws these instead of the hexadecimal
+    // dump while the MAP view is active, and memory_map_text() returns the same
+    // rows so a test can assert them without a screenshot.
+    [[nodiscard]] std::vector<std::string> memory_map_lines() const;
     [[nodiscard]] int memory_byte_prefix_width() const;
     [[nodiscard]] int memory_byte_cell_width() const;
     [[nodiscard]] std::string com_title() const;
@@ -484,6 +511,10 @@ struct DebuggerSurface::Impl {
     std::uint64_t memory_base = 0x2000;
     std::uint64_t memory_edit_byte = static_cast<std::uint64_t>(-1);
     std::string memory_byte_buffer;
+    // True while the Memory pane body shows the MAP view instead of the hex
+    // dump. The State panel keeps its compact MEMORY group either way; the MAP
+    // view is the detail view with addresses, available at every window size.
+    bool memory_map_view = false;
     SourceState source_state;
     std::uint64_t disasm_base = 0x1000;
     std::vector<std::uint64_t> disasm_rows;
@@ -684,7 +715,18 @@ void DebuggerSurface::Impl::recompute_layout() {
     layout.disassembly_gutter = Rect{layout.disassembly.x, layout.disassembly.y + 24,
                                      18, layout.disassembly.height - 24};
 
-    layout.memory_address = Rect{layout.memory.x + 88, layout.memory.y + 3, 124, 18};
+    // The MAP/HEX switch stays at the right of the Memory header, clear of the
+    // scrollbar strip. The address box takes the room to its left, so the two
+    // never overlap at the minimum 800 px window.
+    const int map_toggle_width =
+        Canvas::text_width("MAP", FontRole::MonoSmall) + 12;
+    layout.memory_map_toggle =
+        Rect{layout.memory.x + layout.memory.width - map_toggle_width - 16,
+             layout.memory.y + 3, map_toggle_width, 18};
+    const int address_width = std::clamp(
+        layout.memory_map_toggle.x - 6 - (layout.memory.x + 88), 64, 124);
+    layout.memory_address =
+        Rect{layout.memory.x + 88, layout.memory.y + 3, address_width, 18};
 
     if (com_visible) {
         int tab_x = layout.com.x + 70;
@@ -927,7 +969,10 @@ void DebuggerSurface::Impl::update_scroll(SurfacePanel panel) const {
     }
     ScrollState& state = const_cast<Impl*>(this)->scroll_state(panel);
     state.content = panel_rows(panel);
-    const int line_step = panel == SurfacePanel::Memory ? 20 : row_height();
+    // The hex dump uses one line per 16 bytes, so its rows are taller than the
+    // state panel's; the MAP view uses the compact row height instead.
+    const bool hex_dump = panel == SurfacePanel::Memory && !memory_map_view;
+    const int line_step = hex_dump ? 20 : row_height();
     state.visible = std::max(1, (rect.height - ui::theme::kPanelHeaderHeight - 8) /
                                     line_step);
     const int max_offset = std::max(0, state.content - state.visible);
@@ -1262,7 +1307,8 @@ std::vector<std::string> DebuggerSurface::Impl::lines_for(
     switch (panel) {
     case SurfacePanel::Source: return source_lines();
     case SurfacePanel::Disassembly: return {};
-    case SurfacePanel::Memory: return memory_lines();
+    case SurfacePanel::Memory:
+        return memory_map_view ? memory_map_lines() : memory_lines();
     case SurfacePanel::Variables:
         return program.loaded ? std::vector<std::string>{"(no debug information)"}
                               : std::vector<std::string>{"(no variables)"};
@@ -1380,6 +1426,124 @@ DebuggerSurface::Impl::variable_rows() const {
         append(variable, 1, true, "G:");
     }
     return rows;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::memory_usage_lines() const {
+    std::vector<std::string> lines;
+    const std::vector<MemorySpan> spans = session->memory_usage();
+    const StackUsage stack = session->stack_usage();
+    const bool stack_known = stack.known();
+    bool stack_row_seen = false;
+    for (const MemorySpan& span : spans) {
+        // One row: "<name>  <used>/<reserved>". Both numbers are byte counts in
+        // hexadecimal; a used count the target cannot measure is "?" rather
+        // than a fabricated zero.
+        std::string line = span.name;
+        line += "  ";
+        line += span.used_known ? hex_size(span.used) : std::string("?");
+        line += "/";
+        line += hex_size(span.reserved);
+        if (span.role == MemoryRole::Stack) {
+            // The peak is the one figure the model cannot derive from a live
+            // register, so it keeps its own marker: "?" until the machine
+            // reports a high-water mark.
+            line += " peak ";
+            line += stack_known && stack.peak_known ? hex_size(stack.peak)
+                                                    : std::string("?");
+            stack_row_seen = true;
+        }
+        lines.push_back(std::move(line));
+    }
+    if (stack_known && !stack_row_seen) {
+        // An adapter that reports the stack but did not include it among its
+        // spans still gets the compact stack row.
+        std::string line = "stack  ";
+        line += hex_size(stack.current);
+        line += "/";
+        line += hex_size(stack.top - stack.base);
+        line += " peak ";
+        line += stack.peak_known ? hex_size(stack.peak) : std::string("?");
+        lines.push_back(std::move(line));
+    }
+    if (lines.empty()) {
+        lines.emplace_back("(no memory map)");
+    }
+    return lines;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::memory_map_lines() const {
+    std::vector<std::string> lines;
+    if (!program.loaded) {
+        lines.emplace_back("(no target)");
+        return lines;
+    }
+    const std::vector<MemorySpan> spans = session->memory_usage();
+    const StackUsage stack = session->stack_usage();
+    const bool stack_known = stack.known();
+    bool stack_row_seen = false;
+    for (const MemorySpan& span : spans) {
+        stack_row_seen = stack_row_seen || span.role == MemoryRole::Stack;
+    }
+
+    // The name column is padded to the widest span so the address ranges line up
+    // as a map. A narrow window clips the right end of a row rather than the
+    // numbers: the used/reserved counts come before the range.
+    std::size_t name_width = 1;
+    for (const MemorySpan& span : spans) {
+        name_width = std::max(name_width, span.name.size());
+    }
+    if (stack_known && !stack_row_seen) {
+        // "stack", the synthesized row's name, shares the padded column.
+        name_width = std::max(name_width, std::string_view("stack").size());
+    }
+
+    const auto append_usage = [&](std::string& line, bool used_known,
+                                  std::uint64_t used, std::uint64_t reserved) {
+        line += used_known ? hex_size(used) : std::string("?");
+        line += "/";
+        line += hex_size(reserved);
+    };
+    const auto append_peak = [&](std::string& line, bool peak_known,
+                                 std::uint64_t peak) {
+        line += " peak ";
+        line += peak_known ? hex_size(peak) : std::string("?");
+    };
+    const auto append_range = [&](std::string& line, std::uint64_t base,
+                                  std::uint64_t reserved) {
+        constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+        const std::uint64_t end = reserved > kMax - base ? kMax : base + reserved;
+        line += "  ";
+        line += hex_size(base);
+        line += "-";
+        line += hex_size(end);
+    };
+
+    for (const MemorySpan& span : spans) {
+        std::string line = span.name;
+        line.append(name_width - span.name.size(), ' ');
+        line += "  ";
+        append_usage(line, span.used_known, span.used, span.reserved);
+        if (span.role == MemoryRole::Stack) {
+            append_peak(line, stack_known && stack.peak_known, stack.peak);
+        }
+        append_range(line, span.base, span.reserved);
+        lines.push_back(std::move(line));
+    }
+    if (stack_known && !stack_row_seen) {
+        // The adapter reports a stack but did not list it among its spans: the
+        // MAP view still shows it, with the same unknown-peak marker.
+        std::string line = "stack";
+        line.append(name_width - std::string_view("stack").size(), ' ');
+        line += "  ";
+        append_usage(line, true, stack.current, stack.top - stack.base);
+        append_peak(line, stack.peak_known, stack.peak);
+        append_range(line, stack.base, stack.top - stack.base);
+        lines.push_back(std::move(line));
+    }
+    if (lines.empty()) {
+        lines.emplace_back("(no memory map)");
+    }
+    return lines;
 }
 
 std::vector<DebuggerSurface::Impl::StateRow>
@@ -1519,6 +1683,20 @@ DebuggerSurface::Impl::state_rows() const {
                 ++row;
             }
         }
+    }
+
+    // MEMORY closes the panel: the same compact rows the headless dump prints,
+    // so a scene test asserts the numbers without reading pixels.
+    const std::vector<std::string> memory = memory_usage_lines();
+    push(StateRow::Kind::Group, "MEMORY",
+         Rect{layout.state.x + 8, y, content_width, row_height()}, false);
+    y += row_height();
+    ++row;
+    for (const std::string& line : memory) {
+        push(StateRow::Kind::Memory, line,
+             Rect{layout.state.x + 8, y, content_width, row_height()}, false);
+        y += row_height();
+        ++row;
     }
     return rows;
 }
@@ -2297,40 +2475,63 @@ void DebuggerSurface::Impl::draw_memory_panel(Canvas& canvas) {
                 ui::theme::kPanelAlt);
     canvas.text(rect.x + 8, rect.y + 5, "MEMORY", ui::theme::kAccent,
                 FontRole::UiBold);
-    canvas.fill(layout.memory_address, ui::theme::kPanel);
-    canvas.frame(layout.memory_address, ui::theme::kBorder);
-    const std::string address_text =
-        editing && focus == SurfacePanel::Memory
-            ? edit_buffer + "_"
-            : hex_value(memory_base, 32);
-    canvas.text(layout.memory_address.x + 6, layout.memory_address.y + 3,
-                address_text, ui::theme::kText, FontRole::MonoSmall);
+    // The address editor belongs to the hexadecimal dump; the MAP view has no
+    // single start address to edit.
+    if (!memory_map_view) {
+        canvas.fill(layout.memory_address, ui::theme::kPanel);
+        canvas.frame(layout.memory_address, ui::theme::kBorder);
+        const std::string address_text =
+            editing && focus == SurfacePanel::Memory
+                ? edit_buffer + "_"
+                : hex_value(memory_base, 32);
+        canvas.text(layout.memory_address.x + 6, layout.memory_address.y + 3,
+                    address_text, ui::theme::kText, FontRole::MonoSmall);
+    }
+    // The switch's label names the view it opens, so the button is its own
+    // affordance: MAP while the dump is shown, HEX while the map is shown.
+    draw_small_button(canvas, layout.memory_map_toggle,
+                      memory_map_view ? "HEX" : "MAP",
+                      memory_map_view ? ui::theme::kAccent : ui::theme::kText,
+                      focus == SurfacePanel::Memory ? ui::theme::kAccent
+                                                    : ui::theme::kBorder);
 
-    const std::vector<std::string> lines = memory_lines();
     int y = rect.y + ui::theme::kPanelHeaderHeight + 4;
-    for (std::size_t index = static_cast<std::size_t>(state.offset);
-         index < lines.size() && y + 20 <= rect.y + rect.height; ++index) {
-        if (memory_edit_byte != static_cast<std::uint64_t>(-1)) {
-            const std::uint64_t row_base =
-                memory_base + static_cast<std::uint64_t>(index) * 8U;
-            const int byte_x = rect.x + 8 + memory_byte_prefix_width();
-            const int byte_width = memory_byte_cell_width();
-            for (int column = 0; column < 8; ++column) {
-                if (row_base + static_cast<std::uint64_t>(column) ==
-                    memory_edit_byte) {
-                    canvas.fill(Rect{byte_x + column * byte_width, y,
-                                     byte_width, 19},
-                                ui::theme::kPanelAlt);
-                    canvas.frame(Rect{byte_x + column * byte_width, y,
-                                      byte_width, 19},
-                                 ui::theme::kAccent);
+    if (memory_map_view) {
+        const std::vector<std::string> rows = memory_map_lines();
+        for (std::size_t index = static_cast<std::size_t>(state.offset);
+             index < rows.size() && y + row_height() <= rect.y + rect.height;
+             ++index) {
+            canvas.text(rect.x + 8, y,
+                        clip(rows[index], rect.width - 16, FontRole::MonoSmall),
+                        ui::theme::kDim, FontRole::MonoSmall);
+            y += row_height();
+        }
+    } else {
+        const std::vector<std::string> lines = memory_lines();
+        for (std::size_t index = static_cast<std::size_t>(state.offset);
+             index < lines.size() && y + 20 <= rect.y + rect.height; ++index) {
+            if (memory_edit_byte != static_cast<std::uint64_t>(-1)) {
+                const std::uint64_t row_base =
+                    memory_base + static_cast<std::uint64_t>(index) * 8U;
+                const int byte_x = rect.x + 8 + memory_byte_prefix_width();
+                const int byte_width = memory_byte_cell_width();
+                for (int column = 0; column < 8; ++column) {
+                    if (row_base + static_cast<std::uint64_t>(column) ==
+                        memory_edit_byte) {
+                        canvas.fill(Rect{byte_x + column * byte_width, y,
+                                         byte_width, 19},
+                                    ui::theme::kPanelAlt);
+                        canvas.frame(Rect{byte_x + column * byte_width, y,
+                                          byte_width, 19},
+                                     ui::theme::kAccent);
+                    }
                 }
             }
+            canvas.text(rect.x + 8, y + 2,
+                        clip(lines[index], rect.width - 16, FontRole::MonoSmall),
+                        ui::theme::kDim, FontRole::MonoSmall);
+            y += 20;
         }
-        canvas.text(rect.x + 8, y + 2,
-                    clip(lines[index], rect.width - 16, FontRole::MonoSmall),
-                    ui::theme::kDim, FontRole::MonoSmall);
-        y += 20;
     }
     if (state.content > state.visible) {
         draw_scrollbar(canvas, SurfacePanel::Memory);
@@ -3123,7 +3324,19 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
     }
 
     if (panel == SurfacePanel::Memory) {
-        if (layout.memory_address.contains(event.x, event.y)) {
+        if (layout.memory_map_toggle.contains(event.x, event.y)) {
+            memory_map_view = !memory_map_view;
+            editing = false;
+            edit_buffer.clear();
+            memory_edit_byte = static_cast<std::uint64_t>(-1);
+            memory_byte_buffer.clear();
+            focus = SurfacePanel::Memory;
+            scroll_state(SurfacePanel::Memory).offset = 0;
+            update_scroll(SurfacePanel::Memory);
+            return;
+        }
+        if (!memory_map_view &&
+            layout.memory_address.contains(event.x, event.y)) {
             focus = SurfacePanel::Memory;
             editing = true;
             edit_buffer.clear();
@@ -3132,6 +3345,9 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         update_scroll(SurfacePanel::Memory);
         if (event.x >= layout.memory.x + layout.memory.width - 12) {
             scroll_click(SurfacePanel::Memory, event.x, event.y);
+            return;
+        }
+        if (memory_map_view) {
             return;
         }
         const int offset = scroll_state(SurfacePanel::Memory).offset;
@@ -3626,7 +3842,9 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
                    hex_value(frame.pc, session->layout().address_bits);
         }
     } else if (panel == SurfacePanel::Memory) {
-        text = "memory bytes: type in ADDR to jump; PTR follows SP";
+        text = memory_map_view
+                   ? "memory map: used/reserved bytes; ? = unmeasured"
+                   : "memory bytes: type in ADDR to jump; PTR follows SP";
     }
     if (text.empty() && layout.toolbar.contains(event.x, event.y) &&
         event.x > layout.toolbar_clr.x - 320) {
@@ -4712,6 +4930,9 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
         return true;
     case platform::key::Enter:
         if (focus == SurfacePanel::Memory) {
+            // The address editor belongs to the hexadecimal dump. In the MAP
+            // view Enter switches back to the dump before editing.
+            memory_map_view = false;
             editing = true;
             edit_buffer.clear();
         } else if (focus == SurfacePanel::Com && session->com_port() != nullptr && !video_tab) {
@@ -4740,12 +4961,24 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
     case platform::key::PageUp:
     case platform::key::PageDown: {
         if (focus == SurfacePanel::Memory) {
-            if (event.key == platform::key::PageUp) {
+            if (memory_map_view) {
+                // The MAP view scrolls its span rows; there is no start address
+                // to step.
+                update_scroll(SurfacePanel::Memory);
+                ScrollState& state = scroll_state(SurfacePanel::Memory);
+                const int page = std::max(1, state.visible * 4 / 5);
+                const int delta =
+                    event.key == platform::key::PageUp ? -page : page;
+                state.offset = ui::clamp_scroll(state.offset + delta,
+                                                state.content, state.visible);
+                state.autoscroll = false;
+            } else if (event.key == platform::key::PageUp) {
                 memory_base = memory_base >= 32 ? memory_base - 32 : 0;
+                scroll_state(SurfacePanel::Memory).offset = 0;
             } else {
                 memory_base += 32;
+                scroll_state(SurfacePanel::Memory).offset = 0;
             }
-            scroll_state(SurfacePanel::Memory).offset = 0;
             return true;
         }
         if (focus == SurfacePanel::Source ||
@@ -5069,6 +5302,33 @@ bool DebuggerSurface::chooser_visible() const {
 
 std::string DebuggerSurface::status_text() const {
     return impl_->status_line();
+}
+
+std::string DebuggerSurface::memory_summary_text() const {
+    std::string text = "MEMORY";
+    if (!impl_->program.loaded) {
+        return text + "\n(no target)";
+    }
+    for (const std::string& line : impl_->memory_usage_lines()) {
+        text += "\n";
+        text += line;
+    }
+    return text;
+}
+
+bool DebuggerSurface::memory_map_visible() const {
+    return impl_->memory_map_view;
+}
+
+std::string DebuggerSurface::memory_map_text() const {
+    std::string text;
+    for (const std::string& line : impl_->memory_map_lines()) {
+        if (!text.empty()) {
+            text += "\n";
+        }
+        text += line;
+    }
+    return text;
 }
 
 void DebuggerSurface::set_error(std::string message) {

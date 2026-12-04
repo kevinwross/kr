@@ -973,3 +973,136 @@ KRDBG_TEST(kr216_app_smoke_loads_and_steps) {
     CHECK(stepped.kind == krdbg::StopKind::Retired);
     CHECK(loaded.program.target->pc() != before);
 }
+
+namespace {
+
+const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
+                                   const std::string& name) {
+    for (const krdbg::MemorySpan& span : spans) {
+        if (span.name == name) {
+            return &span;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// Memory-usage phase 2: the loaded image's sections become code/rodata/data/BSS
+// spans carrying the bytes the loader placed, and the machine's stack and I/O
+// windows follow them. The values are session.kr216's own section table: code
+// runs from the reset vector at 0x0100 to the end of the last .text section at
+// 0x045F, with 0x025E bytes of sections inside that 0x035F-byte range.
+KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
+    Loaded loaded = load("session.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.program.target;
+    const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
+    CHECK_EQ(spans.size(), 6U);
+
+    const krdbg::MemorySpan* code = find_span(spans, "code");
+    CHECK(code != nullptr);
+    if (code != nullptr) {
+        CHECK(code->role == krdbg::MemoryRole::Code);
+        CHECK_EQ(code->base, 0x0100U);
+        CHECK_EQ(code->reserved, 0x035FU);
+        CHECK_EQ(code->used, 0x025EU);
+        CHECK(code->used_known);
+    }
+
+    const krdbg::MemorySpan* rodata = find_span(spans, "rodata");
+    CHECK(rodata != nullptr);
+    if (rodata != nullptr) {
+        CHECK(rodata->role == krdbg::MemoryRole::Data);
+        CHECK_EQ(rodata->base, 0x0460U);
+        CHECK_EQ(rodata->reserved, 4U);
+        CHECK_EQ(rodata->used, 4U);
+        CHECK(rodata->used_known);
+    }
+
+    const krdbg::MemorySpan* data = find_span(spans, "data");
+    CHECK(data != nullptr);
+    if (data != nullptr) {
+        CHECK_EQ(data->role, krdbg::MemoryRole::Data);
+        CHECK_EQ(data->base, 0x0464U);
+        CHECK_EQ(data->reserved, 2U);
+        CHECK_EQ(data->used, 2U);
+        CHECK(data->used_known);
+    }
+
+    const krdbg::MemorySpan* bss = find_span(spans, "bss");
+    CHECK(bss != nullptr);
+    if (bss != nullptr) {
+        CHECK_EQ(bss->role, krdbg::MemoryRole::Data);
+        CHECK_EQ(bss->base, 0x0466U);
+        CHECK_EQ(bss->reserved, 4U);
+        CHECK_EQ(bss->used, 4U);
+        CHECK(bss->used_known);
+    }
+
+    // The stack window is the machine's, and a freshly loaded image has the
+    // reset SP at its top: an empty stack, not an unmeasured one.
+    const krdbg::StackUsage usage = target.stack_usage();
+    CHECK(usage.known());
+    CHECK_EQ(usage.base, 0x0100U);
+    CHECK_EQ(usage.top, 0xFEF0U);
+    CHECK_EQ(usage.current, 0U);
+    CHECK(!usage.peak_known);  // kr216 tracks no stack high-water mark
+    const krdbg::MemorySpan* stack = find_span(spans, "stack");
+    CHECK(stack != nullptr);
+    if (stack != nullptr) {
+        CHECK(stack->role == krdbg::MemoryRole::Stack);
+        CHECK_EQ(stack->base, 0x0100U);
+        CHECK_EQ(stack->reserved, 0xFDF0U);
+        CHECK_EQ(stack->used, 0U);
+        CHECK(stack->used_known);
+    }
+
+    // The I/O window is addressed memory, not program memory: no used count.
+    const krdbg::MemorySpan* mmio = find_span(spans, "mmio");
+    CHECK(mmio != nullptr);
+    if (mmio != nullptr) {
+        CHECK(mmio->role == krdbg::MemoryRole::Other);
+        CHECK_EQ(mmio->base, 0xFF00U);
+        CHECK_EQ(mmio->reserved, 0x0080U);
+        CHECK(!mmio->used_known);
+    }
+}
+
+// The occupancy is measured from the selected context's SP, and a SP outside the
+// stack window is unknown rather than an empty stack.
+KRDBG_TEST(kr216_adapter_stack_usage_follows_sp) {
+    Loaded loaded = load("session.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.program.target;
+    krdbg::ScalarValue sp;
+    sp.bits = 0xFE00;
+    sp.width = 16;
+    CHECK(target.write_value("core", 1, sp));
+    const krdbg::StackUsage usage = target.stack_usage();
+    CHECK(usage.known());
+    CHECK_EQ(usage.current, 0x00F0U);
+    const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
+    const krdbg::MemorySpan* stack = find_span(spans, "stack");
+    CHECK(stack != nullptr);
+    if (stack != nullptr) {
+        CHECK_EQ(stack->used, 0x00F0U);
+        CHECK(stack->used_known);
+    }
+
+    sp.bits = 0x0008;  // inside the null page: outside every stack window
+    CHECK(target.write_value("core", 1, sp));
+    CHECK(!target.stack_usage().known());
+    const std::vector<krdbg::MemorySpan> outside = target.memory_usage();
+    const krdbg::MemorySpan* unknown = find_span(outside, "stack");
+    CHECK(unknown != nullptr);
+    if (unknown != nullptr) {
+        CHECK(!unknown->used_known);
+    }
+}

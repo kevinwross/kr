@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "krdbg/target.h"
@@ -126,6 +127,17 @@ public:
     void set_instruction_length(std::uint64_t address, unsigned length) {
         instruction_lengths_[address] = length;
     }
+    // Value-bearing memory summaries for the State-panel tests. When set, the
+    // target reports exactly these spans/usage; otherwise the shared fallback
+    // (target.h) derives them from layout() and SP.
+    void set_memory_usage(std::vector<MemorySpan> spans) {
+        memory_usage_ = std::move(spans);
+        memory_usage_set_ = true;
+    }
+    void set_stack_usage(StackUsage usage) {
+        stack_usage_ = usage;
+        stack_usage_set_ = true;
+    }
 
     // IDebugTarget.
     const TargetLayout& layout(std::uint32_t context) const override;
@@ -153,6 +165,9 @@ public:
     bool write_memory(std::uint64_t address, std::span<const std::uint8_t> in) override;
     bool disassemble(std::uint64_t address, InstructionView& out) const override;
     std::vector<RawFrame> unwind() const override;
+
+    std::vector<MemorySpan> memory_usage() const override;
+    StackUsage stack_usage() const override;
 
     IComPort* com_port() override { return has_com_ ? &com_ : nullptr; }
     const IVideoSource* video() const override {
@@ -195,6 +210,10 @@ private:
     std::uint64_t frame_base_ = 0x2100;
     std::vector<std::uint8_t> memory_;
     std::map<std::uint64_t, unsigned> instruction_lengths_;
+    std::vector<MemorySpan> memory_usage_;
+    StackUsage stack_usage_;
+    bool memory_usage_set_ = false;
+    bool stack_usage_set_ = false;
     FakeComPort com_;
     FakeVideoSource video_;
     FakeTextDisplay display_;

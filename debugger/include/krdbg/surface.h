@@ -78,6 +78,9 @@ struct SurfaceLayout {
     Rect disassembly_out;
     Rect disassembly_gutter;
     Rect memory_address;  // the editable hex start address
+    // The MAP/HEX switch in the Memory panel header. It is always present, so a
+    // scene test can click it; the label names the view it switches to.
+    Rect memory_map_toggle;
 
     Rect video_tab_com;
     Rect video_tab_video;
@@ -168,6 +171,23 @@ public:
     // while paused, or the error. Read-only; hosts and headless scenario tests
     // assert on it without reading pixels.
     [[nodiscard]] std::string status_text() const;
+
+    // The State panel's MEMORY summary as plain text, one row per line and the
+    // "MEMORY" heading first. It is the exact text the panel draws, so a test or
+    // a headless `--dump memory` run can assert the numbers without a screenshot.
+    // Unknown measurements are printed as "?"; the peak marker keeps its own "?"
+    // when the machine tracks no high-water mark.
+    [[nodiscard]] std::string memory_summary_text() const;
+
+    // The Memory pane's MAP view: true while the pane body shows the memory map
+    // instead of the hexadecimal dump. The view is per surface and starts off.
+    [[nodiscard]] bool memory_map_visible() const;
+
+    // The MAP view's rows as plain text, one row per line and no heading. It is
+    // the exact text the pane draws while the view is active, so a test asserts
+    // the spans and their addresses without reading pixels. An address range is
+    // "<base>-<end>" in hexadecimal; an unmeasured used count or peak is "?".
+    [[nodiscard]] std::string memory_map_text() const;
 
     // Shows a host error in the status bar until the next successful action.
     void set_error(std::string message);

@@ -884,6 +884,16 @@ bool DebugSession::write_memory(std::uint64_t address,
     return impl_->target != nullptr && impl_->target->write_memory(address, in);
 }
 
+std::vector<MemorySpan> DebugSession::memory_usage() const {
+    return impl_->target != nullptr ? impl_->target->memory_usage()
+                                    : std::vector<MemorySpan>{};
+}
+
+StackUsage DebugSession::stack_usage() const {
+    return impl_->target != nullptr ? impl_->target->stack_usage()
+                                    : StackUsage{};
+}
+
 bool DebugSession::read_value(std::string_view group, int index,
                               ScalarValue& value) const {
     return impl_->target != nullptr &&

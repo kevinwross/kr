@@ -1203,3 +1203,159 @@ KRDBG_TEST(surface_display_pop_out_opens_and_closes) {
     CHECK(scene.click(center_x(pop_out), center_y(pop_out)));
     CHECK(!scene.surface->display_popped());
 }
+
+// Memory-usage phase 1: the State panel closes with a compact MEMORY group. In
+// the idle case no adapter has measured anything, so the group shows the shared
+// fallback: the layout's regions classified from SP, with a known stack used
+// count and an unknown peak. The exact text is the headless dump too.
+KRDBG_TEST(surface_memory_group_falls_back_to_layout_and_sp) {
+    krdbg::test::TestScene empty(false);
+    CHECK_EQ(empty.surface->memory_summary_text(),
+             std::string("MEMORY\n(no target)"));
+
+    krdbg::test::TestScene scene(true);
+    CHECK_EQ(scene.surface->memory_summary_text(),
+             std::string("MEMORY\n"
+                         "code  ?/1000\n"
+                         "data  F00/1000 peak ?\n"
+                         "scratch  ?/1000"));
+    // The rows are part of the rendered frame, not only of the text API: a
+    // target with no memory map draws a different State panel.
+    krdbg::test::TestScene bare(true);
+    bare.fake_target->set_memory_usage({});
+    CHECK(scene.render_hash() != bare.render_hash());
+}
+
+// A value-bearing case: known code/data/used counts and a known peak. The
+// summary must print exactly those numbers (not the fallback) and the panel
+// must draw them, which is what separates this test from the model test.
+KRDBG_TEST(surface_memory_group_renders_known_usage_and_peak) {
+    krdbg::test::TestScene scene(true);
+    scene.fake_target->set_memory_usage(
+        {krdbg::MemorySpan{krdbg::MemoryRole::Code, "code", 0x1000, 0x1000, 0x800,
+                           true},
+         krdbg::MemorySpan{krdbg::MemoryRole::Data, "data", 0x2000, 0x1000, 0x120,
+                           true},
+         krdbg::MemorySpan{krdbg::MemoryRole::Stack, "stack", 0x3000, 0x1000,
+                           0x200, true}});
+    krdbg::StackUsage usage;
+    usage.base = 0x3000;
+    usage.top = 0x4000;
+    usage.current = 0x200;
+    usage.peak = 0x380;
+    usage.peak_known = true;
+    scene.fake_target->set_stack_usage(usage);
+
+    CHECK_EQ(scene.surface->memory_summary_text(),
+             std::string("MEMORY\n"
+                         "code  800/1000\n"
+                         "data  120/1000\n"
+                         "stack  200/1000 peak 380"));
+
+    const std::uint64_t measured_hash = scene.render_hash();
+    krdbg::test::TestScene fallback(true);
+    CHECK(measured_hash != fallback.render_hash());
+}
+
+// Unknown is not empty: an unmeasured used count and an untracked peak both
+// render as "?" so a reader cannot mistake them for zero.
+KRDBG_TEST(surface_memory_group_marks_unknown_values_with_a_question_mark) {
+    krdbg::test::TestScene scene(true);
+    scene.fake_target->set_memory_usage(
+        {krdbg::MemorySpan{krdbg::MemoryRole::Stack, "stack", 0x3000, 0x1000, 0,
+                           false}});
+    krdbg::StackUsage usage;
+    usage.base = 0x3000;
+    usage.top = 0x4000;
+    usage.current = 0x100;
+    usage.peak_known = false;
+    scene.fake_target->set_stack_usage(usage);
+
+    CHECK_EQ(scene.surface->memory_summary_text(),
+             std::string("MEMORY\nstack  ?/1000 peak ?"));
+}
+
+// The State group is a summary; the Memory pane's MAP view is the detail view:
+// one row per span with its address range, switched by a button in the pane
+// header. The pane draws it, so the view is visible without a screenshot too.
+KRDBG_TEST(surface_memory_map_view_shows_ranges_and_usage) {
+    krdbg::test::TestScene scene(true);
+    scene.fake_target->set_memory_usage(
+        {krdbg::MemorySpan{krdbg::MemoryRole::Code, "code", 0x1000, 0x1000, 0x800,
+                           true},
+         krdbg::MemorySpan{krdbg::MemoryRole::Data, "data", 0x2000, 0x1000, 0x120,
+                           true},
+         krdbg::MemorySpan{krdbg::MemoryRole::Stack, "stack", 0x3000, 0x1000,
+                           0x200, true}});
+    krdbg::StackUsage usage;
+    usage.base = 0x3000;
+    usage.top = 0x4000;
+    usage.current = 0x200;
+    usage.peak = 0x380;
+    usage.peak_known = true;
+    scene.fake_target->set_stack_usage(usage);
+
+    CHECK(!scene.surface->memory_map_visible());
+    const krdbg::Rect toggle = scene.surface->layout().memory_map_toggle;
+    CHECK(!toggle.empty());
+    CHECK(scene.click(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2));
+    CHECK(scene.surface->memory_map_visible());
+    CHECK_EQ(scene.surface->memory_map_text(),
+             std::string("code   800/1000  1000-2000\n"
+                         "data   120/1000  2000-3000\n"
+                         "stack  200/1000 peak 380  3000-4000"));
+
+    // The pane's two views render different frames, and the switch goes back.
+    // Paging in the MAP view scrolls spans and does not step the hexadecimal
+    // start address the map does not show.
+    const std::uint64_t base_before = scene.surface->memory_base();
+    scene.send_key(krdbg::platform::key::PageDown);
+    CHECK_EQ(scene.surface->memory_base(), base_before);
+    const std::uint64_t map_hash = scene.render_hash();
+    CHECK(scene.click(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2));
+    CHECK(!scene.surface->memory_map_visible());
+    CHECK(map_hash != scene.render_hash());
+}
+
+// The MAP view keeps the same unknown markers as the State group, synthesizes
+// the stack row when the adapter reports a stack outside its spans, and names
+// the two empty cases.
+KRDBG_TEST(surface_memory_map_view_marks_unknown_values) {
+    krdbg::test::TestScene scene(true);
+    scene.fake_target->set_memory_usage(
+        {krdbg::MemorySpan{krdbg::MemoryRole::Data, "data", 0x2000, 0x1000, 0,
+                           false}});
+    krdbg::StackUsage usage;
+    usage.base = 0x3000;
+    usage.top = 0x4000;
+    usage.current = 0x40;
+    usage.peak_known = false;
+    scene.fake_target->set_stack_usage(usage);
+    CHECK_EQ(scene.surface->memory_map_text(),
+             std::string("data   ?/1000  2000-3000\n"
+                         "stack  40/1000 peak ?  3000-4000"));
+
+    // A loaded target with neither spans nor a stack says so.
+    scene.fake_target->set_memory_usage({});
+    scene.fake_target->set_stack_usage(krdbg::StackUsage{});
+    CHECK_EQ(scene.surface->memory_map_text(), std::string("(no memory map)"));
+
+    // Nothing loaded has no target to map.
+    krdbg::test::TestScene empty(false);
+    CHECK_EQ(empty.surface->memory_map_text(), std::string("(no target)"));
+}
+
+// The switch stays reachable at the minimum window, where the address box and
+// the switch share a narrow header.
+KRDBG_TEST(surface_memory_map_toggle_fits_the_minimum_window) {
+    krdbg::test::TestScene scene(true);
+    scene.surface->resize(800, 520);
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+    CHECK(!layout.memory_map_toggle.empty());
+    CHECK(layout.memory_address.x + layout.memory_address.width <
+          layout.memory_map_toggle.x);
+    const krdbg::Rect toggle = layout.memory_map_toggle;
+    CHECK(toggle.x + toggle.width <= layout.memory.x + layout.memory.width);
+    CHECK(scene.click(toggle.x + toggle.width / 2, toggle.y + toggle.height / 2));
+    CHECK(scene.surface->memory_map_visible());
+}

@@ -1,10 +1,12 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace krdbg {
@@ -68,6 +70,41 @@ struct TargetLayout {
     bool has_framebuffer = false;
     bool has_com_port = false;
     bool has_text_display = false;
+};
+
+// What a span of the guest address space is for. The role is a display and
+// summary classification, not a protection: `MemoryRegion` already carries the
+// read/write/execute facts.
+enum class MemoryRole { Code, Data, Stack, Heap, Other };
+
+// One span of the memory-usage summary the debugger shows in the State panel
+// and dumps headlessly. `reserved` is the size the machine fixes for the span;
+// `used` is how much of it the loaded program occupies, valid only when
+// `used_known`. An adapter that cannot measure `used` must leave the flag false
+// instead of reporting zero: unknown and empty are different states.
+struct MemorySpan {
+    MemoryRole role = MemoryRole::Other;
+    std::string name;             // display: "code", "ram"
+    std::uint64_t base = 0;
+    std::uint64_t reserved = 0;   // bytes
+    std::uint64_t used = 0;       // valid when used_known
+    bool used_known = false;
+};
+
+// The stack span and its occupancy. `base` and `top` are the span's bounds,
+// `top` being one past the highest byte; both are zero when the target cannot
+// report a stack. `current` and `peak` are used bytes counted down from `top`
+// (this model's stacks grow toward lower addresses). `peak_known` is false when
+// the machine tracks no high-water mark, so an absent peak is not reported as
+// zero. `current` is meaningful whenever known() is true.
+struct StackUsage {
+    std::uint64_t base = 0;
+    std::uint64_t top = 0;
+    std::uint64_t current = 0;    // used bytes now
+    std::uint64_t peak = 0;       // valid when peak_known
+    bool peak_known = false;
+
+    [[nodiscard]] bool known() const { return top > base; }
 };
 
 enum class ContextKind { Core, Thread };
@@ -267,6 +304,60 @@ public:
                              InstructionView& out) const = 0;
     virtual std::vector<RawFrame> unwind() const = 0;
 
+    // Memory-usage summary for the selected context (memory-usage phase 1).
+    // Optional: the default derives spans from layout().memory and the SP
+    // register and invents no measurement. The writable region that holds SP is
+    // the stack, an executable region is code, and every other region is data;
+    // `used` is known only for the stack, where it is the occupancy above SP.
+    // `stack_usage()` derives the current occupancy the same way and leaves the
+    // peak unknown. An adapter that knows its image sections overrides both.
+    virtual std::vector<MemorySpan> memory_usage() const {
+        std::vector<MemorySpan> spans;
+        const TargetLayout& target = layout(current_context());
+        std::uint64_t sp = 0;
+        const bool sp_known = read_stack_pointer(sp);
+        for (const MemoryRegion& region : target.memory) {
+            MemorySpan span;
+            span.name = region.name;
+            span.base = region.base;
+            span.reserved = region.size;
+            const bool holds_stack =
+                sp_known && region.writable && region.size != 0 &&
+                sp >= region.base && sp - region.base <= region.size;
+            if (holds_stack) {
+                span.role = MemoryRole::Stack;
+                span.used = region.size - (sp - region.base);
+                span.used_known = true;
+            } else if (region.executable) {
+                span.role = MemoryRole::Code;
+            } else {
+                span.role = MemoryRole::Data;
+            }
+            spans.push_back(std::move(span));
+        }
+        return spans;
+    }
+
+    virtual StackUsage stack_usage() const {
+        StackUsage usage;
+        const TargetLayout& target = layout(current_context());
+        std::uint64_t sp = 0;
+        if (!read_stack_pointer(sp)) {
+            return usage;
+        }
+        for (const MemoryRegion& region : target.memory) {
+            if (!region.writable || region.size == 0 ||
+                sp < region.base || sp - region.base > region.size) {
+                continue;
+            }
+            usage.base = region.base;
+            usage.top = region.base + region.size;
+            usage.current = usage.top - sp;
+            return usage;
+        }
+        return usage;
+    }
+
     // Optional devices. A target may expose any combination of them: a COM
     // byte port, a framebuffer, and a character-cell text terminal. The three
     // are independent, and each defaults to null so an adapter that does not
@@ -274,6 +365,29 @@ public:
     virtual IComPort* com_port() { return nullptr; }
     virtual const IVideoSource* video() const { return nullptr; }
     virtual ITextDisplay* text_display() { return nullptr; }
+
+protected:
+    // Reads the stack pointer for the selected context from the register the
+    // layout marks with RegisterRole::Sp. The fallback memory summary and any
+    // adapter that derives stack occupancy share this rule; a target without an
+    // SP register reports false and therefore no stack.
+    [[nodiscard]] bool read_stack_pointer(std::uint64_t& sp) const {
+        const TargetLayout& target = layout(current_context());
+        for (const RegisterGroup& group : target.groups) {
+            for (std::size_t index = 0; index < group.registers.size(); ++index) {
+                if (group.registers[index].role != RegisterRole::Sp) {
+                    continue;
+                }
+                ScalarValue value;
+                if (!read_value(group.id, static_cast<int>(index), value)) {
+                    return false;
+                }
+                sp = value.bits;
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
 } // namespace krdbg

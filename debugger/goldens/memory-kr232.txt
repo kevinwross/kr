@@ -1,0 +1,6 @@
+MEMORY
+code  523/61F
+data  4/4
+stack  0/7FFFF00 peak ?
+framebuffer  ?/2000000
+mmio  ?/F0000

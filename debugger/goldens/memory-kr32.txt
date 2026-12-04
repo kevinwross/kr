@@ -1,0 +1,6 @@
+MEMORY
+code  26C/26C
+data  2C/2C
+stack  10/8000000 peak ?
+framebuffer  ?/2000000
+mmio  ?/F0000

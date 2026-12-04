@@ -228,3 +228,78 @@ KRDBG_TEST(fake_text_display_records_forwarded_input) {
     CHECK(target.display_source().keys().empty());
     CHECK(target.display_source().text().empty());
 }
+
+// Memory-usage phase 1: the shared fallback derives the summary from the
+// target layout and the SP register, and marks every figure it cannot measure.
+KRDBG_TEST(fake_target_fallback_memory_usage_classifies_the_layout) {
+    FakeTarget target;
+    const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
+    CHECK_EQ(spans.size(), 3U);
+    if (spans.size() != 3U) {
+        return;
+    }
+    CHECK_EQ(spans[0].role, krdbg::MemoryRole::Code);
+    CHECK_EQ(spans[0].name, std::string("code"));
+    CHECK_EQ(spans[0].base, 0x1000U);
+    CHECK_EQ(spans[0].reserved, 0x1000U);
+    CHECK(!spans[0].used_known);  // no image-section measurement yet
+    CHECK_EQ(spans[1].role, krdbg::MemoryRole::Stack);
+    CHECK_EQ(spans[1].name, std::string("data"));
+    CHECK(spans[1].used_known);
+    CHECK_EQ(spans[1].used, 0xF00U);  // SP 0x2100 in the span ending at 0x3000
+    CHECK_EQ(spans[2].role, krdbg::MemoryRole::Data);
+    CHECK_EQ(spans[2].name, std::string("scratch"));
+    CHECK(!spans[2].used_known);
+
+    const krdbg::StackUsage stack = target.stack_usage();
+    CHECK(stack.known());
+    CHECK_EQ(stack.base, 0x2000U);
+    CHECK_EQ(stack.top, 0x3000U);
+    CHECK_EQ(stack.current, 0xF00U);
+    CHECK(!stack.peak_known);  // the machine tracks no high-water mark
+}
+
+KRDBG_TEST(fake_target_stack_usage_follows_the_stack_pointer) {
+    FakeTarget target;
+    target.set_frame_base(0x2800);
+    CHECK_EQ(target.stack_usage().current, 0x800U);
+    const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
+    CHECK_EQ(spans.size(), 3U);
+    if (spans.size() == 3U) {
+        CHECK_EQ(spans[1].role, krdbg::MemoryRole::Stack);
+        CHECK_EQ(spans[1].used, 0x800U);
+    }
+
+    // An SP outside every writable region is unknown, not an empty stack.
+    target.set_frame_base(0x9000);
+    CHECK(!target.stack_usage().known());
+    for (const krdbg::MemorySpan& span : target.memory_usage()) {
+        CHECK(span.role != krdbg::MemoryRole::Stack);
+    }
+}
+
+// The configured summary is what the State-panel tests use to exercise known
+// values without a real machine adapter.
+KRDBG_TEST(fake_target_reports_a_configured_memory_usage) {
+    FakeTarget target;
+    target.set_memory_usage(
+        {krdbg::MemorySpan{krdbg::MemoryRole::Code, "text", 0, 0x100, 0x80, true}});
+    krdbg::StackUsage usage;
+    usage.base = 0x8000;
+    usage.top = 0x8800;
+    usage.current = 0x40;
+    usage.peak = 0x60;
+    usage.peak_known = true;
+    target.set_stack_usage(usage);
+
+    const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
+    CHECK_EQ(spans.size(), 1U);
+    if (spans.size() == 1U) {
+        CHECK_EQ(spans[0].name, std::string("text"));
+        CHECK_EQ(spans[0].reserved, 0x100U);
+        CHECK_EQ(spans[0].used, 0x80U);
+        CHECK(spans[0].used_known);
+    }
+    CHECK_EQ(target.stack_usage().peak, 0x60U);
+    CHECK(target.stack_usage().peak_known);
+}

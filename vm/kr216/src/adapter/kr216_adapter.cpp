@@ -35,6 +35,11 @@ constexpr std::uint16_t kFlagMask = 0x3FU;
 constexpr std::uint16_t kNullPageEnd = 0x00FF;
 constexpr std::uint16_t kReservedBase = 0xFF80;
 constexpr std::size_t kFrameCap = 64;
+// The memory-mapped I/O window (kr216-isa.md section 14): one 128-byte page of
+// console, timer and system registers between the program space and the
+// reserved window.
+constexpr std::uint16_t kIoBase = 0xFF00;
+constexpr std::uint16_t kIoSize = 0x80;
 
 std::vector<std::uint8_t> read_file(const std::string& path, std::string& error) {
     std::ifstream input(path, std::ios::binary);
@@ -291,6 +296,64 @@ std::vector<RawFrame> unwind_with(const kr216::Machine& machine) {
         frame_pointer = saved;
     }
     return frames;
+}
+
+// ---- memory-usage spans -----------------------------------------------------
+//
+// The State panel's MEMORY group describes the loaded program's memory. Each
+// span is one kind of image section plus the machine's stack and I/O windows.
+// The section flags say which kind; `reserved` is the address range the image
+// fixes for that kind and `used` is how many bytes the loader placed in it, so
+// the gap between two sections of one kind reads as unused instead of being
+// counted twice. The `.reset` section is read-only by flag but holds the boot
+// entry, so it belongs to `code`.
+struct SpanGroup {
+    MemoryRole role;
+    const char* name;
+    std::uint64_t base = ~std::uint64_t{0};
+    std::uint64_t end = 0;
+    std::uint64_t used = 0;
+};
+
+void append_image_spans(std::vector<MemorySpan>& spans, const kr216::Image& image) {
+    SpanGroup groups[] = {
+        {MemoryRole::Code, "code"},
+        {MemoryRole::Data, "rodata"},
+        {MemoryRole::Data, "data"},
+        {MemoryRole::Data, "bss"},
+    };
+    for (const kr216::ImageSection& section : image.sections) {
+        if (!section.allocated() || section.size == 0) {
+            continue;
+        }
+        SpanGroup* group = nullptr;
+        if (section.executable() || section.name == ".reset") {
+            group = &groups[0];
+        } else if (section.nobits() && section.writable()) {
+            group = &groups[3];
+        } else if (section.writable()) {
+            group = &groups[2];
+        } else {
+            group = &groups[1];
+        }
+        const std::uint64_t base = section.address;
+        group->base = std::min(group->base, base);
+        group->end = std::max(group->end, base + section.size);
+        group->used += section.size;
+    }
+    for (const SpanGroup& group : groups) {
+        if (group.base == ~std::uint64_t{0}) {
+            continue;
+        }
+        MemorySpan span;
+        span.role = group.role;
+        span.name = group.name;
+        span.base = group.base;
+        span.reserved = group.end - group.base;
+        span.used = group.used;
+        span.used_known = true;
+        spans.push_back(std::move(span));
+    }
 }
 
 class Kr216Target final : public IDebugTarget {
@@ -555,6 +618,58 @@ public:
 
     std::vector<RawFrame> unwind() const override {
         return unwind_with(machine_);
+    }
+
+    // Memory-usage phase 2: the image's allocated sections, the stack window the
+    // machine fixes, and the I/O window. The machine tracks no heap or stack
+    // high-water mark, so neither is reported (the peak stays unknown).
+    std::vector<MemorySpan> memory_usage() const override {
+        std::vector<MemorySpan> spans;
+        append_image_spans(spans, image_);
+
+        // The stack window between the end of the null page and the reset SP
+        // (kr216-isa.md section 2.4). An image also lives in the same 64 KiB, so
+        // the reserved range overlaps the sections above it: SP is the honest
+        // occupancy measure and is unknown when it leaves the window.
+        const StackUsage stack = stack_usage();
+        MemorySpan stack_span;
+        stack_span.role = MemoryRole::Stack;
+        stack_span.name = "stack";
+        stack_span.base = kStackFloor;
+        stack_span.reserved = static_cast<std::uint64_t>(kStackTop) - kStackFloor;
+        if (stack.known()) {
+            stack_span.used = stack.current;
+            stack_span.used_known = true;
+        }
+        spans.push_back(std::move(stack_span));
+
+        // The I/O registers are addressed memory but not program memory, so no
+        // used count applies.
+        MemorySpan io;
+        io.role = MemoryRole::Other;
+        io.name = "mmio";
+        io.base = kIoBase;
+        io.reserved = kIoSize;
+        spans.push_back(std::move(io));
+        return spans;
+    }
+
+    // The machine's stack window and the bytes the program currently uses of it.
+    // SP at the window's top (the reset value of kr216-isa.md section 2.4) is an
+    // empty stack, not a missing measurement.
+    StackUsage stack_usage() const override {
+        StackUsage usage;
+        std::uint64_t sp = 0;
+        if (!read_stack_pointer(sp)) {
+            return usage;
+        }
+        if (sp < kStackFloor || sp > kStackTop) {
+            return usage;
+        }
+        usage.base = kStackFloor;
+        usage.top = kStackTop;
+        usage.current = usage.top - sp;
+        return usage;
     }
 
     IComPort* com_port() override {

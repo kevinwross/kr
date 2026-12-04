@@ -1197,3 +1197,183 @@ KRDBG_TEST(kr232_line_breakpoints_survive_restart_and_replace) {
         CHECK(after.front().enabled);
     }
 }
+namespace {
+
+const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
+                                   const std::string& name) {
+    for (const krdbg::MemorySpan& span : spans) {
+        if (span.name == name) {
+            return &span;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// Memory-usage phase 2: the container's allocated section records become
+// code/data spans with the bytes the loader placed, and the machine's stack and
+// device windows follow them. loaded.kr232 has .reset at 0x00000100 (4 bytes)
+// and .text at 0x00000200 (22 bytes), so code spans 0x0100-0x0216.
+KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    CHECK(krdbg::kr232adapter::load_image(fixture_path(), {}, loaded, error));
+    if (loaded.target == nullptr) {
+        return;
+    }
+    const std::vector<krdbg::MemorySpan> spans = loaded.target->memory_usage();
+    CHECK_EQ(spans.size(), 4U);
+
+    const krdbg::MemorySpan* code = find_span(spans, "code");
+    CHECK(code != nullptr);
+    if (code != nullptr) {
+        CHECK(code->role == krdbg::MemoryRole::Code);
+        CHECK_EQ(code->base, 0x0000'0100U);
+        CHECK_EQ(code->reserved, 0x0116U);
+        CHECK_EQ(code->used, 0x001AU);
+        CHECK(code->used_known);
+    }
+
+    // The kernel stack runs from the first RAM byte to the reset SP at the top of
+    // kernel RAM; a freshly loaded image has SP at that top (an empty stack).
+    const krdbg::StackUsage usage = loaded.target->stack_usage();
+    CHECK(usage.known());
+    CHECK_EQ(usage.base, 0x0000'0100U);
+    CHECK_EQ(usage.top, 0x0800'0000U);
+    CHECK_EQ(usage.current, 0U);
+    CHECK(!usage.peak_known);  // kr232 tracks no stack high-water mark
+    const krdbg::MemorySpan* stack = find_span(spans, "stack");
+    CHECK(stack != nullptr);
+    if (stack != nullptr) {
+        CHECK(stack->role == krdbg::MemoryRole::Stack);
+        CHECK_EQ(stack->base, 0x0000'0100U);
+        CHECK_EQ(stack->reserved, 0x07FF'FF00U);
+        CHECK_EQ(stack->used, 0U);
+        CHECK(stack->used_known);
+    }
+
+    // The framebuffer aperture and the device window are addressed memory, not
+    // program memory.
+    const krdbg::MemorySpan* framebuffer = find_span(spans, "framebuffer");
+    CHECK(framebuffer != nullptr);
+    if (framebuffer != nullptr) {
+        CHECK_EQ(framebuffer->role, krdbg::MemoryRole::Other);
+        CHECK_EQ(framebuffer->base, 0xFC00'0000U);
+        CHECK_EQ(framebuffer->reserved, 0x0200'0000U);
+        CHECK(!framebuffer->used_known);
+    }
+    const krdbg::MemorySpan* mmio = find_span(spans, "mmio");
+    CHECK(mmio != nullptr);
+    if (mmio != nullptr) {
+        CHECK_EQ(mmio->role, krdbg::MemoryRole::Other);
+        CHECK_EQ(mmio->base, 0xFFF0'0000U);
+        CHECK_EQ(mmio->reserved, 0x000F'0000U);
+        CHECK(!mmio->used_known);
+    }
+    // No heap exists outside the OS, and no fixture carries a BSS of non-zero
+    // size (the container records a BSS section by its data length, which is
+    // zero), so neither row is fabricated.
+    CHECK(find_span(spans, "heap") == nullptr);
+    CHECK(find_span(spans, "bss") == nullptr);
+}
+
+// The stack row reports the window SP is in: the kernel stack until the kernel
+// enters user code, then the user stack across user RAM.
+KRDBG_TEST(kr232_adapter_stack_usage_follows_the_active_window) {
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    CHECK(krdbg::kr232adapter::load_image(fixture_path(), {}, loaded, error));
+    if (loaded.target == nullptr) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *loaded.target;
+    krdbg::ScalarValue sp;
+    sp.bits = 0x07FF'0000U;
+    sp.width = 32;
+    CHECK(target.write_value("gpr", 15, sp));
+    const krdbg::StackUsage kernel = target.stack_usage();
+    CHECK(kernel.known());
+    CHECK_EQ(kernel.base, 0x0000'0100U);
+    CHECK_EQ(kernel.top, 0x0800'0000U);
+    CHECK_EQ(kernel.current, 0x0800'0000U - 0x07FF'0000U);
+    const std::vector<krdbg::MemorySpan> kernel_spans = target.memory_usage();
+    const krdbg::MemorySpan* kernel_span = find_span(kernel_spans, "stack");
+    CHECK(kernel_span != nullptr);
+    if (kernel_span != nullptr) {
+        CHECK_EQ(kernel_span->base, kernel.base);
+        CHECK_EQ(kernel_span->used, kernel.current);
+    }
+
+    sp.bits = 0x0FFF'FFF0U;
+    CHECK(target.write_value("gpr", 15, sp));
+    const krdbg::StackUsage user = target.stack_usage();
+    CHECK(user.known());
+    CHECK_EQ(user.base, 0x0800'0000U);
+    CHECK_EQ(user.top, 0x1000'0000U);
+    CHECK_EQ(user.current, 0x10U);
+    const std::vector<krdbg::MemorySpan> user_spans = target.memory_usage();
+    const krdbg::MemorySpan* user_span = find_span(user_spans, "stack");
+    CHECK(user_span != nullptr);
+    if (user_span != nullptr) {
+        CHECK_EQ(user_span->base, 0x0800'0000U);
+        CHECK_EQ(user_span->reserved, 0x0800'0000U);
+        CHECK_EQ(user_span->used, 0x10U);
+    }
+}
+
+// A kernel session has two images in one machine, so the summary names them. The
+// values are kernel.kr232's and userprint.kr232's own section records.
+KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
+    const std::string root = std::string(KRDBG_SOURCE_ROOT) + "/tests/fixtures/kr232/";
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    CHECK(krdbg::kr232adapter::load_kernel(root + "kernel.kr232",
+                                           root + "userprint.kr232", {}, loaded,
+                                           error));
+    if (loaded.target == nullptr) {
+        return;
+    }
+    const std::vector<krdbg::MemorySpan> spans = loaded.target->memory_usage();
+    CHECK_EQ(spans.size(), 7U);
+
+    const krdbg::MemorySpan* kernel_code = find_span(spans, "kernel code");
+    CHECK(kernel_code != nullptr);
+    if (kernel_code != nullptr) {
+        CHECK(kernel_code->role == krdbg::MemoryRole::Code);
+        CHECK_EQ(kernel_code->base, 0x0000'0100U);
+        CHECK_EQ(kernel_code->reserved, 0x04ADU);
+        CHECK_EQ(kernel_code->used, 0x03B1U);
+        CHECK(kernel_code->used_known);
+    }
+    const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
+    CHECK(kernel_data != nullptr);
+    if (kernel_data != nullptr) {
+        CHECK_EQ(kernel_data->base, 0x0000'05B0U);
+        CHECK_EQ(kernel_data->reserved, 0x1CU);
+        CHECK_EQ(kernel_data->used, 0x1CU);
+        CHECK(kernel_data->used_known);
+    }
+    const krdbg::MemorySpan* user_code = find_span(spans, "user code");
+    CHECK(user_code != nullptr);
+    if (user_code != nullptr) {
+        CHECK_EQ(user_code->base, 0x0800'0000U);
+        CHECK_EQ(user_code->reserved, 0x13U);
+        CHECK_EQ(user_code->used, 0x13U);
+        CHECK(user_code->used_known);
+    }
+    const krdbg::MemorySpan* user_data = find_span(spans, "user data");
+    CHECK(user_data != nullptr);
+    if (user_data != nullptr) {
+        CHECK_EQ(user_data->base, 0x0800'0014U);
+        CHECK_EQ(user_data->reserved, 5U);
+        CHECK_EQ(user_data->used, 5U);
+    }
+
+    // The pair starts on the kernel stack, with the program's entry in R2.
+    const krdbg::StackUsage usage = loaded.target->stack_usage();
+    CHECK(usage.known());
+    CHECK_EQ(usage.base, 0x0000'0100U);
+    CHECK_EQ(usage.top, 0x0800'0000U);
+    CHECK_EQ(usage.current, 0U);
+}

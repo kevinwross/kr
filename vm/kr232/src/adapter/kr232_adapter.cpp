@@ -7,6 +7,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <string_view>
 #include <vector>
 
 #include <krcm/display/text_display.h>
@@ -171,6 +172,138 @@ private:
     kr232::Machine& machine_;
     mutable std::vector<TextCell> cells_;
 };
+
+// ---- memory-usage spans -----------------------------------------------------
+//
+// The State panel's MEMORY group describes the loaded program's memory. Each
+// span is one kind of image section plus the machine's stack and device windows.
+// The section record says which kind; `reserved` is the address range the image
+// fixes for that kind and `used` is how many bytes the loader placed in it, so
+// the gap between two sections of one kind reads as unused instead of being
+// counted twice. The `.reset` section is read-only by flag but holds the boot
+// entry, so it belongs to `code`.
+
+// One allocated section record of a `K232` container (ADR 0058). The loader has
+// already validated the container; this reads only the facts the memory summary
+// needs. The type uses the object format's section kind: 1 Text, 2 Rodata,
+// 3 Data, 4 Bss.
+struct LoadedSection {
+    std::string name;
+    std::uint32_t base = 0;
+    std::uint32_t size = 0;
+    std::uint16_t type = 0;
+    std::uint16_t flags = 0;  // 1 alloc, 2 write, 4 execute, 8 debug
+};
+
+std::uint16_t read_u16(const std::vector<std::uint8_t>& bytes, std::size_t at) {
+    return static_cast<std::uint16_t>(bytes[at] |
+                                      (static_cast<std::uint16_t>(bytes[at + 1]) << 8));
+}
+
+std::uint32_t read_u32(const std::vector<std::uint8_t>& bytes, std::size_t at) {
+    return static_cast<std::uint32_t>(bytes[at]) |
+           (static_cast<std::uint32_t>(bytes[at + 1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[at + 2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[at + 3]) << 24);
+}
+
+// Reads the allocated sections of a `K232` container. A flat image has no
+// section table and yields none. A record the loader would refuse is skipped;
+// a loadable image never contains one.
+void read_container_sections(const std::vector<std::uint8_t>& bytes,
+                             std::vector<LoadedSection>& out) {
+    out.clear();
+    if (bytes.size() < 64 || bytes[0] != 'K' || bytes[1] != '2' ||
+        bytes[2] != '3' || bytes[3] != '2') {
+        return;
+    }
+    const std::uint16_t count = read_u16(bytes, 22);
+    const std::uint32_t table = read_u32(bytes, 32);
+    const std::uint32_t strings = read_u32(bytes, 36);
+    for (std::uint16_t index = 0; index < count; ++index) {
+        const std::size_t at = static_cast<std::size_t>(table) +
+                               static_cast<std::size_t>(index) * 32u;
+        if (at + 32u > bytes.size() || strings > bytes.size()) {
+            break;
+        }
+        const std::uint16_t flags = read_u16(bytes, at + 6);
+        LoadedSection section;
+        if ((flags & 0x0001u) == 0) {
+            continue;  // unallocated, such as the .kdbg payload
+        }
+        const std::uint32_t name_offset = read_u32(bytes, at);
+        const std::size_t name_at = static_cast<std::size_t>(strings) + name_offset;
+        if (name_at < bytes.size()) {
+            for (std::size_t pos = name_at;
+                 pos < bytes.size() && bytes[pos] != 0; ++pos) {
+                section.name.push_back(static_cast<char>(bytes[pos]));
+            }
+        }
+        section.type = read_u16(bytes, at + 4);
+        section.flags = flags;
+        section.base = read_u32(bytes, at + 8);
+        section.size = read_u32(bytes, at + 16);
+        if (section.size == 0) {
+            continue;
+        }
+        out.push_back(std::move(section));
+    }
+}
+
+struct SpanGroup {
+    MemoryRole role;
+    const char* name;
+    std::uint64_t base = ~std::uint64_t{0};
+    std::uint64_t end = 0;
+    std::uint64_t used = 0;
+};
+
+// Groups the image's allocated sections by the kind their record gives them. A
+// section is code when it is executable or a Text section (the reset vector is
+// the latter), BSS when its kind says so, initialized data when writable, and
+// read-only data otherwise.
+void append_section_spans(std::vector<MemorySpan>& spans,
+                          const std::vector<LoadedSection>& sections,
+                          std::string_view prefix) {
+    SpanGroup groups[] = {
+        {MemoryRole::Code, "code"},
+        {MemoryRole::Data, "rodata"},
+        {MemoryRole::Data, "data"},
+        {MemoryRole::Data, "bss"},
+    };
+    for (const LoadedSection& section : sections) {
+        SpanGroup* group = nullptr;
+        if ((section.flags & 0x0004u) != 0 || section.type == 1) {
+            group = &groups[0];
+        } else if (section.type == 4) {
+            group = &groups[3];
+        } else if ((section.flags & 0x0002u) != 0) {
+            group = &groups[2];
+        } else {
+            group = &groups[1];
+        }
+        const std::uint64_t base = section.base;
+        group->base = std::min(group->base, base);
+        group->end = std::max(group->end, base + section.size);
+        group->used += section.size;
+    }
+    for (const SpanGroup& group : groups) {
+        if (group.base == ~std::uint64_t{0}) {
+            continue;
+        }
+        MemorySpan span;
+        span.role = group.role;
+        span.name = group.name;
+        if (!prefix.empty()) {
+            span.name = std::string(prefix) + " " + span.name;
+        }
+        span.base = group.base;
+        span.reserved = group.end - group.base;
+        span.used = group.used;
+        span.used_known = true;
+        spans.push_back(std::move(span));
+    }
+}
 
 class Kr232Target final : public IDebugTarget {
 public:
@@ -403,10 +536,12 @@ public:
 
     kr232::Machine& machine() { return machine_; }
     // The image bytes, kept so `reset` can rebuild the machine from the file the
-    // debugger opened rather than from a stale copy.
+    // debugger opened rather than from a stale copy. The container's allocated
+    // sections are decoded too: the memory summary reports the program's spans.
     void keep_image(std::vector<std::uint8_t> bytes, std::uint32_t base) {
         image_ = std::move(bytes);
         base_ = base;
+        read_container_sections(image_, sections_);
     }
     // A kernel session places a second image on top of the kernel. Keeping it
     // here is what lets `reset` rebuild the same machine load_kernel built: the
@@ -414,10 +549,100 @@ public:
     // and the program's entry in R2.
     void keep_user_image(std::vector<std::uint8_t> bytes, std::uint32_t base,
                          std::uint32_t entry, std::uint32_t kernel_entry) {
+        read_container_sections(bytes, user_sections_);
         user_image_ = std::move(bytes);
         user_base_ = base;
         user_entry_ = entry;
         kernel_entry_ = kernel_entry;
+    }
+
+    // Memory-usage phase 2: the loaded images' sections, the stack window the
+    // machine fixes, and the framebuffer aperture and device window. The machine
+    // tracks no heap or stack high-water mark, so neither is reported (the peak
+    // stays unknown).
+    std::vector<MemorySpan> memory_usage() const override {
+        std::vector<MemorySpan> spans;
+        // A kernel session has two images in one machine, so each span names the
+        // image it belongs to; a standalone image needs no qualifier.
+        const bool kernel_pair = !user_sections_.empty();
+        append_section_spans(spans, sections_, kernel_pair ? "kernel" : "");
+        append_section_spans(spans, user_sections_, "user");
+
+        // The stack row reports the window SP is in, so it describes the stack
+        // the selected context is actually using.
+        const StackWindow window = stack_window();
+        MemorySpan stack;
+        stack.role = MemoryRole::Stack;
+        stack.name = "stack";
+        stack.base = window.base;
+        stack.reserved = window.top - window.base;
+        if (window.sp_known) {
+            stack.used = window.top - window.sp;
+            stack.used_known = true;
+        }
+        spans.push_back(std::move(stack));
+
+        // The aperture and the device window are machine memory the program
+        // addresses but does not own: no program used count applies.
+        const kr232::RegionSpan aperture = kr232::region_of(kApertureBase);
+        MemorySpan framebuffer;
+        framebuffer.role = MemoryRole::Other;
+        framebuffer.name = "framebuffer";
+        framebuffer.base = aperture.base;
+        framebuffer.reserved = aperture.size;
+        spans.push_back(std::move(framebuffer));
+
+        const kr232::RegionSpan devices = kr232::region_of(kDeviceBase);
+        MemorySpan mmio;
+        mmio.role = MemoryRole::Other;
+        mmio.name = "mmio";
+        mmio.base = devices.base;
+        mmio.reserved = devices.size;
+        spans.push_back(std::move(mmio));
+        return spans;
+    }
+
+    // The stack window that holds SP: the kernel stack from the first RAM byte
+    // to the reset SP at the top of kernel RAM, or the user stack across user RAM
+    // once the kernel has entered user code (kr232-isa.md sections 2.3 and 13).
+    // A SP outside both leaves the kernel window without an occupancy
+    // measurement rather than inventing one.
+    struct StackWindow {
+        std::uint64_t base = 0;
+        std::uint64_t top = 0;
+        std::uint64_t sp = 0;
+        bool sp_known = false;
+    };
+
+    StackWindow stack_window() const {
+        StackWindow window;
+        window.base = kr232::Memory::kFirstRamByte;
+        window.top = kr232::Machine::kResetSp;
+        std::uint64_t sp = 0;
+        if (!read_stack_pointer(sp)) {
+            return window;
+        }
+        if (sp > kKernelRamEnd && sp <= kUserRamEnd) {
+            window.base = kKernelRamEnd;
+            window.top = kUserRamEnd;
+        } else if (sp < kr232::Memory::kFirstRamByte || sp > kKernelRamEnd) {
+            return window;
+        }
+        window.sp = sp;
+        window.sp_known = true;
+        return window;
+    }
+
+    StackUsage stack_usage() const override {
+        const StackWindow window = stack_window();
+        if (!window.sp_known) {
+            return {};
+        }
+        StackUsage usage;
+        usage.base = window.base;
+        usage.top = window.top;
+        usage.current = usage.top - window.sp;
+        return usage;
     }
 
     IComPort* com_port() override {
@@ -571,6 +796,9 @@ private:
     kr232::Machine machine_;
     std::vector<std::uint8_t> image_;
     std::uint32_t base_ = 0;
+    // The allocated sections of the loaded images, for the memory summary.
+    std::vector<LoadedSection> sections_;
+    std::vector<LoadedSection> user_sections_;
     // The user program a kernel session placed on top of image_, and the entry
     // each of the two images was started from, for `reset`.
     std::vector<std::uint8_t> user_image_;

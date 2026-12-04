@@ -705,6 +705,9 @@ struct Options {
     // Headless: print the surface status text, so a CTest row can assert the
     // stop reason without reading pixels.
     bool print_status = false;
+    // Headless: print the State panel's MEMORY summary (`--dump memory`), the
+    // numbers-only view a test can assert without a screenshot.
+    bool dump_memory = false;
     // `--set id=value`, in order, applied before any load. Values are persisted
     // by the host, so a following run sees them.
     std::vector<std::string> set_values;
@@ -762,6 +765,8 @@ void print_usage() {
         "  --break-line N         Add a line breakpoint in the first source\n"
         "  --no-stop-at-main      Do not run to main on the first frame\n"
         "  --print-status         Headless: print the status-bar text\n"
+        "  --dump memory          Headless: print the State panel's MEMORY rows\n"
+        "                         (used/reserved byte counts, \"?\" when unknown)\n"
         "  --set ID=VALUE         Apply and persist one setting before loading\n"
         "                         (the active target's section for a VM setting)\n"
         "  --click X,Y            Synthesize a click before the frame renders\n"
@@ -847,6 +852,15 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
             options.no_stop_at_main = true;
         } else if (argument == "--print-status") {
             options.print_status = true;
+        } else if (argument == "--dump" && index + 1 < arguments.size()) {
+            const std::string_view kind = arguments[++index];
+            if (kind == "memory") {
+                options.dump_memory = true;
+            } else {
+                std::fprintf(stderr, "krdbg: unknown dump kind '%.*s'\n",
+                             static_cast<int>(kind.size()), kind.data());
+                return false;
+            }
         } else if (argument == "--set" && index + 1 < arguments.size()) {
             options.set_values.push_back(std::string(arguments[++index]));
         } else if (argument == "--click" && index + 1 < arguments.size()) {
@@ -1678,6 +1692,9 @@ int run(std::span<const std::string_view> arguments) {
         if (options.print_status) {
             std::printf("status: %s\n", surface.status_text().c_str());
         }
+        if (options.dump_memory) {
+            std::printf("%s\n", surface.memory_summary_text().c_str());
+        }
         krdbg::Canvas canvas(surface.width(), surface.height());
         surface.render(canvas);
         std::printf("frame hash %016llX %dx%d\n",
@@ -1688,6 +1705,10 @@ int run(std::span<const std::string_view> arguments) {
             return 1;
         }
         return 0;
+    }
+
+    if (options.dump_memory) {
+        std::printf("%s\n", surface.memory_summary_text().c_str());
     }
 
     std::unique_ptr<krdbg::platform::IWindow> window =

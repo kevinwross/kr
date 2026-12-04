@@ -29,6 +29,16 @@ namespace {
 
 constexpr std::uint32_t kContextId = 1;
 
+// KR32OS memory constants (vm/kr32/kr32os/kernel/memory_map.h and
+// user_memory.h). The BIOS/kernel stack tops out at 1 MiB, the kernel bump heap
+// window is 3-4 MiB, and a user process's guarded stack sits just below the top
+// of the low 4 MiB virtual window.
+constexpr std::uint32_t kOsStackTop = 0x0010'0000;
+constexpr std::uint32_t kOsHeapStart = 0x0030'0000;
+constexpr std::uint32_t kOsHeapEnd = 0x003F'0000;
+constexpr std::uint32_t kOsUserStackFirst = 0x07E0'1000;
+constexpr std::uint32_t kOsUserStackTop = 0x07F0'0000;
+
 std::vector<std::uint8_t> read_file(const std::string& path, std::string& error) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -131,6 +141,107 @@ std::string disassembly_mnemonic(const std::string& line, std::string& operands,
         operands += tokens[index];
     }
     return mnemonic;
+}
+
+// ---- memory-usage spans -----------------------------------------------------
+//
+// The State panel's MEMORY group describes the loaded program's memory. Each
+// span is one kind of image section plus the machine's stack and device windows.
+// The section flags say which kind; `reserved` is the address range the image
+// fixes for that kind and `used` is how many bytes the loader placed in it, so
+// the gap between two sections of one kind reads as unused instead of being
+// counted twice.
+
+// One allocated section of a loaded image, kept so the memory summary can report
+// the program's spans. The loader has already copied the bytes into the machine;
+// this is only the addressing metadata.
+struct LoadedSection {
+    std::string name;
+    std::uint32_t base = 0;
+    std::uint32_t size = 0;
+    bool writable = false;
+    bool executable = false;
+    bool bss = false;
+};
+
+struct LoadedImageSections {
+    // Empty for a standalone image; "kernel"/"bios" when an OS pair was loaded
+    // into one machine, so each span names the image it belongs to.
+    std::string label;
+    std::vector<LoadedSection> sections;
+};
+
+LoadedImageSections collect_sections(const kr32::container::Image& image,
+                                     std::string label) {
+    LoadedImageSections result;
+    result.label = std::move(label);
+    for (const kr32::container::Section& section : image.sections) {
+        // `.tls` is a template the loader captures for the thread control block
+        // instead of mapping at its address, so it is not a memory span.
+        if (section.name == ".tls" ||
+            (section.flags & kr32::container::Alloc) == 0 || section.size == 0) {
+            continue;
+        }
+        LoadedSection loaded;
+        loaded.name = section.name;
+        loaded.base = section.address;
+        loaded.size = section.size;
+        loaded.writable = (section.flags & kr32::container::Write) != 0;
+        loaded.executable = (section.flags & kr32::container::Execute) != 0;
+        loaded.bss = section.type == kr32::container::SectionType::Bss;
+        result.sections.push_back(std::move(loaded));
+    }
+    return result;
+}
+
+struct SpanGroup {
+    MemoryRole role;
+    const char* name;
+    std::uint64_t base = ~std::uint64_t{0};
+    std::uint64_t end = 0;
+    std::uint64_t used = 0;
+};
+
+void append_image_spans(std::vector<MemorySpan>& spans,
+                        const LoadedImageSections& image) {
+    SpanGroup groups[] = {
+        {MemoryRole::Code, "code"},
+        {MemoryRole::Data, "rodata"},
+        {MemoryRole::Data, "data"},
+        {MemoryRole::Data, "bss"},
+    };
+    for (const LoadedSection& section : image.sections) {
+        SpanGroup* group = nullptr;
+        if (section.executable) {
+            group = &groups[0];
+        } else if (section.bss) {
+            group = &groups[3];
+        } else if (section.writable) {
+            group = &groups[2];
+        } else {
+            group = &groups[1];
+        }
+        const std::uint64_t base = section.base;
+        group->base = std::min(group->base, base);
+        group->end = std::max(group->end, base + section.size);
+        group->used += section.size;
+    }
+    for (const SpanGroup& group : groups) {
+        if (group.base == ~std::uint64_t{0}) {
+            continue;
+        }
+        MemorySpan span;
+        span.role = group.role;
+        span.name = group.name;
+        if (!image.label.empty()) {
+            span.name = image.label + " " + span.name;
+        }
+        span.base = group.base;
+        span.reserved = group.end - group.base;
+        span.used = group.used;
+        span.used_known = true;
+        spans.push_back(std::move(span));
+    }
 }
 
 class Kr32Target final : public IDebugTarget,
@@ -396,6 +507,70 @@ public:
         return unwind_with(info_, machine_);
     }
 
+    // Memory-usage phase 2: the loaded images' sections, the stack window the
+    // machine fixes, and the framebuffer, device and (under KR32OS) heap windows.
+    // The machine tracks no heap or stack high-water mark, so neither is reported
+    // (the peak stays unknown).
+    std::vector<MemorySpan> memory_usage() const override {
+        std::vector<MemorySpan> spans;
+        for (const LoadedImageSections& image : images_) {
+            append_image_spans(spans, image);
+        }
+
+        const StackWindow window = stack_window();
+        MemorySpan stack;
+        stack.role = MemoryRole::Stack;
+        stack.name = "stack";
+        stack.base = window.base;
+        stack.reserved = window.top - window.base;
+        if (window.sp_known) {
+            stack.used = window.top - window.sp;
+            stack.used_known = true;
+        }
+        spans.push_back(std::move(stack));
+
+        if (os_mode_) {
+            // The kernel's bump heap window is a machine constant, but how much
+            // of it is in use is guest state the debugger cannot read reliably,
+            // so the used count stays unknown.
+            MemorySpan heap;
+            heap.role = MemoryRole::Heap;
+            heap.name = "heap";
+            heap.base = kOsHeapStart;
+            heap.reserved = kOsHeapEnd - kOsHeapStart;
+            spans.push_back(std::move(heap));
+        }
+
+        // The framebuffer aperture and the MMIO device window are machine memory
+        // the program addresses but does not own: no program used count applies.
+        MemorySpan framebuffer;
+        framebuffer.role = MemoryRole::Other;
+        framebuffer.name = "framebuffer";
+        framebuffer.base = kr32::core::kFramebufferBase;
+        framebuffer.reserved = kr32::core::kFramebufferSize;
+        spans.push_back(std::move(framebuffer));
+
+        MemorySpan mmio;
+        mmio.role = MemoryRole::Other;
+        mmio.name = "mmio";
+        mmio.base = kr32::core::kDeviceBase;
+        mmio.reserved = kr32::core::kDeviceWindow;
+        spans.push_back(std::move(mmio));
+        return spans;
+    }
+
+    StackUsage stack_usage() const override {
+        const StackWindow window = stack_window();
+        if (!window.sp_known) {
+            return {};
+        }
+        StackUsage usage;
+        usage.base = window.base;
+        usage.top = window.top;
+        usage.current = usage.top - window.sp;
+        return usage;
+    }
+
     IComPort* com_port() override { return this; }
     const IVideoSource* video() const override {
         return os_mode_ ? this : nullptr;
@@ -557,6 +732,60 @@ public:
     const DebugInfo& info() const { return info_; }
 
 private:
+    // The stack window the selected context's SP belongs to. A standalone image
+    // uses the machine's stack above the guard page; KR32OS keeps its kernel
+    // stack below 1 MiB and a user process's stack near the top of the low
+    // 4 MiB virtual window.
+    struct StackWindow {
+        std::uint64_t base = 0;
+        std::uint64_t top = 0;
+        std::uint64_t sp = 0;
+        bool sp_known = false;
+    };
+
+    StackWindow stack_window() const {
+        StackWindow window;
+        window.base = kr32::core::kRamBase;
+        window.top = machine_.stack_top();
+        if (os_mode_) {
+            window.base = os_stack_base();
+            window.top = kOsStackTop;
+        }
+        std::uint64_t sp = 0;
+        if (!read_stack_pointer(sp)) {
+            return window;
+        }
+        if (os_mode_ && sp >= kOsUserStackFirst && sp <= kOsUserStackTop) {
+            window.base = kOsUserStackFirst;
+            window.top = kOsUserStackTop;
+        }
+        if (sp < window.base || sp > window.top) {
+            return window;
+        }
+        window.sp = sp;
+        window.sp_known = true;
+        return window;
+    }
+
+    // The kernel stack grows down toward the loaded kernel image, so its floor is
+    // the first page above the highest allocated RAM section; its top is the
+    // BIOS/kernel stack top of the KR32OS memory map.
+    std::uint64_t os_stack_base() const {
+        const std::uint64_t ram_end =
+            static_cast<std::uint64_t>(kr32::core::kRamBase) + machine_.ram_size();
+        std::uint64_t end = kr32::core::kRamBase;
+        for (const LoadedImageSections& image : images_) {
+            for (const LoadedSection& section : image.sections) {
+                const std::uint64_t section_end =
+                    static_cast<std::uint64_t>(section.base) + section.size;
+                if (section_end <= ram_end) {
+                    end = std::max(end, section_end);
+                }
+            }
+        }
+        return (end + 0xFFF) & ~std::uint64_t{0xFFF};
+    }
+
     static StopResult convert(const kr32::core::StepResult& result) {
         switch (result.kind) {
         case kr32::core::StepResult::Kind::Retired:
@@ -711,6 +940,8 @@ private:
         if (!kr32::container::load_into(machine_, image, loaded, error)) {
             return false;
         }
+        images_.clear();
+        images_.push_back(collect_sections(image, ""));
         machine_.reset(image.entry);
         if (!machine_.setup_arguments({}, "program", error)) {
             return false;
@@ -742,6 +973,9 @@ private:
         if (!kr32::container::load_into(machine_, bios_image, loaded, error)) {
             return false;
         }
+        images_.clear();
+        images_.push_back(collect_sections(kernel_image, "kernel"));
+        images_.push_back(collect_sections(bios_image, "bios"));
         machine_.reset();
         if (!machine_.setup_arguments({}, "program", error)) {
             return false;
@@ -882,6 +1116,8 @@ private:
     kr32::core::Machine machine_;
     kr32::core::DeviceBus devices_;
     TargetLayout layout_;
+    // The allocated sections of every loaded image, for the memory summary.
+    std::vector<LoadedImageSections> images_;
     DebugInfo info_;
     bool os_mode_ = false;
     bool overrun_ = false;

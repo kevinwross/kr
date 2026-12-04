@@ -416,3 +416,163 @@ KRDBG_TEST(kr32_adapter_timer_interrupts_do_not_stop_the_debugger) {
     const krdbg::StopResult result = session.run(500'000);
     CHECK(result.kind == krdbg::StopKind::Budget);
 }
+namespace {
+
+const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
+                                   const std::string& name) {
+    for (const krdbg::MemorySpan& span : spans) {
+        if (span.name == name) {
+            return &span;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// Memory-usage phase 2: the loaded image's sections become code/data spans with
+// the bytes the loader placed, and the machine's stack and device windows follow
+// them. The values are m3.kr32's own section table: .text at 0x00010000 with
+// 0x026C bytes, then .data and .cpp_except from 0x0001026C to 0x00010298.
+KRDBG_TEST(kr32_adapter_reports_memory_spans_from_the_loaded_image) {
+    krdbg::kr32adapter::LoadedProgram program;
+    std::string error;
+    CHECK(krdbg::kr32adapter::load_standalone(KRDBG_KR32_FIXTURE,
+                                              fixture_options(), program, error));
+    CHECK(program.target != nullptr);
+    if (program.target == nullptr) {
+        return;
+    }
+    const std::vector<krdbg::MemorySpan> spans = program.target->memory_usage();
+    CHECK_EQ(spans.size(), 5U);
+
+    const krdbg::MemorySpan* code = find_span(spans, "code");
+    CHECK(code != nullptr);
+    if (code != nullptr) {
+        CHECK(code->role == krdbg::MemoryRole::Code);
+        CHECK_EQ(code->base, 0x0001'0000U);
+        CHECK_EQ(code->reserved, 0x026CU);
+        CHECK_EQ(code->used, 0x026CU);
+        CHECK(code->used_known);
+    }
+
+    const krdbg::MemorySpan* data = find_span(spans, "data");
+    CHECK(data != nullptr);
+    if (data != nullptr) {
+        CHECK(data->role == krdbg::MemoryRole::Data);
+        CHECK_EQ(data->base, 0x0001'026CU);
+        CHECK_EQ(data->reserved, 0x2CU);  // .data 4 + .cpp_except 40
+        CHECK_EQ(data->used, 0x2CU);
+        CHECK(data->used_known);
+    }
+
+    // The stack grows down from the top of RAM (128 MiB in the default machine)
+    // to the first RAM byte above the guard page, and setup_arguments has already
+    // put the program's arguments on it.
+    const krdbg::StackUsage usage = program.target->stack_usage();
+    CHECK(usage.known());
+    CHECK_EQ(usage.base, 0x0001'0000U);
+    CHECK_EQ(usage.top, 0x0801'0000U);
+    CHECK(usage.current > 0U);
+    CHECK(!usage.peak_known);  // kr32 tracks no stack high-water mark
+    const krdbg::MemorySpan* stack = find_span(spans, "stack");
+    CHECK(stack != nullptr);
+    if (stack != nullptr) {
+        CHECK(stack->role == krdbg::MemoryRole::Stack);
+        CHECK_EQ(stack->base, usage.base);
+        CHECK_EQ(stack->reserved, usage.top - usage.base);
+        CHECK_EQ(stack->used, usage.current);
+        CHECK(stack->used_known);
+    }
+
+    // Device windows: addressed memory, not program memory.
+    const krdbg::MemorySpan* framebuffer = find_span(spans, "framebuffer");
+    CHECK(framebuffer != nullptr);
+    if (framebuffer != nullptr) {
+        CHECK_EQ(framebuffer->role, krdbg::MemoryRole::Other);
+        CHECK_EQ(framebuffer->base, 0xFC00'0000U);
+        CHECK_EQ(framebuffer->reserved, 0x0200'0000U);
+        CHECK(!framebuffer->used_known);
+    }
+    const krdbg::MemorySpan* mmio = find_span(spans, "mmio");
+    CHECK(mmio != nullptr);
+    if (mmio != nullptr) {
+        CHECK_EQ(mmio->base, 0xFFF0'0000U);
+        CHECK_EQ(mmio->reserved, 0x000F'0000U);
+        CHECK(!mmio->used_known);
+    }
+    // No heap exists outside the OS.
+    CHECK(find_span(spans, "heap") == nullptr);
+}
+
+// Under KR32OS the two loaded images are labelled, the kernel stack is the low
+// 1 MiB window, a user process's stack is the guarded window near the top of the
+// low 4 MiB, and the kernel's bump heap window is known but its occupancy is not.
+KRDBG_TEST(kr32_adapter_os_memory_spans_label_images_and_windows) {
+    krdbg::kr32adapter::LoadedProgram program;
+    std::string error;
+    CHECK(krdbg::kr32adapter::load_embedded_os(fixture_options(), program, error));
+    CHECK(program.target != nullptr);
+    if (program.target == nullptr) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *program.target;
+    const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
+    CHECK_EQ(spans.size(), 7U);
+    const krdbg::MemorySpan* kernel_code = find_span(spans, "kernel code");
+    CHECK(kernel_code != nullptr);
+    if (kernel_code != nullptr) {
+        CHECK(kernel_code->role == krdbg::MemoryRole::Code);
+        CHECK_EQ(kernel_code->base, 0x0002'0000U);
+        CHECK(kernel_code->used_known);
+        CHECK(kernel_code->used > 0U);
+    }
+    const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
+    CHECK(kernel_data != nullptr);
+    if (kernel_data != nullptr) {
+        CHECK(kernel_data->role == krdbg::MemoryRole::Data);
+        CHECK(kernel_data->used_known);
+        CHECK(kernel_data->used > 0U);
+    }
+    const krdbg::MemorySpan* bios_code = find_span(spans, "bios code");
+    CHECK(bios_code != nullptr);
+    if (bios_code != nullptr) {
+        CHECK_EQ(bios_code->role, krdbg::MemoryRole::Code);
+        CHECK_EQ(bios_code->base, 0xFFFF'0000U);
+        CHECK(bios_code->used_known);
+    }
+
+    // The kernel stack runs from the first page above the kernel image to the
+    // OS's 1 MiB stack top. FP/SP in the trap-stack region is measured from it.
+    krdbg::ScalarValue sp;
+    sp.bits = 0x000D'FFF0U;
+    sp.width = 32;
+    CHECK(target.write_value("core", 1, sp));
+    const krdbg::StackUsage kernel_stack = target.stack_usage();
+    CHECK(kernel_stack.known());
+    CHECK_EQ(kernel_stack.top, 0x0010'0000U);
+    CHECK(kernel_stack.base >= 0x0002'0000U);
+    CHECK_EQ(kernel_stack.base % 0x1000U, 0U);
+    CHECK_EQ(kernel_stack.current, 0x0010'0000U - 0x000D'FFF0U);
+    CHECK(!kernel_stack.peak_known);
+
+    // A user process's SP selects its own guarded window instead.
+    sp.bits = 0x07EF'0000U;
+    CHECK(target.write_value("core", 1, sp));
+    const krdbg::StackUsage user_stack = target.stack_usage();
+    CHECK(user_stack.known());
+    CHECK_EQ(user_stack.base, 0x07E0'1000U);
+    CHECK_EQ(user_stack.top, 0x07F0'0000U);
+    CHECK_EQ(user_stack.current, 0x07F0'0000U - 0x07EF'0000U);
+
+    // The bump heap window is a machine constant; its occupancy is guest state
+    // the debugger cannot read, so the count stays unknown.
+    const krdbg::MemorySpan* heap = find_span(spans, "heap");
+    CHECK(heap != nullptr);
+    if (heap != nullptr) {
+        CHECK(heap->role == krdbg::MemoryRole::Heap);
+        CHECK_EQ(heap->base, 0x0030'0000U);
+        CHECK_EQ(heap->reserved, 0x000F'0000U);
+        CHECK(!heap->used_known);
+    }
+}

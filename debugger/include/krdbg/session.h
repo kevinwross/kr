@@ -107,6 +107,10 @@ public:
     std::vector<MemberView> members(const MemberView& member) const;
     bool read_memory(std::uint64_t address, std::span<std::uint8_t> out) const;
     bool write_memory(std::uint64_t address, std::span<const std::uint8_t> in);
+    // Memory-usage summary for the selected context. The target supplies it;
+    // its default derives fallback spans from the layout and SP (target.h).
+    [[nodiscard]] std::vector<MemorySpan> memory_usage() const;
+    [[nodiscard]] StackUsage stack_usage() const;
     bool read_value(std::string_view group, int index, ScalarValue& value) const;
     bool write_value(std::string_view group, int index, ScalarValue value);
     bool read_flags(std::uint64_t& bits) const;

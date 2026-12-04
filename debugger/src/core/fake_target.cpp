@@ -636,6 +636,14 @@ std::vector<RawFrame> FakeTarget::unwind() const {
     return frames;
 }
 
+std::vector<MemorySpan> FakeTarget::memory_usage() const {
+    return memory_usage_set_ ? memory_usage_ : IDebugTarget::memory_usage();
+}
+
+StackUsage FakeTarget::stack_usage() const {
+    return stack_usage_set_ ? stack_usage_ : IDebugTarget::stack_usage();
+}
+
 void FakeTarget::set_register(int index, std::uint64_t value) {
     if (index < 0 || index >= static_cast<int>(current().registers.size())) {
         return;
