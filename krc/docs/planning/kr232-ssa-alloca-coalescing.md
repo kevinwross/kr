@@ -1,8 +1,9 @@
 # KR232 store-only SSA-alloca coalescing
 
-Status: planned, not started; planning measurement 2026-12-03
+Status: implemented (option A, free-pinning/last-owner); planning measurement 2026-12-03
 Owner: compiler agent
-Scope: planning only. No code, test, fixture, build or commit accompanies this document.
+Scope: implemented in `krc/src/backend/kr232_backend.cpp`; see the implementation
+results below and `krc/implementation.md`.
 Related: `krc/docs/planning/kr232-parameter-alloca-coalescing.md`,
 `krc/implementation.md` (2026-12-03T15:10 parameter-alloca entry),
 `vm/kr232/kr232-impl.md`
@@ -466,3 +467,17 @@ Stop and report to the owner if any of these occurs:
 This document is planning only: it changes no code, test, fixture or build, and
 records the measurement method and the stop conditions above so the follow-up
 starts from evidence rather than from the deferred note's assumption.
+## Implementation result
+
+Implemented 2026-12-03 (option A). The real detector accepted 23/23
+representative candidates and 139 breadth-set candidates after refusing
+EH/variadic functions; all accepted sites are free-pinned last owners. Four
+source ENTER totals fell from 4,220 to 4,128 bytes (-2.18%); the 43-TU breadth
+set fell from 36,732 to 36,176 (-1.514%). `promoted_o1.kr232` was regenerated and
+the debugger reads a coalesced never-read local from its new home.
+
+Known follow-up: `kr232_cfg.cpp` keeps one module-global recorded-slot set, so
+removing words can make unrelated dead stores match a recorded offset and
+survive the dead-store pass; this adds 9 instruction lines on the representative
+set and is not semantically observable. A per-function recorded-slot set is the
+correct follow-up.

@@ -308,6 +308,11 @@ std::vector<SlotEntity> slots_by_frequency(const ir::Function& function) {
 
 struct ValueSlotPlan {
     std::unordered_map<const ir::Instruction*, std::uint32_t> slots;
+    // The interval that last owned each colour, so the detector can tell a value
+    // whose home no later interval can reuse from one whose home they can. The
+    // answer depends on the colour index and the interval order, never on the
+    // base the plan was computed with.
+    std::unordered_map<std::uint32_t, const ir::Instruction*> last_owner;
     std::uint32_t next_slot = 0;
 };
 
@@ -426,8 +431,249 @@ ValueSlotPlan plan_one_word_value_slots(const ir::Function& function,
             plan.next_slot = base + static_cast<std::uint32_t>(expiry.size());
         }
         plan.slots[interval.instruction] = assigned;
+        plan.last_owner[assigned] = interval.instruction;
     }
     return plan;
+}
+
+// A source variable whose recorded `<variable>.addr` alloca has exactly one use,
+// a store, can use the home of the SSA instruction defined immediately before
+// that store instead of a frame word of its own. The alloca's word and the copy
+// store then disappear and the variable's debug record names the slot the value
+// already writes.
+//
+// The safety condition is free-pinning: the value must be the last owner of its
+// colour in `plan_one_word_value_slots`. The plan reuses a colour only inside
+// the block that first took it and only when the current owner's expiry is
+// before the next interval's start, so a last owner's home is final for the rest
+// of the function and every later read of the value reads the value. A candidate
+// that is not the last owner is refused, never pinned.
+struct SsaAllocaAlias {
+    const ir::Instruction* source = nullptr;
+    const ir::Instruction* store = nullptr;
+};
+
+using SsaAllocaAliases =
+    std::unordered_map<const ir::Instruction*, SsaAllocaAlias>;
+
+// The debug name of a recorded source-variable alloca: the name with the `.addr`
+// marker removed (`x.addr` -> `x`), and nothing when the debug record would not
+// accept the name. A shadowed declaration's `<variable>.addr.<n>` keeps its
+// distinguishing numeric suffix. The detector and the `.debug_var` emitter share
+// this, so an alloca is coalesced only when it owns a record whose offset moves
+// with it.
+std::optional<std::string> recorded_variable_name(const std::string& alloca_name) {
+    const std::string marker = ".addr";
+    const auto at = alloca_name.find(marker);
+    if (at == std::string::npos || at == 0) {
+        return std::nullopt;
+    }
+    const std::string tail = alloca_name.substr(at + marker.size());
+    if (!tail.empty()) {
+        const bool trailing_suffix =
+            tail.front() == '.' && tail.size() > 1 &&
+            std::all_of(tail.begin() + 1, tail.end(), [](char character) {
+                return std::isdigit(static_cast<unsigned char>(character)) != 0;
+            });
+        if (!trailing_suffix) {
+            return std::nullopt;
+        }
+    }
+    std::string variable = alloca_name;
+    variable.erase(at, marker.size());
+    return variable;
+}
+
+// True for the opcodes whose emitter case materialises its result into the
+// value's frame home (`store_result`). A value from any other case leaves its
+// home unwritten, so a coalesced debug record would name a slot the function
+// never writes: `Phi` is not lowered on kr232, `Alloca` is an address the
+// emitter never stores, and the floating-point cases (FAdd, FPExt, ...) write
+// through `fst` and are refused by the one-word type clause anyway.
+bool stores_result_in_home(ir::Opcode opcode) {
+    switch (opcode) {
+        case ir::Opcode::Trunc:
+        case ir::Opcode::ZExt:
+        case ir::Opcode::SExt:
+        case ir::Opcode::BitCast:
+        case ir::Opcode::PtrToInt:
+        case ir::Opcode::IntToPtr:
+        case ir::Opcode::GetElementPtr:
+        case ir::Opcode::Load:
+        case ir::Opcode::FPToSI:
+        case ir::Opcode::FPToUI:
+        case ir::Opcode::Add:
+        case ir::Opcode::Sub:
+        case ir::Opcode::Mul:
+        case ir::Opcode::And:
+        case ir::Opcode::Or:
+        case ir::Opcode::Xor:
+        case ir::Opcode::Shl:
+        case ir::Opcode::LShr:
+        case ir::Opcode::AShr:
+        case ir::Opcode::UDiv:
+        case ir::Opcode::SDiv:
+        case ir::Opcode::URem:
+        case ir::Opcode::SRem:
+        case ir::Opcode::FCmp:
+        case ir::Opcode::ICmp:
+        case ir::Opcode::Call:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The store-only SSA-alloca candidates of one function. This is the single
+// detector both layout paths use: `frame_bytes()` skips the words it returns and
+// the emitter skips their storage and copy stores. Every clause is conservative;
+// a missed optimisation is preferable to a wrong debug offset.
+SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
+    SsaAllocaAliases aliases;
+
+    if (function.blocks.empty()) {
+        return aliases;
+    }
+    // A variadic frame passes every argument on the stack and an EH frame
+    // reserves an unwind scratch; this backend's one-word plan does not model
+    // either reliably, so those functions are refused whole.
+    const bool variadic = function.type != nullptr && function.type->variadic;
+    const auto parameter_aliases = parameter_alloca_aliases(function);
+    std::unordered_set<std::string> parameter_names;
+    for (const auto& parameter : function.parameters) {
+        parameter_names.insert(parameter->name);
+    }
+    // The last owner of each colour, from a plan run at any base: the reuse
+    // decision compares colour indices, so the answer is base-independent.
+    const auto plan = plan_one_word_value_slots(function, 0);
+
+    std::unordered_map<const ir::Instruction*, std::size_t> position;
+    std::size_t next_position = 0;
+    bool eh_function = false;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            position.emplace(instruction.get(), next_position++);
+            eh_function = eh_function ||
+                           instruction->opcode == ir::Opcode::LandingPad ||
+                           instruction->opcode == ir::Opcode::Invoke;
+        }
+    }
+    if (eh_function) {
+        return aliases;
+    }
+
+    std::unordered_map<const ir::Instruction*, std::size_t> use_count;
+    std::unordered_map<const ir::Instruction*, const ir::Instruction*> store;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            for (std::size_t index = 0; index < instruction->operands.size();
+                 ++index) {
+                const auto* operand = instruction->operands[index];
+                if (operand == nullptr ||
+                    operand->kind != ir::ValueKind::Instruction) {
+                    continue;
+                }
+                const auto* alloca = dynamic_cast<const ir::Instruction*>(operand);
+                if (alloca == nullptr || alloca->opcode != ir::Opcode::Alloca) {
+                    continue;
+                }
+                ++use_count[alloca];
+                if (instruction->opcode == ir::Opcode::Store && index == 1) {
+                    store.emplace(alloca, instruction.get());
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr &&
+                    incoming.first->kind == ir::ValueKind::Instruction) {
+                    const auto* alloca =
+                        dynamic_cast<const ir::Instruction*>(incoming.first);
+                    if (alloca != nullptr && alloca->opcode == ir::Opcode::Alloca) {
+                        ++use_count[alloca];
+                    }
+                }
+            }
+        }
+    }
+
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Alloca ||
+                !instruction->allocated_type ||
+                !recorded_variable_name(instruction->name)) {
+                continue;
+            }
+            if (parameter_aliases.count(instruction.get()) != 0) {
+                continue;
+            }
+            const std::string variable =
+                instruction->name.substr(0, instruction->name.find(".addr"));
+            if (parameter_names.count(variable) != 0) {
+                continue;
+            }
+            // Clause: exactly one non-debug use, and it is a store whose address
+            // operand is this alloca.
+            if (use_count[instruction.get()] != 1) {
+                continue;
+            }
+            const auto store_it = store.find(instruction.get());
+            if (store_it == store.end()) {
+                continue;
+            }
+            const ir::Instruction* store_instruction = store_it->second;
+            if (store_instruction == nullptr ||
+                store_instruction->operands.size() != 2 ||
+                store_instruction->is_volatile) {
+                continue;
+            }
+            // Clause: the stored value is an SSA instruction defined immediately
+            // before the store in the same block.
+            const ir::Value* stored = store_instruction->operands[0];
+            if (stored == nullptr ||
+                stored->kind != ir::ValueKind::Instruction) {
+                continue;
+            }
+            const auto* source = dynamic_cast<const ir::Instruction*>(stored);
+            if (source == nullptr || source->opcode == ir::Opcode::Alloca ||
+                source->opcode == ir::Opcode::Phi ||
+                source->parent != store_instruction->parent ||
+                !stores_result_in_home(source->opcode)) {
+                continue;
+            }
+            const auto definition = position.find(source);
+            const auto use = position.find(store_instruction);
+            if (definition == position.end() || use == position.end() ||
+                definition->second + 1 != use->second) {
+                continue;
+            }
+            // Clause: one kr232 word, not floating point or an aggregate, and the
+            // stored value has exactly the allocated type.
+            if (type_bytes(instruction->allocated_type) != 4u ||
+                instruction->allocated_type->kind == ir::TypeKind::Float ||
+                instruction->allocated_type->kind == ir::TypeKind::Struct ||
+                instruction->allocated_type->kind == ir::TypeKind::Union ||
+                instruction->allocated_type->kind == ir::TypeKind::Array ||
+                source->type == nullptr ||
+                !ir::same_type(source->type, instruction->allocated_type)) {
+                continue;
+            }
+            // Clause: free-pinning. The value must be the last owner of its
+            // colour, or a later interval would write the variable's home.
+            const auto slot = plan.slots.find(source);
+            if (slot == plan.slots.end()) {
+                continue;
+            }
+            const auto owner = plan.last_owner.find(slot->second);
+            if (owner == plan.last_owner.end() || owner->second != source) {
+                continue;
+            }
+            if (variadic) {
+                continue;
+            }
+            aliases.emplace(instruction.get(),
+                            SsaAllocaAlias{source, store_instruction});
+        }
+    }
+    return aliases;
 }
 
 }  // namespace
@@ -449,6 +695,7 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
     // allocate less than the body wrote to, so a function's spills landed in its
     // caller's frame.
     const auto parameter_aliases = parameter_alloca_aliases(function);
+    const auto ssa_aliases = ssa_alloca_aliases(function);
     bool holds_eight_bytes = false;
     for (const auto& parameter : function.parameters) {
         holds_eight_bytes = holds_eight_bytes || type_bytes(parameter->type) > 4u;
@@ -465,7 +712,8 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction->opcode == ir::Opcode::Alloca) {
-                if (parameter_aliases.count(instruction.get()) != 0) {
+                if (parameter_aliases.count(instruction.get()) != 0 ||
+                    ssa_aliases.count(instruction.get()) != 0) {
                     continue;
                 }
                 next_slot +=
@@ -1999,6 +2247,20 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             slot_of.emplace(instruction, slot);
         }
         next_slot = plan.next_slot;
+        // A store-only SSA alloca owns no storage of its own: it aliases the
+        // colour slot of the value its single store initialises. The detector ran
+        // the same plan the layout uses, so the removed word and the debug
+        // record's new home agree with `frame_bytes()`.
+        const auto ssa_aliases = ssa_alloca_aliases(*function);
+        for (const auto& [alloca, alias] : ssa_aliases) {
+            if (alias.store != nullptr) {
+                coalesced_stores.insert(alias.store);
+            }
+            const auto source_slot = plan.slots.find(alias.source);
+            if (source_slot != plan.slots.end()) {
+                slot_of[alloca] = source_slot->second;
+            }
+        }
         for (const auto& entity : slots_by_frequency(*function)) {
             if (entity.instruction->opcode == ir::Opcode::Alloca ||
                 !takes_two_slots(entity.instruction->type)) {
@@ -2035,7 +2297,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         for (const auto& block : function->blocks) {
             for (const auto& instruction : block->instructions) {
                 if (instruction->opcode == ir::Opcode::Alloca) {
-                    if (parameter_aliases.count(instruction.get()) != 0) {
+                    if (parameter_aliases.count(instruction.get()) != 0 ||
+                        ssa_aliases.count(instruction.get()) != 0) {
                         continue;
                     }
                     slot_of[instruction.get()] = next_slot;
@@ -2194,24 +2457,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 // `x.addr` is the source variable `x`. A shadowed declaration's
                 // alloca carries a numeric suffix after the marker (`x.addr.4`),
                 // which stays in the name so the second record is distinguishable;
-                // the marker itself is removed either way.
-                std::string variable = instruction->name;
-                const std::string marker = ".addr";
-                const auto at = variable.find(marker);
-                if (at == std::string::npos) {
+                // the marker itself is removed either way. The detector reads the
+                // same name, so a coalesced alloca always has this record.
+                const auto recorded_name = recorded_variable_name(instruction->name);
+                if (!recorded_name) {
                     continue;
                 }
-                const std::string tail = variable.substr(at + marker.size());
-                const bool trailing_suffix =
-                    !tail.empty() && tail.front() == '.' &&
-                    tail.size() > 1 &&
-                    std::all_of(tail.begin() + 1, tail.end(), [](char character) {
-                        return std::isdigit(static_cast<unsigned char>(character)) != 0;
-                    });
-                if (!tail.empty() && !trailing_suffix) {
-                    continue;
-                }
-                variable.erase(at, marker.size());
+                const std::string& variable = *recorded_name;
                 if (!debug_variable_names.insert(variable).second) {
                     continue;
                 }

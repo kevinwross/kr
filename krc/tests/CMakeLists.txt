@@ -12,6 +12,7 @@ add_executable(krc_tests
     unit/test_machine_liveness.cpp
     unit/test_machine_cfg.cpp
     unit/test_kr232_cfg.cpp
+    unit/test_kr232_backend.cpp
     unit/test_mem2reg.cpp
     unit/test_inline.cpp
     unit/test_kr32_encoder.cpp

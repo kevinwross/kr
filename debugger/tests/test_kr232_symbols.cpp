@@ -1222,6 +1222,62 @@ KRDBG_TEST(kr232_symbols_promoted_address_taken) {
     }
 }
 
+// A never-read local is coalesced onto its initializer's SSA home. In the `record`
+// fixture local `marker` is store-only at -O1 and its initializer is the last
+// owner of its colour, so the alloca's word and the copy store are removed and
+// the debug record names the initializer's home. The debugger must read the source
+// value from that home after the initializer and again after the later call: a
+// wrong last-owner answer would leave a later write clobbering it.
+KRDBG_TEST(kr232_symbols_promoted_coalesced_ssa_local) {
+    Loaded loaded = load("promoted_o1.kr232");
+    CHECK(loaded.ok);
+    if (!loaded.ok) {
+        return;
+    }
+    auto reload = [](krdbg::IDebugTarget&, std::string&) { return true; };
+    DebugSession session(take_target(loaded), loaded.program.info, reload);
+    const std::string source = recorded_source(session, "promoted.cpp");
+    const int call = token_line(source, "bump();");
+    const int result = token_line(source, "return seed;");
+    CHECK(call > 0 && result > 0);
+    if (call <= 0 || result <= 0) {
+        return;
+    }
+    CHECK(stop_on_line(session, source, call));
+    const krdbg::FunctionInfo* function = session.function_at(session.pc());
+    CHECK(function != nullptr);
+    if (function != nullptr) {
+        CHECK_EQ(function->name, std::string("record"));
+        // Two words: the parameter's home and the initializer's value home. The
+        // coalesced alloca reserves no word, so a three-word frame is a regression.
+        CHECK_EQ(function->frame, std::uint32_t{8});
+    }
+    const std::vector<VariableView> locals = session.locals(0);
+    const VariableView* marker = find_variable(locals, "marker");
+    CHECK(marker != nullptr);
+    if (marker == nullptr) {
+        return;
+    }
+    CHECK(marker->location.kind == krdbg::LocationKind::FrameOffset);
+    // The record names the initializer's home at -8, not the removed alloca slot
+    // at -12 that the three-word layout would have used.
+    CHECK_EQ(marker->location.frame_offset, std::int64_t{-8});
+    CHECK_EQ(marker->value, std::string("48"));
+
+    // Later in the function, after the call, the same home still holds the
+    // initializer's value; the last-owner rule says no later interval writes it.
+    int line = 0;
+    std::string file;
+    CHECK(step_line(session, StepMode::LineOver, line, file));
+    CHECK_EQ(line, result);
+    const std::vector<VariableView> later = session.locals(0);
+    const VariableView* again = find_variable(later, "marker");
+    CHECK(again != nullptr);
+    if (again != nullptr) {
+        CHECK_EQ(again->value, std::string("48"));
+    }
+}
+
 // ------------------------------------- phase 2: internal linkage (RED now) ---
 //
 // These assert the records a concurrent KRCompiler change (task-13) adds: an
