@@ -12,16 +12,22 @@
 // isolation. The assembly assertions are the observable contract: emitted ENTER
 // bytes, the `.debug_var` offset and the presence or absence of the copy store.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "backend/kr232_backend.h"
+#include "backend/kr232_cfg.h"
 #include "doctest.h"
 #include "ir/ir.h"
 #include "krc/target/target.h"
+#include "krc/toolchain.h"
 
 namespace {
 
@@ -69,6 +75,70 @@ std::size_t count_occurrences(std::string_view text, std::string_view needle) {
         ++count;
     }
     return count;
+}
+
+// The `N` of every `enter #N, #0` line, in emission order.
+std::vector<std::uint32_t> emitted_enter_bytes(std::string_view assembly) {
+    std::vector<std::uint32_t> frames;
+    std::istringstream stream{std::string(assembly)};
+    std::string line;
+    while (std::getline(stream, line)) {
+        const auto first = line.find_first_not_of(" \t");
+        if (first == std::string::npos) {
+            continue;
+        }
+        const auto rest = line.substr(first);
+        if (rest.rfind("enter #", 0) != 0) {
+            continue;
+        }
+        frames.push_back(static_cast<std::uint32_t>(
+            std::stoul(rest.substr(std::string("enter #").size()))));
+    }
+    return frames;
+}
+
+// The frame named by each `.debug_function <display> <symbol> <frame> <type>`
+// record, keyed by symbol.
+std::map<std::string, std::uint32_t> debug_function_frames(
+    std::string_view assembly) {
+    std::map<std::string, std::uint32_t> frames;
+    std::istringstream stream{std::string(assembly)};
+    std::string line;
+    while (std::getline(stream, line)) {
+        std::istringstream fields{line};
+        std::string directive;
+        std::string display_name;
+        std::string symbol;
+        std::string frame;
+        fields >> directive >> display_name >> symbol >> frame;
+        if (directive != ".debug_function" || symbol.empty() || frame.empty()) {
+            continue;
+        }
+        frames.emplace(symbol, static_cast<std::uint32_t>(std::stoul(frame)));
+    }
+    return frames;
+}
+
+// The frame column of every `stats\t<name>\t<ins>\t<blocks>\t<frame>` row,
+// including the TOTAL row.
+std::map<std::string, std::uint32_t> stats_frames(std::string_view stats) {
+    std::map<std::string, std::uint32_t> frames;
+    std::istringstream stream{std::string(stats)};
+    std::string line;
+    while (std::getline(stream, line)) {
+        std::istringstream fields{line};
+        std::string tag;
+        std::string name;
+        std::string instructions;
+        std::string blocks;
+        std::string frame;
+        fields >> tag >> name >> instructions >> blocks >> frame;
+        if (tag != "stats" || name.empty() || frame.empty()) {
+            continue;
+        }
+        frames.emplace(name, static_cast<std::uint32_t>(std::stoul(frame)));
+    }
+    return frames;
 }
 
 }  // namespace
@@ -396,4 +466,254 @@ TEST_CASE("KR232 keeps a wide SSA alloca") {
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
     CHECK(emitted.text.find("enter #24, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe wide -24 f64 8") != std::string::npos);
+}
+
+// `frame_bytes()` and the emitted `enter #N` are one number: the layout is
+// computed once and both read it. The shapes cover the cases the old separate
+// computation got wrong -- no frame, one slot, parameters (which the reporter
+// omitted), an eight-byte parameter, and a conditional pointer load like
+// BalancedTree::heightOf. A declaration emits no body, so its reported frame is
+// zero.
+TEST_CASE("KR232 frame_bytes is the emitted ENTER") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr i32_ptr = types.pointer_type(i32);
+    const TypePtr f64 = types.float_type(64);
+    IRBuilder builder(types);
+
+    Function* plain = module.add_function(
+        "plain", types.function_type(i32, {}), Linkage::External);
+    BasicBlock* plain_entry = plain->add_block("entry");
+    builder.set_insert_point(plain_entry);
+    builder.create_ret(module.constant_int(i32, 42));
+
+    Function* one = module.add_function(
+        "one", types.function_type(i32, {i32}), Linkage::External);
+    auto* one_parameter = one->add_parameter(i32, "a");
+    BasicBlock* one_entry = one->add_block("entry");
+    builder.set_insert_point(one_entry);
+    builder.create_ret(one_parameter);
+
+    Function* calc = module.add_function(
+        "calc", types.function_type(i32, {i32, i32}), Linkage::External);
+    auto* calc_first = calc->add_parameter(i32, "a");
+    auto* calc_second = calc->add_parameter(i32, "b");
+    BasicBlock* calc_entry = calc->add_block("entry");
+    builder.set_insert_point(calc_entry);
+    auto* sum = builder.create_add(calc_first, calc_second, "sum");
+    auto* product = builder.create_mul(sum, calc_second, "product");
+    builder.create_ret(product);
+
+    // The BalancedTree::heightOf shape: two control-flow arms, one returning a
+    // constant and one loading through the parameter.
+    Function* height = module.add_function(
+        "height", types.function_type(i32, {i32_ptr}), Linkage::External);
+    auto* node = height->add_parameter(i32_ptr, "node");
+    BasicBlock* height_entry = height->add_block("entry");
+    BasicBlock* height_zero = height->add_block("zero");
+    BasicBlock* height_load = height->add_block("load");
+    builder.set_insert_point(height_entry);
+    auto* is_null = builder.create_icmp(krc::ir::ICmpPredicate::Eq, node,
+                                        module.constant_null(i32_ptr));
+    builder.create_cond_br(is_null, height_zero, height_load);
+    builder.set_insert_point(height_zero);
+    builder.create_ret(module.constant_int(i32, 0));
+    builder.set_insert_point(height_load);
+    auto* loaded = builder.create_load(i32, node);
+    builder.create_ret(loaded);
+
+    Function* wide = module.add_function(
+        "wide", types.function_type(f64, {f64}), Linkage::External);
+    auto* wide_parameter = wide->add_parameter(f64, "x");
+    BasicBlock* wide_entry = wide->add_block("entry");
+    builder.set_insert_point(wide_entry);
+    builder.create_ret(wide_parameter);
+
+    Function* declaration = module.add_function(
+        "external_helper", types.function_type(i32, {i32}), Linkage::External);
+    declaration->declaration = true;
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const std::vector<const Function*> definitions = {plain, one, calc, height, wide};
+    const std::vector<std::uint32_t> enters = emitted_enter_bytes(emitted.text);
+    REQUIRE(enters.size() == definitions.size());
+    const auto directives = debug_function_frames(emitted.text);
+    for (std::size_t index = 0; index < definitions.size(); ++index) {
+        CAPTURE(index);
+        CAPTURE(definitions[index]->name);
+        CHECK(frame_bytes_of(module, *definitions[index]) == enters[index]);
+        REQUIRE(directives.count(definitions[index]->name) == 1u);
+        CHECK(directives.at(definitions[index]->name) == enters[index]);
+    }
+    CHECK(frame_bytes_of(module, *declaration) == 0u);
+}
+
+// The BalancedTree::heightOf regression shape. The frame offsets live in the
+// parameter stores at -4/-8, the live return slot at -28, the two conservative
+// value slots at -16/-20 (a pointer load may observe them), and a dead store to
+// -24 after the return value is loaded. The module also holds a function that
+// records a variable at -24. A module-wide union of `.debug_var` offsets kept
+// heightOf's dead -24 store merely because the other function used that
+// displacement; a per-function set removes it and keeps the function's own
+// recorded stores.
+TEST_CASE("KR232 recorded frame slots are per function") {
+    const std::string input =
+        ".text\n"
+        "BalancedTree_maximum:\n"
+        ".LBalancedTree_maximum.begin:\n"
+        ".debug_function BalancedTree::maximum BalancedTree_maximum 24 i32\n"
+        "  enter #24, #0\n"
+        ".debug_var BalancedTree_maximum right -24 i32 4\n"
+        "  st [r13-24], r3\n"
+        "  ld r2, [r13-24]\n"
+        "  leave #0\n"
+        "  ret\n"
+        ".LBalancedTree_maximum.end:\n"
+        "BalancedTree_heightOf:\n"
+        ".LBalancedTree_heightOf.begin:\n"
+        ".debug_function BalancedTree::heightOf BalancedTree_heightOf 28 i32\n"
+        "  enter #28, #0\n"
+        ".debug_var BalancedTree_heightOf this -4 ptr<BalancedTree> 4\n"
+        ".debug_var BalancedTree_heightOf node -8 ptr<TreeNode> 4\n"
+        "  st [r13-4], r2\n"
+        "  st [r13-8], r3\n"
+        "  ld r6, [r13-8]\n"
+        "  cmp r6, r0\n"
+        "  bne .Lf5_bb2\n"
+        "  mov r6, r0\n"
+        "  st [r13-28], r6\n"
+        "  bra .Lf5_bb3\n"
+        ".Lf5_bb2:\n"
+        "  st [r13-16], r6\n"
+        "  add r6, #12\n"
+        "  st [r13-20], r6\n"
+        "  ld r6, [r6]\n"
+        "  st [r13-28], r6\n"
+        ".Lf5_bb3:\n"
+        "  ld r2, [r13-28]\n"
+        "  st [r13-24], r2\n"
+        "  leave #0\n"
+        "  ret\n"
+        ".LBalancedTree_heightOf.end:\n";
+
+    const std::string output = krc::backend::eliminate_dead_frame_stores(input);
+    // heightOf's own recorded parameter stores and its live slots survive.
+    CHECK(output.find("st [r13-4], r2") != std::string::npos);
+    CHECK(output.find("st [r13-8], r3") != std::string::npos);
+    CHECK(output.find("st [r13-28], r6") != std::string::npos);
+    // A pointer load may observe the conservative -16/-20 value slots, so those
+    // stores stay for a reason unrelated to the debug records.
+    CHECK(output.find("st [r13-16], r6") != std::string::npos);
+    CHECK(output.find("st [r13-20], r6") != std::string::npos);
+    // The dead -24 store goes: another function recording -24 is not this
+    // function's debug observation.
+    CHECK(output.find("st [r13-24], r2") == std::string::npos);
+    // The other function's own recorded -24 store is observable and stays.
+    CHECK(output.find("st [r13-24], r3") != std::string::npos);
+}
+
+// The straight-line dead-store pass reads the same per-function set: an earlier
+// store overwritten before any read is dead in a function that does not record
+// the slot, and observable in a function that does.
+TEST_CASE("KR232 local dead stores use the per-function recorded slots") {
+    const std::string input =
+        ".text\n"
+        "keeper:\n"
+        ".Lkeeper.begin:\n"
+        ".debug_function keeper keeper 12 i32\n"
+        "  enter #12, #0\n"
+        ".debug_var keeper x -8 i32 4\n"
+        "  st [r13-8], r2\n"
+        "  st [r13-8], r3\n"
+        "  ld r2, [r13-8]\n"
+        "  ret\n"
+        ".Lkeeper.end:\n"
+        "victim:\n"
+        ".Lvictim.begin:\n"
+        ".debug_function victim victim 12 i32\n"
+        "  enter #12, #0\n"
+        "  st [r13-8], r2\n"
+        "  st [r13-8], r3\n"
+        "  ld r2, [r13-8]\n"
+        "  ret\n"
+        ".Lvictim.end:\n";
+
+    const std::string output =
+        krc::backend::eliminate_local_dead_frame_stores(input);
+    // `keeper` records -8, so its overwritten store is a debug-visible value.
+    CHECK(count_occurrences(output, "st [r13-8], r2") == 1u);
+    CHECK(count_occurrences(output, "st [r13-8], r3") == 2u);
+    CHECK(output.find("st [r13-8], r2") != std::string::npos);
+}
+
+// A by-value record parameter travels as a hidden pointer, and the debugger
+// dereferences the pointer home a `.debug_var_indirect` record names. That store
+// has no program reader, but it is the only way the debugger reaches the object,
+// so the per-function recorded set keeps it.
+TEST_CASE("KR232 keeps an indirect debug record's pointer home") {
+    const std::string input =
+        ".text\n"
+        "by_value:\n"
+        ".Lby_value.begin:\n"
+        ".debug_function by_value by_value 4 i32\n"
+        "  enter #4, #0\n"
+        ".debug_var_indirect by_value s -4 S 8\n"
+        "  st [r13-4], r2\n"
+        "  mov r2, #1\n"
+        "  leave #0\n"
+        "  ret\n"
+        ".Lby_value.end:\n";
+    const std::string output = krc::backend::eliminate_dead_frame_stores(input);
+    CHECK(output.find("st [r13-4], r2") != std::string::npos);
+}
+
+// `--dump-stats` is the frame oracle's other consumer. It must report the frame
+// the emitted `enter #N` allocates, from the kr232 layout, and a declaration has
+// no emitted body so it reports zero. Before the dispatch fix this path called
+// the kr32 layout for a kr232 module, so every reported frame was a kr32 frame.
+TEST_CASE("KR232 stats report the emitted frame") {
+    const std::string source =
+        "extern int helper(int);\n"
+        "int one(int a) { return a; }\n"
+        "int two(void) { return 7; }\n"
+        "int three(int a, int b) { return one(a) + two() + helper(b); }\n";
+    krc::toolchain::Options options;
+    options.target = krc::toolchain::Target::Kr232;
+    options.optimize = 2;
+    options.dump_stats = true;
+    options.stage = krc::toolchain::Stage::Assembly;
+    options.source_name = "stats.c";
+    const krc::toolchain::Source unit{"stats.c", source};
+    const krc::toolchain::CompileResult result =
+        krc::toolchain::compile(unit, options);
+    REQUIRE(result.ok);
+    REQUIRE(result.stats.find("stats\tTOTAL") != std::string::npos);
+
+    const auto stats = stats_frames(result.stats);
+    const auto emitted = debug_function_frames(result.assembly);
+    // The declaration reaches the stats table with no emitted frame.
+    REQUIRE(stats.count("helper") == 1u);
+    CHECK(stats.at("helper") == 0u);
+    std::uint32_t total = 0;
+    for (const auto& [symbol, frame] : emitted) {
+        CAPTURE(symbol);
+        REQUIRE(stats.count(symbol) == 1u);
+        CHECK(stats.at(symbol) == frame);
+        total += frame;
+    }
+    CHECK(stats.at("TOTAL") == total);
+    // And the emitted record agrees with the emitted ENTER operand.
+    std::vector<std::uint32_t> enters = emitted_enter_bytes(result.assembly);
+    std::vector<std::uint32_t> directive_frames;
+    directive_frames.reserve(emitted.size());
+    for (const auto& [symbol, frame] : emitted) {
+        (void)symbol;
+        directive_frames.push_back(frame);
+    }
+    REQUIRE(enters.size() == directive_frames.size());
+    std::sort(enters.begin(), enters.end());
+    std::sort(directive_frames.begin(), directive_frames.end());
+    CHECK(enters == directive_frames);
 }

@@ -25,7 +25,12 @@ public:
     // The textual `.debug_info` bridge for the functions this backend emitted.
     [[nodiscard]] const std::string& debug_info() const { return debug_info_; }
 
-    // The frame size the ABI lays out for a function: locals plus alignment.
+    // The frame size the ABI lays out for a function: exactly the operand the
+    // emitter passes to ENTER, with the parameter and return-pointer slots
+    // included and the saved frame-pointer word excluded (ENTER allocates from
+    // [FP] down). A declaration emits no body and reports zero. The emitter and
+    // this accessor read one layout computation, so the reported frame is the
+    // emitted frame.
     [[nodiscard]] std::uint32_t frame_bytes(const ir::Function& function) const;
 
     // Upper bound on the frame bytes cloning `instruction` into another function

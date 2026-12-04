@@ -676,26 +676,39 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
     return aliases;
 }
 
-}  // namespace
+// The frame layout of one function: the slot every parameter, value and alloca
+// lives in, the destinations a record-returning call copies into, the coalesced
+// stores the body must not repeat, the reserved EH scratch, and the ENTER size.
+// The emitter and `frame_bytes()` both read this one computation, so the frame
+// reported to the inliner and to `--dump-stats` is exactly the frame the emitted
+// `enter` allocates. Two layout paths that were computed separately drifted: the
+// reporter omitted the parameter and return-pointer slots, and its `+4` for the
+// saved frame appeared on a frame ENTER does not allocate.
+struct FunctionFrameLayout {
+    std::unordered_map<const ir::Value*, std::uint32_t> slots;
+    std::unordered_map<const ir::Value*, std::uint32_t> aggregate_destination;
+    std::unordered_set<const ir::Instruction*> coalesced_stores;
+    std::uint32_t return_pointer_slot = 0;
+    std::uint32_t eh_scratch_slot = 0;
+    std::uint32_t frame = 0;
+    bool returns_record = false;
+};
 
-Kr232Backend::Kr232Backend(const ir::Module& module, const target::TargetProfile& profile,
-                           OptimizationLevel level)
-    : module_(module), level_(level) {
-    // The factory passes the target profile to every backend; this one takes its
-    // widths from constants, so the parameter is part of the contract and nothing
-    // more. Keeping a field for it was dead weight.
-    (void)profile;
-}
-
-std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
-    // The size must be the slot count the emitter will use, computed the same way:
-    // an alloca reserves its whole size rounded to words, a value reserves one word
-    // and an eight-byte value two, aligned to an even slot. Counting bytes here
-    // instead -- no rounding, no alignment, no two-slot values -- made ENTER
-    // allocate less than the body wrote to, so a function's spills landed in its
-    // caller's frame.
-    const auto parameter_aliases = parameter_alloca_aliases(function);
-    const auto ssa_aliases = ssa_alloca_aliases(function);
+FunctionFrameLayout layout_function(const ir::Function& function) {
+    FunctionFrameLayout layout;
+    // An f64 takes two slots and starts on an eight-byte boundary, so adjacent
+    // doubles cannot overlap.
+    const auto slots_for = [](const ir::Type* type) -> std::uint32_t {
+        return type != nullptr && type->kind == ir::TypeKind::Float &&
+                       (type->bits + 7u) / 8u >= 8u
+                   ? 2u
+                   : 1u;
+    };
+    // Slot 0 is left unused when the function holds an eight-byte value: a
+    // double stored at FP-4 would cover FP+3 and overwrite the saved frame
+    // pointer that ENTER writes at [FP]. Starting at one puts the first slot at
+    // FP-8, so such a value spans FP-8..FP-1 and never reaches it. A function
+    // with only four-byte values keeps frame 0 for an empty body.
     bool holds_eight_bytes = false;
     for (const auto& parameter : function.parameters) {
         holds_eight_bytes = holds_eight_bytes || type_bytes(parameter->type) > 4u;
@@ -709,21 +722,74 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
         }
     }
     std::uint32_t next_slot = holds_eight_bytes ? 1u : 0u;
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block->instructions) {
-            if (instruction->opcode == ir::Opcode::Alloca) {
-                if (parameter_aliases.count(instruction.get()) != 0 ||
-                    ssa_aliases.count(instruction.get()) != 0) {
-                    continue;
-                }
-                next_slot +=
-                    std::max<std::uint32_t>(
-                        1u, align_frame(type_bytes(instruction->allocated_type)) / 4u);
-            }
+    // A function that returns a record receives its destination in R6.
+    layout.returns_record =
+        function.type != nullptr && function.type->return_type != nullptr &&
+        function.type->return_type->kind != ir::TypeKind::Void &&
+        (function.type->return_type->kind == ir::TypeKind::Struct ||
+         function.type->return_type->kind == ir::TypeKind::Union ||
+         function.type->return_type->kind == ir::TypeKind::Array);
+    bool return_pointer_low = false;
+    bool first_parameter_low = false;
+    if (holds_eight_bytes && layout.returns_record) {
+        // Slot 0 is safe for a four-byte value even beside a double: it covers
+        // FP-4..FP-1, below the saved frame pointer.
+        layout.return_pointer_slot = 0;
+        return_pointer_low = true;
+        next_slot = 1;
+    } else if (holds_eight_bytes && !function.parameters.empty() &&
+               slots_for(function.parameters.front()->type) == 1u) {
+        layout.slots.emplace(function.parameters.front().get(), 0);
+        first_parameter_low = true;
+        next_slot = 1;
+    }
+    if (layout.returns_record && !return_pointer_low) {
+        layout.return_pointer_slot = next_slot++;
+    }
+    // Parameters live below ordinary values so a large function does not need an
+    // address pair for every argument access.
+    for (std::size_t parameter_index = 0;
+         parameter_index < function.parameters.size(); ++parameter_index) {
+        const auto& parameter = function.parameters[parameter_index];
+        if (first_parameter_low && parameter_index == 0) {
+            continue;
+        }
+        const std::uint32_t slots = slots_for(parameter->type);
+        if (slots == 2u && (next_slot % 2u) != 0u) {
+            ++next_slot;
+        }
+        layout.slots.emplace(parameter.get(), next_slot);
+        next_slot += slots;
+    }
+    const auto parameter_aliases = parameter_alloca_aliases(function);
+    for (const auto& [alloca, alias] : parameter_aliases) {
+        if (alias.store != nullptr) {
+            layout.coalesced_stores.insert(alias.store);
+        }
+        const auto source_slot = layout.slots.find(alias.source);
+        if (source_slot != layout.slots.end()) {
+            layout.slots[alloca] = source_slot->second;
         }
     }
     const auto plan = plan_one_word_value_slots(function, next_slot);
+    for (const auto& [instruction, slot] : plan.slots) {
+        layout.slots.emplace(instruction, slot);
+    }
     next_slot = plan.next_slot;
+    // A store-only SSA alloca owns no storage of its own: it aliases the colour
+    // slot of the value its single store initialises. The detector ran the same
+    // plan the layout uses, so the removed word and the debug record's new home
+    // agree between the frame size, the body and the `.debug_var` offset.
+    const auto ssa_aliases = ssa_alloca_aliases(function);
+    for (const auto& [alloca, alias] : ssa_aliases) {
+        if (alias.store != nullptr) {
+            layout.coalesced_stores.insert(alias.store);
+        }
+        const auto source_slot = plan.slots.find(alias.source);
+        if (source_slot != plan.slots.end()) {
+            layout.slots[alloca] = source_slot->second;
+        }
+    }
     for (const auto& entity : slots_by_frequency(function)) {
         if (entity.instruction->opcode == ir::Opcode::Alloca ||
             !takes_two_slots(entity.instruction->type)) {
@@ -732,24 +798,78 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
         if ((next_slot % 2u) != 0u) {
             ++next_slot;
         }
+        layout.slots.emplace(entity.instruction, next_slot);
         next_slot += 2u;
     }
+    // A call that returns a record needs somewhere to put it: the callee copies
+    // into a destination the caller names. Those destinations get their own frame
+    // space, recorded per call.
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (is_call_opcode(instruction->opcode) && instruction->type != nullptr &&
                 (instruction->type->kind == ir::TypeKind::Struct ||
                  instruction->type->kind == ir::TypeKind::Union ||
                  instruction->type->kind == ir::TypeKind::Array)) {
+                layout.aggregate_destination.emplace(instruction.get(), next_slot);
                 next_slot += align_frame(type_bytes(instruction->type)) / 4u;
             }
         }
     }
-    // The pad's scratch is the last thing the frame reserves, exactly where the
-    // emitter reserves it.
+    // Alloca storage sits above the scalar slots. Arrays and records are less
+    // frequently touched than parameters and SSA values, and keeping the scalar
+    // slots low avoids an address pair for every scalar access. The assignment
+    // overwrites the slot the operand scan gave the alloca's pointer value: with
+    // `emplace` that entry made the reservation a no-op, so a large local shared a
+    // slot with a scalar local and the two overwrote each other (stng's Game/Ship
+    // frame).
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode == ir::Opcode::Alloca) {
+                if (parameter_aliases.count(instruction.get()) != 0 ||
+                    ssa_aliases.count(instruction.get()) != 0) {
+                    continue;
+                }
+                layout.slots[instruction.get()] = next_slot;
+                next_slot += std::max<std::uint32_t>(
+                    1u, align_frame(type_bytes(instruction->allocated_type)) / 4u);
+            }
+        }
+    }
+    // The landing pad copies the exception object and its typeinfo into an
+    // 8-byte EH scratch (two words). It is the last thing the frame reserves, and
+    // the pad's pointer is the lower of the two words, so a GEP +0 / +4 reads the
+    // object and then the typeinfo. A function without a pad keeps its frame
+    // unchanged (ADR 0065).
     if (has_landing_pad(function)) {
+        layout.eh_scratch_slot = next_slot;
         next_slot += 2u;
     }
-    return 4u + 4u * next_slot;
+    layout.frame = align_frame(next_slot * 4u);
+    return layout;
+}
+
+}  // namespace
+
+Kr232Backend::Kr232Backend(const ir::Module& module, const target::TargetProfile& profile,
+                           OptimizationLevel level)
+    : module_(module), level_(level) {
+    // The factory passes the target profile to every backend; this one takes its
+    // widths from constants, so the parameter is part of the contract and nothing
+    // more. Keeping a field for it was dead weight.
+    (void)profile;
+}
+
+std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
+    // The emitted layout is the authority. `layout_function` is the same
+    // computation `emit` uses for its `enter #N`, so a caller here gets the frame
+    // the image actually allocates, parameter and return-pointer slots included,
+    // and the saved frame pointer word excluded (ENTER allocates from [FP] down,
+    // it does not reserve [FP] itself). A declaration has no emitted body and so
+    // no frame.
+    if (function.declaration) {
+        return 0;
+    }
+    return layout_function(function).frame;
 }
 
 std::uint32_t Kr232Backend::inline_slot_bytes(
@@ -2163,161 +2283,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             out << ".debug_line 0\n";
         }
 
-        // Slots: allocas first (their address is FP-relative), then one slot per
-        // value, then one per parameter. An f64 takes two slots and starts on an
-        // eight-byte boundary, so adjacent doubles cannot overlap.
-        const auto slots_for = [](const ir::Type* type) -> std::uint32_t {
-            return type != nullptr && type->kind == ir::TypeKind::Float &&
-                           (type->bits + 7u) / 8u >= 8u
-                       ? 2u
-                       : 1u;
-        };
-        std::unordered_map<const ir::Value*, std::uint32_t> slot_of;
-        // Slot 0 is left unused when the function holds an eight-byte value: a
-        // double stored at FP-4 would cover FP+3 and overwrite the saved frame
-        // pointer that ENTER writes at [FP]. Starting at one puts the first slot
-        // at FP-8, so such a value spans FP-8..FP-1 and never reaches it. A
-        // function with only four-byte values keeps frame 0 for an empty body.
-        bool holds_eight_bytes = false;
-        for (const auto& parameter : function->parameters) {
-            holds_eight_bytes = holds_eight_bytes || type_bytes(parameter->type) > 4u;
-        }
-        for (const auto& block : function->blocks) {
-            for (const auto& instruction : block->instructions) {
-                if (instruction->opcode == ir::Opcode::Alloca &&
-                    type_bytes(instruction->allocated_type) > 4u) {
-                    holds_eight_bytes = true;
-                }
-            }
-        }
-        std::uint32_t next_slot = holds_eight_bytes ? 1u : 0u;
-        // A function that returns a record receives its destination in R6.
-        const bool returns_record = function->type != nullptr &&
-                                    function->type->return_type != nullptr &&
-                                    function->type->return_type->kind != ir::TypeKind::Void &&
-                                    (function->type->return_type->kind == ir::TypeKind::Struct ||
-                                     function->type->return_type->kind == ir::TypeKind::Union ||
-                                     function->type->return_type->kind == ir::TypeKind::Array);
-        std::uint32_t return_pointer_slot = 0;
-        bool return_pointer_low = false;
-        bool first_parameter_low = false;
-        if (holds_eight_bytes && returns_record) {
-            // Slot 0 is safe for a four-byte value even beside a double: it
-            // covers FP-4..FP-1, below the saved frame pointer.
-            return_pointer_slot = 0;
-            return_pointer_low = true;
-            next_slot = 1;
-        } else if (holds_eight_bytes && !function->parameters.empty() &&
-                   slots_for(function->parameters.front()->type) == 1u) {
-            slot_of.emplace(function->parameters.front().get(), 0);
-            first_parameter_low = true;
-            next_slot = 1;
-        }
-        if (returns_record && !return_pointer_low) {
-            return_pointer_slot = next_slot++;
-        }
-        // Parameters live below ordinary values so a large function does not
-        // need an address pair for every argument access.
-        for (std::size_t parameter_index = 0;
-             parameter_index < function->parameters.size(); ++parameter_index) {
-            const auto& parameter = function->parameters[parameter_index];
-            if (first_parameter_low && parameter_index == 0) {
-                continue;
-            }
-            const std::uint32_t slots = slots_for(parameter->type);
-            if (slots == 2u && (next_slot % 2u) != 0u) {
-                ++next_slot;
-            }
-            slot_of.emplace(parameter.get(), next_slot);
-            next_slot += slots;
-        }
-        const auto parameter_aliases = parameter_alloca_aliases(*function);
-        std::unordered_set<const ir::Instruction*> coalesced_stores;
-        for (const auto& [alloca, alias] : parameter_aliases) {
-            if (alias.store != nullptr) {
-                coalesced_stores.insert(alias.store);
-            }
-            const auto source_slot = slot_of.find(alias.source);
-            if (source_slot != slot_of.end()) {
-                slot_of[alloca] = source_slot->second;
-            }
-        }
-        const auto plan = plan_one_word_value_slots(*function, next_slot);
-        for (const auto& [instruction, slot] : plan.slots) {
-            slot_of.emplace(instruction, slot);
-        }
-        next_slot = plan.next_slot;
-        // A store-only SSA alloca owns no storage of its own: it aliases the
-        // colour slot of the value its single store initialises. The detector ran
-        // the same plan the layout uses, so the removed word and the debug
-        // record's new home agree with `frame_bytes()`.
-        const auto ssa_aliases = ssa_alloca_aliases(*function);
-        for (const auto& [alloca, alias] : ssa_aliases) {
-            if (alias.store != nullptr) {
-                coalesced_stores.insert(alias.store);
-            }
-            const auto source_slot = plan.slots.find(alias.source);
-            if (source_slot != plan.slots.end()) {
-                slot_of[alloca] = source_slot->second;
-            }
-        }
-        for (const auto& entity : slots_by_frequency(*function)) {
-            if (entity.instruction->opcode == ir::Opcode::Alloca ||
-                !takes_two_slots(entity.instruction->type)) {
-                continue;
-            }
-            if ((next_slot % 2u) != 0u) {
-                ++next_slot;
-            }
-            slot_of.emplace(entity.instruction, next_slot);
-            next_slot += 2u;
-        }
-        // A call that returns a record needs somewhere to put it: the callee copies
-        // into a destination the caller names. Those destinations get their own
-        // frame space, recorded per call.
-        std::unordered_map<const ir::Value*, std::uint32_t> aggregate_destination;
-        for (const auto& block : function->blocks) {
-            for (const auto& instruction : block->instructions) {
-                if (is_call_opcode(instruction->opcode) && instruction->type != nullptr &&
-                    (instruction->type->kind == ir::TypeKind::Struct ||
-                     instruction->type->kind == ir::TypeKind::Union ||
-                     instruction->type->kind == ir::TypeKind::Array)) {
-                    aggregate_destination.emplace(instruction.get(), next_slot);
-                    next_slot += align_frame(type_bytes(instruction->type)) / 4u;
-                }
-            }
-        }
-        // Alloca storage sits above the scalar slots. Arrays and records are
-        // less frequently touched than parameters and SSA values, and keeping
-        // the scalar slots low avoids an address pair for every scalar access.
-        // The assignment overwrites the slot the operand scan gave the alloca's
-        // pointer value: with `emplace` that entry made the reservation a no-op,
-        // so a large local shared a slot with a scalar local and the two
-        // overwrote each other (stng's Game/Ship frame).
-        for (const auto& block : function->blocks) {
-            for (const auto& instruction : block->instructions) {
-                if (instruction->opcode == ir::Opcode::Alloca) {
-                    if (parameter_aliases.count(instruction.get()) != 0 ||
-                        ssa_aliases.count(instruction.get()) != 0) {
-                        continue;
-                    }
-                    slot_of[instruction.get()] = next_slot;
-                    next_slot += std::max<std::uint32_t>(
-                        1u,
-                        align_frame(type_bytes(instruction->allocated_type)) / 4u);
-                }
-            }
-        }
-        // The landing pad copies the exception object and its typeinfo into an
-        // 8-byte EH scratch (two words). It is the last thing the frame reserves,
-        // and the pad's pointer is the lower of the two words, so a GEP +0 / +4
-        // reads the object and then the typeinfo. A function without a pad keeps
-        // its frame unchanged (ADR 0065).
-        std::uint32_t eh_scratch_slot = 0;
-        if (function_has_landing_pad) {
-            eh_scratch_slot = next_slot;
-            next_slot += 2u;
-        }
+        // The frame layout is computed once by the same function `frame_bytes()`
+        // uses, so the ENTER operand and the frame reported to the inliner and to
+        // `--dump-stats` cannot disagree. The slot map drives every body access,
+        // every debug record and the coalesced stores below.
+        const FunctionFrameLayout layout = layout_function(*function);
+        const auto& slot_of = layout.slots;
+        const bool returns_record = layout.returns_record;
+        const std::uint32_t return_pointer_slot = layout.return_pointer_slot;
+        const std::uint32_t eh_scratch_slot = layout.eh_scratch_slot;
+        const auto& coalesced_stores = layout.coalesced_stores;
+        const auto& aggregate_destination = layout.aggregate_destination;
         // An object of more than one word occupies a run of slots, and a slot's
         // address falls as its index rises, so the object's lowest byte sits at the
         // LAST slot of its run. Using the first slot put a twelve-byte local array
@@ -2369,7 +2345,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
             out << "  " << opcode << " [r13-" << offset << "], " << source << "\n";
         };
-        const std::uint32_t frame = align_frame(next_slot * 4u);
+        const std::uint32_t frame = layout.frame;
         // The debugger-facing description of this function. The display name is
         // what a caller shows (ADR 0030); the symbol is what V/K/W name the
         // function by. The assembler makes the bridge's begin/end labels itself,

@@ -134,6 +134,8 @@ std::string format_stats(const ir::Module& module, const target::TargetProfile& 
         std::uint32_t frame = 0;
         if (profile.id == target::TargetId::Kr216) {
             frame = backend::Kr216Backend(module, profile, level).frame_bytes(*function);
+        } else if (profile.id == target::TargetId::Kr232) {
+            frame = backend::Kr232Backend(module, profile, level).frame_bytes(*function);
         } else {
             frame = backend::Kr32Backend(module, profile, level).frame_bytes(*function);
         }

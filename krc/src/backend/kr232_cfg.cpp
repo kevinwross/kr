@@ -121,37 +121,79 @@ std::vector<int> all_registers() {
 }
 
 // The frame slots named by `.debug_var <function> <name> <offset> <type> <size>`
-// records. A debug record makes a slot observable to a debugger at any pc, so a
-// store to one is part of the function's observable behaviour even when the
-// emitted program never reloads it: the value is what a Variables window shows.
-// The dead-store passes must therefore keep every store to a recorded slot
+// and `.debug_var_indirect <function> <name> <offset> <type> <size>` records,
+// grouped by the function the record names. A debug record makes a slot
+// observable to a debugger at any pc, so a store to one is part of the
+// function's observable behaviour even when the emitted program never reloads
+// it: the value is what a Variables window shows (and an indirect record's slot
+// is the pointer home the debugger dereferences). The dead-store passes must
+// therefore keep every store to a recorded slot of the function it scans
 // (docs/register-promoted-locals.md §2.3; docs/symbol-verification-plan.md G4).
-std::set<int> recorded_frame_slots(std::string_view assembly) {
-    std::set<int> slots;
-    std::size_t position = 0;
-    while (position <= assembly.size()) {
-        const std::size_t newline = assembly.find('\n', position);
-        const std::string_view rest = assembly.substr(
-            position, newline == std::string_view::npos ? std::string_view::npos
-                                                        : newline - position);
-        position = newline == std::string_view::npos ? assembly.size() + 1
-                                                     : newline + 1;
-        if (trim(rest).rfind(".debug_var ", 0) != 0) {
+//
+// The grouping is what makes the observable set the right one: every function
+// numbers its frame from FP, so `-8` names an unrelated slot in two functions. A
+// module-wide union of offsets kept a dead store in one function merely because a
+// different function recorded the same displacement -- an accidental interaction
+// that changed which stores survive whenever a layout change shifted an offset.
+struct RecordedFrameSlots {
+    // Every record in the module, used only for lines that precede the first
+    // `.debug_function` (hand-written assembly with records but no function
+    // markers keeps the old conservative behaviour).
+    std::set<int> every_function;
+    // A function with no record of its own matches no recorded slot. It is a
+    // member, not a local of `collect_recorded_frame_slots`, because `per_line`
+    // holds pointers to it.
+    std::set<int> no_slots;
+    std::map<std::string, std::set<int>> by_function;
+    // The set that applies to each assembly line. Shared pointers are into
+    // `every_function`/`by_function`, which are filled before this is assigned.
+    std::vector<const std::set<int>*> per_line;
+};
+
+void collect_recorded_frame_slots(const std::vector<std::string>& lines,
+                                  RecordedFrameSlots& recorded) {
+    for (const auto& raw : lines) {
+        const auto line = trim(raw);
+        const auto is_record =
+            line.rfind(".debug_var ", 0) == 0 ||
+            line.rfind(".debug_var_indirect ", 0) == 0;
+        if (!is_record) {
             continue;
         }
-        std::istringstream stream{std::string(trim(rest))};
+        std::istringstream stream{std::string(line)};
         std::string directive;
         std::string function;
         std::string name;
         std::string offset;
         stream >> directive >> function >> name >> offset;
+        if (function.empty()) {
+            continue;
+        }
         char* stop = nullptr;
         const long slot = std::strtol(offset.c_str(), &stop, 10);
-        if (stop != nullptr && *stop == '\0' && slot < 0) {
-            slots.insert(static_cast<int>(slot));
+        if (stop == nullptr || *stop != '\0' || slot >= 0) {
+            continue;
         }
+        recorded.by_function[function].insert(static_cast<int>(slot));
+        recorded.every_function.insert(static_cast<int>(slot));
     }
-    return slots;
+
+    const std::set<int>* current = &recorded.every_function;
+    recorded.per_line.assign(lines.size(), current);
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const auto line = trim(lines[index]);
+        if (line.rfind(".debug_function ", 0) == 0) {
+            std::istringstream stream{std::string(line)};
+            std::string directive;
+            std::string display_name;
+            std::string symbol;
+            stream >> directive >> display_name >> symbol;
+            const auto found = recorded.by_function.find(symbol);
+            current = found == recorded.by_function.end() ? &recorded.no_slots
+                                                          : &found->second;
+        }
+        recorded.per_line[index] = current;
+    }
 }
 
 InstructionFlow analyze(std::string_view raw) {
@@ -465,7 +507,8 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
         }
     }
     std::vector<bool> dead(lines.size(), false);
-    const std::set<int> recorded = recorded_frame_slots(assembly);
+    RecordedFrameSlots recorded;
+    collect_recorded_frame_slots(lines, recorded);
     for (std::size_t index = 0; index < lines.size(); ++index) {
         const auto line = trim(without_comment(lines[index]));
         const auto mnemonic = mnemonic_of(line);
@@ -477,10 +520,10 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
         if (operands.empty() || !parse_frame_slot(operands[0], slot)) {
             continue;
         }
-        // A recorded slot is observable to a debugger between the two stores, so
-        // the earlier one is not dead even when the program overwrites it before
-        // any load.
-        if (recorded.count(slot) != 0) {
+        // A recorded slot of this function is observable to a debugger between
+        // the two stores, so the earlier one is not dead even when the program
+        // overwrites it before any load.
+        if (recorded.per_line[index]->count(slot) != 0) {
             continue;
         }
         for (std::size_t next = index + 1; next < lines.size(); ++next) {
@@ -579,10 +622,11 @@ std::string eliminate_dead_frame_stores(std::string_view assembly) {
     auto flow = machine::build_control_flow(lines, analyze_flow);
     machine::compute_liveness(flow);
 
-    // A store to a slot a debug record names is observable even when nothing in
-    // the emitted code reads the slot again: the debugger's Variables window
-    // reads it. Keep every such store.
-    const std::set<int> recorded = recorded_frame_slots(assembly);
+    // A store to a slot a debug record of this function names is observable even
+    // when nothing in the emitted code reads the slot again: the debugger's
+    // Variables window reads it. Keep every such store.
+    RecordedFrameSlots recorded;
+    collect_recorded_frame_slots(lines, recorded);
     std::vector<bool> dead(lines.size(), false);
     for (const auto& block : flow.blocks) {
         std::set<int> live(block.live_out.begin(), block.live_out.end());
@@ -598,7 +642,7 @@ std::string eliminate_dead_frame_stores(std::string_view assembly) {
                 parse_frame_slot(operands[0], slot) &&
                 live.find(slot) == live.end() &&
                 live.find(kAnyFrameSlot) == live.end() &&
-                recorded.count(slot) == 0) {
+                recorded.per_line[line_index]->count(slot) == 0) {
                 dead[line_index] = true;
                 continue;
             }
