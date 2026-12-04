@@ -871,6 +871,29 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                bool high = false, std::uint32_t adjust = 0) {
         load_word_at(value, reg, high ? 1u : 0u, adjust);
     };
+    // A compare names a constant register directly: R0 reads as 0 and R1 as 1
+    // (docs/abi-kr216.md, `vm/kr216/kr216-isa.md`), so `CMP Rd, R0` is the
+    // compact two-byte form and needs no copy first. Without this, a compare
+    // against 0 or 1 materialised the constant with `LD Rx, #0` (rewritten to
+    // `MOV Rx, R0`) and compared against the scratch register, paying a move for
+    // the most common comparison in the generated code. `word` selects the
+    // 16-bit word of a wide constant; a word that is neither zero nor one is
+    // loaded into R3, the register the compare sites already used.
+    const auto compare_second_register = [&](const ir::Value* value,
+                                             std::uint32_t word = 0) -> std::string {
+        if (value != nullptr && value->kind == ir::ValueKind::ConstantNull) {
+            return "R0";
+        }
+        if (const auto* constant = dynamic_cast<const ir::ConstantInt*>(value);
+            constant != nullptr) {
+            const auto bits = static_cast<std::uint16_t>(
+                (static_cast<std::uint64_t>(constant->value) >> (word * 16)) & 0xFFFF);
+            if (bits == 0) return "R0";
+            if (bits == 1) return "R1";
+        }
+        load_word_at(value, "R3", word);
+        return "R3";
+    };
     const auto store_word_at = [&](const ir::Instruction& instruction, std::string_view reg,
                                    std::uint32_t word_index,
                                    std::uint32_t adjust = 0) {
@@ -1570,8 +1593,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         const auto done_label = ".Lcmp.ordered.done" + suffix;
                         for (std::uint32_t word = words; word > 1; --word) {
                             load_word_at(instruction->operands[0], "R2", word - 1);
-                            load_word_at(instruction->operands[1], "R3", word - 1);
-                            out += "    CMP R2, R3\n";
+                            const auto compared =
+                                compare_second_register(instruction->operands[1], word - 1);
+                            out += "    CMP R2, " + compared + "\n";
                             const bool high_signed = is_signed && word == words;
                             out += std::string(high_signed ? "    BGT " : "    BHI ") +
                                    greater_label + "\n";
@@ -1579,8 +1603,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                    less_label + "\n";
                         }
                         load_word_at(instruction->operands[0], "R2", 0);
-                        load_word_at(instruction->operands[1], "R3", 0);
-                        out += "    CMP R2, R3\n";
+                        const auto compared =
+                            compare_second_register(instruction->operands[1], 0);
+                        out += "    CMP R2, " + compared + "\n";
                         out += "    BHI " + greater_label + "\n";
                         out += "    BCC " + less_label + "\n";
                         const bool equal_true =
@@ -1621,8 +1646,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     const auto words = word_count(instruction->operands[0]->type);
                     for (std::uint32_t word = 0; word < words; ++word) {
                         load_word_at(instruction->operands[0], "R2", word);
-                        load_word_at(instruction->operands[1], "R3", word);
-                        out += "    CMP R2, R3\n";
+                        const auto compared =
+                            compare_second_register(instruction->operands[1], word);
+                        out += "    CMP R2, " + compared + "\n";
                         out += "    BNE " + branch_label + "\n";
                     }
                     out += std::string("    LD R2, #") + (equality ? "1\n" : "0\n");
@@ -1634,8 +1660,8 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     break;
                 }
                 load_word(instruction->operands[0], "R2");
-                load_word(instruction->operands[1], "R3");
-                out += "    CMP R2, R3\n";
+                const auto compared = compare_second_register(instruction->operands[1]);
+                out += "    CMP R2, " + compared + "\n";
                 const auto true_label = ".Lcmp.true." + function.name + "." +
                                         std::to_string(synthetic_label);
                 const auto end_label = ".Lcmp.end." + function.name + "." +

@@ -1,7 +1,9 @@
 #include <doctest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "asm/kr216_encoder.h"
@@ -54,6 +56,18 @@ Emitted emit_with_frame(const Module& module, const Function& function) {
     const auto assembly = backend.emit(error);
     REQUIRE_MESSAGE(assembly.has_value(), error);
     return Emitted{*assembly, backend.debug_info(), backend.frame_bytes(function)};
+}
+
+// The number of times `needle` occurs in `text`. The compare cases pin both the
+// folded form they expect and the materialised copy it replaced, and a bare
+// `find` cannot tell one occurrence from two.
+std::size_t count_of(const std::string& text, std::string_view needle) {
+    std::size_t count = 0;
+    for (auto at = text.find(needle); at != std::string::npos;
+         at = text.find(needle, at + needle.size())) {
+        ++count;
+    }
+    return count;
 }
 
 }  // namespace
@@ -538,4 +552,193 @@ TEST_CASE("kr216 keeps a parameter alloca in a function with a hidden return hom
     // home and the alloca keep their words.
     CHECK(emitted.frame == 6u);
     CHECK(emitted.debug_info.find("V byret x 4 i16 2") != std::string::npos);
+}
+
+// --- Constant compare operands ---------------------------------------------
+//
+// R0 reads as 0 and R1 as 1, so a compare against zero, one or null names the
+// constant register directly: the two-byte `CMP Rd, Rb` needs no `LD`/`MOV`
+// copy first. Every predicate keeps its own branch condition, a constant that is
+// neither zero nor one keeps the loaded scratch, a real register operand is
+// unchanged, and a wide constant is folded one 16-bit word at a time.
+
+namespace {
+
+enum class CompareOperandType { Int16, Int32, Pointer };
+
+// A function with one parameter whose body is one compare against `right`,
+// widened to i16 and returned. Each case supplies the operand under test, so the
+// fixture does not hide which constant (or register) the CMP ended up naming.
+struct CompareFixture {
+    Module module{krc::target::TargetId::Kr216};
+    TypePtr i16 = module.types().int_type(16);
+    IRBuilder builder{module.types()};
+    TypePtr compared_type = i16;
+    Function* function = nullptr;
+    Value* parameter = nullptr;
+    BasicBlock* entry = nullptr;
+
+    explicit CompareFixture(CompareOperandType kind = CompareOperandType::Int16) {
+        if (kind == CompareOperandType::Int32) {
+            compared_type = module.types().int_type(32);
+        } else if (kind == CompareOperandType::Pointer) {
+            compared_type =
+                module.types().pointer_type(module.types().int_type(8));
+        }
+        function = module.add_function(
+            "probe", module.types().function_type(i16, {compared_type}),
+            Linkage::External);
+        parameter = function->add_parameter(compared_type, "value");
+        entry = function->add_block("entry");
+        builder.set_insert_point(entry);
+    }
+
+    std::string emit(ICmpPredicate predicate, Value* right) {
+        auto* compare = builder.create_icmp(predicate, parameter, right, "cmp");
+        auto* widened = builder.create(Opcode::ZExt, i16, {compare}, "widened");
+        builder.create_ret(widened);
+        return emit_assembly(module);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("kr216 compares against zero through R0") {
+    CompareFixture fixture;
+    const auto assembly =
+        fixture.emit(ICmpPredicate::Eq, fixture.module.constant_int(fixture.i16, 0));
+    // One compact compare against the architectural zero, and no copy before it.
+    CHECK(count_of(assembly, "CMP R2, R0") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R3") == 0u);
+    CHECK(assembly.find("MOV R3, R0\n    CMP R2, R3") == std::string::npos);
+}
+
+TEST_CASE("kr216 compares against one through R1") {
+    CompareFixture fixture;
+    const auto assembly =
+        fixture.emit(ICmpPredicate::Ne, fixture.module.constant_int(fixture.i16, 1));
+    CHECK(count_of(assembly, "CMP R2, R1") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R3") == 0u);
+    CHECK(assembly.find("MOV R3, R1\n    CMP R2, R3") == std::string::npos);
+}
+
+TEST_CASE("kr216 compares against null through R0") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i8 = module.types().int_type(8);
+    const auto pointer = module.types().pointer_type(i8);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "null_test", module.types().function_type(i16, {pointer}),
+        Linkage::External);
+    auto* parameter = function->add_parameter(pointer, "p");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* compare =
+        builder.create_icmp(ICmpPredicate::Eq, parameter, module.constant_null(pointer),
+                            "cmp");
+    auto* widened = builder.create(Opcode::ZExt, i16, {compare}, "widened");
+    builder.create_ret(widened);
+
+    const auto assembly = emit_assembly(module);
+    CHECK(count_of(assembly, "CMP R2, R0") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R3") == 0u);
+}
+
+TEST_CASE("kr216 keeps a register as the second compare operand") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "same", module.types().function_type(i16, {i16, i16}), Linkage::External);
+    auto* first = function->add_parameter(i16, "a");
+    auto* second = function->add_parameter(i16, "b");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* compare = builder.create_icmp(ICmpPredicate::Eq, first, second, "cmp");
+    auto* widened = builder.create(Opcode::ZExt, i16, {compare}, "widened");
+    builder.create_ret(widened);
+
+    const auto assembly = emit_assembly(module);
+    // The dynamic operand is still loaded into the scratch register the compare
+    // names, and no constant register appears.
+    CHECK(assembly.find("    LD R3, [SP+2]\n    CMP R2, R3") != std::string::npos);
+    CHECK(count_of(assembly, "CMP R2, R0") == 0u);
+    CHECK(count_of(assembly, "CMP R2, R1") == 0u);
+}
+
+TEST_CASE("kr216 keeps the predicate when a zero or one compare is folded") {
+    CompareFixture unsigned_fixture;
+    const auto unsigned_assembly = unsigned_fixture.emit(
+        ICmpPredicate::Ult,
+        unsigned_fixture.module.constant_int(unsigned_fixture.i16, 0));
+    CHECK(count_of(unsigned_assembly, "CMP R2, R0") == 1u);
+    // Unsigned below keeps its borrow-based condition, not a signed one.
+    CHECK(unsigned_assembly.find("    BCC .Lcmp.true.") != std::string::npos);
+
+    CompareFixture signed_fixture;
+    const auto signed_assembly = signed_fixture.emit(
+        ICmpPredicate::Sgt,
+        signed_fixture.module.constant_int(signed_fixture.i16, 1));
+    CHECK(count_of(signed_assembly, "CMP R2, R1") == 1u);
+    CHECK(signed_assembly.find("    BGT .Lcmp.true.") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps the loaded scratch for another constant") {
+    CompareFixture fixture;
+    const auto assembly =
+        fixture.emit(ICmpPredicate::Eq, fixture.module.constant_int(fixture.i16, 5));
+    // 5 is not an architectural constant: it is loaded into the scratch register
+    // and the compare names it, exactly as before the fold.
+    CHECK(assembly.find("    LD R3, #5\n    CMP R2, R3") != std::string::npos);
+}
+
+TEST_CASE("kr216 folds a wide constant compare word by word") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "wide", module.types().function_type(i16, {i32}), Linkage::External);
+    auto* parameter = function->add_parameter(i32, "value");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    // The low word is 1 (R1) and the high word is 0 (R0).
+    auto* compare =
+        builder.create_icmp(ICmpPredicate::Eq, parameter,
+                            module.constant_int(i32, 1), "cmp");
+    auto* widened = builder.create(Opcode::ZExt, i16, {compare}, "widened");
+    builder.create_ret(widened);
+
+    const auto assembly = emit_assembly(module);
+    CHECK(count_of(assembly, "CMP R2, R1") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R0") == 1u);
+    CHECK(count_of(assembly, "CMP R2, R3") == 0u);
+    // The low word (1, R1) is compared before the high word (0, R0).
+    CHECK(assembly.find("CMP R2, R1") < assembly.find("CMP R2, R0"));
+
+    Module other(krc::target::TargetId::Kr216);
+    const auto other_i32 = other.types().int_type(32);
+    const auto other_i16 = other.types().int_type(16);
+    auto* other_function = other.add_function(
+        "wide_other", other.types().function_type(other_i16, {other_i32}),
+        Linkage::External);
+    auto* other_parameter = other_function->add_parameter(other_i32, "value");
+    auto* other_entry = other_function->add_block("entry");
+    IRBuilder other_builder(other.types());
+    other_builder.set_insert_point(other_entry);
+    auto* other_compare =
+        other_builder.create_icmp(ICmpPredicate::Eq, other_parameter,
+                                  other.constant_int(other_i32, 0x10000), "cmp");
+    auto* other_widened =
+        other_builder.create(Opcode::ZExt, other_i16, {other_compare}, "widened");
+    other_builder.create_ret(other_widened);
+
+    const auto other_assembly = emit_assembly(other);
+    // 0x10000 is word 1 = 1 (R1) and word 0 = 0 (R0): the fold selects the
+    // register per word, not per value, so R0 is compared first here.
+    CHECK(count_of(other_assembly, "CMP R2, R1") == 1u);
+    CHECK(count_of(other_assembly, "CMP R2, R0") == 1u);
+    CHECK(count_of(other_assembly, "CMP R2, R3") == 0u);
+    CHECK(other_assembly.find("CMP R2, R0") < other_assembly.find("CMP R2, R1"));
 }

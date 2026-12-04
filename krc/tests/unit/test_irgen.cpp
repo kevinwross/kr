@@ -434,6 +434,31 @@ TEST_CASE("KR216 keeps a loaded parameter alloca") {
           std::string::npos);
 }
 
+TEST_CASE("KR216 folds constant compare operands into R0 and R1") {
+    const auto generated = generate_for(
+        "int eq_zero(int x) { return x == 0; }\n"
+        "int eq_one(int x) { return x == 1; }\n"
+        "int eq_null(int *p) { return p == 0; }\n"
+        "int eq_other(int a, int b) { return a == b; }\n",
+        krc::target::TargetId::Kr216, false);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr216);
+    krc::backend::Kr216Backend backend(*generated.module, profile,
+                                       krc::backend::OptimizationLevel::O2);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    // A compare against zero or null names R0 and one names R1: the two-byte
+    // compact form. The loaded copy into R3 before each compare is gone.
+    CHECK(assembly->find("CMP R2, R0") != std::string::npos);
+    CHECK(assembly->find("CMP R2, R1") != std::string::npos);
+    CHECK(assembly->find("MOV R3, R0\n    CMP R2, R3") == std::string::npos);
+    CHECK(assembly->find("MOV R3, R1\n    CMP R2, R3") == std::string::npos);
+    // A real register operand still reaches the compare through the scratch.
+    CHECK(assembly->find("CMP R2, R3") != std::string::npos);
+}
+
 TEST_CASE("KR232 emits a global's declared alignment") {
     const auto generated = generate_for(
         "char narrow = 1;\n"
