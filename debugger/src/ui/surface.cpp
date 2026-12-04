@@ -631,6 +631,9 @@ struct DebuggerSurface::Impl {
         // and an explicit edit stops treating it as a default.
         bool name_pristine = true;
         int source_cursor = 0;
+        // First source row visible in the fixed row window; a project can have
+        // more source files than the wizard can draw at once.
+        int source_scroll = 0;
         int target_cursor = 0;
         std::string error;
     };
@@ -1366,6 +1369,15 @@ void DebuggerSurface::Impl::recompute_layout() {
     layout.wizard_source_count = std::min(
         layout.wizard_source_count,
         std::max(0, (wizard_footer_y - 44 - wizard_source_y) / 22));
+    // The row rectangles are a fixed-size array; the visible row count must be
+    // clamped to it or a large folder overruns the array during draw/hit.
+    layout.wizard_source_count = std::min(
+        layout.wizard_source_count,
+        static_cast<int>(layout.wizard_source_rows.size()));
+    const int max_source_scroll = std::max(
+        0, static_cast<int>(wizard.sources.size()) - layout.wizard_source_count);
+    wizard.source_scroll = std::min(std::max(0, wizard.source_scroll),
+                                    max_source_scroll);
 
     // The project manager editor is a modal card like the wizard. Its tab strip
     // and action buttons are fixed; the content rows are the active tab's rows,
@@ -3083,6 +3095,7 @@ void DebuggerSurface::Impl::wizard_rescan_sources() {
         wizard.sources.push_back(std::move(row));
     }
     wizard.source_cursor = 0;
+    wizard.source_scroll = 0;
 }
 
 int DebuggerSurface::Impl::wizard_selected_source_count() const {
@@ -3321,13 +3334,26 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
     }
     if (wizard.page == 1) {
         const int count = static_cast<int>(wizard.sources.size());
+        const auto keep_cursor_visible = [&]() {
+            if (wizard.source_cursor < wizard.source_scroll) {
+                wizard.source_scroll = wizard.source_cursor;
+            } else if (layout.wizard_source_count > 0 &&
+                       wizard.source_cursor >=
+                           wizard.source_scroll + layout.wizard_source_count) {
+                wizard.source_scroll =
+                    wizard.source_cursor - layout.wizard_source_count + 1;
+            }
+            recompute_layout();
+        };
         if (event.key == platform::key::Up && count > 0) {
             wizard.source_cursor = std::max(0, wizard.source_cursor - 1);
+            keep_cursor_visible();
             return true;
         }
         if (event.key == platform::key::Down && count > 0) {
             wizard.source_cursor =
                 std::min(count - 1, wizard.source_cursor + 1);
+            keep_cursor_visible();
             return true;
         }
         if (event_character(event) == ' ') {
@@ -3385,10 +3411,14 @@ void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
     }
     if (wizard.page == 1) {
         for (int index = 0; index < layout.wizard_source_count; ++index) {
+            const int source_index = wizard.source_scroll + index;
+            if (source_index >= static_cast<int>(wizard.sources.size())) {
+                break;
+            }
             if (layout.wizard_source_rows[static_cast<std::size_t>(index)]
                     .contains(event.x, event.y)) {
-                wizard.source_cursor = index;
-                wizard_toggle_source(index);
+                wizard.source_cursor = source_index;
+                wizard_toggle_source(source_index);
                 return;
             }
         }
@@ -3494,16 +3524,20 @@ void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
                         ui::theme::kDim, FontRole::MonoSmall);
         } else {
             for (int index = 0; index < layout.wizard_source_count; ++index) {
+                const int source_index = wizard.source_scroll + index;
+                if (source_index >= static_cast<int>(wizard.sources.size())) {
+                    break;
+                }
                 const Rect row =
                     layout.wizard_source_rows[static_cast<std::size_t>(index)];
-                const bool current = wizard.source_cursor == index;
+                const bool current = wizard.source_cursor == source_index;
                 if (current) {
                     canvas.frame(row, ui::theme::kAccent);
                 }
                 canvas.text(row.x + 6, row.y + 3,
-                            clip(rows[static_cast<std::size_t>(index)],
+                            clip(rows[static_cast<std::size_t>(source_index)],
                                  row.width - 12, FontRole::MonoSmall),
-                            wizard.sources[static_cast<std::size_t>(index)]
+                            wizard.sources[static_cast<std::size_t>(source_index)]
                                     .selected
                                 ? ui::theme::kText
                                 : ui::theme::kDim,

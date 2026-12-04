@@ -1882,6 +1882,44 @@ KRDBG_TEST(surface_new_project_wizard_scans_and_selects_sources) {
     CHECK_EQ(targets.at(2), std::string("[x] kr232"));
 }
 
+// A real project can have more source files than the wizard's fixed visible-row
+// array. Opening the SOURCES page must clamp the visible rows instead of
+// indexing past that array while drawing or hit-testing.
+KRDBG_TEST(surface_new_project_wizard_handles_more_sources_than_visible_rows) {
+    SurfaceTempDir directory;
+    for (int index = 0; index < 12; ++index) {
+        directory.write("src/source" + std::to_string(index) + ".cpp",
+                        "int value(void) { return 0; }\n");
+    }
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(scene, root);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 12U);
+    const SurfaceLayout& layout = scene.surface->layout();
+    CHECK(layout.wizard_source_count > 0);
+    CHECK(layout.wizard_source_count <=
+          static_cast<int>(layout.wizard_source_rows.size()));
+    CHECK(scene.render_hash() != 0U);
+
+    // Keyboard navigation reaches rows below the fixed visible window and the
+    // list scrolls instead of silently leaving them unreachable.
+    for (int index = 0; index < 11; ++index) {
+        CHECK(scene.send_key(krdbg::platform::key::Down));
+    }
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 12);
+    const std::string last_row =
+        scene.surface->project_wizard_source_rows().at(11);
+    CHECK(scene.send_key(' '));
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 11);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().at(11),
+             "[ ] " + last_row.substr(4));
+}
+
 // CREATE writes a valid project.krproj through the shared model, records the root
 // with the host and leaves the PROJECTS row behind in the chooser.
 KRDBG_TEST(surface_new_project_wizard_creates_a_valid_project) {
