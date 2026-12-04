@@ -70,12 +70,18 @@ std::unique_ptr<krdbg::IDebugTarget> take_target(Loaded& loaded) {
     return std::move(loaded.program.target);
 }
 
-// A recorded source path such as "tests/fixtures/kr232/src/x.cpp" resolved
-// against this repository first and the sibling KRCompiler tree second (the
-// existing crt0/startrekng records use that tree).
+// A recorded source path such as
+// "debugger/tests/fixtures/kr232/src/x.cpp" resolves from the checkout root,
+// which is the debugger's default source root. KRDBG_SOURCE_ROOT names the
+// debugger component directory; the recorded paths were produced by
+// regenerate.ps1 compiling from the checkout root.
+std::filesystem::path repository_root() {
+    return std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path();
+}
+
 std::filesystem::path resolve_source(std::string_view recorded) {
     const std::filesystem::path roots[] = {
-        std::filesystem::path(KRDBG_SOURCE_ROOT),
+        repository_root(),
         std::filesystem::path(KRDBG_SOURCE_ROOT) / ".." / "krcompiler"};
     for (const std::filesystem::path& root : roots) {
         std::error_code error;

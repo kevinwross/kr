@@ -10,9 +10,10 @@ The merged tree's authoritative documents live at the repository root:
 | [README.md](../README.md) | what the tree is, how to build, gate and release it |
 | [AGENTS.md](../AGENTS.md) | standing instructions for working in the tree |
 | [docs/dbg-command.md](dbg-command.md) | the in-VM debugger command: design, milestones and decisions |
+| [docs/code-size.md](code-size.md) | the checked code-size measurement: audit source set, metrics and baseline |
 | [p0-checklist.md](../p0-checklist.md) | P0's execution checklist |
 | [p0/](../p0/) | P0 working papers, including the frozen parity corpus |
-| [scripts/](../scripts/) | the gate entry points (`gate-windows.ps1`, `gate-linux.sh`), `doctor`, the row-count table, and the release/verify scripts |
+| [scripts/](../scripts/) | the gate entry points (`gate-windows.ps1`, `gate-linux.sh`), `doctor`, the row-count table, the code-size measurement, and the release/verify scripts |
 
 ## Quarantined component documentation
 

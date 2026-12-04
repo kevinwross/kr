@@ -1,25 +1,38 @@
 # KR32 M3 fixture
 
-`m3.kr32` is a deterministic 5747-byte KR32 executable built with `krc` and
-`krld` from KRCompiler at `47fa4e5` or later. It carries a `.kdbg` section used
-by the krdbg KR32 adapter tests.
+`m3.kr32` is a deterministic KR32 executable built with `krc` and `krld` from
+this tree. It carries a `.kdbg` section used by the krdbg KR32 adapter tests.
 
 - Source: `m3.c`
-- Runtime: `crt0.s` from KRCompiler `targets/kr32/runtime/`, plus `getchar.s`
-  here; no libc is linked.
-- Source path recorded in KDBG: `tests/fixtures/kr32/m3.c`
-- SHA-256: `84CC57C417A2C4BD3931DC0E996A8CD518057545794F13869E79CC0F52E73AF0`
-- Rebuild command: `tests/fixtures/kr32/regenerate.ps1`
+- Runtime: `krc/targets/kr32/runtime/crt0.s`, plus `getchar.s` here; no libc is
+  linked.
+- Source path recorded in KDBG: `debugger/tests/fixtures/kr32/m3.c` (relative
+  to the checkout root, the debugger's default source root)
+- SHA-256: `558B849DD4B08D0AF2C157C1A032667F0DB1AF04B2C857FB9630255E861E24E7`
+- Rebuild command: `debugger/tests/fixtures/kr32/regenerate.ps1`
 
-The image is checked in. The script rebuilds it. The script accepts:
+The image is checked in. The script rebuilds it from the checkout root and
+names the source relative to that root, so the recorded path resolves from a
+checkout without `--source-root`. `KRC`, `KRLD` and `KRC_SYSROOT` default to the
+Windows Debug component build; set them for another build:
 
 ```powershell
-$env:KRDBG_KRC = "path/to/krc.exe"
-$env:KRDBG_KRLD = "path/to/krld.exe"
-$env:KRDBG_SYSROOT = "path/to/krc-install/share/krc/sysroot"
-$env:KRDBG_KR32_RUNTIME = "path/to/KRCompiler/targets/kr32/runtime"
-./tests/fixtures/kr32/regenerate.ps1
+$env:KRC = "build/windows-msvc-debug/krc/host/bin/Debug/krc.exe"
+$env:KRLD = "build/windows-msvc-debug/krc/host/bin/Debug/krld.exe"
+$env:KRC_SYSROOT = "build/windows-msvc-debug/krc/stage/sysroot"
+./debugger/tests/fixtures/kr32/regenerate.ps1
 ```
 
-Run it from the repository root. The script writes `m3.kr32` in this directory;
-a second run produces the same SHA-256.
+`CheckFixtureDrift.cmake` rebuilds the image and compares it byte for byte, and
+checks that every recorded source path resolves from the checkout root. It runs
+anywhere CMake and the compiler do, and as the CTest row
+`krdbg_kr32_fixtures_match_source` when the root build provides `krc` and
+`krld`:
+
+```powershell
+cmake -DKRC="$env:KRC" -DKRLD="$env:KRLD" `
+      -DSYSROOT="$env:KRC_SYSROOT" `
+      -DFIXTURE_DIR="C:/Users/kevin/repos/kr/debugger/tests/fixtures/kr32" `
+      -DWORK="build/kr32-fixture-drift" `
+      -P debugger/tests/fixtures/kr32/CheckFixtureDrift.cmake
+```

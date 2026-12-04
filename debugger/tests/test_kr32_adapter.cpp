@@ -18,9 +18,17 @@
 
 namespace {
 
+// The fixture records its source path relative to the checkout root, and the
+// debugger's default source root is that checkout root, so a test resolves it
+// the way the demo does by default. KRDBG_SOURCE_ROOT names the debugger
+// component directory.
+std::string repository_root() {
+    return std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path().string();
+}
+
 krdbg::kr32adapter::Options fixture_options() {
     krdbg::kr32adapter::Options options;
-    options.source_roots = {std::string(KRDBG_SOURCE_ROOT)};
+    options.source_roots = {repository_root()};
     return options;
 }
 
@@ -157,6 +165,14 @@ KRDBG_TEST(kr32_adapter_breakpoint_step_locals_stack_and_globals) {
 
     const krdbg::StopResult in_add = session.step(krdbg::StepMode::LineIn);
     CHECK(in_add.kind == krdbg::StopKind::Retired);
+    line = session.line_at(session.pc());
+    CHECK(line != nullptr);
+    // The producer records `add`'s definition line at its entry instruction, so
+    // LineIn stops there before the prologue has built the frame. Cross the
+    // prologue to the body's first line, where unwinding finds the caller.
+    CHECK_EQ(line->line, 13U);
+    const krdbg::StopResult in_body = session.run_to_line(source, 14);
+    CHECK(in_body.kind == krdbg::StopKind::Retired);
     line = session.line_at(session.pc());
     CHECK(line != nullptr);
     CHECK_EQ(line->line, 14U);

@@ -21,55 +21,57 @@ sources, not hand-made:
 
 `display.kr232` links fixture-only SYS trampolines (`display_io.s`) rather than the full C runtime, so it stays small and so the image carries no host-specific sysroot path.
 
-The symbol fixtures' sources live in `tests/fixtures/kr232/src/` and their
-assertions are in `tests/test_kr232_symbols.cpp`. Each image links `crt0` only
-(no libc), so the symbol images are 2-24 KB. The symbol fixtures are compiled
-`-O0` for deterministic stepping except `promoted_o1.kr232`, which is `-O1`;
-The fixtures pin `-O0`/`-O1` explicitly; `krc`'s default is `-O2`.
+The symbol fixtures' sources live in `debugger/tests/fixtures/kr232/src/` and
+their assertions are in `tests/test_kr232_symbols.cpp`. Each image links `crt0`
+only (no libc), so the symbol images are 2-24 KB. The symbol fixtures are
+compiled `-O0` for deterministic stepping except `promoted_o1.kr232`, which is
+`-O1`; The fixtures pin `-O0`/`-O1` explicitly; `krc`'s default is `-O2`.
 
 `host_build.c` is a source file compiled at test time by
 `tests/test_host_build.cpp`; it is not a fixture container.
 
 ## Regenerate
 
-From the repository root, with `krc` and `krld` built from the matching
-KRCompiler revision (the staged compiler tree used for this work is
-`build/krc-new-prefix`, which also carries the sysroot) and `KR232_SOURCE`
-pointing at the kr232 checkout:
+From the repository root, with `krc` and `krld` from the matching tree revision.
+`KRC`, `KRLD` and `KRC_SYSROOT` default to the Windows Debug component build;
+the runtime and kernel sources come from this tree's `krc/` and `vm/kr232/`:
 
 ```powershell
-$env:KRC = "build/krc-new-prefix/bin/krc.exe"
-$env:KRLD = "build/krc-new-prefix/bin/krld.exe"
-$env:KR232_SOURCE = "../kr232"
-./tests/fixtures/kr232/regenerate.ps1
+$env:KRC = "build/windows-msvc-debug/krc/host/bin/Debug/krc.exe"
+$env:KRLD = "build/windows-msvc-debug/krc/host/bin/Debug/krld.exe"
+$env:KRC_SYSROOT = "build/windows-msvc-debug/krc/stage/sysroot"
+./debugger/tests/fixtures/kr232/regenerate.ps1
 ```
 
-The script writes the containers here with forward-slash source paths so a
-Windows build and a Linux build record the same paths. `CheckFixtureDrift.cmake`
-rebuilds them when `KRDBG_KR232_KRC` and `KRDBG_KR232_KRLD` are set and compares
-the result byte for byte; it runs anywhere CMake and the compiler do:
+Every compile runs from the checkout root and names the source relative to it,
+so a Windows build and a Linux build record the same forward-slash paths, and a
+recorded path resolves from the checkout root (the debugger's default source
+root) without `--source-root`. `CheckFixtureDrift.cmake` rebuilds the images,
+compares them byte for byte, and checks that every recorded source path resolves
+from the checkout root. It runs anywhere CMake and the compiler do, and as the
+CTest row `krdbg_kr232_fixtures_match_source` when the root build provides
+`krc` and `krld`:
 
 ```powershell
 cmake -DKRC="$env:KRC" -DKRLD="$env:KRLD" `
-      -DSOURCES="C:/Users/kevin/repos/krcompiler" `
-      -DKR232="C:/Users/kevin/repos/kr232" `
-      -DFIXTURE_DIR="C:/Users/kevin/repos/krdbg/tests/fixtures/kr232" `
-      -DWORK="build/fixture-drift" `
-      -P tests/fixtures/kr232/CheckFixtureDrift.cmake
+      -DSYSROOT="$env:KRC_SYSROOT" `
+      -DFIXTURE_DIR="C:/Users/kevin/repos/kr/debugger/tests/fixtures/kr232" `
+      -DWORK="build/kr232-fixture-drift" `
+      -P debugger/tests/fixtures/kr232/CheckFixtureDrift.cmake
 ```
 
 On WSL the same check runs from the ext4 mirror (never from `/mnt/c`) with the
 mirror's krc/krld, and the adapter build runs the tests:
 
 ```sh
-sh ../krcompiler/scripts/kr-mirror.sh krdbg
-cd ~/mirrors/krdbg
-ctest --test-dir build/kr232-debugger -R "kr232_symbols|fixtures_match_source" \
+sh ../krcompiler/scripts/kr-mirror.sh kr
+cd ~/mirrors/kr
+ctest --test-dir build/team-tooling-batch -R "kr232_symbols|fixtures_match_source" \
       --output-on-failure
 ```
 
 A change to a fixture source, or a compiler revision that changes the emitted
-debug records, means: rebuild the prefix, run `regenerate.ps1` here, run the
+debug records, means: rebuild the tools, run `regenerate.ps1` here, run the
 drift check, and re-record any rendered golden the new image changes. The
 `krdbg_kr232_startrekng_golden` hash is per host toolchain because that image is
 built by `scripts/build-startrekng-kr232.ps1`, not committed; re-record both

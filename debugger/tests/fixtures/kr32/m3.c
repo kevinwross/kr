@@ -1,7 +1,7 @@
 /* KR32 integration fixture for krdbg M3.
- * Built with krc + krld from KRCompiler at 47fa4e5 or later; see
- * tests/fixtures/kr32/regenerate.ps1. No libc: crt0 supplies putchar and the
- * second assembly file supplies getchar, so the image stays small. */
+ * Built with this tree's krc + krld from the checkout root; see
+ * debugger/tests/fixtures/kr32/regenerate.ps1. No libc: crt0 supplies putchar
+ * and the second assembly file supplies getchar, so the image stays small. */
 
 struct Point {
     int x;

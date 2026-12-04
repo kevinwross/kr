@@ -233,43 +233,45 @@ if(KRDBG_BUILD_TESTS)
         # render the resolved source path, so the frame hash differs between
         # Windows and Linux; each platform records its own value (the settings
         # state has no path-bearing text and stays cross-platform).
+        #
+        # The expected hash is read by `check_frame_hash.cmake` at test time, not
+        # with `file(READ)` here: a configure-time read meant an edited `.hash`
+        # kept comparing against the old number until the next configure.
         if(WIN32)
-            set(_kr232_breakpoint_golden goldens/kr232-breakpoint.hash)
-            set(_kr232_variables_golden goldens/kr232-variables.hash)
+            set(_kr232_breakpoint_golden
+                "${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-breakpoint.hash")
+            set(_kr232_variables_golden
+                "${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-variables.hash")
         else()
-            set(_kr232_breakpoint_golden goldens/kr232-breakpoint-linux.hash)
-            set(_kr232_variables_golden goldens/kr232-variables-linux.hash)
+            set(_kr232_breakpoint_golden
+                "${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-breakpoint-linux.hash")
+            set(_kr232_variables_golden
+                "${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-variables-linux.hash")
         endif()
-        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_kr232_breakpoint_golden}"
-             KRDBG_KR232_BREAKPOINT_HASH)
-        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-settings.hash"
-             KRDBG_KR232_SETTINGS_HASH)
-        string(STRIP "${KRDBG_KR232_BREAKPOINT_HASH}" KRDBG_KR232_BREAKPOINT_HASH)
-        string(STRIP "${KRDBG_KR232_SETTINGS_HASH}" KRDBG_KR232_SETTINGS_HASH)
         add_test(NAME krdbg_kr232_breakpoint_golden
-            COMMAND krdbg_demo --headless
-                --kr232 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/session.kr232"
-                --break-line 5 --no-stop-at-main)
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DHASH_FILE=${_kr232_breakpoint_golden}
+                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/session.kr232|--break-line|5|--no-stop-at-main"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
         set_tests_properties(krdbg_kr232_breakpoint_golden PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            PASS_REGULAR_EXPRESSION "frame hash ${KRDBG_KR232_BREAKPOINT_HASH}")
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         add_test(NAME krdbg_kr232_settings_golden
-            COMMAND krdbg_demo --headless
-                --kr232 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/loaded.kr232"
-                --state settings --no-stop-at-main)
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DHASH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-settings.hash
+                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/loaded.kr232|--state|settings|--no-stop-at-main"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
         set_tests_properties(krdbg_kr232_settings_golden PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            PASS_REGULAR_EXPRESSION "frame hash ${KRDBG_KR232_SETTINGS_HASH}")
-        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_kr232_variables_golden}"
-             KRDBG_KR232_VARIABLES_HASH)
-        string(STRIP "${KRDBG_KR232_VARIABLES_HASH}" KRDBG_KR232_VARIABLES_HASH)
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         add_test(NAME krdbg_kr232_variables_golden
-            COMMAND krdbg_demo --headless
-                --kr232 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/aggregate.kr232"
-                --no-stop-at-main --click 8,753 --click 8,769)
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DHASH_FILE=${_kr232_variables_golden}
+                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/aggregate.kr232|--no-stop-at-main|--click|8,753|--click|8,769"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
         set_tests_properties(krdbg_kr232_variables_golden PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-            PASS_REGULAR_EXPRESSION "frame hash ${KRDBG_KR232_VARIABLES_HASH}")
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
     if(KRDBG_KR216_ADAPTER)
         # The kr216 adapter's tests are their own binary for the same reason as
@@ -354,18 +356,31 @@ if(KRDBG_BUILD_TESTS)
 # Canonical roots for the fixture-drift rows: a process working directory
 # must not contain `..` segments.
 file(REAL_PATH "${PROJECT_SOURCE_DIR}/../krc" KRDBG_KRC_SOURCE_ROOT)
-file(REAL_PATH "${PROJECT_SOURCE_DIR}/../vm/kr232" KRDBG_KR232_SOURCE_ROOT)
-file(REAL_PATH "${PROJECT_SOURCE_DIR}/../vm/kr216" KRDBG_KR216_SOURCE_ROOT)
+# The drift checkers compile with the build's staged sysroot when the root
+# configure exports it; a standalone debugger configure falls back to the
+# in-tree target headers.
+if(DEFINED KRC_SYSROOT)
+    set(KRDBG_FIXTURE_SYSROOT "${KRC_SYSROOT}")
+else()
+    file(REAL_PATH "${PROJECT_SOURCE_DIR}/../krc/sysroot" KRDBG_FIXTURE_SYSROOT)
+endif()
 
     # The committed fixtures are the compiler's output; when the in-tree compiler
     # is present the rows rebuild them and compare byte for byte.
     if(TARGET krc AND TARGET krld)
+        add_test(NAME krdbg_kr32_fixtures_match_source
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSYSROOT=${KRDBG_FIXTURE_SYSROOT}
+                    -DFIXTURE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32
+                    -DWORK=${CMAKE_BINARY_DIR}/kr32-fixture-drift
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/CheckFixtureDrift.cmake)
         add_test(NAME krdbg_kr232_fixtures_match_source
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
                     -DKRLD=$<TARGET_FILE:krld>
-                    -DSOURCES=${KRDBG_KRC_SOURCE_ROOT}
-                    -DKR232=${KRDBG_KR232_SOURCE_ROOT}
+                    -DSYSROOT=${KRDBG_FIXTURE_SYSROOT}
                     -DFIXTURE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232
                     -DWORK=${CMAKE_BINARY_DIR}/fixture-drift
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/CheckFixtureDrift.cmake)
