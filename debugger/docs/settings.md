@@ -1,10 +1,10 @@
 # Settings
 
 krdbg renders one schema-driven settings dialog over every component: the VM
-(D layer), the compiler, linker and assembler providers, the debugger's source
-settings, and the debugger's own presentation preferences. This page describes
-the files, format, layers, per-target defaults and current limits. `PLAN.md`
-§4.10 is the design of record.
+capability provider, the compiler, linker and assembler providers, the
+debugger's source settings, and the debugger's presentation preferences. This
+page describes the files, format, layers, per-target defaults and the dialog's
+own conventions. `PLAN.md` §4.10 is the design of record.
 
 ## Files
 
@@ -23,13 +23,14 @@ The project file is discovered from the path being debugged: the first
 `.krdbg/settings.json` found by walking up from the loaded source or image (or
 the configured workspace/source root) to the filesystem root. The loaded path's
 directory is the start when the path is a directory. Saving never touches the
-project file; the dialog's `SAVE: PROJ` layer applies the change to the session
-and reports that the project file is read-only.
+project file. The dialog's `SAVE: PROJ` layer applies the change to the running
+session, reports that the project file is read-only, and leaves the file's bytes
+unchanged.
 
 ## Format
 
 One JSON document with a `shared` section and one section per stable target id
-(`kr32`, `kr16`, `kr216`, `kr232`; a source load uses its build target):
+(`kr32`, `kr216`, `kr232`; a source load uses its build target):
 
 ```json
 {
@@ -40,15 +41,15 @@ One JSON document with a `shared` section and one section per stable target id
   },
   "targets": {
     "kr232": {
-      "values": {"cc.optimization": "-O2", "dbg.source_roots": ["../krcompiler"]},
+      "values": {"cc.optimization": "-O2", "dbg.source_roots": ["../krc"]},
       "origins": {"cc.optimization": "user", "dbg.source_roots": "user"}
     }
   }
 }
 ```
 
-- A descriptor carries a `scope`: `shared` for app-level settings (the target
-  selectors, presentation preferences), `target` for everything that depends on
+- A descriptor carries a `scope`: `shared` for app-level settings (the one target
+  selector, presentation preferences), `target` for everything that depends on
   the VM. An unset or unknown scope is `target`, so a new VM setting cannot
   become global by accident.
 - Values are written to the section their descriptor's scope names. The user
@@ -62,6 +63,35 @@ One JSON document with a `shared` section and one section per stable target id
   target section is retained as loaded and written back, so a newer host's
   targets are not destroyed by an older save.
 - Files are UTF-8 JSON. Section and value order in the file is not significant.
+
+## The one build target
+
+`cc.target` is the only target selector. Its choices are the tree's runnable
+targets — `kr32`, `kr216` and `kr232` — and it is `shared`, so the dialog shows
+one row instead of a per-tool duplicate. kr16 is out of scope for this tree and
+kr64 has no code generator, so neither is a choice.
+
+The program on screen is authoritative. Once an image is loaded (or a source is
+built), the host drops a persisted selection that contradicts the loaded
+program's machine and says so on its error channel; the dialog then reports the
+target with the role that fixed it:
+
+- `target: kr232 (loaded image)` in the header, and `kr232 (loaded image)` beside
+  the target row, while a loaded image fixed the machine;
+- `(source build)` when the loaded program came from a source build;
+- `(next build)` before the first load, when the row really is the choice for
+  the next source build.
+
+The target row is editable only in that last state. While a program is loaded it
+is a report: clicking it, typing over it, or Delete does not change it, because
+the host would discard a contradicting persisted value anyway.
+
+A user or project document written by an older host still carries the retired
+duplicate `vm.target`, or a `cc.target` in a target section (including a dead
+`kr16` section). Loading normalises those: a valid value is promoted to the one
+shared `cc.target` with a diagnostic, and an unsupported value (kr16, kr64, a
+typo) is dropped with a diagnostic. The document is only rewritten when the host
+next saves; until then the file keeps its bytes.
 
 ## Layers and precedence
 
@@ -83,10 +113,61 @@ replace the previous target's and its defaults replace the global ones.
 
 `--set ID=VALUE` writes a `target` setting to the active target's section (or to
 `shared` when no target is known yet) and a `shared` setting to `shared`. It
-saves the user document immediately. `--target NAME` chooses the active target
-before the first load, so `--target kr232 --set dbg.source_roots=...` writes the
-kr232 section; a source loaded with `--load` switches to the target it was built
-for and re-applies that section.
+saves the user document immediately. `--target NAME` chooses the next build
+target before the first load, so `--target kr216 --set dbg.source_roots=...`
+writes the kr216 section; a source loaded with `--load` switches to the target
+it was built for and re-applies that section. An explicit `--set cc.target=...`
+also becomes the build target from then on.
+
+The external contract for scripts is `krdbg_settings --describe-settings` and
+`krdbg_settings --settings <file.json>` (schema and typed values without the UI).
+
+## The dialog
+
+- The **group list** only names groups the current filter can put a row in. A
+  group left empty by a retired setting (the old guest `Environment` group) is
+  not offered, and a group whose settings are all advanced is hidden while
+  `ADV` is off.
+- **ADV: OFF/ON** hides and shows descriptors marked `advanced` (today
+  `ld.base`, whose value is inert for kr232 and kr216, and `ui.com_input_cap`).
+- The **search** box filters by id, label and description across every group.
+- A row's badge is its origin: `D` is the code/target default, `U` the user
+  document, `P` the project document. The legend under the group list names the
+  three letters in the same colours the rows use.
+- A red `*` means the value needs a **restart/reload** to take effect; it is not
+  a "modified" marker. The legend spells that out.
+- A `read-only` target capability shows `(read-only)` after its value and cannot
+  be edited or cleared. A capability the active machine does not report (the
+  schema's 0/empty sentinel for its type) is not listed at all, so the dialog
+  never presents an unreported fact as a working value. A boolean capability is
+  always listed: `false` is a reported "no such device", not "not reported".
+- `SAVE: USER` / `SAVE: PROJ` picks the layer the next APPLY writes; the project
+  layer is session-only (see Files).
+
+## Settings that reach the tools
+
+The dialog publishes only settings a consumer reads:
+
+| Id | Reaches |
+|---|---|
+| `cc.target` | `krc --target=...` for the next source build; the loaded image's machine is authoritative. |
+| `cc.optimization` | `krc -O0/-O1/-O2`; `-O2` is the compiler default and is left off the command line. |
+| `cc.defines` | `krc -DNAME` or `-DNAME=VALUE`, in list order. The host composes the flags; the focused tests assert the composed command line (the compiler-side `-D` option is the parallel krc change). |
+| `cc.include_paths` | `krc -I<dir>`, in list order; the end-to-end host-build test compiles a header only the configured path can find. |
+| `ld.base` | `krld --base=...` for a kr32 image only; a kr232 container records its own base and a kr216 image is self-addressed, so the value is inert there. |
+| `ld.entry` | `krld --entry=...`. |
+| `ld.map` | `krld --map=<image>.map`. |
+| `ld.gc_sections` | `krld --gc-sections`. |
+| `as.listing` | `krc -l` on every compile, writing a listing beside each object. |
+| `dbg.source_roots` | The extra directories used to resolve recorded source paths. |
+| `dbg.stop_at_main`, `dbg.instruction_limit` | The run-into-main and instruction-budget behaviour of the loaded program. |
+| `vm.time_slice` | Instructions between screen updates while running (an instruction budget, not a wall-clock interval). |
+| `ui.*` | The live presentation preferences below. |
+
+Settings no consumer reads are not published: the old Warnings, Debug-info,
+Strip, assembler-syntax, assembler-base and guest-environment controls are gone,
+because krc/krld have no switch for them and the machines have no guest
+environment. A control nobody reads is worse than no control.
 
 ## The target-defaults table
 
@@ -97,42 +178,38 @@ eventually. Each row names its class and carries a provenance string.
 
 | Class | Meaning |
 |---|---|
-| `Capability` | A guest-visible fact the target fixes. Its descriptor is read-only: shown in the dialog, never written to a settings document and never overridable. |
+| `Capability` | A guest-visible fact the target fixes. Its descriptor is read-only: shown in the dialog when reported, never written to a settings document and never overridable. |
 | `Device` | An emulated-device setting the VM API lets the host change. Editable and stored per target when such a setting exists; no VM exposes one today. |
 | `Setting` | A default the host owns for the target (compiler level, linker base, instruction slice). |
 
 Only values that are known are listed. A developer's source-tree path or a
 machine-specific memory size belongs in user or project settings, never in the
-table. A target with no row for a setting uses the descriptor's default, and a
-capability value of `0`, `false` or empty means "this target does not report
-it" unless the capability's description names it.
+table. A target with no row for a setting uses the descriptor's default, and the
+dialog hides an unreported capability rather than showing its sentinel.
 
-Current rows:
+Current rows (from `target_defaults()`):
 
-- `kr32`: `-O1`; `ld.base`/`as.base` `0x10000`; `vm.time_slice` 100000;
-  capabilities: 32-bit pointers, RAM 128 MiB, keyboard FIFO 64, serial-tty input
-  with a 4096-byte RX buffer, framebuffer aperture 32 MiB, default reset mode
-  1920x1080, terminal scrollback 256 lines, video device.
-- `kr16`: `-O1`; `ld.base`/`as.base` `0x100`; `vm.time_slice` 200000 (see
-  below); capabilities: 16-bit pointers, 64 KiB address space with 60 KiB usable
-  RAM, keyboard FIFO 64, output-only console (no input queue), no framebuffer or
-  video device.
-- `kr216`: `-O0` at bring-up (owner to confirm; `-O1` is measured, not
-  assumed); `ld.base` `0x200`; capabilities: 16-bit pointers, 64 KiB address
-  space, console at `0xFF00`/`0xFF02`/`0xFF04` with input, no framebuffer or
-  video device.
-- `kr232`: `-O2`; `vm.time_slice` 100000 (krdbg's own choice — kr232 has no
-  equivalent project setting); capabilities: console input queue 16, keyboard
-  FIFO 64, framebuffer aperture 32 MiB, default Frame 800x600 with a 3200-byte
-  stride in XRGB8888, maximum mode 1920x1080, terminal 80x30, committed-frame
-  video only, one cycle per retired instruction, all devices mandatory, RAM
-  256 MiB.
+- `kr32`: `cc.target` kr32, `cc.optimization` `-O2`, `ld.base` `0x10000`,
+  `vm.time_slice` 100000; capabilities: 32-bit pointers, 128 MiB guest RAM,
+  keyboard FIFO 64, serial-terminal console with a 4096-byte RX buffer,
+  framebuffer aperture 32 MiB, default reset mode 1920x1080, terminal scrollback
+  256 lines, video device.
+- `kr216`: `cc.target` kr216, `cc.optimization` `-O2`, `ld.base` `0x200` (inert;
+  a kr216 image is self-addressed); capabilities: 16-bit pointers, 64 KiB
+  address space, console at `0xFF00`/`0xFF02`/`0xFF04` with input, no framebuffer
+  or video device.
+- `kr232`: `cc.target` kr232, `cc.optimization` `-O2`, `vm.time_slice` 100000
+  (krdbg's own choice — kr232 has no equivalent project setting); capabilities:
+  console input queue 16, keyboard FIFO 64, framebuffer aperture 32 MiB, default
+  Frame 800x600 with a 3200-byte stride in XRGB8888, maximum mode 1920x1080,
+  terminal 80x30, committed-frame video only, one cycle per retired instruction,
+  all devices mandatory, RAM 256 MiB.
 
 ### Optimization
 
 `cc.optimization` accepts `-O0`, `-O1` and `-O2`, and the demo host passes the
-resolved level into the source build (`BuildOptions::optimization` → `krc`), so a
-target default is not inert. `src/host/build_chain.cpp` rejects any other level
+resolved level into the source build (`BuildOptions::optimization` → `krc`), so
+the setting is not inert. `src/host/build_chain.cpp` rejects any other level
 before starting the compiler.
 
 The default is `-O2` for every target — it is also the compiler's default, so the
@@ -143,8 +220,8 @@ debugging choices:
 - `kr232` and `kr216` keep recorded allocas in their frame slots at `-O2`, so a
   named local remains inspectable; `-O2` may still inline small internal
   functions, which removes their frames and coarsens the line table.
-- `kr32` and `kr16` promote locals at `-O2`; selecting `-O1` (or `-O0`) keeps the
-  recorded frame-slot guarantee for promotion-sensitive debugging.
+- `kr32` promotes locals at `-O2`; selecting `-O1` (or `-O0`) keeps the recorded
+  frame-slot guarantee for promotion-sensitive debugging.
 
 ## Presentation preferences
 
@@ -153,7 +230,8 @@ startup and after `APPLY`, and a change re-renders the current session (layout
 metrics follow the font scale). Defaults: COM scrollback 5000 lines, COM input
 cap 4096 bytes (candidate, low confidence, owner to confirm), video pop-out
 window 640x480, video fit `fit`, and font scale 115% (the base pixel set is the
-canvas's built-in 14/14/15/13 px; the scale is clamped to 100-160%).
+canvas's built-in 14/14/15/13 px; both the surface and the canvas clamp the scale
+to 50-200%).
 
 The DISPLAY pop-out opens at its natural grid size (cols × cell width, rows ×
 cell height) as its client area, is aspect-locked after that, and snaps a
@@ -161,24 +239,20 @@ resize to whole-frame multiples so the glyphs are never fractionally scaled.
 Raising the font scale also enlarges the terminal window instead of fitting it
 back into a fixed 640x480 frame.
 
-`vm.env` was retired in the same change: there is no guest environment in these
-machines, and no consumer ever passed the stored map anywhere.
-
 ## Current limits and owner-to-confirm items
 
-- The font scale is a presentation preference, not a per-machine setting: it is `shared`\n  and changes the pixel size of all four canvas faces together.\n- `vm.time_slice` is an instruction budget per screen update, not a wall-clock
-  interval. krdbg has no wall-clock guard, so kr16's 200000 (its GUI's 8 ms
-  tick) is an approximation, not a time conversion.
-- `ld.base` and `as.base` are inert for kr232: its container records its own
-  base, so the build chain does not pass `--base` for it. Both are marked
-  advanced so they are hidden by default.
+- The font scale is a presentation preference, not a per-machine setting: it is
+  `shared` and changes the pixel size of all four canvas faces together.
+- `vm.time_slice` is an instruction budget per screen update, not a wall-clock
+  interval. krdbg has no wall-clock guard, so a target's slice is an
+  approximation, not a time conversion.
+- `ld.base` is inert for kr232 and kr216 and advanced so it is hidden by
+  default; the dialog still shows it (with its unit) when ADV is on.
 - No VM API exposes a configurable device setting in this host, so the table has
   no `Device` rows. Capability rows are the guest-visible contract, not controls.
-- krdbg's kr16 adapter is BIOS-less while the kr16 VM's command-line defaults
-  BIOS on. krdbg keeps its current behaviour (off); the kr16 owner should
-  confirm which is intended.
-- The surface reads the instruction slice as the qualified `vm.time_slice`; it
-  previously looked up an unqualified `time_slice`, so the setting never applied.
-- A capability row with a `0`/`false`/empty value on a target that has no
-  evidence means "not reported", not "absent". The `Capability` rows above list
-  the evidence that exists today.
+- An unreported capability is hidden, not shown as 0/false/empty; a capability
+  row that is present is a fact the target reports. The `Capability` rows above
+  list the evidence that exists today.
+- The target row cannot be changed while a program is loaded: the loaded
+  program's machine is authoritative, and a contradicting persisted selection is
+  dropped with a diagnostic on load.

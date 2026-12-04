@@ -2,9 +2,14 @@
 
 #include "test_scene.h"
 
+#include <algorithm>
 #include <bit>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 using krdbg::DebuggerSurface;
 using krdbg::platform::Event;
@@ -17,6 +22,79 @@ int center_x(krdbg::Rect rect) { return rect.x + rect.width / 2; }
 int center_y(krdbg::Rect rect) { return rect.y + rect.height / 2; }
 int row_step() {
     return std::max(16, krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall) + 2);
+}
+
+// The settings dialog's fixed interaction metrics (surface.cpp
+// settings_group_height/settings_row_height): a group row is 22 px from
+// dialog.y + 40 and a setting row 24 px from dialog.y + 72. Tests click those
+// slots instead of reading pixels.
+constexpr int kSettingsGroupStep = 22;
+constexpr int kSettingsRowStep = 24;
+
+void open_settings(krdbg::test::TestScene& scene) {
+    const krdbg::Rect gear = scene.surface->layout().toolbar_gear;
+    scene.click(center_x(gear), center_y(gear));
+}
+
+void click_settings_group(krdbg::test::TestScene& scene, int row) {
+    const krdbg::Rect dialog = scene.surface->layout().settings_dialog;
+    scene.click(dialog.x + 20, dialog.y + 40 + row * kSettingsGroupStep + 8);
+}
+
+void click_settings_row(krdbg::test::TestScene& scene, int row) {
+    const krdbg::Rect dialog = scene.surface->layout().settings_dialog;
+    scene.click(dialog.x + 300, dialog.y + 72 + row * kSettingsRowStep + 8);
+}
+
+void click_settings_button(krdbg::test::TestScene& scene, krdbg::Rect button) {
+    scene.click(center_x(button), center_y(button));
+}
+
+void type_settings_text(krdbg::test::TestScene& scene, std::string_view text) {
+    for (char character : text) {
+        scene.send_key(static_cast<int>(
+            static_cast<unsigned char>(character)));
+    }
+}
+
+// A bool setting with the id used as its label.
+krdbg::SettingDescriptor bool_setting(std::string id, std::string group,
+                                      bool default_value,
+                                      bool read_only = false,
+                                      bool requires_restart = false,
+                                      bool advanced = false) {
+    krdbg::SettingDescriptor setting;
+    setting.id = std::move(id);
+    setting.group = std::move(group);
+    setting.label = setting.id;
+    setting.type = krdbg::SettingType::Bool;
+    setting.default_json = default_value ? "true" : "false";
+    setting.read_only = read_only;
+    setting.requires_restart = requires_restart;
+    setting.advanced = advanced;
+    return setting;
+}
+
+// The capability + one-target-selector schema the lock tests share.
+krdbg::SettingsSchema capability_and_target_schema() {
+    krdbg::SettingsSchema schema;
+    schema.groups = {
+        krdbg::SettingsGroup{"vm", "VM", "Machine", 10},
+        krdbg::SettingsGroup{"cc", "Compiler", "Build", 20},
+    };
+    schema.settings.push_back(
+        bool_setting("vm.fixed", "vm", true, /*read_only=*/true));
+    schema.settings.push_back(bool_setting("vm.plain", "vm", true));
+    krdbg::SettingDescriptor target;
+    target.id = "cc.target";
+    target.group = "cc";
+    target.label = "Target";
+    target.type = krdbg::SettingType::Enum;
+    target.default_json = "\"kr32\"";
+    target.choices = {"kr32", "kr216", "kr232"};
+    target.requires_restart = true;
+    schema.settings.push_back(std::move(target));
+    return schema;
 }
 
 } // namespace
@@ -588,6 +666,256 @@ KRDBG_TEST(surface_settings_apply_error_keeps_the_dialog_open) {
     CHECK(scene.click(center_x(reload), center_y(reload)));
     CHECK(!scene.surface->settings_open());
     CHECK_EQ(scene.host.reload_calls, 1);
+}
+
+// The group list names only groups the current filter can put a row in: a
+// retired setting's empty group never appears, and an advanced-only group
+// appears only after ADV: ON. Clicking by slot position proves the mapping.
+KRDBG_TEST(surface_settings_hides_groups_with_no_visible_rows) {
+    krdbg::test::TestScene scene(true);
+    scene.host.schema.groups = {
+        krdbg::SettingsGroup{"run", "Run", "", 10},
+        krdbg::SettingsGroup{"empty", "Empty", "", 15},
+        krdbg::SettingsGroup{"advanced", "Advanced", "", 20},
+    };
+    scene.host.schema.settings.push_back(
+        bool_setting("run.normal", "run", true));
+    scene.host.schema.settings.push_back(
+        bool_setting("advanced.only", "advanced", true, /*read_only=*/false,
+                     /*requires_restart=*/false, /*advanced=*/true));
+    scene.host.values.values["run.normal"] = true;
+    scene.host.values.values["advanced.only"] = true;
+    scene.host.values.origins["run.normal"] = krdbg::SettingOrigin::Default;
+    scene.host.values.origins["advanced.only"] = krdbg::SettingOrigin::Default;
+
+    open_settings(scene);
+    CHECK(scene.surface->settings_open());
+    // With ADV off the only applicable group is Run: row 0 is Run, not the
+    // empty group that sits between the two in the schema.
+    click_settings_group(scene, 0);
+    click_settings_row(scene, 0);
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+    CHECK_EQ(scene.host.apply_calls, 1);
+    CHECK(!std::get<bool>(scene.host.last_applied.values["run.normal"]));
+    // The advanced-only group was not reachable, so its value is untouched.
+    CHECK(std::get<bool>(scene.host.last_applied.values["advanced.only"]));
+
+    // ADV: ON makes the advanced-only group applicable; the empty group still
+    // has no row and must not take the slot.
+    open_settings(scene);
+    click_settings_button(scene, scene.surface->layout().settings_advanced);
+    click_settings_group(scene, 1);
+    click_settings_row(scene, 0);
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+    CHECK(!std::get<bool>(scene.host.last_applied.values["advanced.only"]));
+}
+
+// A fixed capability and the target a loaded program fixed are reports, not
+// controls: clicking or Delete must not change the snapshot the dialog applies.
+KRDBG_TEST(surface_settings_read_only_and_authoritative_rows_do_not_edit) {
+    krdbg::test::TestScene scene(true);
+    scene.host.schema = capability_and_target_schema();
+    scene.host.values.values["vm.fixed"] = true;
+    scene.host.values.values["vm.plain"] = true;
+    scene.host.values.values["cc.target"] = std::string("kr32");
+    scene.host.values.origins["vm.fixed"] = krdbg::SettingOrigin::Default;
+    scene.host.values.origins["vm.plain"] = krdbg::SettingOrigin::Default;
+    scene.host.values.origins["cc.target"] = krdbg::SettingOrigin::Default;
+
+    open_settings(scene);
+    click_settings_group(scene, 0);
+    click_settings_row(scene, 0);  // the read-only capability: no toggle
+    click_settings_row(scene, 1);  // the plain bool: toggles
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+    CHECK(std::get<bool>(scene.host.last_applied.values["vm.fixed"]));
+    CHECK(!std::get<bool>(scene.host.last_applied.values["vm.plain"]));
+
+    // The loaded program fixed the machine, so the target row does not cycle.
+    open_settings(scene);
+    click_settings_group(scene, 1);
+    click_settings_row(scene, 0);
+    scene.send_key(krdbg::platform::key::Delete);
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+    CHECK_EQ(std::get<std::string>(
+                 scene.host.last_applied.values["cc.target"]),
+             std::string("kr32"));
+}
+
+KRDBG_TEST(surface_settings_target_switches_before_load_and_is_authoritative_after) {
+    // Before the first load the one target selector is the real choice for the
+    // next source build, so a click cycles it and APPLY reaches the host.
+    krdbg::test::TestScene idle(false);
+    idle.host.schema = capability_and_target_schema();
+    idle.host.values.values["vm.fixed"] = true;
+    idle.host.values.values["vm.plain"] = true;
+    idle.host.values.values["cc.target"] = std::string("kr32");
+    idle.host.values.origins["cc.target"] = krdbg::SettingOrigin::Default;
+    open_settings(idle);
+    click_settings_group(idle, 1);
+    click_settings_row(idle, 0);
+    click_settings_button(idle, idle.surface->layout().settings_apply);
+    CHECK_EQ(std::get<std::string>(
+                 idle.host.last_applied.values["cc.target"]),
+             std::string("kr216"));
+
+    // A load switches the machine. The dialog reports the loaded image's target
+    // and the row becomes a report: clicking it again cannot change the value.
+    idle.host.values.values["cc.target"] = std::string("kr232");
+    idle.surface->set_program_info(krdbg::ProgramInfo{
+        "examples/fake/fake.kr232", "fake.kr232", 0x1000, true});
+    open_settings(idle);
+    click_settings_group(idle, 1);
+    click_settings_row(idle, 0);
+    click_settings_button(idle, idle.surface->layout().settings_apply);
+    CHECK_EQ(std::get<std::string>(
+                 idle.host.last_applied.values["cc.target"]),
+             std::string("kr232"));
+}
+
+// Opening a dialog over a clean profile and applying without editing must send
+// the defaults back unchanged: merely showing D badges does not turn them into
+// user overrides.
+KRDBG_TEST(surface_settings_clean_profile_applies_unchanged_defaults) {
+    krdbg::test::TestScene scene(false);
+    scene.host.schema.groups = {
+        krdbg::SettingsGroup{"demo", "Demo", "", 10}};
+    scene.host.schema.settings.push_back(
+        bool_setting("demo.flag", "demo", true));
+    krdbg::SettingDescriptor count;
+    count.id = "demo.count";
+    count.group = "demo";
+    count.label = "Count";
+    count.type = krdbg::SettingType::Int;
+    count.default_json = "7";
+    count.has_range = true;
+    count.min = 0;
+    count.max = 100;
+    scene.host.schema.settings.push_back(std::move(count));
+    scene.host.values.values["demo.flag"] = true;
+    scene.host.values.values["demo.count"] = std::int64_t{7};
+    scene.host.values.origins["demo.flag"] = krdbg::SettingOrigin::Default;
+    scene.host.values.origins["demo.count"] = krdbg::SettingOrigin::Default;
+
+    open_settings(scene);
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+    CHECK_EQ(scene.host.apply_calls, 1);
+    CHECK(scene.host.last_layer == krdbg::SettingsLayer::User);
+    CHECK(std::get<bool>(scene.host.last_applied.values["demo.flag"]));
+    CHECK_EQ(std::get<std::int64_t>(
+                 scene.host.last_applied.values["demo.count"]),
+             7);
+    CHECK(scene.host.last_applied.origins.at("demo.flag") ==
+          krdbg::SettingOrigin::Default);
+    CHECK(scene.host.last_applied.origins.at("demo.count") ==
+          krdbg::SettingOrigin::Default);
+}
+
+// The dialog's list fields are the values the host hands to BuildOptions:
+// editing Defines/Include paths in the dialog must reach apply as typed lists
+// (the host tests assert the krc command line they become).
+KRDBG_TEST(surface_settings_list_fields_reach_the_host) {
+    krdbg::test::TestScene scene(false);
+    scene.host.schema.groups = {
+        krdbg::SettingsGroup{"cc", "Compiler", "", 10}};
+    krdbg::SettingDescriptor defines;
+    defines.id = "cc.defines";
+    defines.group = "cc";
+    defines.label = "Defines";
+    defines.type = krdbg::SettingType::StringList;
+    defines.default_json = "[]";
+    scene.host.schema.settings.push_back(defines);
+    krdbg::SettingDescriptor includes;
+    includes.id = "cc.include_paths";
+    includes.group = "cc";
+    includes.label = "Include paths";
+    includes.type = krdbg::SettingType::StringList;
+    includes.default_json = "[]";
+    scene.host.schema.settings.push_back(includes);
+    scene.host.values.values["cc.defines"] =
+        std::vector<std::string>{};
+    scene.host.values.values["cc.include_paths"] =
+        std::vector<std::string>{};
+    scene.host.values.origins["cc.defines"] = krdbg::SettingOrigin::Default;
+    scene.host.values.origins["cc.include_paths"] = krdbg::SettingOrigin::Default;
+
+    open_settings(scene);
+    CHECK(scene.surface->settings_open());
+    click_settings_group(scene, 0);
+    click_settings_row(scene, 0);
+    type_settings_text(scene, "PROBE=7;SECOND");
+    scene.send_key(krdbg::platform::key::Enter);
+    click_settings_row(scene, 1);
+    type_settings_text(scene, "inc/one;inc/two");
+    scene.send_key(krdbg::platform::key::Enter);
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+
+    const auto& applied = scene.host.last_applied.values;
+    CHECK(std::get<std::vector<std::string>>(applied.at("cc.defines")) ==
+          (std::vector<std::string>{"PROBE=7", "SECOND"}));
+    CHECK(std::get<std::vector<std::string>>(applied.at("cc.include_paths")) ==
+          (std::vector<std::string>{"inc/one", "inc/two"}));
+}
+
+// A row carrying the restart marker is still an ordinary editable control; the
+// star means "needs a reload", not "locked".
+KRDBG_TEST(surface_settings_restart_rows_stay_editable) {
+    krdbg::test::TestScene scene(false);
+    scene.host.schema.groups = {
+        krdbg::SettingsGroup{"run", "Run", "", 10}};
+    krdbg::SettingDescriptor slice;
+    slice.id = "run.slice";
+    slice.group = "run";
+    slice.label = "Time slice";
+    slice.type = krdbg::SettingType::Int;
+    slice.default_json = "5";
+    slice.has_range = true;
+    slice.min = 1;
+    slice.max = 100;
+    slice.requires_restart = true;
+    scene.host.schema.settings.push_back(std::move(slice));
+    scene.host.values.values["run.slice"] = std::int64_t{5};
+    scene.host.values.origins["run.slice"] = krdbg::SettingOrigin::Default;
+
+    open_settings(scene);
+    click_settings_group(scene, 0);
+    click_settings_row(scene, 0);
+    scene.send_key(krdbg::platform::key::Backspace);
+    type_settings_text(scene, "9");
+    scene.send_key(krdbg::platform::key::Enter);
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+    CHECK_EQ(std::get<std::int64_t>(
+                 scene.host.last_applied.values["run.slice"]),
+             9);
+    CHECK(scene.host.last_applied.origins.at("run.slice") ==
+          krdbg::SettingOrigin::User);
+}
+
+// The restart marker is a rendering of requires_restart alone: two otherwise
+// identical dialogs differ only in that flag and must not render the same.
+KRDBG_TEST(surface_settings_restart_marker_changes_the_render) {
+    const auto render_with = [](bool requires_restart) {
+        krdbg::test::TestScene scene(false);
+        scene.host.schema.groups = {
+            krdbg::SettingsGroup{"run", "Run", "", 10}};
+        krdbg::SettingDescriptor slice;
+        slice.id = "run.slice";
+        slice.group = "run";
+        slice.label = "Time slice";
+        slice.type = krdbg::SettingType::Int;
+        slice.default_json = "5";
+        slice.has_range = true;
+        slice.min = 1;
+        slice.max = 100;
+        slice.requires_restart = requires_restart;
+        scene.host.schema.settings.push_back(std::move(slice));
+        scene.host.values.values["run.slice"] = std::int64_t{5};
+        scene.host.values.origins["run.slice"] =
+            krdbg::SettingOrigin::Default;
+        open_settings(scene);
+        click_settings_group(scene, 0);
+        return scene.render_hash();
+    };
+    CHECK(render_with(true) != render_with(false));
 }
 
 KRDBG_TEST(surface_video_tab_fit_popout_and_focus) {

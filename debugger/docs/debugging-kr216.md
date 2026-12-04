@@ -159,9 +159,13 @@ kr232 and is what the fixtures' tests do.
 
 ## Current limits
 
-- **No source builds for kr216.** `--load prog.c --target kr216` is refused:
-  `src/host/build_chain.cpp` wires `kr32`, `kr16` and `kr232` sources and names
-  any other target unsupported. Load a prebuilt `.kr216` image with `--kr216`.
+- **Source builds are wired.** `--load prog.c --target kr216` builds the source
+  with `krc --target=kr216`, compiles the staged kr216 runtime
+  (`crt0.s`, `syscalls.s`, `eh.s`, `libc.c`, `display.c`) and links the objects
+  with `krld`, the same target table the compiler publishes. A target that is
+  not `kr32`, `kr216` or `kr232` (kr16, kr64, a typo) is refused and the message
+  names the supported targets. A prebuilt `.kr216` image still loads directly
+  with `--kr216`.
 - **No video.** kr216 has no framebuffer device; the adapter reports
   `has_framebuffer = false`. Video parity with kr232 is out of scope for this
   adapter.

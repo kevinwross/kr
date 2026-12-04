@@ -239,6 +239,12 @@ int panel_index(SurfacePanel panel) {
     return static_cast<int>(panel);
 }
 
+// The one build-target selector the settings schema publishes. A loaded image
+// or source build fixed the machine, so the dialog reports that target instead
+// of offering an edit the host would discard as contradicting the program on
+// screen.
+constexpr std::string_view kTargetSettingId = "cc.target";
+
 } // namespace
 
 struct DebuggerSurface::Impl {
@@ -349,7 +355,35 @@ struct DebuggerSurface::Impl {
     void chooser_load_recent(int index);
     void remember_recent(const std::string& path);
     [[nodiscard]] std::vector<const SettingDescriptor*> visible_settings() const;
+    // The group list only names groups the current advanced/search filter can
+    // put at least one row in; an empty group (a retired setting's group) or a
+    // group of advanced-only rows while ADV is off is not offered.
+    [[nodiscard]] std::vector<std::size_t> visible_group_indices() const;
+    [[nodiscard]] bool setting_matches_filter(
+        const SettingDescriptor& setting) const;
+    // False for a fixed capability the active machine does not report. The
+    // schema's sentinel for that is 0/empty per type (a boolean false is a real
+    // report: "no such device"), and such a row is neither a control nor a
+    // fact worth a row.
+    [[nodiscard]] bool setting_reports_a_value(
+        const SettingDescriptor& setting) const;
+    void select_first_visible_group();
     [[nodiscard]] std::string setting_text(const SettingDescriptor& setting) const;
+    // What the row draws: the stored value plus the provenance a user cannot
+    // change — "(read-only)" for a fixed target capability, or the build
+    // target's role for the one target selector.
+    [[nodiscard]] std::string setting_display_text(
+        const SettingDescriptor& setting) const;
+    // The build target the dialog names, from the one selector value.
+    [[nodiscard]] std::string settings_target() const;
+    // "loaded image", "source build" or "next build": what fixed the target.
+    [[nodiscard]] std::string settings_target_role() const;
+    // True while a loaded program has fixed the machine, so the target row is a
+    // report rather than a choice.
+    [[nodiscard]] bool target_is_authoritative() const;
+    // Read-only capabilities and the authoritative target row do not edit.
+    [[nodiscard]] bool setting_locked(const SettingDescriptor& setting) const;
+    void draw_settings_legend(Canvas& canvas, int x, int y);
     void apply_presentation_settings();
     void open_settings();
     void close_settings();
@@ -3888,39 +3922,179 @@ void DebuggerSurface::Impl::wheel(const platform::Event& event) {
     }
 }
 
+bool DebuggerSurface::Impl::setting_reports_a_value(
+    const SettingDescriptor& setting) const {
+    if (!setting.read_only) {
+        return true;
+    }
+    const auto found = settings_snapshot.values.find(setting.id);
+    if (found == settings_snapshot.values.end()) {
+        return true;
+    }
+    const SettingValue& value = found->second;
+    if (std::get_if<bool>(&value) != nullptr) {
+        // A capability boolean records a fact either way: kr216's video device
+        // is reported absent, not unreported.
+        return true;
+    }
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        return *integer != 0;
+    }
+    if (const auto* number = std::get_if<double>(&value)) {
+        return *number != 0.0;
+    }
+    if (const auto* text = std::get_if<std::string>(&value)) {
+        return !text->empty();
+    }
+    if (const auto* list = std::get_if<std::vector<std::string>>(&value)) {
+        return !list->empty();
+    }
+    if (const auto* map =
+            std::get_if<std::map<std::string, std::string>>(&value)) {
+        return !map->empty();
+    }
+    return true;
+}
+
+bool DebuggerSurface::Impl::setting_matches_filter(
+    const SettingDescriptor& setting) const {
+    if (!setting_reports_a_value(setting)) {
+        return false;
+    }
+    if (!settings_advanced && setting.advanced) {
+        return false;
+    }
+    if (settings_search.empty()) {
+        return true;
+    }
+    std::string haystack =
+        setting.id + " " + setting.label + " " + setting.description;
+    std::string search = settings_search;
+    for (char& ch : haystack) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    for (char& ch : search) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return haystack.find(search) != std::string::npos;
+}
+
+std::vector<std::size_t>
+DebuggerSurface::Impl::visible_group_indices() const {
+    std::vector<std::size_t> result;
+    for (std::size_t index = 0; index < settings_schema.groups.size(); ++index) {
+        const SettingsGroup& group = settings_schema.groups[index];
+        for (const SettingDescriptor& setting : settings_schema.settings) {
+            if (setting.group == group.id && setting_matches_filter(setting)) {
+                result.push_back(index);
+                break;
+            }
+        }
+    }
+    return result;
+}
+
+void DebuggerSurface::Impl::select_first_visible_group() {
+    const std::vector<std::size_t> groups = visible_group_indices();
+    const bool selected_visible =
+        std::find(groups.begin(), groups.end(),
+                  static_cast<std::size_t>(settings_group)) != groups.end();
+    if (!selected_visible) {
+        settings_group = groups.empty() ? 0 : static_cast<int>(groups.front());
+        settings_selected = 0;
+    }
+}
+
 std::vector<const SettingDescriptor*>
 DebuggerSurface::Impl::visible_settings() const {
     std::vector<const SettingDescriptor*> result;
+    // A search spans every group; without one the dialog shows the selected
+    // group. Either way a row has to pass the advanced/search filter.
     std::string group_id;
-    if (!settings_schema.groups.empty() && settings_group >= 0 &&
+    if (settings_search.empty() && !settings_schema.groups.empty() &&
+        settings_group >= 0 &&
         settings_group < static_cast<int>(settings_schema.groups.size())) {
         group_id = settings_schema.groups[
             static_cast<std::size_t>(settings_group)].id;
     }
-    std::string search = settings_search;
-    for (char& ch : search) {
-        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-    }
     for (const SettingDescriptor& setting : settings_schema.settings) {
-        if (!settings_advanced && setting.advanced) {
+        if (!setting_matches_filter(setting)) {
             continue;
         }
-        if (search.empty() && !group_id.empty() && setting.group != group_id) {
+        if (!group_id.empty() && setting.group != group_id) {
             continue;
-        }
-        if (!search.empty()) {
-            std::string haystack = setting.id + " " + setting.label + " " +
-                                   setting.description;
-            for (char& ch : haystack) {
-                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            }
-            if (haystack.find(search) == std::string::npos) {
-                continue;
-            }
         }
         result.push_back(&setting);
     }
     return result;
+}
+
+std::string DebuggerSurface::Impl::settings_target() const {
+    const auto found = settings_snapshot.values.find(std::string(kTargetSettingId));
+    if (found == settings_snapshot.values.end()) {
+        return {};
+    }
+    const auto* target = std::get_if<std::string>(&found->second);
+    return target == nullptr ? std::string{} : *target;
+}
+
+bool DebuggerSurface::Impl::target_is_authoritative() const {
+    return program.loaded;
+}
+
+std::string DebuggerSurface::Impl::settings_target_role() const {
+    if (!program.loaded) {
+        // Nothing on screen has fixed the machine yet, so the selector really
+        // chooses the next source build.
+        return "next build";
+    }
+    return host->last_load_was_source() ? "source build" : "loaded image";
+}
+
+bool DebuggerSurface::Impl::setting_locked(
+    const SettingDescriptor& setting) const {
+    if (setting.read_only) {
+        return true;
+    }
+    // The loaded program fixed the machine; the host drops a persisted target
+    // that contradicts it, so an edit here would be a control nobody honours.
+    return setting.id == kTargetSettingId && target_is_authoritative();
+}
+
+std::string DebuggerSurface::Impl::setting_display_text(
+    const SettingDescriptor& setting) const {
+    std::string text = setting_text(setting);
+    if (setting.read_only) {
+        text += " (read-only)";
+    } else if (setting.id == kTargetSettingId) {
+        text += " (" + settings_target_role() + ")";
+    }
+    return text;
+}
+
+void DebuggerSurface::Impl::draw_settings_legend(Canvas& canvas, int x, int y) {
+    // The legend names the row badges and the red restart marker: the colours
+    // match the row badges, so a user can read D/U/P and the star without
+    // hovering a row. A star means the change needs a reload, never "modified".
+    int cursor = x;
+    const auto segment = [&canvas, &cursor, y](std::string_view text,
+                                               Color color) {
+        canvas.text(cursor, y, text, color, FontRole::MonoSmall);
+        cursor += Canvas::text_width(text, FontRole::MonoSmall);
+    };
+    segment("D", ui::theme::kDim);
+    segment(" default  ", ui::theme::kDim);
+    segment("U", ui::theme::kAccent);
+    segment(" user  ", ui::theme::kDim);
+    segment("P", ui::theme::kAccent);
+    segment(" project", ui::theme::kDim);
+
+    const int restart_y = y + Canvas::text_height(FontRole::MonoSmall) + 3;
+    cursor = x;
+    canvas.text(cursor, restart_y, "*", ui::theme::kBad, FontRole::MonoSmall);
+    cursor += Canvas::text_width("*", FontRole::MonoSmall);
+    canvas.text(cursor, restart_y, " requires restart", ui::theme::kDim,
+                FontRole::MonoSmall);
 }
 
 std::string DebuggerSurface::Impl::setting_text(
@@ -3976,6 +4150,10 @@ void DebuggerSurface::Impl::open_settings() {
     settings_buffer.clear();
     settings_error.clear();
     settings_open = true;
+    // The first declared group can be empty (a retired setting's group) or
+    // advanced-only while ADV is off, so start on the first group that actually
+    // has a row.
+    select_first_visible_group();
     popup = false;
     menu_open = false;
     source_state.menu = false;
@@ -4071,14 +4249,17 @@ void DebuggerSurface::Impl::settings_click(const platform::Event& event) {
     if (layout.settings_advanced.contains(event.x, event.y)) {
         settings_advanced = !settings_advanced;
         settings_selected = 0;
+        // ADV can hide the group whose rows were on screen; keep the list and
+        // the rows consistent by selecting the first group that still has one.
+        select_first_visible_group();
         return;
     }
     if (event.x < dialog.x + 220) {
         const int index = (event.y - (dialog.y + 40)) /
                           std::max(1, settings_group_height());
-        if (index >= 0 &&
-            index < static_cast<int>(settings_schema.groups.size())) {
-            settings_group = index;
+        const std::vector<std::size_t> groups = visible_group_indices();
+        if (index >= 0 && index < static_cast<int>(groups.size())) {
+            settings_group = static_cast<int>(groups[static_cast<std::size_t>(index)]);
             settings_selected = 0;
             settings_error.clear();
         }
@@ -4099,7 +4280,10 @@ void DebuggerSurface::Impl::settings_click(const platform::Event& event) {
     settings_error.clear();
     const SettingDescriptor& descriptor =
         *settings[static_cast<std::size_t>(index)];
-    if (descriptor.read_only) {
+    if (setting_locked(descriptor)) {
+        // A fixed capability or the authoritative target still selects so its
+        // description shows, but it does not toggle or edit.
+        settings_search_focus = false;
         return;
     }
     settings_search_focus = false;
@@ -4490,11 +4674,32 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
     canvas.text(dialog.x + 12, dialog.y + 6,
                 "SETTINGS  v" + std::to_string(settings_schema.version),
                 ui::theme::kAccent, FontRole::UiBold);
+    // The one target selector names the machine a loaded program fixed, or the
+    // next source build's target before a load. The target row spells the same
+    // role out beside its value.
+    const std::string target = settings_target();
+    if (!target.empty()) {
+        const std::string header =
+            "target: " + target + " (" + settings_target_role() + ")";
+        canvas.text(dialog.x + dialog.width - 12 -
+                        Canvas::text_width(header, FontRole::MonoSmall),
+                    dialog.y + 8, header, ui::theme::kDim, FontRole::MonoSmall);
+    }
 
-    for (std::size_t index = 0; index < settings_schema.groups.size(); ++index) {
+    const int footer_top =
+        dialog.y + dialog.height - settings_button_height() - 18;
+    const int text_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+    // The legend explains the row badges above the description/error lines, and
+    // the group list stops above it so neither overlaps at the smallest dialog.
+    const int legend_y = footer_top - text_step * 4;
+    const int group_bottom = legend_y - 8;
+
+    const std::vector<std::size_t> groups = visible_group_indices();
+    for (std::size_t row = 0; row < groups.size(); ++row) {
+        const std::size_t index = groups[row];
         const SettingsGroup& group = settings_schema.groups[index];
-        const int y = dialog.y + 40 + static_cast<int>(index) * 22;
-        if (y + 20 > dialog.y + dialog.height - 50) {
+        const int y = dialog.y + 40 + static_cast<int>(row) * 22;
+        if (y + settings_group_height() > group_bottom) {
             break;
         }
         if (static_cast<int>(index) == settings_group) {
@@ -4507,6 +4712,7 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
                         : ui::theme::kDim,
                     FontRole::MonoSmall);
     }
+    draw_settings_legend(canvas, dialog.x + 10, legend_y);
     canvas.fill(Rect{dialog.x + 220, dialog.y + 30, 1, dialog.height - 64},
                 ui::theme::kBorder);
 
@@ -4523,8 +4729,6 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
 
     const std::vector<const SettingDescriptor*> settings = visible_settings();
     const int row_step = settings_row_height();
-    const int footer_top =
-        dialog.y + dialog.height - settings_button_height() - 18;
     int y = dialog.y + 72;
     for (std::size_t index = 0; index < settings.size(); ++index) {
         if (y + row_step > footer_top - 30) {
@@ -4539,7 +4743,8 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
                     clip(setting.label, 300, FontRole::MonoSmall),
                     ui::theme::kText, FontRole::MonoSmall);
         const bool is_editing = settings_editing && static_cast<int>(index) == settings_selected;
-        const std::string value = is_editing ? settings_buffer + "_" : setting_text(setting);
+        const std::string value =
+            is_editing ? settings_buffer + "_" : setting_display_text(setting);
         canvas.text(dialog.x + 560, y,
                     clip(value, dialog.width - 660, FontRole::MonoSmall),
                     ui::theme::kDim, FontRole::MonoSmall);
@@ -4565,7 +4770,6 @@ void DebuggerSurface::Impl::draw_settings(Canvas& canvas) {
                     ui::theme::kDim, FontRole::MonoSmall);
     }
 
-    const int text_step = Canvas::text_height(FontRole::MonoSmall) + 2;
     if (!settings_error.empty()) {
         canvas.text(dialog.x + 12, footer_top - text_step * 2,
                     clip(settings_error, dialog.width - 24, FontRole::MonoSmall),
@@ -4750,6 +4954,11 @@ bool DebuggerSurface::Impl::settings_key(const platform::Event& event) {
         settings_selected < static_cast<int>(settings.size())) {
         const SettingDescriptor& descriptor =
             *settings[static_cast<std::size_t>(settings_selected)];
+        if (setting_locked(descriptor)) {
+            // Delete clears an override; a fixed capability or the target the
+            // loaded program fixed has no override to clear.
+            return true;
+        }
         settings_snapshot.values.erase(descriptor.id);
         settings_snapshot.origins[descriptor.id] = SettingOrigin::Default;
         settings_error = "cleared override";

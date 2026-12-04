@@ -30,9 +30,8 @@ directory.
 
 With no arguments the window opens on the startup chooser: **OPEN IMAGE**,
 **OPEN SOURCE**, **QUIT**, and up to five recent files from this session. `O` or
-Enter opens the picker, `Q` or `Esc` quits. The picker accepts `.kr232`, `.kr16`,
-`.kr32` and `.kr216` images, and C/C++/assembly sources when a toolchain is
-configured.
+Enter opens the picker, `Q` or `Esc` quits. The picker accepts `.kr232`, `.kr32`
+and `.kr216` images, and C/C++/assembly sources when a toolchain is configured.
 
 ## Load an image from the command line
 
@@ -144,14 +143,29 @@ the host line editor delivers `ada` through SYS 2, and the guest writes
 the DISPLAY cells and the empty-COM / non-empty-DISPLAY split.
 ## Settings
 
-The settings dialog exposes two values that change how a load resolves:
+The settings dialog exposes the values that change how a load resolves or builds
+(`debugger/docs/settings.md` is the full schema):
 
-- `vm.target` — the build target for a **source** loaded with LOAD (default
-  `kr32`). Set it to `kr232` before loading a `.c`/`.cpp` for this VM.
+- `cc.target` — the build target for a **source** loaded with LOAD. It offers
+  `kr32`, `kr216` and `kr232`; the loaded program's machine is authoritative, so
+  once a program is on screen the row reports `(loaded image)` or
+  `(source build)` and does not edit. Set it to `kr232` before loading a
+  `.c`/`.cpp` for this VM when nothing is loaded.
+- `cc.optimization` — the compiler level for the next source build (`-O2` by
+  default).
+- `cc.defines`, `cc.include_paths` — `krc -D…` / `-I…` for the next source build.
 - `dbg.source_roots` — extra directories used to resolve recorded source paths.
   The dialog's list accepts one root per entry.
 
-A `--target` or `--source-root` on the command line wins over the settings. Changes are saved to `%APPDATA%\krdbg\settings.json` on Windows, or `$XDG_CONFIG_HOME/krdbg/settings.json` (default `~/.config/krdbg/settings.json`) elsewhere, and are loaded on the next start. `--set ID=VALUE` applies and saves one setting before any load; `--set vm.target=kr232` then `--load prog.cpp` builds the source for the program without touching the dialog.
+The dialog's legend names the origin badges (`D` default, `U` user document,
+`P` project document) and the red `*` restart marker. A `--target` or
+`--source-root` on the command line wins over the settings. Changes are saved to
+`%APPDATA%\krdbg\settings.json` on Windows, or
+`$XDG_CONFIG_HOME/krdbg/settings.json` (default `~/.config/krdbg/settings.json`)
+elsewhere, and are loaded on the next start; the project document beside a
+checkout is read-only. `--set ID=VALUE` applies and saves one setting before any
+load; `--set cc.target=kr232` then `--load prog.cpp` builds the source for this
+VM without touching the dialog.
 
 ## Current limits
 
