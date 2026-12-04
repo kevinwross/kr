@@ -547,6 +547,167 @@ int choose(int a, int b) {
     CHECK(conditional == 2);
     CHECK(all_branches_in_text);
 }
+TEST_CASE("The recording carries the collapsed short-circuit chain") {
+    // Three `||` operands make two links: the first join also seeds the next slot
+    // and branches to the next join. Collapsing the chain threads the seeded constant
+    // through, so the recording must show a branch per comparison and nothing of the
+    // joins, slots or 0/1 moves the materialised path would emit.
+    const auto module = generate(std::string(R"SRC(
+int either(int a, int b, int c) {
+    if (a > 0 || b > 0 || c > 0) { return 1; }
+    return 2;
+}
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(
+        *module, krc::target::get_target(krc::target::TargetId::Kr32),
+        krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    CHECK(assembly->find(".icmp.") == std::string::npos);
+    CHECK(assembly->find(".Leither.logic.end:") == std::string::npos);
+    CHECK(assembly->find("STORE8") == std::string::npos);
+
+    const auto* recorded = backend.machine_function("either");
+    REQUIRE(recorded != nullptr);
+    std::size_t conditional = 0;
+    bool all_in_text = true;
+    bool jumps_to_a_join = false;
+    std::string first_missing;
+    for (const auto& block : recorded->blocks) {
+        for (const auto& instruction : block.instructions) {
+            const auto text = print_instruction(instruction);
+            const auto space = text.find(' ', 8);
+            if (space == std::string::npos) {
+                continue;
+            }
+            const auto mnemonic = text.substr(8, space - 8);
+            if (mnemonic.empty() || mnemonic.front() != 'J') {
+                continue;
+            }
+            if (mnemonic != "JMP") {
+                ++conditional;
+            } else if (text.find(".Leither.logic.end") != std::string::npos) {
+                jumps_to_a_join = true;
+            }
+            if (assembly->find(text) == std::string::npos) {
+                if (first_missing.empty()) {
+                    first_missing = text;
+                }
+                all_in_text = false;
+            }
+        }
+    }
+    INFO("first missing: " << first_missing);
+    // One branch per comparison, no jump into a join, and every recorded branch is
+    // the emitted text.
+    CHECK(conditional == 3);
+    CHECK_FALSE(jumps_to_a_join);
+    CHECK(all_in_text);
+}
+TEST_CASE("The recording carries the single-branch comparison materialisation") {
+    // A returned comparison still materialises its 0/1 result, but the predicate's
+    // own branch jumps over the 0 and the 1 is written first: one branch where the
+    // two-branch diamond was a `Jcond` plus a `JMP` to a true label.
+    const auto module = generate(std::string(R"SRC(
+int below(int value) { return value < 1023; }
+)SRC"));
+    REQUIRE(module);
+
+    krc::backend::Kr32Backend backend(
+        *module, krc::target::get_target(krc::target::TargetId::Kr32),
+        krc::backend::OptimizationLevel::O2);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    CHECK(assembly->find("JLT .Lbelow.icmp.0.done") != std::string::npos);
+    CHECK(assembly->find("JMP .Lbelow.icmp.") == std::string::npos);
+    CHECK(assembly->find(".Lbelow.icmp.0.true:") == std::string::npos);
+
+    const auto* recorded = backend.machine_function("below");
+    REQUIRE(recorded != nullptr);
+    bool predicate_branch_recorded = false;
+    bool jump_to_a_materialisation = false;
+    for (const auto& block : recorded->blocks) {
+        for (const auto& instruction : block.instructions) {
+            const auto text = print_instruction(instruction);
+            if (text == "        JLT .Lbelow.icmp.0.done\n") {
+                predicate_branch_recorded = true;
+            }
+            if (text.find("        JMP .Lbelow.icmp.") == 0) {
+                jump_to_a_materialisation = true;
+            }
+        }
+    }
+    CHECK(predicate_branch_recorded);
+    CHECK_FALSE(jump_to_a_materialisation);
+}
+TEST_CASE("The recording carries the branch the reordered layout makes fall through") {
+    // In IR order a join block separates the branch from both arms. The layout pass
+    // prints an arm next, so the recording must show one conditional branch and no
+    // unconditional jump between the arms it used to need.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i32 = module.types().int_type(32);
+    const auto type = module.types().function_type(
+        i32, std::vector<krc::ir::TypePtr>{i32});
+    auto* function = module.add_function("bisect", type, krc::ir::Linkage::External);
+    auto* argument = function->add_parameter(i32, "value");
+    auto* entry = function->add_block("entry");
+    auto* join = function->add_block("join");
+    auto* take_left = function->add_block("take.left");
+    auto* take_right = function->add_block("take.right");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, argument,
+                                          module.constant_int(i32, 0), "cond");
+    builder.create_cond_br(condition, take_left, take_right);
+    builder.set_insert_point(take_left);
+    builder.create_br(join);
+    builder.set_insert_point(take_right);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    builder.create_ret(module.constant_int(i32, 0));
+    krc::backend::Kr32Backend backend(
+        module, krc::target::get_target(krc::target::TargetId::Kr32),
+        krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE(assembly.has_value());
+
+    CHECK(assembly->find("JMP .Lbisect.take.left") == std::string::npos);
+    CHECK(assembly->find("JMP .Lbisect.take.right") == std::string::npos);
+
+    const auto* recorded = backend.machine_function("bisect");
+    REQUIRE(recorded != nullptr);
+    std::size_t conditional = 0;
+    bool jumps_between_arms = false;
+    for (const auto& block : recorded->blocks) {
+        for (const auto& instruction : block.instructions) {
+            const auto text = print_instruction(instruction);
+            const auto space = text.find(' ', 8);
+            if (space == std::string::npos) {
+                continue;
+            }
+            const auto mnemonic = text.substr(8, space - 8);
+            if (mnemonic.empty() || mnemonic.front() != 'J') {
+                continue;
+            }
+            if (mnemonic == "JMP") {
+                if (text.find("        JMP .Lbisect.take.") == 0) {
+                    jumps_between_arms = true;
+                }
+                continue;
+            }
+            ++conditional;
+        }
+    }
+    CHECK(conditional == 1);
+    CHECK_FALSE(jumps_between_arms);
+}
 TEST_CASE("The frame-address fold sums the constant into the LEA displacement") {
     // The shape the GEP lowering cannot see: a frame address LEA and a constant
     // advance that a later IR instruction emits. `.Ldbg.` line labels carry no

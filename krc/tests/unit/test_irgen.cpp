@@ -947,13 +947,48 @@ TEST_CASE("KR32 backend keeps the condition when the false arm is next") {
     CHECK(every_branch_target_has_a_label(assembly));
 }
 
-TEST_CASE("KR32 backend keeps both branches when neither arm falls through") {
-    // A join block is printed next, so neither successor can fall through and the
-    // two-instruction form has to stay.
+TEST_CASE("KR32 backend reorders the layout so a conditional branch falls through") {
+    // In IR order a join block sits between the branch and both arms, so neither
+    // successor is next and the two-instruction form was all the emitter could
+    // write. `plan_block_layout` prints an arm next instead, so the branch selects
+    // the other arm with one instruction. The `bisect` arms return, so no
+    // unconditional jump between them is left in the text.
     krc::ir::Module module(krc::target::TargetId::Kr32);
     build_two_way_branch(module, 2, true);
     const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
-    CHECK(assembly.find("JNZ .Lbisect.take.left\n        JMP .Lbisect.take.right") !=
+    CHECK(assembly.find("JMP .Lbisect.take.left") == std::string::npos);
+    CHECK(assembly.find("JMP .Lbisect.take.right") == std::string::npos);
+    CHECK(assembly.find("JZ .Lbisect.take.right") != std::string::npos);
+    CHECK(assembly.find("JNZ .Lbisect.take.left") == std::string::npos);
+    CHECK(every_branch_target_has_a_label(assembly));
+}
+
+TEST_CASE("KR32 backend keeps both branches when the layout cannot make an arm next") {
+    // Both successors are already printed earlier in the trace: the branch is a
+    // back edge out of a loop body whose arms are above it, so no reordering can
+    // give it a fall-through and the two-instruction form has to stay.
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    const auto i1 = module.types().int_type(1);
+    const auto i32 = module.types().int_type(32);
+    const auto type = module.types().function_type(
+        i32, std::vector<krc::ir::TypePtr>{i1});
+    auto* function = module.add_function("spin", type, krc::ir::Linkage::External);
+    auto* flag = function->add_parameter(i1, "flag");
+    auto* entry = function->add_block("entry");
+    auto* left = function->add_block("take.left");
+    auto* right = function->add_block("take.right");
+    auto* join = function->add_block("take.join");
+    krc::ir::IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    builder.create_br(left);
+    builder.set_insert_point(left);
+    builder.create_br(right);
+    builder.set_insert_point(right);
+    builder.create_br(join);
+    builder.set_insert_point(join);
+    builder.create_cond_br(flag, left, right);
+    const auto assembly = emit_bisect(module, krc::backend::OptimizationLevel::O0);
+    CHECK(assembly.find("JNZ .Lspin.take.left\n        JMP .Lspin.take.right") !=
           std::string::npos);
     CHECK(every_branch_target_has_a_label(assembly));
 }
@@ -1242,6 +1277,69 @@ TEST_CASE("KR32 backend threads a slot boolean that no other reader needs") {
     CHECK(every_branch_target_has_a_label(assembly));
 }
 
+TEST_CASE("KR32 backend collapses a chain of short-circuit links") {
+    // Three operands make two links, so the first link's join also starts the
+    // second: it allocates the next slot and seeds it with the constant the chain
+    // takes when this link decides, then branches to the next join. Collapsing the
+    // chain threads that constant through the next join, so neither join is
+    // printed and none of the slot traffic remains.
+    const auto generated = generate(R"SRC(
+int either(int a, int b, int c) {
+    if (a > 0 || b > 0 || c > 0) { return 1; }
+    return 2;
+}
+int both(int a, int b, int c) {
+    if (a > 0 && b > 0 && c > 0) { return 3; }
+    return 4;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    for (const auto level : {krc::backend::OptimizationLevel::O0,
+                             krc::backend::OptimizationLevel::O2}) {
+        const auto assembly = emit_bisect(*generated.module, level);
+        INFO("level " << static_cast<int>(level));
+        // No 0/1 materialisation and no boolean slot traffic anywhere in either
+        // chain: each comparison decides its own edge.
+        CHECK(assembly.find(".icmp.") == std::string::npos);
+        CHECK(assembly.find("STORE8") == std::string::npos);
+        CHECK(assembly.find(".Leither.logic.end:") == std::string::npos);
+        CHECK(assembly.find(".Lboth.logic.end:") == std::string::npos);
+        // The comparisons decide their edges directly: a true `||` operand and a
+        // false `&&` operand branch to the arms the chain resolves to.
+        CHECK(assembly.find("JGT .Leither.") != std::string::npos);
+        CHECK(assembly.find("JLE .Lboth.") != std::string::npos);
+        CHECK(every_branch_target_has_a_label(assembly));
+        CHECK(assembly.find("HALT") == std::string::npos);
+    }
+}
+
+TEST_CASE("KR32 backend materialises a returned boolean with one branch") {
+    // The comparison's value is the function's result, so it cannot be folded into
+    // a branch; the materialisation keeps the predicate's own branch and falls
+    // through into the 0, which is one branch where the two-branch diamond was two.
+    const auto generated = generate(R"SRC(
+int below(int value) { return value < 1023; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+    CHECK(assembly->find("#1023") != std::string::npos);
+    // The predicate's own branch names the done label and the 0 falls through; no
+    // unconditional jump, and no second true label, is left.
+    CHECK(assembly->find("JLT .Lbelow.icmp.0.done") != std::string::npos);
+    CHECK(assembly->find("JMP .Lbelow.icmp.") == std::string::npos);
+    CHECK(assembly->find(".Lbelow.icmp.0.true:") == std::string::npos);
+    CHECK(assembly->find(".Lbelow.icmp.0.done:") != std::string::npos);
+}
+
 TEST_CASE("KR32 backend does not fold a 64-bit comparison into a branch") {
     const auto generated = generate(R"SRC(
 int wide(long long left, long long right) {
@@ -1263,6 +1361,14 @@ int wide(long long left, long long right) {
     // A 64-bit comparison is a sequence over the register pair, so its flags are
     // not the ones a conditional branch tests: the materialised form stays.
     CHECK(assembly->find(".icmp64.") != std::string::npos);
+    // The high words decide unless they are equal, so both paths test the inverse of
+    // the predicate, fall through to the 1 and jump over it to the 0: neither path
+    // is a `Jcond` followed by a `JMP`, and the shared true label is gone.
+    CHECK(assembly->find(".Lwide.icmp64.0.true:") == std::string::npos);
+    CHECK(assembly->find("JGE .Lwide.icmp64.0.done\n        JMP") == std::string::npos);
+    CHECK(assembly->find("JGE .Lwide.icmp64.0.done\n        MOV") != std::string::npos);
+    CHECK(assembly->find(".Lwide.icmp64.0.high:") != std::string::npos);
+    CHECK(assembly->find(".Lwide.icmp64.0.low:") != std::string::npos);
 }
 
 TEST_CASE("KR32 backend addresses a local without a LEA") {

@@ -5213,3 +5213,5 @@ Newest entries at the bottom. Use the local time zone.
 - **2026-12-03T21:15:00-08:00** — **kr32 unsigned branch inverses and boolean diamonds.** Added JCS/JHI/JLS machine-IR opcodes so conditional-layout inversion covers unsigned comparisons instead of retaining `Jcond;JMP`; all 15 kernel fallback pairs and the runtime fallback sites are gone. A boolean-diamond plan now fuses single-reader i1 joins into predecessor branches; 9 of 10 audit diamonds are eliminated. Four audit sources drop 108 instructions / 504 text bytes (2.17%/2.12%).
 
 - **2026-12-03T21:50:00-08:00** — **kr32 null and LEA+ADD folding.** Null comparisons inline zero; GEP constant offsets fold into the base LEA, with a guarded text pass for bitcast residue. Null sites 24→0 and LEA+ADD pairs 39→0; four-source -O2 drops 65 instructions.
+
+- **2026-12-03T22:24:00-08:00** — **Boolean-chain collapse and block reordering.** Collapsed link-shaped joins, added single-branch materialization for returned/wide comparisons and a greedy block layout. Four sources 4801→4687 instructions/22972→22060 bytes; libc 15414→14828 and 81→0 diamonds; irreducible pairs 39→0 audit, 213→43 libc.

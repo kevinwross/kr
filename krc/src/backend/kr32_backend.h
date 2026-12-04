@@ -124,8 +124,27 @@ private:
     // frame slot that only a conditional branch reads is fused into the branch, the
     // stores, moves and reloads disappear, and the join block is not printed. Only
     // shapes whose every incoming edge can be decided at the predecessor are planned;
-    // anything else is left exactly as the IR wrote it.
+    // anything else is left exactly as the IR wrote it. A chain of `||`/`&&` links is
+    // collapsed as one diamond: the constant one link seeds for the next is threaded
+    // through that link's join instead of leaving a block the chain cannot remove.
     void plan_boolean_diamonds(const ir::Function& function) const;
+    // Chooses the order the emitter prints `function`'s blocks in: a greedy trace
+    // that keeps one successor of a conditional branch physically next, so the
+    // branch falls through instead of jumping over the other edge. `block_layout_`
+    // is filled for every function, with the IR order when the trace would not save
+    // a branch or when a loop-local `P` range must stay contiguous.
+    void plan_block_layout(const ir::Function& function) const;
+    // The blocks a terminator can actually branch to after the boolean-diamond
+    // plans were applied: a threaded branch names the join's successors, a
+    // redirected edge names the arm it now reaches. The layout and the emitter's
+    // fall-through decision both use this so they cannot disagree.
+    [[nodiscard]] std::vector<const ir::BasicBlock*> emitted_successors(
+        const ir::Instruction& terminator) const;
+    // The number of branch instructions `order` costs: a conditional branch with
+    // neither successor next is two branches, an unconditional branch to a block
+    // that is not next is one, and a fall-through is free.
+    [[nodiscard]] std::uint64_t layout_cost(
+        const std::vector<const ir::BasicBlock*>& order) const;
     [[nodiscard]] FrameLayout layout_function(const ir::Function& function) const;
     [[nodiscard]] std::optional<std::uint32_t> value_slot(
         const ir::Function& function, const FrameLayout& layout, const ir::Value* value,
@@ -146,10 +165,10 @@ private:
                          const FrameLayout& layout, const ir::BasicBlock& block,
                          const ir::Instruction& terminator) const;
     // `following_block` is the block the emitter prints next, which is the block
-    // control falls into when a terminator does not branch. The blocks are printed
-    // in `function.blocks` order and nothing is emitted between one block's last
-    // instruction and the next block's label, so that is the lay-out a conditional
-    // branch can exploit; a null pointer means nothing follows in this function.
+    // control falls into when a terminator does not branch. The order is
+    // `plan_block_layout`'s; nothing is emitted between one block's last instruction
+    // and the next block's label, so that is the lay-out a conditional branch can
+    // exploit; a null pointer means nothing follows in this function.
     void emit_instruction(std::string& out, const ir::Function& function,
                           const FrameLayout& layout, const ir::Instruction& instruction,
                           const ir::BasicBlock* following_block) const;
@@ -203,6 +222,9 @@ private:
     mutable std::unordered_map<const ir::Instruction*, RedirectedBranch> redirected_branches_;
     mutable std::unordered_set<const ir::Instruction*> dropped_instructions_;
     mutable std::unordered_set<const ir::BasicBlock*> dropped_blocks_;
+    // The order the emitter prints the blocks of the function being emitted in,
+    // with dropped blocks already removed. See `plan_block_layout`.
+    mutable std::vector<const ir::BasicBlock*> block_layout_;
 
     // `-O1` only: the values that live in a register instead of a frame slot.
     // Empty at `-O0`, which is what keeps that level's output byte-identical

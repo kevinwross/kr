@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -1032,12 +1033,32 @@ void Kr32Backend::emit_wide_icmp(std::string& out, const ir::Function& function,
     load_wide(out, function, layout, instruction.operands[0]);
     const auto serial = wide_label_counter_++;
     const auto stem = ".L" + function.name + ".icmp64." + std::to_string(serial);
-    const auto true_label = stem + ".true";
     const auto low_label = stem + ".low";
+    const auto high_label = stem + ".high";
     const auto done_label = stem + ".done";
     const auto condition = condition_for(instruction.icmp_predicate);
+    const auto inverse = condition_for(inverted_predicate(instruction.icmp_predicate));
     out += "        MOV R4, #0\n";
     out += "        CMP R1, R3\n";
+    if (machine::mnemonic_to_opcode(condition) &&
+        machine::mnemonic_to_opcode(inverse)) {
+        // A high word that differs decides the comparison; an equal high word defers
+        // to the low word. Each path tests the false predicate and falls through to
+        // the 1, so no path carries a `Jcond` followed by a `JMP`.
+        out += "        JNZ " + high_label + "\n";
+        out += low_label + ":\n";
+        out += "        CMP R0, R2\n";
+        out += "        " + inverse + " " + done_label + "\n";
+        out += "        MOV R4, #1\n";
+        out += "        JMP " + done_label + "\n";
+        out += high_label + ":\n";
+        out += "        " + inverse + " " + done_label + "\n";
+        out += "        MOV R4, #1\n";
+        out += done_label + ":\n";
+        store_value(out, function, layout, instruction, "R4");
+        return;
+    }
+    const auto true_label = stem + ".true";
     out += "        JZ " + low_label + "\n";
     out += "        " + condition + " " + true_label + "\n";
     out += "        JMP " + done_label + "\n";
@@ -1856,23 +1877,17 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
     // `plan_boolean_diamonds`. Runs after the direct-reader fold so a comparison the
     // branch reads itself was already claimed by it.
     plan_boolean_diamonds(function);
-    for (std::size_t block_index = 0; block_index < function.blocks.size(); ++block_index) {
-        const auto& block = function.blocks[block_index];
-        // A join the plan threaded into its predecessors is not printed at all.
-        if (dropped_blocks_.count(block.get()) != 0) {
-            continue;
-        }
+    // The order the blocks print in. `plan_block_layout` keeps one successor of a
+    // conditional branch next where the trace can, so that branch falls through
+    // instead of jumping over the other edge; the emitter only ever uses the order
+    // through `following_block`, so any order is correct.
+    plan_block_layout(function);
+    for (std::size_t position = 0; position < block_layout_.size(); ++position) {
+        const auto* block = block_layout_[position];
         // The blocks print in this order with nothing between them, so the next
-        // printed one is where a branch-less terminator falls into. A dropped block
-        // does not occupy a position.
-        const ir::BasicBlock* following_block = nullptr;
-        for (std::size_t next = block_index + 1; next < function.blocks.size(); ++next) {
-            if (function.blocks[next] &&
-                dropped_blocks_.count(function.blocks[next].get()) == 0) {
-                following_block = function.blocks[next].get();
-                break;
-            }
-        }
+        // printed one is where a branch-less terminator falls into.
+        const ir::BasicBlock* following_block =
+            position + 1 < block_layout_.size() ? block_layout_[position + 1] : nullptr;
         out += block_label(function, *block) + ":\n";
         for (const auto& instruction : block->instructions) {
             if (folded_conditions_.count(instruction.get()) != 0) {
@@ -2889,6 +2904,14 @@ void Kr32Backend::emit_phi_copies(std::string& out, const ir::Function& function
 // unwinder can enter, a successor with a phi (its incoming copy would have to move
 // to a new edge), an edge whose value is not decided before the branch, and a
 // comparison with any other reader.
+//
+// A chain of short-circuit links is collapsed as one diamond. Each intermediate
+// link ends by seeding the next link's slot with the constant the chain takes when
+// this link decides, then branching to the next join; dropping that link removes
+// the store, so the decision is threaded through the next join using the seeded
+// constant, and the next join must be dropped as well. `resolve` walks a thread
+// across those constants to the real successor; the whole set is committed only
+// when every thread lands on a printed block.
 void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
     threaded_branches_.clear();
     redirected_branches_.clear();
@@ -2956,16 +2979,60 @@ void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
         return readers[compare] == 1 && compare->parent == origin;
     };
 
+    // Every block shaped like a boolean join, including the ones this run refuses
+    // (the entry, a landing pad, a loop-local header or exit, a malformed chain
+    // link). A plan may drop a join only when every predecessor that is itself one
+    // of these blocks is dropped too, because a printed predecessor still branches
+    // to — or stores for — the block the plan does not print.
+    std::unordered_set<const ir::BasicBlock*> join_candidates;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        const auto* block_terminator = terminator_of(*block);
+        if (!block_terminator || block_terminator->opcode != ir::Opcode::CondBr ||
+            block_terminator->successors.size() != 2 ||
+            block_terminator->successors[0] == block_terminator->successors[1] ||
+            block_terminator->operands.size() != 1) {
+            continue;
+        }
+        const auto* block_condition =
+            dynamic_cast<const ir::Instruction*>(block_terminator->operands[0]);
+        if (!block_condition || !is_i1(block_condition->type)) {
+            continue;
+        }
+        const bool phi_condition =
+            block_condition->opcode == ir::Opcode::Phi &&
+            block_condition->parent == block.get();
+        const bool slot_condition = block_condition->opcode == ir::Opcode::Load &&
+                                    readers[block_condition] == 1;
+        if (phi_condition || slot_condition) {
+            join_candidates.insert(block.get());
+        }
+    }
+
     // One diamond before it is committed. Plans are collected first and committed
     // after every plan is known, because a plan's true/false arm may itself be
-    // another plan's join.
+    // another plan's join: a link in an `||`/`&&` chain seeds the next link's slot
+    // and branches to it, and collapsing the chain means threading that constant
+    // through the next join instead of dropping a plan that refers to it.
+    struct EdgeDecision {
+        const ir::BasicBlock* predecessor = nullptr;
+        const ir::Instruction* value = nullptr;
+        bool constant = false;
+        std::int64_t constant_value = 0;
+    };
     struct Plan {
         const ir::BasicBlock* join = nullptr;
-        std::vector<const ir::BasicBlock*> predecessors;
         std::vector<const ir::BasicBlock*> targets;
         std::vector<const ir::Instruction*> dropped;
-        std::vector<std::pair<const ir::Instruction*, ThreadedBranch>> threaded;
-        std::vector<std::pair<const ir::Instruction*, RedirectedBranch>> redirected;
+        std::vector<EdgeDecision> edges;
+        // A chain link also allocates the next link's slot and seeds it with the
+        // constant the chain takes on this link's success; that successor join is
+        // `chain_join` and the seeded constant is `chain_constant_value`.
+        const ir::Instruction* chain_slot = nullptr;
+        const ir::BasicBlock* chain_join = nullptr;
+        std::int64_t chain_constant_value = 0;
     };
     std::vector<Plan> plans;
 
@@ -2998,20 +3065,52 @@ void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
         if (!from_phi && !from_slot) {
             continue;
         }
-        // The join holds only the condition and the branch, plus its phis.
+        // The join holds only the condition and the branch, plus its phis. A link
+        // in a longer `||`/`&&` chain also starts the next link here: it allocates
+        // the next slot and seeds it with the constant the chain takes when this
+        // link decides. That alloca/store pair is the only extra content the chain
+        // collapse accepts, and only when the seeded slot belongs to a join
+        // successor the plan can thread through (checked after the slot is known).
         bool shape_ok = true;
+        bool has_phi_content = false;
+        const ir::Instruction* chain_alloca = nullptr;
+        const ir::Instruction* chain_store = nullptr;
         for (const auto& instruction : join->instructions) {
             if (!instruction || instruction.get() == condition ||
                 instruction.get() == terminator) {
                 continue;
             }
-            if (instruction->opcode != ir::Opcode::Phi) {
-                shape_ok = false;
-                break;
+            if (instruction->opcode == ir::Opcode::Phi) {
+                has_phi_content = true;
+                continue;
             }
+            if (instruction->opcode == ir::Opcode::Alloca && chain_alloca == nullptr) {
+                chain_alloca = instruction.get();
+                continue;
+            }
+            if (instruction->opcode == ir::Opcode::Store && chain_store == nullptr) {
+                chain_store = instruction.get();
+                continue;
+            }
+            shape_ok = false;
+            break;
         }
-        if (!shape_ok) {
+        if (!shape_ok || (chain_alloca == nullptr) != (chain_store == nullptr)) {
             continue;
+        }
+        if (chain_alloca != nullptr &&
+            (has_phi_content || !is_i1(chain_alloca->allocated_type) ||
+             chain_store->operands.size() != 2 ||
+             chain_store->operands[1] != chain_alloca)) {
+            continue;
+        }
+        const ir::ConstantInt* chain_constant = nullptr;
+        if (chain_store != nullptr) {
+            chain_constant = dynamic_cast<const ir::ConstantInt*>(chain_store->operands[0]);
+            if (chain_constant == nullptr || !is_i1(chain_constant->type) ||
+                (chain_constant->value != 0 && chain_constant->value != 1)) {
+                continue;
+            }
         }
         const auto* true_target = terminator->successors[0];
         const auto* false_target = terminator->successors[1];
@@ -3047,7 +3146,6 @@ void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
 
         Plan plan;
         plan.join = join;
-        plan.predecessors = join_predecessors;
         plan.targets = {true_target, false_target};
 
         // The value each edge carries: a phi's incoming entry, or the slot store that
@@ -3110,7 +3208,70 @@ void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
             plan.dropped.push_back(slot);
         }
 
-        // Decide every edge at its own predecessor.
+        if (chain_alloca != nullptr) {
+            // The extra alloca is the next link's slot: every load of it must be the
+            // condition of one of this join's successors, which is then the join the
+            // seeded constant is threaded through. A slot with no load at all is a
+            // dead store, so dropping the join is still safe (the seed is what the
+            // promoted successor's phi receives). A load anywhere else is one the
+            // dropped block would have to keep feeding, so the plan is refused.
+            const auto* chain_slot = chain_alloca;
+            plan.chain_slot = chain_slot;
+            plan.chain_constant_value = chain_constant->value;
+            bool chain_ok = true;
+            for (const auto& block : function.blocks) {
+                if (!chain_ok || !block) {
+                    break;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (!instruction || instruction.get() == chain_store) {
+                        continue;
+                    }
+                    bool names_slot = false;
+                    for (const auto* operand : instruction->operands) {
+                        if (operand == chain_slot) {
+                            names_slot = true;
+                            break;
+                        }
+                    }
+                    if (!names_slot) {
+                        continue;
+                    }
+                    if (instruction->opcode == ir::Opcode::Store &&
+                        instruction->operands.size() == 2 &&
+                        instruction->operands[1] == chain_slot) {
+                        continue;
+                    }
+                    if (instruction->opcode == ir::Opcode::Load &&
+                        instruction->operands.size() == 1 &&
+                        instruction->operands[0] == chain_slot &&
+                        (instruction->parent == true_target ||
+                         instruction->parent == false_target)) {
+                        if (plan.chain_join != nullptr &&
+                            plan.chain_join != instruction->parent) {
+                            chain_ok = false;
+                            break;
+                        }
+                        plan.chain_join = instruction->parent;
+                        continue;
+                    }
+                    chain_ok = false;
+                    break;
+                }
+            }
+            if (!chain_ok ||
+                (plan.chain_join != nullptr &&
+                 join_candidates.count(plan.chain_join) == 0)) {
+                shape_ok = false;
+            }
+        }
+
+        if (!shape_ok) {
+            continue;
+        }
+        // Decide every edge at its own predecessor and record what it would take
+        // for the join to be dropped; the decisions are committed only after the
+        // whole chain is known to be collapsible.
         for (const auto* predecessor : join_predecessors) {
             const auto* predecessor_terminator = terminator_of(*predecessor);
             if (!predecessor_terminator) {
@@ -3147,41 +3308,44 @@ void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
                 shape_ok = false;
                 break;
             }
-            const auto* constant = dynamic_cast<const ir::ConstantInt*>(value);
-            if (constant) {
-                const auto* target = constant->value != 0 ? true_target : false_target;
-                if (predecessor_terminator->opcode == ir::Opcode::Br) {
-                    if (predecessor_terminator->successors.size() != 1 ||
-                        predecessor_terminator->successors[0] != join) {
-                        shape_ok = false;
-                        break;
-                    }
-                    ThreadedBranch threaded;
-                    threaded.jump_target = target;
-                    plan.threaded.emplace_back(predecessor_terminator, threaded);
-                } else if (predecessor_terminator->opcode == ir::Opcode::CondBr) {
-                    int edge = -1;
-                    for (int candidate = 0; candidate < 2; ++candidate) {
-                        const auto edge_index = static_cast<std::size_t>(candidate);
-                        if (predecessor_terminator->successors[edge_index] == join) {
-                            if (edge >= 0) {
-                                edge = -2;
+            EdgeDecision edge;
+            edge.predecessor = predecessor;
+            if (const auto* constant = dynamic_cast<const ir::ConstantInt*>(value)) {
+                edge.constant = true;
+                edge.constant_value = constant->value;
+                // A predecessor that is itself a join is not printed once dropped,
+                // so its edge has to be a constant the thread can carry; a
+                // comparison on such an edge has no code left to decide it.
+                if (join_candidates.count(predecessor) == 0) {
+                    if (predecessor_terminator->opcode == ir::Opcode::Br) {
+                        if (predecessor_terminator->successors.size() != 1 ||
+                            predecessor_terminator->successors[0] != join) {
+                            shape_ok = false;
+                            break;
+                        }
+                    } else if (predecessor_terminator->opcode ==
+                               ir::Opcode::CondBr) {
+                        int edge_index = -1;
+                        for (std::size_t candidate = 0; candidate < 2; ++candidate) {
+                            if (predecessor_terminator->successors[candidate] != join) {
+                                continue;
+                            }
+                            if (edge_index >= 0) {
+                                edge_index = -2;
                                 break;
                             }
-                            edge = candidate;
+                            edge_index = static_cast<int>(candidate);
                         }
-                    }
-                    if (edge < 0) {
+                        if (edge_index < 0) {
+                            shape_ok = false;
+                            break;
+                        }
+                    } else {
                         shape_ok = false;
                         break;
                     }
-                    RedirectedBranch redirected;
-                    (edge == 0 ? redirected.true_target : redirected.false_target) = target;
-                    plan.redirected.emplace_back(predecessor_terminator, redirected);
-                } else {
-                    shape_ok = false;
-                    break;
                 }
+                plan.edges.push_back(edge);
                 continue;
             }
             // A comparison can only be fused when the predecessor ends in an
@@ -3193,12 +3357,13 @@ void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
                 shape_ok = false;
                 break;
             }
-            ThreadedBranch threaded;
-            threaded.compare = dynamic_cast<const ir::Instruction*>(value);
-            threaded.true_target = true_target;
-            threaded.false_target = false_target;
-            plan.threaded.emplace_back(predecessor_terminator, threaded);
-            plan.dropped.push_back(threaded.compare);
+            edge.value = dynamic_cast<const ir::Instruction*>(value);
+            if (edge.value == nullptr) {
+                shape_ok = false;
+                break;
+            }
+            plan.dropped.push_back(edge.value);
+            plan.edges.push_back(edge);
         }
         if (!shape_ok) {
             continue;
@@ -3206,49 +3371,428 @@ void Kr32Backend::plan_boolean_diamonds(const ir::Function& function) const {
         plans.push_back(std::move(plan));
     }
 
-    // A plan whose arm is another plan's join would branch to a block that is not
-    // printed, so drop every plan that references another plan's join. One pass is
-    // enough: the kept plans reference no join of the original set, and the kept
-    // joins are a subset of it.
-    {
-        std::unordered_set<const ir::BasicBlock*> joins;
+    // A plan commits only when every join it threads through also commits. When a
+    // join is dropped, the 0/1 value it would have stored for a join successor no
+    // longer executes, so that successor must be dropped too and this plan must
+    // hold the constant seed that replaces the store. A predecessor that is a join
+    // is not printed once dropped, so its edge has to be a constant as well.
+    std::unordered_map<const ir::BasicBlock*, std::size_t> plan_index;
+    for (std::size_t index = 0; index < plans.size(); ++index) {
+        plan_index.emplace(plans[index].join, index);
+    }
+    std::unordered_set<const ir::BasicBlock*> dropped;
+    for (const auto& plan : plans) {
+        dropped.insert(plan.join);
+    }
+    // The block this join's decision reaches once every dropped join the edge
+    // threads through has been resolved, or nothing when the chain cannot be
+    // collapsed (a successor join that is not dropped, a cycle, or a seeded value
+    // that is not the constant this plan holds).
+    std::function<std::optional<const ir::BasicBlock*>(
+        const ir::BasicBlock*, bool, std::unordered_set<const ir::BasicBlock*>&)>
+        resolve;
+    resolve = [&](const ir::BasicBlock* join, bool decision,
+                  std::unordered_set<const ir::BasicBlock*>& visiting)
+        -> std::optional<const ir::BasicBlock*> {
+        const auto found = plan_index.find(join);
+        if (found == plan_index.end() || dropped.count(join) == 0) {
+            return std::nullopt;
+        }
+        if (!visiting.insert(join).second) {
+            return std::nullopt;
+        }
+        const auto& plan = plans[found->second];
+        const auto* successor = plan.targets[decision ? 0 : 1];
+        if (successor == nullptr) {
+            return std::nullopt;
+        }
+        // A successor that is a join candidate must be dropped as well: dropping
+        // this join removes the store that would have given it its value, and the
+        // only replacement is the constant this join seeds or the constant the
+        // successor's phi incoming entry carries for this edge.
+        if (join_candidates.count(successor) == 0) {
+            return successor;
+        }
+        if (dropped.count(successor) == 0) {
+            return std::nullopt;
+        }
+        std::optional<bool> received;
+        const auto* successor_terminator = terminator_of(*successor);
+        const auto* successor_condition =
+            successor_terminator != nullptr &&
+                    !successor_terminator->operands.empty()
+                ? dynamic_cast<const ir::Instruction*>(
+                      successor_terminator->operands[0])
+                : nullptr;
+        if (successor_condition != nullptr &&
+            successor_condition->opcode == ir::Opcode::Phi) {
+            for (const auto& incoming : successor_condition->incoming) {
+                if (incoming.second != join || !incoming.first) {
+                    continue;
+                }
+                if (const auto* constant =
+                        dynamic_cast<const ir::ConstantInt*>(incoming.first)) {
+                    if (is_i1(constant->type) &&
+                        (constant->value == 0 || constant->value == 1)) {
+                        received = constant->value != 0;
+                    }
+                }
+                break;
+            }
+        }
+        if (!received.has_value() && plan.chain_slot != nullptr &&
+            plan.chain_join == successor) {
+            received = plan.chain_constant_value != 0;
+        }
+        if (!received.has_value()) {
+            return std::nullopt;
+        }
+        return resolve(successor, *received, visiting);
+    };
+    const auto plan_resolves = [&](const Plan& plan) {
+        for (const bool decision : {false, true}) {
+            std::unordered_set<const ir::BasicBlock*> visiting;
+            if (!resolve(plan.join, decision, visiting)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    bool changed = true;
+    while (changed) {
+        changed = false;
         for (const auto& plan : plans) {
-            joins.insert(plan.join);
-        }
-        std::vector<Plan> kept;
-        for (auto& plan : plans) {
-            bool depends_on_a_join = false;
-            for (const auto* target : plan.targets) {
-                if (joins.count(target) != 0) {
-                    depends_on_a_join = true;
+            if (dropped.count(plan.join) == 0) {
+                continue;
+            }
+            bool valid = true;
+            // A chain link's seeded store is only replaced when the join it seeds
+            // is threaded; otherwise the store it drops has no successor.
+            if (plan.chain_join != nullptr &&
+                dropped.count(plan.chain_join) == 0) {
+                valid = false;
+            }
+            for (const auto& edge : plan.edges) {
+                if (!valid) {
+                    break;
+                }
+                if (join_candidates.count(edge.predecessor) == 0) {
+                    continue;
+                }
+                if (dropped.count(edge.predecessor) == 0 || !edge.constant) {
+                    valid = false;
                 }
             }
-            for (const auto* predecessor : plan.predecessors) {
-                if (joins.count(predecessor) != 0) {
-                    depends_on_a_join = true;
-                }
+            if (valid) {
+                valid = plan_resolves(plan);
             }
-            if (!depends_on_a_join) {
-                kept.push_back(std::move(plan));
+            if (!valid) {
+                dropped.erase(plan.join);
+                changed = true;
             }
         }
-        plans = std::move(kept);
     }
 
     // Commit.
     for (const auto& plan : plans) {
+        if (dropped.count(plan.join) == 0) {
+            continue;
+        }
         dropped_blocks_.insert(plan.join);
         for (const auto* instruction : plan.dropped) {
             if (instruction) {
                 dropped_instructions_.insert(instruction);
             }
         }
-        for (const auto& [terminator, threaded] : plan.threaded) {
+        for (const auto& edge : plan.edges) {
+            const auto* predecessor = edge.predecessor;
+            // A dropped predecessor is not printed, so its branch has no site to
+            // rewrite; the edges that enter it are handled by its own plan.
+            if (join_candidates.count(predecessor) != 0) {
+                continue;
+            }
+            const auto* terminator = terminator_of(*predecessor);
+            if (terminator == nullptr) {
+                continue;
+            }
+            if (edge.constant) {
+                std::unordered_set<const ir::BasicBlock*> visiting;
+                const auto target =
+                    resolve(plan.join, edge.constant_value != 0, visiting);
+                if (!target) {
+                    continue;
+                }
+                if (terminator->opcode == ir::Opcode::Br) {
+                    ThreadedBranch threaded;
+                    threaded.jump_target = *target;
+                    threaded_branches_.emplace(terminator, threaded);
+                } else if (terminator->opcode == ir::Opcode::CondBr) {
+                    std::size_t edge_index = terminator->successors.size();
+                    for (std::size_t candidate = 0;
+                         candidate < terminator->successors.size(); ++candidate) {
+                        if (terminator->successors[candidate] == plan.join) {
+                            edge_index = candidate;
+                            break;
+                        }
+                    }
+                    if (edge_index >= terminator->successors.size()) {
+                        continue;
+                    }
+                    RedirectedBranch redirected;
+                    (edge_index == 0 ? redirected.true_target
+                                     : redirected.false_target) = *target;
+                    redirected_branches_.emplace(terminator, redirected);
+                }
+                continue;
+            }
+            if (edge.value == nullptr) {
+                continue;
+            }
+            std::unordered_set<const ir::BasicBlock*> visiting_true;
+            std::unordered_set<const ir::BasicBlock*> visiting_false;
+            const auto true_target = resolve(plan.join, true, visiting_true);
+            const auto false_target = resolve(plan.join, false, visiting_false);
+            if (!true_target || !false_target) {
+                continue;
+            }
+            ThreadedBranch threaded;
+            threaded.compare = edge.value;
+            threaded.true_target = *true_target;
+            threaded.false_target = *false_target;
             threaded_branches_.emplace(terminator, threaded);
         }
-        for (const auto& [terminator, redirected] : plan.redirected) {
-            redirected_branches_.emplace(terminator, redirected);
+    }
+}
+
+std::vector<const ir::BasicBlock*> Kr32Backend::emitted_successors(
+    const ir::Instruction& terminator) const {
+    std::vector<const ir::BasicBlock*> successors;
+    switch (terminator.opcode) {
+    case ir::Opcode::Br: {
+        const auto threaded = threaded_branches_.find(&terminator);
+        if (threaded != threaded_branches_.end()) {
+            if (threaded->second.compare != nullptr) {
+                if (threaded->second.true_target != nullptr) {
+                    successors.push_back(threaded->second.true_target);
+                }
+                if (threaded->second.false_target != nullptr) {
+                    successors.push_back(threaded->second.false_target);
+                }
+            } else if (threaded->second.jump_target != nullptr) {
+                successors.push_back(threaded->second.jump_target);
+            }
+            return successors;
         }
+        if (!terminator.successors.empty() && terminator.successors[0] != nullptr) {
+            successors.push_back(terminator.successors[0]);
+        }
+        return successors;
+    }
+    case ir::Opcode::CondBr: {
+        if (terminator.successors.size() != 2) {
+            return successors;
+        }
+        const ir::BasicBlock* true_target = terminator.successors[0];
+        const ir::BasicBlock* false_target = terminator.successors[1];
+        if (const auto redirected = redirected_branches_.find(&terminator);
+            redirected != redirected_branches_.end()) {
+            if (redirected->second.true_target != nullptr) {
+                true_target = redirected->second.true_target;
+            }
+            if (redirected->second.false_target != nullptr) {
+                false_target = redirected->second.false_target;
+            }
+        }
+        if (true_target != nullptr) {
+            successors.push_back(true_target);
+        }
+        if (false_target != nullptr && false_target != true_target) {
+            successors.push_back(false_target);
+        }
+        return successors;
+    }
+    case ir::Opcode::Invoke:
+        if (!terminator.successors.empty() && terminator.successors[0] != nullptr) {
+            successors.push_back(terminator.successors[0]);
+        }
+        return successors;
+    default:
+        return successors;
+    }
+}
+
+std::uint64_t Kr32Backend::layout_cost(
+    const std::vector<const ir::BasicBlock*>& order) const {
+    std::uint64_t cost = 0;
+    for (std::size_t position = 0; position < order.size(); ++position) {
+        const ir::BasicBlock* block = order[position];
+        if (block == nullptr || dropped_blocks_.count(block) != 0 ||
+            block->instructions.empty()) {
+            continue;
+        }
+        const auto* terminator = block->instructions.back().get();
+        if (terminator == nullptr || !ir::is_terminator(terminator->opcode)) {
+            continue;
+        }
+        const ir::BasicBlock* following =
+            position + 1 < order.size() ? order[position + 1] : nullptr;
+        const auto successors = emitted_successors(*terminator);
+        if (terminator->opcode == ir::Opcode::CondBr) {
+            if (successors.size() != 2) {
+                continue;
+            }
+            const bool falls_through =
+                successors[0] == following || successors[1] == following;
+            cost += falls_through ? 1 : 2;
+        } else if (terminator->opcode == ir::Opcode::Br ||
+                   terminator->opcode == ir::Opcode::Invoke) {
+            if (!successors.empty() && successors[0] != following) {
+                ++cost;
+            }
+        }
+    }
+    return cost;
+}
+
+void Kr32Backend::plan_block_layout(const ir::Function& function) const {
+    block_layout_.clear();
+    std::unordered_set<const ir::BasicBlock*> printed;
+    for (const auto& block : function.blocks) {
+        if (!block || dropped_blocks_.count(block.get()) != 0) {
+            continue;
+        }
+        printed.insert(block.get());
+    }
+    if (printed.empty()) {
+        return;
+    }
+    // The IR order: every printed block in function order. It is always valid and
+    // is the layout the function keeps when the trace cannot save a branch.
+    std::vector<const ir::BasicBlock*> ir_order;
+    ir_order.reserve(printed.size());
+    for (const auto& block : function.blocks) {
+        if (block && printed.count(block.get()) != 0) {
+            ir_order.push_back(block.get());
+        }
+    }
+    // A loop-local `P` record is a half-open label range over the header and exit
+    // blocks; a trace could put an unrelated block inside that range, where the
+    // register the record names is not the variable's home. Those functions keep
+    // the IR order, and the branch layout the emitter already applies still uses
+    // that order's fall-through.
+    if (loop_local_) {
+        block_layout_ = std::move(ir_order);
+        return;
+    }
+    std::unordered_map<const ir::BasicBlock*, std::size_t> index;
+    for (std::size_t position = 0; position < function.blocks.size(); ++position) {
+        if (function.blocks[position]) {
+            index.emplace(function.blocks[position].get(), position);
+        }
+    }
+    // The successors each block can reach once the plans are applied, limited to
+    // the blocks that are printed.
+    std::unordered_map<const ir::BasicBlock*, std::vector<const ir::BasicBlock*>>
+        successors;
+    for (const auto* block : printed) {
+        std::vector<const ir::BasicBlock*> reachable;
+        if (!block->instructions.empty()) {
+            const auto* terminator = block->instructions.back().get();
+            if (terminator != nullptr && ir::is_terminator(terminator->opcode)) {
+                for (const auto* successor : emitted_successors(*terminator)) {
+                    if (successor != nullptr && printed.count(successor) != 0) {
+                        reachable.push_back(successor);
+                    }
+                }
+            }
+        }
+        successors.emplace(block, std::move(reachable));
+    }
+    // How long a trace stays single-successor from `start`; a longer trace is the
+    // better block to print next, because it is the one that can keep falling
+    // through. Ties go to the earlier IR block so the output is deterministic and
+    // stays close to the order the front end wrote.
+    const auto chain_length = [&](const ir::BasicBlock* start,
+                                  const std::unordered_set<const ir::BasicBlock*>& placed) {
+        std::size_t length = 0;
+        std::unordered_set<const ir::BasicBlock*> seen;
+        const ir::BasicBlock* node = start;
+        while (node != nullptr && length < 64 && seen.insert(node).second &&
+               placed.count(node) == 0) {
+            ++length;
+            const auto found = successors.find(node);
+            if (found == successors.end()) {
+                break;
+            }
+            const ir::BasicBlock* only = nullptr;
+            std::size_t unplaced = 0;
+            for (const auto* candidate : found->second) {
+                if (placed.count(candidate) != 0) {
+                    continue;
+                }
+                only = candidate;
+                ++unplaced;
+            }
+            if (unplaced != 1) {
+                break;
+            }
+            node = only;
+        }
+        return length;
+    };
+    std::vector<const ir::BasicBlock*> trace;
+    trace.reserve(printed.size());
+    std::unordered_set<const ir::BasicBlock*> placed;
+    const auto append_trace = [&](const ir::BasicBlock* start) {
+        const ir::BasicBlock* node = start;
+        while (node != nullptr && printed.count(node) != 0 &&
+               placed.count(node) == 0) {
+            trace.push_back(node);
+            placed.insert(node);
+            const auto found = successors.find(node);
+            if (found == successors.end()) {
+                return;
+            }
+            std::vector<const ir::BasicBlock*> candidates;
+            for (const auto* candidate : found->second) {
+                if (placed.count(candidate) == 0) {
+                    candidates.push_back(candidate);
+                }
+            }
+            if (candidates.empty()) {
+                return;
+            }
+            if (candidates.size() > 1) {
+                std::stable_sort(
+                    candidates.begin(), candidates.end(),
+                    [&](const ir::BasicBlock* left, const ir::BasicBlock* right) {
+                        const auto left_length = chain_length(left, placed);
+                        const auto right_length = chain_length(right, placed);
+                        if (left_length != right_length) {
+                            return left_length > right_length;
+                        }
+                        return index[left] < index[right];
+                    });
+            }
+            node = candidates.front();
+        }
+    };
+    // The prologue falls into the entry block, so it stays first.
+    if (!function.blocks.empty() && function.blocks[0] &&
+        printed.count(function.blocks[0].get()) != 0) {
+        append_trace(function.blocks[0].get());
+    }
+    for (const auto* block : ir_order) {
+        if (placed.count(block) == 0) {
+            append_trace(block);
+        }
+    }
+    // The IR order is the baseline: a trace that saves no branch instruction is
+    // discarded, so this pass only changes a function whose text gets smaller.
+    if (layout_cost(trace) < layout_cost(ir_order)) {
+        block_layout_ = std::move(trace);
+    } else {
+        block_layout_ = std::move(ir_order);
     }
 }
 
@@ -3752,23 +4296,33 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
             break;
         }
         const auto predicate = emit_integer_compare(instruction);
-        emit_move(out, machine::Operand::physical(2), machine::Operand::immediate(0));
         const auto serial = compare_label_counter_++;
-        const auto true_label = ".L" + function.name + ".icmp." +
-                                std::to_string(serial) + ".true";
         const auto done_label = ".L" + function.name + ".icmp." +
                                 std::to_string(serial) + ".done";
+        // The 0/1 result is this instruction's value, so it still materialises; the
+        // predicate's own branch jumps over the 0 and falls into the done label,
+        // which is one branch where the two-branch diamond was two.
         if (const auto opcode =
                 machine::mnemonic_to_opcode(condition_for(predicate))) {
-            emit_jump(out, *opcode, true_label);
+            emit_move(out, machine::Operand::physical(2),
+                      machine::Operand::immediate(1));
+            emit_jump(out, *opcode, done_label);
+            emit_move(out, machine::Operand::physical(2),
+                      machine::Operand::immediate(0));
+            out += done_label + ":\n";
         } else {
+            emit_move(out, machine::Operand::physical(2),
+                      machine::Operand::immediate(0));
+            const auto true_label = ".L" + function.name + ".icmp." +
+                                    std::to_string(serial) + ".true";
             out += "        " + condition_for(predicate) + " " + true_label +
                    "\n";
+            emit_jump(out, machine::Opcode::Jump, done_label);
+            out += true_label + ":\n";
+            emit_move(out, machine::Operand::physical(2),
+                      machine::Operand::immediate(1));
+            out += done_label + ":\n";
         }
-        emit_jump(out, machine::Opcode::Jump, done_label);
-        out += true_label + ":\n";
-        emit_move(out, machine::Operand::physical(2), machine::Operand::immediate(1));
-        out += done_label + ":\n";
         store_value(out, function, layout, instruction, "R2");
         break;
     }
@@ -3800,13 +4354,14 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         break;
     }
     case ir::Opcode::CondBr: {
-        // The blocks print in function order, so the block the emitter prints next is
-        // where control falls into when the terminator does not branch. A conditional
-        // branch can then test the other successor and fall through instead of jumping
-        // over it, which removes the unconditional second branch (audit: build/audits/
-        // kr32.md §3). `successors[0]` is the true edge and `successors[1]` the false
-        // edge (IRBuilder::create_cond_br), so the polarity only selects which edge a
-        // single branch names; successor order and the edges themselves do not change.
+        // A conditional branch can test the other successor and fall through
+        // instead of jumping over it, which removes the unconditional second branch
+        // (audit: build/audits/kr32.md §3). `successors[0]` is the true edge and
+        // `successors[1]` the false edge (IRBuilder::create_cond_br), so the polarity
+        // only selects which edge a single branch names; successor order and the
+        // edges themselves do not change. `following_block` comes from
+        // `plan_block_layout`, which reorders the printed blocks to make one of the
+        // two successors next wherever that saves a branch.
         // A branch whose edge went to a removed boolean join names that join's
         // successor instead, which is the decision the edge now makes.
         const ir::BasicBlock* true_successor = instruction.successors[0];
