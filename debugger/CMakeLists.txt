@@ -14,6 +14,19 @@ if(NOT TARGET krdbg_core)
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/surface")
 endif()
 
+# The project model (docs/project-manager-plan.md Phase 1A) belongs to the neutral
+# core: it reads/writes `project.krproj`, validates paths and resolves artifacts
+# without naming a VM, the host build chain or the UI. Registered here rather than
+# in surface/CMakeLists.txt so the merged root's existing krdbg_core picks it up
+# too.
+target_sources(krdbg_core PRIVATE src/core/project.cpp)
+
+# The project build engine (Phase 1B) is host code: it resolves one enabled
+# target's sources/runtime and runs the installed krc/krld for the whole project.
+# Registered here for the same reason as the model above, so the merged root's
+# existing krdbg_host target picks it up.
+target_sources(krdbg_host PRIVATE src/host/project_builder.cpp)
+
 # Each adapter is built by its VM component (vm/krN/src/adapter) and links the VM
 # core; the debugger component only consumes the libraries that exist, so a
 # debugger-only configure still builds the demo and tests without adapters.
@@ -73,6 +86,8 @@ if(KRDBG_BUILD_TESTS)
         tests/test_session.cpp
         tests/test_settings_json.cpp
         tests/test_settings_host.cpp
+        tests/test_project.cpp
+        tests/test_project_builder.cpp
         tests/test_scroll.cpp
         tests/test_surface.cpp
         tests/test_display_dirty.cpp
@@ -93,6 +108,7 @@ if(KRDBG_BUILD_TESTS)
         KRDBG_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/goldens"
         KRDBG_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kdbg"
         KRDBG_PROJECT_VERSION="${PROJECT_VERSION}"
+        KRDBG_TEST_TEMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/project-test-tmp"
         KRDBG_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
     # Popped-out window input has its own binary because the presenter factory
     # may have exactly one definition per executable: krdbg_tests links the null
@@ -374,6 +390,72 @@ if(KRDBG_BUILD_TESTS)
             krdbg_kr32_memory_dump krdbg_kr216_memory_dump
             krdbg_kr232_memory_dump PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    # Project CLI rows (Phase 1B): `--project <folder>` , `--project <file>` and
+    # working-directory auto-discovery load a project's selected target image
+    # through the same adapter path as `--load`. The generated project root holds
+    # a checked-in kr32 image, so these rows need no toolchain; the unit tests
+    # cover the native multi-unit build when one is installed.
+    if(KRDBG_KR32_ADAPTER)
+        set(KRDBG_PROJECT_CLI_DIR "${CMAKE_CURRENT_BINARY_DIR}/project-cli")
+        file(MAKE_DIRECTORY "${KRDBG_PROJECT_CLI_DIR}")
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.kr32"
+            "${KRDBG_PROJECT_CLI_DIR}/app.kr32" COPYONLY)
+        file(WRITE "${KRDBG_PROJECT_CLI_DIR}/project.krproj"
+"{
+  \"format\": \"krproj\",
+  \"version\": 1,
+  \"name\": \"cli-project\",
+  \"sources\": [\"main.c\"],
+  \"targets\": {
+    \"kr32\": {\"output\": \"app.kr32\"}
+  }
+}
+")
+        add_test(NAME krdbg_project_cli_folder
+            COMMAND krdbg_demo --headless --no-stop-at-main
+                --project "${KRDBG_PROJECT_CLI_DIR}")
+        add_test(NAME krdbg_project_cli_file
+            COMMAND krdbg_demo --headless --no-stop-at-main
+                --project "${KRDBG_PROJECT_CLI_DIR}/project.krproj")
+        add_test(NAME krdbg_project_cli_discovery
+            COMMAND krdbg_demo --headless --no-stop-at-main)
+        set_tests_properties(
+            krdbg_project_cli_folder krdbg_project_cli_file
+            krdbg_project_cli_discovery PROPERTIES
+            WORKING_DIRECTORY "${KRDBG_PROJECT_CLI_DIR}"
+            PASS_REGULAR_EXPRESSION "frame hash")
+        # A target the document does not enable is a usage error naming the
+        # target the project does offer, not a silent build for another machine.
+        add_test(NAME krdbg_project_cli_target_not_enabled
+            COMMAND krdbg_demo --headless --no-stop-at-main
+                --project "${KRDBG_PROJECT_CLI_DIR}" --target kr232)
+        set_tests_properties(krdbg_project_cli_target_not_enabled PROPERTIES
+            WORKING_DIRECTORY "${KRDBG_PROJECT_CLI_DIR}"
+            PASS_REGULAR_EXPRESSION "is not enabled")
+        # A project with no built image says so and points at --build instead of
+        # opening the demo's synthetic target.
+        set(KRDBG_PROJECT_CLI_EMPTY_DIR
+            "${CMAKE_CURRENT_BINARY_DIR}/project-cli-empty")
+        file(MAKE_DIRECTORY "${KRDBG_PROJECT_CLI_EMPTY_DIR}")
+        file(WRITE "${KRDBG_PROJECT_CLI_EMPTY_DIR}/project.krproj"
+"{
+  \"format\": \"krproj\",
+  \"version\": 1,
+  \"name\": \"empty-project\",
+  \"sources\": [],
+  \"targets\": {
+    \"kr32\": {}
+  }
+}
+")
+        add_test(NAME krdbg_project_cli_no_image
+            COMMAND krdbg_demo --headless --no-stop-at-main
+                --project "${KRDBG_PROJECT_CLI_EMPTY_DIR}")
+        set_tests_properties(krdbg_project_cli_no_image PROPERTIES
+            WORKING_DIRECTORY "${KRDBG_PROJECT_CLI_EMPTY_DIR}"
+            PASS_REGULAR_EXPRESSION "no image at .* pass --build")
     endif()
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         # ARM64 runs the functional checks and records its own hash separately

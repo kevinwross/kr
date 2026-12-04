@@ -1,4 +1,5 @@
 #include "krdbg/embed.h"
+#include "krdbg/project.h"
 #include "krdbg/session.h"
 #include "krdbg/surface.h"
 #include "krdbg/version.h"
@@ -33,6 +34,7 @@
 #include "fake_debug_info.h"
 #include "fake_target.h"
 #include "build_chain.h"
+#include "project_builder.h"
 #include "settings_host.h"
 #include "settings_json.h"
 #include "tool_settings.h"
@@ -770,7 +772,55 @@ struct Options {
     bool build_target_set = false;
     std::string source_root;
     bool source_root_set = false;
+    // Phase 1B project flow: `--project <folder-or-file>` (or auto-discovery in
+    // the working directory), `--build` and the explicit external-command
+    // confirmation. A project build loads the image it produced through the same
+    // adapter path as `--load`.
+    std::string project_path;
+    bool build = false;
+    bool trust_external_build = false;
+    // `--state` names a synthetic demo program, so it suppresses project
+    // auto-discovery the same way an image or source path does.
+    bool state_set = false;
 };
+
+// True when the command line names a program to debug, so the project flow must
+// not take over: an explicit image/source/kernel load or a synthetic demo state.
+bool names_a_program(const Options& options) {
+    return !options.load_path.empty() || options.kr32_os ||
+           !options.kr32_image.empty() || !options.kr216_image.empty() ||
+           !options.kr232_image.empty() ||
+           !options.kr232_kernel_path.empty() ||
+           !options.kr232_program_path.empty() || options.kernel ||
+           options.loaded || options.running || options.video ||
+           options.video16 || options.display || options.error ||
+           options.settings || options.context || options.tooltip ||
+           options.variables || options.com || options.no_com ||
+           options.no_video || options.state_set;
+}
+
+// "kr32, kr216 or kr232" filtering the project's enabled targets, for a
+// diagnostic that names what the document actually offers.
+std::string enabled_targets_text(const krdbg::project::Project& project) {
+    std::string text;
+    for (const std::string& id : krdbg::project::target_ids()) {
+        if (project.targets.find(id) == project.targets.end()) {
+            continue;
+        }
+        if (!text.empty()) {
+            text += ", ";
+        }
+        text += id;
+    }
+    return text.empty() ? "none" : text;
+}
+
+void print_project_diagnostics(const krdbg::project::Diagnostics& diagnostics) {
+    for (const krdbg::project::Diagnostic& diagnostic : diagnostics.items) {
+        std::fprintf(stderr, "krdbg: project: %s\n",
+                     krdbg::project::format_diagnostic(diagnostic).c_str());
+    }
+}
 
 void print_usage() {
     std::printf(
@@ -797,6 +847,12 @@ void print_usage() {
         "  --target NAME          Build target for a source loaded with --load\n"
         "                         (also selects the settings target section):\n"
         "                         kr32, kr216, or kr232 (default kr32)\n"
+        "  --project PATH         Open a project folder (or a .krproj file):\n"
+        "                         build and/or load its selected target image\n"
+        "  --build                Build the project's selected target before\n"
+        "                         loading it (needs a toolchain)\n"
+        "  --trust-external-build Allow the project's external build command to\n"
+        "                         run; without it the command is never executed\n"
         "  --source-root DIR      Root for source paths in debug information\n"
         "  --kernel               Load the embedded KR32 OS kernel\n"
         "  --reset                Reset the loaded program after it is loaded\n"
@@ -861,6 +917,12 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
         } else if (argument == "--source-root" && index + 1 < arguments.size()) {
             options.source_root = std::string(arguments[++index]);
             options.source_root_set = true;
+        } else if (argument == "--project" && index + 1 < arguments.size()) {
+            options.project_path = std::string(arguments[++index]);
+        } else if (argument == "--build") {
+            options.build = true;
+        } else if (argument == "--trust-external-build") {
+            options.trust_external_build = true;
         } else if (argument == "--frames" && index + 1 < arguments.size()) {
             long frames = 0;
             if (!parse_long(arguments[++index], frames) || frames <= 0 || frames > 100000) {
@@ -920,6 +982,7 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
             }
             options.clicks.emplace_back(static_cast<int>(x), static_cast<int>(y));
         } else if (argument == "--state" && index + 1 < arguments.size()) {
+            options.state_set = true;
             const std::string_view state = arguments[++index];
             if (state == "loaded") {
                 options.loaded = true;
@@ -1016,6 +1079,83 @@ int run(std::span<const std::string_view> arguments) {
         return 2;
     }
 
+    // Project flow (docs/project-manager-plan.md Phase 1B). A project is a folder
+    // holding exactly one project.krproj; `--project` names the folder or the
+    // file. With no program named on the command line, the working directory's
+    // project file is discovered, which is what lets `krdbg_demo --build` run
+    // from a project root.
+    std::optional<krdbg::project::Project> project;
+    krdbg::project::ProjectLocation project_location;
+    if (!options.project_path.empty() && names_a_program(options)) {
+        std::fprintf(stderr,
+                     "krdbg: --project cannot be combined with --load, an "
+                     "image, a kernel or a demo state\n");
+        return 2;
+    }
+    if (options.project_path.empty() && !names_a_program(options)) {
+        std::error_code code;
+        const std::filesystem::path directory =
+            std::filesystem::current_path(code);
+        if (!code) {
+            const krdbg::project::DiscoveryResult discovered =
+                krdbg::project::discover_project(directory.generic_string());
+            if (discovered.ok) {
+                options.project_path = discovered.location.root;
+            } else if (discovered.diagnostics.contains(
+                           krdbg::project::DiagnosticCode::MultipleProjectFiles)) {
+                print_project_diagnostics(discovered.diagnostics);
+                return 2;
+            }
+        }
+    }
+    if (!options.project_path.empty()) {
+        const krdbg::project::LoadResult loaded =
+            krdbg::project::load_project(options.project_path);
+        if (!loaded.ok) {
+            print_project_diagnostics(loaded.diagnostics);
+            return 2;
+        }
+        project = loaded.project;
+        project_location = loaded.location;
+        std::string target = options.build_target_set
+                                 ? options.build_target
+                                 : std::string{};
+        if (!target.empty() &&
+            project->targets.find(target) == project->targets.end()) {
+            std::fprintf(
+                stderr,
+                "krdbg: project: target '%s' is not enabled (enabled: %s)\n",
+                target.c_str(), enabled_targets_text(*project).c_str());
+            return 2;
+        }
+        if (target.empty()) {
+            for (const std::string& id : krdbg::project::target_ids()) {
+                if (project->targets.find(id) != project->targets.end()) {
+                    target = id;
+                    break;
+                }
+            }
+        }
+        if (target.empty()) {
+            std::fprintf(stderr, "krdbg: project: the project enables no target\n");
+            return 2;
+        }
+        // The project selects the machine, so the settings sections and the
+        // adapter load both use it.
+        options.build_target = target;
+        options.build_target_set = true;
+        // The project root is the debug source root and the project-settings
+        // seed unless the user named a root explicitly.
+        if (!options.source_root_set) {
+            options.source_root = project_location.root;
+        }
+    } else if (options.build) {
+        std::fprintf(stderr,
+                     "krdbg: --build needs --project <folder-or-file> (or a "
+                     "project file in the working directory)\n");
+        return 2;
+    }
+
     // The settings host resolves the user document and the project document
     // before any load. The user file is `%APPDATA%\krdbg\settings.json` (or the
     // XDG equivalent); the project file is `.krdbg/settings.json` in the nearest
@@ -1026,7 +1166,11 @@ int run(std::span<const std::string_view> arguments) {
     host.set_settings_path(settings_path);
 
     std::string project_seed;
-    if (!options.load_path.empty()) {
+    if (project.has_value()) {
+        // `.krdbg/settings.json` discovery starts at the project root, not at an
+        // image path inside its build tree.
+        project_seed = project_location.root;
+    } else if (!options.load_path.empty()) {
         project_seed = options.load_path;
     } else if (!options.kr232_program_path.empty()) {
         project_seed = options.kr232_program_path;
@@ -1661,6 +1805,84 @@ int run(std::span<const std::string_view> arguments) {
         };
     }
 #endif
+
+    // Project build/load: resolve the selected target's image and hand it to the
+    // normal load path. A load-only project needs no toolchain; a build needs
+    // krc/krld and the sysroot. An external build command runs only when
+    // --trust-external-build confirmed it.
+    if (project.has_value()) {
+        krdbg::host::ToolchainPaths project_paths;
+        bool have_toolchain = false;
+        std::string toolchain_failure;
+        if (build_chain != nullptr) {
+            project_paths = build_chain->paths();
+            have_toolchain = true;
+        } else {
+            std::string prefix = options.toolchain;
+            if (prefix.empty()) {
+                prefix = environment_value("KRDBG_KRC_PREFIX");
+            }
+            if (prefix.empty()) {
+                prefix = krdbg::embed::default_toolchain_prefix();
+            }
+            if (!prefix.empty()) {
+                have_toolchain = krdbg::host::discover_toolchain(
+                    prefix, project_paths, toolchain_failure);
+            }
+        }
+        krdbg::host::ProjectBuildOptions build_options;
+        build_options.target = options.build_target;
+        build_options.source_root = options.source_root_set
+                                        ? options.source_root
+                                        : project_location.root;
+        build_options.external_command_confirmed =
+            options.trust_external_build;
+        if (options.build) {
+            if (!have_toolchain) {
+                std::fprintf(
+                    stderr,
+                    "krdbg: project builds need a toolchain: %s (pass "
+                    "--toolchain <prefix> or set KRDBG_KRC_PREFIX)\n",
+                    toolchain_failure.empty()
+                        ? "krc/krld and the sysroot were not found"
+                        : toolchain_failure.c_str());
+                return 1;
+            }
+            const krdbg::host::ProjectBuilder builder(project_paths);
+            const krdbg::host::ProjectBuildResult built =
+                builder.build(*project, project_location, build_options);
+            if (!built.ok) {
+                print_project_diagnostics(built.plan.diagnostics);
+                std::fprintf(stderr, "krdbg: project build failed: %s\n",
+                             built.error.c_str());
+                if (!built.log.empty()) {
+                    std::fprintf(stderr, "%s", built.log.c_str());
+                }
+                return 1;
+            }
+            options.load_path = built.image.string();
+            std::printf("project: built %s %s\n", options.build_target.c_str(),
+                        built.image.generic_string().c_str());
+        } else {
+            const std::string relative =
+                project->build.has_value()
+                    ? project->build->image
+                    : krdbg::project::resolve_output(
+                          *project, options.build_target, project_location.root);
+            const std::string image = krdbg::project::resolve_relative_path(
+                project_location.root, relative);
+            std::error_code code;
+            if (image.empty() ||
+                !std::filesystem::exists(image, code) || code) {
+                std::fprintf(stderr,
+                             "krdbg: project: no image at %s for target %s; "
+                             "pass --build\n",
+                             image.c_str(), options.build_target.c_str());
+                return 1;
+            }
+            options.load_path = image;
+        }
+    }
 
     if (!options.load_path.empty()) {
         std::string error;

@@ -1,0 +1,45 @@
+{
+  "format": "krproj",
+  "version": 1,
+  "name": "startrekng",
+  "description": "Multi-file StartrekNG for kr232, built through build.cmake",
+  "build_root": ".krdbg/build",
+  "sources": [
+    "device.cpp",
+    "galaxy.cpp",
+    "game.cpp",
+    "klingon.cpp",
+    "kr232_display.cpp",
+    "kr232_input.cpp",
+    "library_computer.cpp",
+    "main.cpp",
+    "quadrant.cpp",
+    "random.cpp",
+    "ship.cpp"
+  ],
+  "targets": {
+    "kr232": {
+      "output": "build/stng.kr232",
+      "optimization": "-O2",
+      "entry": "_start",
+      "base": "0x200",
+      "far_calls": true,
+      "libraries": "auto",
+      "runtime": "auto"
+    }
+  },
+  "external": [],
+  "build": {
+    "kind": "external",
+    "command": [
+      "cmake",
+      "-DKRC=<krc>",
+      "-DKRLD=<krld>",
+      "-DSYSROOT=<sysroot>",
+      "-DLEVEL=-O2",
+      "-P",
+      "build.cmake"
+    ],
+    "image": "build/stng.kr232"
+  }
+}

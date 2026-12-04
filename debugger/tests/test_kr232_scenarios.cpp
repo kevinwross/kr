@@ -1,13 +1,18 @@
 #include "test_framework.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "build_chain.h"
 #include "kr232_adapter.h"
 #include "krdbg/session.h"
+#include "project_builder.h"
+
+namespace host = krdbg::host;
 
 namespace {
 
@@ -128,6 +133,25 @@ std::string serial_text(krdbg::IComPort* port) {
         text.push_back(static_cast<char>(byte));
     }
     return text;
+}
+
+// The installed toolchain prefix the executed host rows use. A configure that
+// has no installed prefix leaves it unset, and the toolchain-dependent rows
+// report why they did nothing.
+std::string environment_value(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) == 0 && value != nullptr) {
+        std::string result(value);
+        std::free(value);
+        return result;
+    }
+    return {};
+#else
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string{} : std::string(value);
+#endif
 }
 } // namespace
 
@@ -524,4 +548,154 @@ KRDBG_TEST(kr232_scenario_display_stdio_and_debug_serial) {
     CHECK(display->send_key(static_cast<int>(krdbg::TextKey::Enter)));
     CHECK(display->send_click(
         2, 3, static_cast<std::uint16_t>(krdbg::TextButton::Left)));
+}
+
+// The startrekng pilot (docs/project-manager-plan.md §7). The checked-in
+// `vm/kr232/examples/stng/project.krproj` describes the eleven shared program
+// units and the external `build.cmake` recipe; this row discovers the project
+// from its folder, plans the external command without trust, builds only after
+// the explicit confirmation, loads the image through the ordinary kr232 adapter
+// and resolves sources and breakpoints in more than one program unit. It needs
+// an installed toolchain (KRDBG_KRC_PREFIX, as the executed host rows do) and the
+// merged tree's vm/ folder; without either it reports why it did nothing, like
+// the committed-image startrekng row above.
+KRDBG_TEST(kr232_scenario_stng_project) {
+    const std::string prefix = environment_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    const std::filesystem::path project_root =
+        std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path() / "vm" /
+        "kr232" / "examples" / "stng";
+    std::error_code exists_error;
+    if (!std::filesystem::is_directory(project_root, exists_error) ||
+        !std::filesystem::exists(project_root / "project.krproj",
+                                 exists_error)) {
+        return;
+    }
+    host::ToolchainPaths toolchain;
+    std::string error;
+    if (!host::discover_toolchain(prefix, toolchain, error)) {
+        CHECK(false);
+        return;
+    }
+    const host::ProjectLoad loaded = host::load_project(
+        (project_root / "project.krproj").generic_string());
+    CHECK(loaded.ok);
+    if (!loaded.ok) {
+        return;
+    }
+    CHECK_EQ(loaded.project.name, std::string("startrekng"));
+    CHECK_EQ(loaded.project.sources.size(), 11U);
+    CHECK(loaded.project.targets.count("kr232") == 1U);
+
+    const host::ProjectBuilder builder(toolchain);
+    host::ProjectBuildOptions options;
+    options.target = "kr232";
+    options.source_root = loaded.location.root;
+    // The plan expands the command and asks for trust; the unconfirmed build
+    // runs nothing at all.
+    const host::ProjectBuildPlan plan =
+        builder.plan(loaded.project, loaded.location, options);
+    CHECK(plan.ok);
+    CHECK(plan.external);
+    CHECK(plan.requires_confirmation);
+    if (!plan.commands.empty()) {
+        for (const std::string& argument : plan.commands.front().argv) {
+            CHECK(argument.find('<') == std::string::npos);
+        }
+    }
+    const host::ProjectBuildResult untrusted =
+        builder.build(loaded.project, loaded.location, options);
+    CHECK(!untrusted.ok);
+    CHECK(untrusted.commands.empty());
+
+    // The explicit confirmation runs build.cmake and writes the pilot image.
+    options.external_command_confirmed = true;
+    const host::ProjectBuildResult built =
+        builder.build(loaded.project, loaded.location, options);
+    CHECK(built.ok);
+    if (!built.ok) {
+        return;
+    }
+    CHECK_EQ(built.commands.size(), 1U);
+    CHECK(std::filesystem::exists(built.image, exists_error));
+    CHECK(std::filesystem::file_size(built.image, exists_error) > 0U);
+
+    // The image loads through the normal adapter path, with the project root as
+    // the debug source root.
+    krdbg::kr232adapter::LoadedProgram program;
+    krdbg::kr232adapter::Options adapter_options;
+    adapter_options.source_roots = {loaded.location.root};
+    if (!krdbg::kr232adapter::load_image(built.image.generic_string(),
+                                         adapter_options, program, error)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(program.info.has_value());
+    if (!program.info.has_value()) {
+        return;
+    }
+
+    // Source resolution across the program units: every shared `.cpp` is in the
+    // debug information and every recorded path resolves to a checked-in file.
+    for (const std::string& unit : loaded.project.sources) {
+        bool found = false;
+        for (const krdbg::SourceFile& source : program.info->sources) {
+            if (source.path.size() < unit.size() ||
+                source.path.compare(source.path.size() - unit.size(),
+                                    unit.size(), unit) != 0) {
+                continue;
+            }
+            found = true;
+            CHECK(std::filesystem::exists(source.path, exists_error));
+        }
+        CHECK(found);
+    }
+
+    // Breakpoints in two program units fire in execution order: main's entry in
+    // main.cpp, then Game::run in game.cpp.
+    krdbg::DebugSession session(
+        std::move(program.target), program.info,
+        [](krdbg::IDebugTarget&, std::string&) { return true; });
+    struct Stop {
+        const char* function;
+        const char* source;
+    };
+    const Stop stops[] = {
+        {"main", "main.cpp"},
+        {"Game::run", "game.cpp"},
+    };
+    for (const Stop& stop : stops) {
+        std::uint64_t address = 0;
+        std::string file;
+        int line = 0;
+        const bool resolved = first_line(session, stop.function, address, file,
+                                         line);
+        CHECK(resolved);
+        CHECK(file.find(stop.source) != std::string::npos);
+        if (!resolved || address == 0) {
+            return;
+        }
+        const krdbg::BreakpointId breakpoint =
+            session.add_line_breakpoint(file, line);
+        CHECK(breakpoint != krdbg::kInvalidBreakpoint);
+        const krdbg::StopResult stopped = session.run(5000000);
+        CHECK(stopped.kind == krdbg::StopKind::Retired);
+        const krdbg::LineInfo* at = session.line_at(session.pc());
+        CHECK(at != nullptr);
+        bool named = false;
+        if (at != nullptr) {
+            for (const krdbg::SourceFile& source : session.info().sources) {
+                if (source.id == at->source) {
+                    named = source.path.find(stop.source) != std::string::npos;
+                    break;
+                }
+            }
+        }
+        CHECK(named);
+        // A session resumes from the stop address, so the breakpoint must be
+        // removed before the next run or it would fire again immediately.
+        session.remove_breakpoint(breakpoint);
+    }
 }
