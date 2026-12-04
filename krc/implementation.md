@@ -495,6 +495,15 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-04T00:50:00-08:00 — settings/defines batch (Windows + WSL Debug)
+Revision: 85449f5
+
+windows-msvc-debug    PASS 1235/1235
+linux-gcc-debug       PASS 1235/1235
+not verified: windows-msvc-release, linux-gcc-release, linux-clang-debug, linux-sanitize, native Linux x64, Linux ARM64
+
+The krc define rows add nine registered tests; the runtime targets and canonical bin copy were not touched in this batch because the user had bin/debug/kr216.exe open. Row counts: default 1235, sanitize 1233.
+
 2026-12-03T22:58:00-08:00 — batch gate (Windows + WSL, existing build trees)
 Revision: e17c8d8
 
@@ -8628,3 +8637,4 @@ not verified: native Linux x64, Linux ARM64
 - **2026-12-03T22:55:00-08:00** — **kr216 SSA-alloca coalescing.** Adjacent store-only SSA `.addr` allocas are coalesced onto the value home with a last-owner/free-pin guard, refusing EH/variadic/landing-pad, sub-word, wide, float, aggregate and ambiguous shapes. Real detector counts: 23/23 representative and 56 accepted breadth (the 2 missing are the predicted EH sites). Four-source 6372→6313 instructions, 17309→17132 text bytes, frame 2568→2522; `session_o1` regenerated and the debugger reads a coalesced never-read local. Four new fixture/test adjustments pass.
 - **2026-12-03T22:55:00-08:00** — **kr32 -O1 parameter-alloca coalescing.** Added an `-O1`-only layout alias for store-only parameter allocas, preserving the parameter V/W records and suppressing the duplicate alloca words/store. 127/127 audit candidates accepted; -O1 four-source instructions 5380→4874 (-9.4%) and frame 6496→5536 (-14.8%). O2/Os assembly and object bytes are identical (16/16 comparisons); -O0 unchanged.
 - **2026-12-03T22:55:00-08:00** — **Fixture, golden and measurement tooling.** kr32/kr232 fixtures now record checkout-root-relative source paths and regenerate/compare from the in-tree compiler and sysroot; added `krdbg_kr32_fixtures_match_source` (row count 23→24, total 1222). Golden hashes are read at test runtime through `check_frame_hash.cmake`, removing the configure-time trap. Added `scripts/measure-code-size.py`, `scripts/code-size-baselines.tsv` and `docs/code-size.md`; the refreshed baseline matches all 12 rows. Regenerated affected goldens for Windows/Linux.
+- **2026-12-04T00:50:00-08:00** — **krc -D preprocessor defines.** The driver now accepts attached and separate `-DNAME[=VALUE]`, validates the macro name/value before compilation, passes the list through the existing toolchain/preprocessor option path, and documents the option. Added nine CLI rows covering value/no-value/multiple/malformed forms and a fixture proving the preprocessed output sees the macros.
