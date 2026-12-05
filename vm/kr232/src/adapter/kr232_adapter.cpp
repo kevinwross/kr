@@ -1,5 +1,6 @@
 #include "kr232_adapter.h"
 
+#include <krdbg/guest_display.h>
 #include <krdbg/kdbg.h>
 
 #include <algorithm>
@@ -10,7 +11,6 @@
 #include <string_view>
 #include <vector>
 
-#include <krcm/display/text_display.h>
 #include <kr232/decoder.h>
 #include <kr232/loader.h>
 #include <kr232/machine.h>
@@ -118,72 +118,35 @@ private:
 
 // The machine's shared krcm::display terminal page. It is the guest's DISPLAY
 // (printf/getchar and the terminal page), while the console page stays the
-// debug serial stream behind Kr232ComPort. The frame is a snapshot copy because
-// the debugger interface keeps the cells until its next call.
-class Kr232TextDisplay final : public ITextDisplay {
+// debug serial stream behind Kr232ComPort. The grid, cursor and terminal input
+// come from the shared krdbg::GuestTextDisplay; kr232 is the one machine with a
+// second input model, so only its binding overrides the shared key hook.
+class Kr232TextDisplay final : public GuestTextDisplay {
 public:
-    explicit Kr232TextDisplay(kr232::Machine& machine) : machine_(machine) {}
-
-    bool frame(TextDisplayView& out) const override {
-        const krcm::display::TextDisplay& display = machine_.display();
-        const int rows = display.rows();
-        const int cols = display.cols();
-        cells_.clear();
-        cells_.reserve(static_cast<std::size_t>(rows) *
-                       static_cast<std::size_t>(cols));
-        for (int row = 0; row < rows; ++row) {
-            for (int col = 0; col < cols; ++col) {
-                const krcm::display::Cell& cell = display.cell(
-                    static_cast<std::uint16_t>(row),
-                    static_cast<std::uint16_t>(col));
-                cells_.push_back(
-                    TextCell{cell.code, cell.foreground, cell.background});
-            }
-        }
-        out.rows = rows;
-        out.cols = cols;
-        out.cells = std::span<const TextCell>(cells_);
-        out.cursor = TextCursor{display.cursor_row(), display.cursor_col(),
-                                display.cursor_visible()};
-        return true;
-    }
-
-    bool send_key(int key) override {
-        machine_.display().push_key(static_cast<std::uint16_t>(key));
-        // A framebuffer program may read the keyboard page instead of the
-        // terminal key queue; mirror printable keys so video-window input works
-        // for either input model.
-        if (key >= 0 && key < 256) {
-            (void)machine_.devices().keyboard_push_event(static_cast<std::uint32_t>(key));
-        }
-        return true;
-    }
-    bool send_text(std::string_view text) override {
-        machine_.display().push_text(text);
-        return true;
-    }
-    bool send_click(int row, int col, std::uint16_t buttons) override {
-        machine_.display().push_click(static_cast<std::uint16_t>(row),
-                                      static_cast<std::uint16_t>(col), buttons);
-        return true;
-    }
-
-    bool resize_grid(int rows, int cols) override {
-        if (rows <= 0 || cols <= 0 || rows > 0xFFFF || cols > 0xFFFF) {
-            return false;
-        }
-        return machine_.display().set_grid(
-            static_cast<std::uint16_t>(rows),
-            static_cast<std::uint16_t>(cols), false);
-    }
-
-    [[nodiscard]] bool grid_locked() const override {
-        return machine_.display().grid_locked();
-    }
+    explicit Kr232TextDisplay(kr232::Machine& machine)
+        : GuestTextDisplay(&machine, &current_display), machine_(machine) {}
 
 private:
+    // The machine replaces its TextDisplay object when a committed mode changes
+    // the grid, so the wrapper resolves the live device for every call.
+    static krcm::display::TextDisplay& current_display(void* machine) {
+        return static_cast<kr232::Machine*>(machine)->display();
+    }
+
+    // While the VIDEO window has guest focus the surface sends printable keys
+    // through ITextDisplay. A framebuffer guest reads the machine's keyboard
+    // page rather than the terminal key queue, so the adapter mirrors the key
+    // there as well: one push serves both input models. The page's event word is
+    // 8-bit, so a wider key (an extended TextKey) is not mirrored; the shared
+    // wrapper has already validated the terminal-range key.
+    void key_observed(int key) override {
+        if (key < 256) {
+            (void)machine_.devices().keyboard_push_event(
+                static_cast<std::uint32_t>(key));
+        }
+    }
+
     kr232::Machine& machine_;
-    mutable std::vector<TextCell> cells_;
 };
 
 // ---- memory-usage spans -----------------------------------------------------

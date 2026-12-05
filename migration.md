@@ -912,7 +912,7 @@ place.
 
 The row-count table in `scripts/row-counts.tsv` is asserted by every gate; the
 sanitizer row's two-row difference is the two release path-hygiene rows. The
-current table is 1266 rows for `[default]` and 1264 for `[sanitize]`
+current table is 1268 rows for `[default]` and 1266 for `[sanitize]`
 (2026-12-04); the tables above record the counts at their stated certification
 dates.
 
@@ -977,9 +977,14 @@ removal.
 **Decided (Q5):** unify guest material into a top-level `guest/` tree with remapped goldens,
 as its own commit once parity is locked — per-component for the migration, unified after.
 
-**Optional:** normalise the three krdbg adapters' duplicated headers into one; one
-`third_party/` and one font tree; one `debug-instruments.md`; a DAP endpoint in krdbg if the
-workflow is still wanted.
+**Optional:** normalise the three krdbg adapters' duplicated material into one. The guest
+display/input bridge is done (goal item 19): one header-only
+`debugger/include/krdbg/guest_display.h` is the `ITextDisplay` wrapper each adapter binds, and
+the shared parity transcript in `debugger/tests/adapter_display_parity.h` holds all three
+suites to the same behaviour; the console ports, framebuffers and loaders stay per machine
+because they are machine facts (`debugger/docs/guest-display-adapters.md`). Still optional:
+one `third_party/` and one font tree; one `debug-instruments.md`; a DAP endpoint in krdbg if
+the workflow is still wanted.
 
 **Required, not optional:** two filesystem projects. kr232 (`gaps.md` G-022) needs a block
 device plus a sandboxed host filesystem so `--fs-*` match kr32; kr216 (`gaps.md` G-021)

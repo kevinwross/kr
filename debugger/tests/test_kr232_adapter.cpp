@@ -1,5 +1,7 @@
 #include "test_framework.h"
 
+#include "adapter_display_parity.h"
+
 #include <filesystem>
 #include <cstdint>
 #include <cstdio>
@@ -1376,4 +1378,29 @@ KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
     CHECK_EQ(usage.base, 0x0000'0100U);
     CHECK_EQ(usage.top, 0x0800'0000U);
     CHECK_EQ(usage.current, 0U);
+}
+
+// Cross-adapter parity: the kr32, kr216 and kr232 suites run the same scripted
+// display/input transcript from adapter_display_parity.h and compare it to one
+// shared expected value. The adapters serve the common krcm terminal through the
+// shared krdbg::GuestTextDisplay; kr232 is the one machine whose binding adds the
+// keyboard-page mirror on top of it, and that mirror must not change the shared
+// transcript.
+KRDBG_TEST(kr232_adapter_display_parity_with_the_family) {
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    if (!krdbg::kr232adapter::load_image(fixture_path(), {}, loaded, error)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(loaded.target != nullptr);
+    if (loaded.target == nullptr) {
+        return;
+    }
+    krdbg::ITextDisplay* display = loaded.target->text_display();
+    CHECK(display != nullptr);
+    if (display == nullptr) {
+        return;
+    }
+    CHECK_DISPLAY_PARITY(*display);
 }

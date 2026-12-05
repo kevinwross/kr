@@ -1,5 +1,7 @@
 #include "test_framework.h"
 
+#include "adapter_display_parity.h"
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -1105,4 +1107,22 @@ KRDBG_TEST(kr216_adapter_stack_usage_follows_sp) {
     if (unknown != nullptr) {
         CHECK(!unknown->used_known);
     }
+}
+
+// Cross-adapter parity: the kr32, kr216 and kr232 suites run the same scripted
+// display/input transcript from adapter_display_parity.h and compare it to one
+// shared expected value. The adapters serve the common krcm terminal through the
+// shared krdbg::GuestTextDisplay, so a per-VM copy of the wrapper shows up here.
+KRDBG_TEST(kr216_adapter_display_parity_with_the_family) {
+    Loaded loaded = load("loaded.kr216");
+    CHECK(loaded.ok);
+    if (!loaded.ok || loaded.program.target == nullptr) {
+        return;
+    }
+    krdbg::ITextDisplay* display = loaded.program.target->text_display();
+    CHECK(display != nullptr);
+    if (display == nullptr) {
+        return;
+    }
+    CHECK_DISPLAY_PARITY(*display);
 }

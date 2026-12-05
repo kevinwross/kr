@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "krdbg/guest_display.h"
 #include "krdbg/kdbg.h"
 #include "kr32/container/container.h"
 #include "kr32/core/devices.h"
@@ -249,76 +250,10 @@ void append_image_spans(std::vector<MemorySpan>& spans,
 
 // The common display device behind SYS 60. The adapter owns the host state the
 // guest's display_* calls act on (krcm::display::TextDisplay), exactly as
-// `kr32 vm`'s Host does, and the debugger's DISPLAY tab renders the cells and
-// forwards keys, text and clicks into the same device. The frame is a snapshot
-// copy because the debugger interface keeps the cells until its next call.
-class Kr32TextDisplay final : public ITextDisplay {
-public:
-    explicit Kr32TextDisplay(krcm::display::TextDisplay& display)
-        : display_(display) {}
-
-    bool frame(TextDisplayView& out) const override {
-        const int rows = display_.rows();
-        const int cols = display_.cols();
-        cells_.clear();
-        cells_.reserve(static_cast<std::size_t>(rows) *
-                       static_cast<std::size_t>(cols));
-        for (int row = 0; row < rows; ++row) {
-            for (int col = 0; col < cols; ++col) {
-                const krcm::display::Cell& cell = display_.cell(
-                    static_cast<std::uint16_t>(row),
-                    static_cast<std::uint16_t>(col));
-                cells_.push_back(
-                    TextCell{cell.code, cell.foreground, cell.background});
-            }
-        }
-        out.rows = rows;
-        out.cols = cols;
-        out.cells = std::span<const TextCell>(cells_);
-        out.cursor = TextCursor{display_.cursor_row(), display_.cursor_col(),
-                                display_.cursor_visible()};
-        return true;
-    }
-
-    bool send_key(int key) override {
-        if (key < 0 || key > 0xFFFF) {
-            return false;
-        }
-        display_.push_key(static_cast<std::uint16_t>(key));
-        return true;
-    }
-
-    bool send_text(std::string_view text) override {
-        display_.push_text(text);
-        return true;
-    }
-
-    bool send_click(int row, int col, std::uint16_t buttons) override {
-        if (row < 0 || col < 0 || row > 0xFFFF || col > 0xFFFF) {
-            return false;
-        }
-        display_.push_click(static_cast<std::uint16_t>(row),
-                            static_cast<std::uint16_t>(col), buttons);
-        return true;
-    }
-
-    bool resize_grid(int rows, int cols) override {
-        if (rows <= 0 || cols <= 0 || rows > 0xFFFF || cols > 0xFFFF) {
-            return false;
-        }
-        return display_.set_grid(static_cast<std::uint16_t>(rows),
-                                 static_cast<std::uint16_t>(cols), false);
-    }
-
-    [[nodiscard]] bool grid_locked() const override {
-        return display_.grid_locked();
-    }
-
-private:
-    krcm::display::TextDisplay& display_;
-    mutable std::vector<TextCell> cells_;
-};
-
+// `kr32 vm`'s Host does, and exposes it as the shared krdbg::GuestTextDisplay so
+// the debugger's DISPLAY tab renders the cells and forwards keys, text and
+// clicks into the same device. kr32 has no second input model, so it binds the
+// shared wrapper directly.
 class Kr32Target final : public IDebugTarget,
                          public IComPort,
                          public IVideoSource {
@@ -655,7 +590,7 @@ public:
     // same TextDisplay through the syscall handler below.
     ITextDisplay* text_display() override {
         if (display_view_ == nullptr) {
-            display_view_ = std::make_unique<Kr32TextDisplay>(display_);
+            display_view_ = std::make_unique<GuestTextDisplay>(display_);
         }
         return display_view_.get();
     }
@@ -1235,7 +1170,7 @@ private:
     // The common display device (SYS 60) and the debugger view over it. The
     // device is host state in both modes, like `kr32 vm`'s Host::display().
     krcm::display::TextDisplay display_;
-    std::unique_ptr<Kr32TextDisplay> display_view_;
+    std::unique_ptr<GuestTextDisplay> display_view_;
 };
 
 } // namespace

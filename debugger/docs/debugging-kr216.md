@@ -134,8 +134,11 @@ kr216 exposes this terminal through the adapter: `Machine::display()` is wrapped
 as `ITextDisplay`, so the panel opens on DISPLAY, printf/getchar from the C
 runtime write and read it, and the key/click queues receive `send_key`/
 `send_click`. The three-register console is the `COM1` tab (the debug serial
-stream), not stdio. The shared display ABI's v2 end-of-input is host state, not a
-key; krdbg does not send a key for it.
+stream), not stdio. The wrapper is the shared `krdbg::GuestTextDisplay` that
+kr32 and kr232 use too (see `guest-display-adapters.md`), so the three adapters
+share one grid/cursor/input implementation and differ only in how they reach
+their machine's device. The shared display ABI's v2 end-of-input is host state,
+not a key; krdbg does not send a key for it.
 
 The real example is covered too: `scripts/build-tictactoe-kr216.ps1` (or `.sh`)
 builds KRCompiler's tictactoe with the current runtime and no shims, and

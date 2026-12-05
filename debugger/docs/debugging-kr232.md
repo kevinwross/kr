@@ -132,9 +132,13 @@ The bottom-right panel has a tab per device the target exposes:
 kr232 exposes this terminal through the adapter: the machine's shared
 `krc::display` terminal page is wrapped as `ITextDisplay`, so the panel opens on
 DISPLAY, stdio writes and the host line editor read it, and the key/click queues
-receive `send_key`/`send_click`. The console page is the `COM1` tab (the debug
-serial stream), not stdio; a program that wants COM writes the console page
-directly. The display ABI's v2 end-of-input is host state, not a key.
+receive `send_key`/`send_click`. The wrapper is the shared
+`krdbg::GuestTextDisplay` that kr32 and kr216 use too (see
+`guest-display-adapters.md`); kr232 adds only the keyboard-page mirror for
+printable keys through the wrapper's `key_observed()` hook. The console page is
+the `COM1` tab (the debug serial stream), not stdio; a program that wants COM
+writes the console page directly. The display ABI's v2 end-of-input is host
+state, not a key.
 
 The display stdio test is `kr232_scenario_display_stdio_and_debug_serial` on
 `tests/fixtures/kr232/display.kr232`: the guest writes a prompt with SYS 1,
