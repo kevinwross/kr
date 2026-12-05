@@ -23,8 +23,13 @@ esac
 machine="$(uname -m 2>/dev/null || echo unknown)"
 case "$machine" in
     aarch64|arm64|ARM64)
-        if grep -qxF "[$section-arm64]" "$table"; then
-            section="$section-arm64"
+        if [ "$section" = "default" ]; then
+            arch_section="arm64"
+        else
+            arch_section="$section-arm64"
+        fi
+        if grep -qxF "[$arch_section]" "$table"; then
+            section="$arch_section"
         fi
         ;;
 esac
