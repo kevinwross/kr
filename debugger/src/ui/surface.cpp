@@ -1810,6 +1810,7 @@ void DebuggerSurface::Impl::recompute_layout() {
         editor_right -= 10;
     };
     editor_footer_button(layout.project_editor_cancel, "CANCEL");
+    editor_footer_button(layout.project_editor_debug, "DEBUG");
     editor_footer_button(layout.project_editor_save_as, "SAVE AS");
     editor_footer_button(layout.project_editor_save, "SAVE");
 
@@ -4893,6 +4894,10 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         project_editor_save_as();
         return;
     }
+    if (layout.project_editor_debug.contains(event.x, event.y)) {
+        project_editor_request_close();
+        return;
+    }
     if (layout.project_editor_cancel.contains(event.x, event.y)) {
         project_editor_request_close();
         return;
@@ -5541,6 +5546,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                     ui::theme::kDim, FontRole::MonoSmall);
     }
     draw_chooser_button(canvas, layout.project_editor_cancel, "CANCEL", false);
+    draw_chooser_button(canvas, layout.project_editor_debug, "DEBUG", false);
     draw_chooser_button(canvas, layout.project_editor_save_as, "SAVE AS",
                         false);
     draw_chooser_button(canvas, layout.project_editor_save, "SAVE", false);

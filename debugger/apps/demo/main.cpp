@@ -2065,6 +2065,7 @@ int run(std::span<const std::string_view> arguments) {
                             lower.ends_with(".cc") ||
                             lower.ends_with(".cxx") ||
                             lower.ends_with(".s");
+        const bool project_file = lower.ends_with(".krproj");
         std::string image_path = path;
 
         // Which target does this load use? A source uses the last selected
@@ -2082,7 +2083,81 @@ int run(std::span<const std::string_view> arguments) {
             return std::string{};
         };
         std::string target_name;
-        if (source) {
+        if (project_file) {
+            // LOAD accepts a project document: open it, choose the active
+            // enabled target, build natively, and continue with the resulting
+            // image through the normal adapter path.
+            if (!host.open_project(path, error)) {
+                return false;
+            }
+            const std::optional<krdbg::project::Project>& project =
+                host.opened_project();
+            if (!project.has_value() ||
+                host.opened_project_location().root.empty()) {
+                error = "cannot open project " + path;
+                return false;
+            }
+            const krdbg::project::ProjectLocation& location =
+                host.opened_project_location();
+            target_name = options.build_target_set ? options.build_target
+                                                   : host.active_target();
+            if (project->targets.find(target_name) == project->targets.end()) {
+                target_name.clear();
+                for (const std::string& id : krdbg::project::target_ids()) {
+                    if (project->targets.find(id) != project->targets.end()) {
+                        target_name = id;
+                        break;
+                    }
+                }
+            }
+            if (target_name.empty()) {
+                error = "project " + path + " enables no target";
+                return false;
+            }
+            if (build_chain == nullptr) {
+                error = "loading a project needs --toolchain <krc-install-prefix> "
+                        "or KRDBG_KRC_PREFIX";
+                return false;
+            }
+            std::vector<std::string> candidates{target_name};
+            if (!project->build.has_value()) {
+                for (const std::string& id : krdbg::project::target_ids()) {
+                    if (project->targets.find(id) != project->targets.end() &&
+                        id != target_name) {
+                        candidates.push_back(id);
+                    }
+                }
+            }
+            const krdbg::host::ProjectBuilder builder(build_chain->paths());
+            krdbg::host::ProjectBuildResult built;
+            std::string build_error;
+            for (const std::string& candidate : candidates) {
+                krdbg::host::ProjectBuildOptions build_options;
+                build_options.target = candidate;
+                build_options.source_root = location.root;
+                build_options.external_command_confirmed =
+                    options.trust_external_build;
+                built = builder.build(*project, location, build_options);
+                if (built.ok) {
+                    target_name = candidate;
+                    break;
+                }
+                if (!build_error.empty()) {
+                    build_error += "\n";
+                }
+                build_error += candidate + ": " + built.error;
+                if (!built.log.empty()) {
+                    build_error += "\n" + built.log;
+                }
+            }
+            if (!built.ok) {
+                error = build_error.empty()
+                            ? "project build failed"
+                            : "project build failed:\n" + build_error;
+                return false;
+            }
+            image_path = built.image.string();
+        } else if (source) {
             target_name = options.build_target_set
                               ? options.build_target
                               : picked_string("cc.target");

@@ -30,7 +30,10 @@ RECENT FILES
 ```
 
 - **OPEN IMAGE** / **OPEN SOURCE** / `O` / `Enter` keep their pre-project
-  behaviour: they call `IHostServices::choose_and_load()`.
+  behaviour: they call `IHostServices::choose_and_load()`. The LOAD picker also
+  accepts a `.krproj` file: the host opens that project, builds its preferred or
+  first buildable enabled target, and loads the resulting image with the project
+  root as the source root.
 - **OPEN PROJECT** or `P` calls `open_project_dialog()`. The host owns the folder
   picker, discovery and validation. A cancelled picker is not an error; a failed
   open is reported inside the card (`chooser_message()`), so the user stays on

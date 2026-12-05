@@ -3024,6 +3024,25 @@ KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
     CHECK_EQ(cleaned.at(0), std::string("kr32: clean"));
 }
 
+// A successful project build stays in the editor for inspection; DEBUG closes
+// the modal and returns to the debugger with the loaded image.
+KRDBG_TEST(surface_project_editor_debug_returns_to_the_surface_after_build) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 4);
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK_EQ(scene.host.load_project_image_calls, 1);
+    CHECK(scene.surface->project_editor_visible());
+    click_rect(scene, scene.surface->layout().project_editor_debug);
+    CHECK(!scene.surface->project_editor_visible());
+}
+
 // A Build All whose active target failed still loads another successful target,
 // rather than leaving the debugger empty after a usable image was produced.
 KRDBG_TEST(surface_project_editor_build_all_loads_a_successful_fallback_target) {

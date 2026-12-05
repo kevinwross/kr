@@ -838,6 +838,7 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
     }
     add_filter(L"Source and assembly files",
                L"*.c;*.cc;*.cpp;*.cxx;*.s");
+    add_filter(L"Project files", L"*.krproj");
     add_filter(L"All machine images", machine_all);
     add_filter(L"All files", L"*.*");
     filters.push_back(L'\0');

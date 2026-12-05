@@ -2069,8 +2069,9 @@ estimate is 6–7 weeks. Tasks and the gate checklist are in `implementation.md`
   leaves the target loaded and the preview updating; debugger function keys are
   forwarded from the video window; headless mode creates no video window.
 - **Toolbar tests:** `RUN` toggles and turns green while running; `RESET`
-  reloads and rebuilds a source-origin program; `LOAD` accepts an image or a
-  source path and hands it to the host; `KERNEL` is hidden when unsupported and
+  reloads and rebuilds a source-origin program; `LOAD` accepts an image, source
+  or `.krproj` project path and hands it to the host; a project path is built and
+  its resulting image loaded; `KERNEL` is hidden when unsupported and
   loads the embedded pair when supported; there are no top-level step,
   breakpoint or Build actions.
 - **Settings tests:** schema JSON round-trips; every field type renders and
@@ -2139,7 +2140,7 @@ estimate is 6–7 weeks. Tasks and the gate checklist are in `implementation.md`
 | COM port | Three-register byte port (`OUT`, `IN`, `STATUS`), not a UART; title from the target (default `COM1`); raw input with Enter `0x0A`, Backspace `0x7F`, no local echo; bounded 4 KiB queue with overrun; independent of SCREEN; panel hidden when absent; one port in v1, list later |
 | Text display | Optional third device (`ITextDisplay`): whole character grid with per-cell XRGB colours and cursor, rendered with the mono font; DISPLAY is the first tab and the default when present; printable keys, paste (`Backspace` 8, `Tab` 9, `Enter` 13, `Escape` 27, arrows `0x0102`/`0x0103`) and cell-coordinate clicks are forwarded only with terminal guest focus; debugger function keys always stay in the debugger; the panel scales to fit and `POP OUT` shows the natural-size grid; null by default so adapters that do not implement it are unchanged |
 | v1 feature scope | Core panels, register/flag editing, FPR/matrix groups, video preview and separate video window, COM port panel, instruction/time/IPS statistics and CLR, schema-driven settings, host load/build, cores/threads selection and inspection. DAP is post-v1. |
-| Load/build model | `LOAD` handles an image or source (host builds), `RESET` reloads/rebuilds, `KERNEL` loads the embedded pair; no Build button and no embedded compiler in krdbg |
+| Load/build model | `LOAD` handles an image, source (host builds), or `.krproj` (host builds the project and loads its image), `RESET` reloads/rebuilds, `KERNEL` loads the embedded pair; no Build button and no embedded compiler in krdbg |
 | Platform | Windows: Win32 GDI presenter (no DLL); Linux x64/ARM64: SDL2. Static SDL2 was considered and rejected for v1. |
 | License | MIT, `Copyright (c) 2026 Kevin Ross`. Every artifact ships the root `LICENSE`, `LICENSES.md`, both OFL texts and the `krc-debug` MIT notice. SDL2 is system-provided and not bundled. |
 | DAP | Model threads/scopes/typed values now; implement the server post-v1 |

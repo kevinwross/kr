@@ -202,6 +202,9 @@ struct SurfaceLayout {
     Rect project_editor_save;
     Rect project_editor_save_as;
     Rect project_editor_cancel;
+    // Present after a successful build has loaded an image: close the editor
+    // and return to the debugger surface.
+    Rect project_editor_debug;
     // Dirty-close confirmation: SAVE / DISCARD / CANCEL over the editor.
     Rect project_editor_confirm_panel;
     Rect project_editor_confirm_save;

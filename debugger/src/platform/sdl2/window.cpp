@@ -558,15 +558,17 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
     }
     const std::string source_filter =
         " --file-filter='Source and assembly files | *.c *.cc *.cpp *.cxx *.s'";
+    const std::string project_filter =
+        " --file-filter='Project files | *.krproj'";
     const std::string machine_filter =
         " --file-filter='All machine images | *.kr32 *.kr216 *.kr232 *.bin'";
     const std::string all_filter = " --file-filter='All files | *'";
     const std::string zenity = "zenity --file-selection" + target_filter +
-                               source_filter + machine_filter + all_filter +
-                               " 2>/dev/null";
+                               source_filter + project_filter + machine_filter +
+                               all_filter + " 2>/dev/null";
     const std::string kdialog =
-        "kdialog --getopenfilename . 'Source and assembly files (*.c *.cc "
-        "*.cpp *.cxx *.s)|All files (*)' 2>/dev/null";
+        "kdialog --getopenfilename . 'Project files (*.krproj)|Source and "
+        "assembly files (*.c *.cc *.cpp *.cxx *.s)|All files (*)' 2>/dev/null";
     return run_picker(zenity.c_str(), path) || run_picker(kdialog.c_str(), path);
 }
 
