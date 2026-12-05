@@ -96,6 +96,9 @@ public:
     // Sets the manual-resize step. Text-display pop-outs pass one character
     // cell; a zero pair keeps the default whole-frame snapping (video pop-outs).
     virtual void set_resize_unit(int /*width*/, int /*height*/) {}
+    // Locks or unlocks the window's user-resize affordance. A guest-locked
+    // DISPLAY grid disables it.
+    virtual void set_resizable(bool /*resizable*/) {}
     virtual void set_title(std::string_view title) = 0;
 };
 

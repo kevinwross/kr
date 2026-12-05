@@ -46,6 +46,14 @@ Event named_key(int key) {
     return event;
 }
 
+Event resize_event(int width, int height) {
+    Event event;
+    event.kind = Event::Kind::Resize;
+    event.width = width;
+    event.height = height;
+    return event;
+}
+
 } // namespace
 
 // A printable key typed in the popped-out VIDEO window reaches the guest through
@@ -72,6 +80,52 @@ KRDBG_TEST(surface_display_popout_resizes_when_the_grid_changes) {
         krdbg::test::last_video_window_resize();
     CHECK_EQ(resized.width, expected.x);
     CHECK_EQ(resized.height, expected.y);
+}
+
+// Dragging the DISPLAY pop-out changes the host text grid in whole cells, so a
+// guest polling display_get_grid() sees the new geometry.
+// A guest-locked grid is owned by the program: a DISPLAY-pop-out drag must not
+// change the grid, and the window is snapped back to the locked natural size.
+KRDBG_TEST(surface_display_popout_drag_cannot_resize_a_locked_grid) {
+    krdbg::test::clear_video_events();
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    (void)scene.render_hash();
+    const krdbg::Rect pop_out = scene.surface->layout().video_pop_out;
+    CHECK(scene.click(center_x(pop_out), center_y(pop_out)));
+    CHECK(scene.surface->display_popped());
+    scene.fake_target->display_source().set_grid_locked(true);
+
+    const krdbg::Point cell = scene.surface->display_cell_size();
+    krdbg::test::push_video_event(resize_event(80 * cell.x, 30 * cell.y));
+    scene.surface->tick();
+
+    krdbg::TextDisplayView view;
+    CHECK(scene.fake_target->display_source().frame(view));
+    CHECK_EQ(view.rows, krdbg::FakeTextDisplay::kRows);
+    CHECK_EQ(view.cols, krdbg::FakeTextDisplay::kCols);
+    const krdbg::Point natural = scene.surface->display_popout_size();
+    const krdbg::test::WindowSize restored =
+        krdbg::test::last_video_window_resize();
+    CHECK_EQ(restored.width, natural.x);
+    CHECK_EQ(restored.height, natural.y);
+}
+
+KRDBG_TEST(surface_display_popout_drag_updates_the_host_grid) {
+    krdbg::test::clear_video_events();
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    (void)scene.render_hash();
+    const krdbg::Rect pop_out = scene.surface->layout().video_pop_out;
+    CHECK(scene.click(center_x(pop_out), center_y(pop_out)));
+    CHECK(scene.surface->display_popped());
+
+    const krdbg::Point cell = scene.surface->display_cell_size();
+    krdbg::test::push_video_event(resize_event(80 * cell.x, 30 * cell.y));
+    scene.surface->tick();
+
+    krdbg::TextDisplayView view;
+    CHECK(scene.fake_target->display_source().frame(view));
+    CHECK_EQ(view.rows, 30);
+    CHECK_EQ(view.cols, 80);
 }
 
 KRDBG_TEST(surface_video_window_forwards_printable_keys_to_the_text_display) {

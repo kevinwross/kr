@@ -355,7 +355,14 @@ public:
                     enforce_aspect();
                 }
                 render_last();
-                continue;
+                int width = 0;
+                int height = 0;
+                SDL_GetWindowSize(window_, &width, &height);
+                event = Event{};
+                event.kind = Event::Kind::Resize;
+                event.width = width;
+                event.height = height;
+                return true;
             }
             if (window_ == nullptr || SDL_GetKeyboardFocus() != window_) {
                 continue;
@@ -445,6 +452,12 @@ public:
     void set_resize_unit(int width, int height) override {
         resize_unit_width_ = std::max(0, width);
         resize_unit_height_ = std::max(0, height);
+    }
+
+    void set_resizable(bool resizable) override {
+        if (window_ != nullptr) {
+            SDL_SetWindowResizable(window_, resizable ? SDL_TRUE : SDL_FALSE);
+        }
     }
 
 private:

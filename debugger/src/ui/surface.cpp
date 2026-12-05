@@ -7368,6 +7368,9 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                                            popout.y)) {
                     display_window->set_resize_unit(display_cell_width(),
                                                     display_cell_height());
+                    const ITextDisplay* display = session->text_display();
+                    display_window->set_resizable(
+                        display == nullptr || !display->grid_locked());
                     display_popped = true;
                     // The pop-out opens on the current frame even if the next
                     // tick would find the display unchanged.
@@ -8382,6 +8385,9 @@ void DebuggerSurface::Impl::refresh_display_canvas(const TextDisplayView& view) 
         // window, so the window appeared not to resize.
         if (display_popped && display_window && display_window->valid()) {
             display_window->set_resize_unit(cell_width, cell_height);
+            const ITextDisplay* display = session->text_display();
+            display_window->set_resizable(
+                display == nullptr || !display->grid_locked());
             display_window->resize_client(natural_width, natural_height);
         }
     }
@@ -9666,6 +9672,30 @@ void DebuggerSurface::tick() {
                 impl_->display_popped = false;
             } else if (event.kind == platform::Event::Kind::KeyDown) {
                 impl_->forward_display_key(event);
+            } else if (event.kind == platform::Event::Kind::Resize) {
+                // A user drag of the DISPLAY pop-out is a host-side grid
+                // request: publish the new whole-cell grid so a guest polling
+                // display_get_grid() sees the window size.
+                if (event.width > 0 && event.height > 0) {
+                    ITextDisplay* display = impl_->session->text_display();
+                    if (display != nullptr) {
+                        if (display->grid_locked()) {
+                            // The guest owns this geometry; snap any attempted
+                            // drag back to the fixed natural grid.
+                            const Point natural = impl_->display_popout_size();
+                            impl_->display_window->resize_client(natural.x,
+                                                                 natural.y);
+                        } else {
+                            const int cell_width = display_cell_width();
+                            const int cell_height = display_cell_height();
+                            const int cols = std::max(
+                                1, (event.width + cell_width / 2) / cell_width);
+                            const int rows = std::max(
+                                1, (event.height + cell_height / 2) / cell_height);
+                            (void)display->resize_grid(rows, cols);
+                        }
+                    }
+                }
             }
         }
     }

@@ -513,6 +513,22 @@ public:
         resize_unit_height_ = std::max(0, height);
     }
 
+    void set_resizable(bool resizable) override {
+        if (hwnd_ == nullptr) {
+            return;
+        }
+        LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+        if (resizable) {
+            style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+        } else {
+            style &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+        }
+        SetWindowLongPtrW(hwnd_, GWL_STYLE, style);
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+
     void set_title(std::string_view title) override {
         if (hwnd_ != nullptr) {
             const std::wstring wide(title.begin(), title.end());
@@ -675,6 +691,14 @@ private:
         case WM_SIZE:
             if (wparam != SIZE_MINIMIZED) {
                 InvalidateRect(hwnd, nullptr, FALSE);
+                RECT client{};
+                if (GetClientRect(hwnd, &client) != FALSE) {
+                    Event event;
+                    event.kind = Event::Kind::Resize;
+                    event.width = client.right - client.left;
+                    event.height = client.bottom - client.top;
+                    self->events_.push_back(event);
+                }
             }
             return 0;
         case WM_CLOSE:

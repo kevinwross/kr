@@ -199,6 +199,14 @@ void FakeTextDisplay::set_grid(int rows, int cols) {
     set_cursor(0, 0, true);
 }
 
+bool FakeTextDisplay::resize_grid(int rows, int cols) {
+    if (rows <= 0 || cols <= 0 || locked_) {
+        return false;
+    }
+    set_grid(rows, cols);
+    return true;
+}
+
 bool FakeTextDisplay::send_key(int key) {
     keys_.push_back(key);
     return true;

@@ -73,6 +73,9 @@ public:
     bool send_key(int key) override;
     bool send_text(std::string_view text) override;
     bool send_click(int row, int col, std::uint16_t buttons) override;
+    bool resize_grid(int rows, int cols) override;
+    [[nodiscard]] bool grid_locked() const override { return locked_; }
+    void set_grid_locked(bool locked) { locked_ = locked; }
 
     // Rebuilds the fake grid at a new geometry; used by the DISPLAY pop-out
     // resize test to stand in for a guest display_set_grid().
@@ -93,6 +96,7 @@ public:
 private:
     int rows_ = kRows;
     int cols_ = kCols;
+    bool locked_ = false;
     std::vector<TextCell> cells_;
     TextCursor cursor_{10, 13, true};
     std::vector<int> keys_;

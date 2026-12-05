@@ -256,6 +256,13 @@ public:
     virtual bool send_key(int key) = 0;
     virtual bool send_text(std::string_view text) = 0;
     virtual bool send_click(int row, int col, std::uint16_t buttons) = 0;
+    // Host-driven grid resize when the user drags a DISPLAY pop-out. A target
+    // that exposes the shared display device updates its TextDisplay grid here;
+    // the guest observes the new geometry through display_get_grid()/INFO.
+    virtual bool resize_grid(int /*rows*/, int /*cols*/) { return false; }
+    // A locked grid is owned by the guest: the debugger must not resize the
+    // grid or the DISPLAY window in response to a drag.
+    [[nodiscard]] virtual bool grid_locked() const { return false; }
 };
 
 // The complete VM-facing interface. The adapter implements this; krdbg never

@@ -254,6 +254,19 @@ public:
         return true;
     }
 
+    bool resize_grid(int rows, int cols) override {
+        if (rows <= 0 || cols <= 0 || rows > 0xFFFF || cols > 0xFFFF) {
+            return false;
+        }
+        return machine_.display().set_grid(
+            static_cast<std::uint16_t>(rows),
+            static_cast<std::uint16_t>(cols), false);
+    }
+
+    [[nodiscard]] bool grid_locked() const override {
+        return machine_.display().grid_locked();
+    }
+
 private:
     kr216::Machine& machine_;
     mutable std::vector<TextCell> cells_;

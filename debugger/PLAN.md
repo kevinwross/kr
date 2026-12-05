@@ -1473,8 +1473,10 @@ bottom-right, tabbed with the COM port, and to a separate video window.
     height, so it follows `ui.display_font_scale`, independently of the
     debugger's `ui.font_scale`) as its client area, is aspect-locked thereafter,
     tracks a later guest grid change by resizing to the new natural size, and
-    snaps a manual resize to whole display cells. The VIDEO pop-out keeps
-    whole-frame snapping so no glyph edge is split by a fractional scale.
+    snaps a manual resize to whole display cells. An unlocked display grid
+    follows the window; a guest-locked grid owns its geometry, disables window
+    resizing and snaps a drag back to the locked natural size. The VIDEO pop-out
+    keeps whole-frame snapping so no glyph edge is split by a fractional scale.
   - COM tab title: `IComPort::name()` (for example `COM1`, `UART0`), default
     `COM1`; this is the debug serial byte stream, not the terminal.
   - Video tab title: `VIDEO`. Without a display, the initial tab is `VIDEO` when
