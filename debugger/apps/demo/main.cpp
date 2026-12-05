@@ -448,7 +448,7 @@ public:
         return krdbg::platform::open_folder_dialog(folder, project_directory_);
     }
 
-    bool open_project_dialog(std::string& error) {
+    bool open_project_dialog(std::string& error) override {
         std::string folder;
         if (!choose_project_folder(folder)) {
             return false;
@@ -460,7 +460,7 @@ public:
     // update. The project's first enabled target becomes the active target and
     // the settings sections follow it, matching the command-line `--project`
     // path. This action does not build or load an image.
-    bool open_project(const std::string& folder_or_file, std::string& error) {
+    bool open_project(const std::string& folder_or_file, std::string& error) override {
         const krdbg::project::OpenProjectResult opened =
             projects_.open(folder_or_file);
         if (!opened.ok) {
@@ -507,7 +507,7 @@ public:
     // NEW PROJECT: choose the wizard's folder. A folder that already holds a
     // project is an error naming the document (the wizard offers to open it
     // instead), not a new-project root.
-    bool choose_new_project_folder(std::string& folder, std::string& error) {
+    bool choose_new_project_folder(std::string& folder, std::string& error) override {
         std::string chosen;
         if (!krdbg::platform::open_folder_dialog(chosen, project_directory_)) {
             return false;
@@ -531,7 +531,7 @@ public:
 
     // Called by the New Project wizard after it writes `project.krproj`: the new
     // root becomes the most recent project and a later settings save persists it.
-    bool remember_project_root(const std::string& root, std::string& error) {
+    bool remember_project_root(const std::string& root, std::string& error) override {
         if (!projects_.record(root)) {
             error = "\"" + root + "\" is not an existing folder";
             return false;
@@ -545,7 +545,7 @@ public:
         return projects_.recent_projects();
     }
 
-    const std::vector<std::string>& recent_project_roots() const {
+    const std::vector<std::string>& recent_project_roots() const override {
         return projects_.recent_roots();
     }
 

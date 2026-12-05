@@ -462,6 +462,57 @@ if(KRDBG_BUILD_TESTS)
         set_tests_properties(krdbg_project_cli_no_image PROPERTIES
             WORKING_DIRECTORY "${KRDBG_PROJECT_CLI_EMPTY_DIR}"
             PASS_REGULAR_EXPRESSION "no image at .* pass --build")
+        # LOAD (not --project) of a .krproj that declares an external build:
+        # the command is a checked-in image copy, so the row needs no compiler.
+        # A fake installed prefix satisfies the load path's toolchain discovery;
+        # the external command never invokes it.
+        set(KRDBG_PROJECT_LOAD_CLI_DIR
+            "${CMAKE_CURRENT_BINARY_DIR}/project-load-cli")
+        file(MAKE_DIRECTORY "${KRDBG_PROJECT_LOAD_CLI_DIR}")
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.kr32"
+            "${KRDBG_PROJECT_LOAD_CLI_DIR}/app.kr32" COPYONLY)
+        set(KRDBG_PROJECT_LOAD_FAKE_PREFIX
+            "${KRDBG_PROJECT_LOAD_CLI_DIR}/toolchain")
+        file(MAKE_DIRECTORY
+            "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/bin"
+            "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/share/krc/sysroot")
+        if(WIN32)
+            set(KRDBG_EXE_SUFFIX ".exe")
+        else()
+            set(KRDBG_EXE_SUFFIX "")
+        endif()
+        configure_file("${CMAKE_COMMAND}"
+            "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/bin/krc${KRDBG_EXE_SUFFIX}"
+            COPYONLY)
+        configure_file("${CMAKE_COMMAND}"
+            "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/bin/krld${KRDBG_EXE_SUFFIX}"
+            COPYONLY)
+        file(TO_CMAKE_PATH "${CMAKE_COMMAND}" KRDBG_PROJECT_LOAD_CMAKE)
+        file(WRITE "${KRDBG_PROJECT_LOAD_CLI_DIR}/project.krproj"
+"{
+  \"format\": \"krproj\",
+  \"version\": 1,
+  \"name\": \"load-external-project\",
+  \"sources\": [],
+  \"targets\": {
+    \"kr32\": {}
+  },
+  \"build\": {
+    \"kind\": \"external\",
+    \"command\": [\"${KRDBG_PROJECT_LOAD_CMAKE}\", \"-E\", \"copy\", \"app.kr32\", \"built.kr32\"],
+    \"image\": \"built.kr32\"
+  }
+}
+")
+        add_test(NAME krdbg_project_cli_load_project
+            COMMAND krdbg_demo --headless --no-stop-at-main
+                --load "${KRDBG_PROJECT_LOAD_CLI_DIR}/project.krproj"
+                --toolchain "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}"
+                --trust-external-build)
+        set_tests_properties(krdbg_project_cli_load_project PROPERTIES
+            WORKING_DIRECTORY "${KRDBG_PROJECT_LOAD_CLI_DIR}"
+            PASS_REGULAR_EXPRESSION "frame hash")
     endif()
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         # ARM64 runs the functional checks and records its own hash separately
