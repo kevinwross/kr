@@ -206,6 +206,13 @@ The external contract for scripts is `krdbg_settings --describe-settings` and
   always listed: `false` is a reported "no such device", not "not reported".
 - `SAVE: USER` / `SAVE: PROJ` picks the layer the next APPLY writes; the project
   layer is session-only (see Files).
+- **APPLY** is transactional: a rejected value list is reported in full in the
+  read-only BUILD/SETTINGS ERROR popup (heading `SETTINGS ERROR`) over the still
+  open dialog, so the changed fields stay editable and the complete text is
+  copyable. **APPLY & RELOAD** rebuilds through the host's reload path; a failed
+  rebuild keeps the dialog too and opens the complete compiler/linker text in the
+  same popup under `BUILD ERROR`. Escape or CLOSE closes only the popup and
+  returns to the dialog.
 
 ## Settings that reach the tools
 

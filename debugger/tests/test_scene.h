@@ -548,6 +548,14 @@ public:
         return surface->handle_event(event);
     }
 
+    // The window's close button: handle_event returns false when the application
+    // should quit (the window loop's contract). A dirty modal may consume it.
+    bool close_window() {
+        platform::Event event;
+        event.kind = platform::Event::Kind::Quit;
+        return surface->handle_event(event);
+    }
+
     bool click(int x, int y, int button = 0) {
         platform::Event event;
         event.kind = platform::Event::Kind::MouseDown;

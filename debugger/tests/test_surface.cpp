@@ -742,6 +742,12 @@ KRDBG_TEST(surface_settings_apply_error_keeps_the_dialog_open) {
     CHECK(scene.click(center_x(apply), center_y(apply)));
     CHECK(scene.surface->settings_open());
     CHECK_EQ(scene.host.apply_calls, 1);
+    // The rejected apply opened the complete error popup over the dialog; close
+    // it to get back to the still-open settings dialog before retrying.
+    CHECK(scene.surface->build_error_visible());
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->build_error_visible());
+    CHECK(scene.surface->settings_open());
 
     scene.host.apply_result.ok = true;
     scene.host.apply_result.reload_required = true;
@@ -749,6 +755,96 @@ KRDBG_TEST(surface_settings_apply_error_keeps_the_dialog_open) {
     CHECK(scene.click(center_x(reload), center_y(reload)));
     CHECK(!scene.surface->settings_open());
     CHECK_EQ(scene.host.reload_calls, 1);
+}
+
+// APPLY & RELOAD rebuilds through the host's reload path. A failed rebuild keeps
+// the dialog (with its changed settings still editable) and opens the same
+// complete, copyable BUILD ERROR popup a failed single-source BUILD uses, rather
+// than replacing the diagnostics with a one-line inline status.
+KRDBG_TEST(surface_settings_apply_reload_failure_opens_the_complete_error_popup) {
+    krdbg::test::TestScene scene(true);
+    scene.host.schema.groups = {
+        krdbg::SettingsGroup{"run", "Run", "Run settings", 10}};
+    scene.host.schema.settings.push_back(bool_setting("run.fast", "run", true));
+    scene.host.values.values["run.fast"] = true;
+    scene.host.values.origins["run.fast"] = krdbg::SettingOrigin::Default;
+    const std::string compiler_text =
+        "krc failed\n"
+        "krc: main.cpp:3:5: error: unknown identifier 'value'\n"
+        "    value = 1;\n"
+        "    ^\n"
+        "krld: unresolved symbol _start\n";
+    scene.host.reload_ok = false;
+    scene.host.reload_error = compiler_text;
+
+    open_settings(scene);
+    CHECK(scene.surface->settings_open());
+    click_settings_row(scene, 0);  // the draft now differs from the applied values
+    click_settings_button(scene, scene.surface->layout().settings_apply_reload);
+    CHECK_EQ(scene.host.apply_calls, 1);
+    CHECK_EQ(scene.host.reload_calls, 1);
+    // The dialog stays up with its changed settings; the popup owns the complete
+    // compiler/linker text.
+    CHECK(scene.surface->settings_open());
+    CHECK(scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_heading(), std::string("BUILD ERROR"));
+    CHECK_EQ(scene.surface->build_error_text(), compiler_text);
+    CHECK(!scene.surface->layout().build_error_panel.empty());
+    CHECK(!scene.surface->layout().settings_dialog.empty());
+    // COPY carries the complete text, not just the failing tool's first line.
+    click_rect(scene, scene.surface->layout().build_error_copy);
+    CHECK_EQ(scene.host.clipboard, compiler_text);
+    CHECK(scene.surface->build_error_notice().find("copied") !=
+          std::string::npos);
+    // Escape closes only the popup: the changed setting is still in the dialog
+    // and the next APPLY sends the same changed value.
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->build_error_visible());
+    CHECK(scene.surface->settings_open());
+    click_rect(scene, scene.surface->layout().settings_apply);
+    CHECK_EQ(scene.host.apply_calls, 2);
+    CHECK(!std::get<bool>(scene.host.last_applied.values["run.fast"]));
+}
+
+// A rejected settings validation lists every field failure in the same popup
+// (heading SETTINGS ERROR) instead of clipping the first one into the dialog's
+// status line. Close returns to the dialog, which is still editable.
+KRDBG_TEST(surface_settings_validation_failure_opens_the_complete_error_popup) {
+    krdbg::test::TestScene scene(true);
+    scene.host.schema.groups = {
+        krdbg::SettingsGroup{"run", "Run", "Run settings", 10}};
+    scene.host.schema.settings.push_back(bool_setting("run.fast", "run", true));
+    scene.host.values.values["run.fast"] = true;
+    scene.host.values.origins["run.fast"] = krdbg::SettingOrigin::Default;
+    scene.host.apply_result.ok = false;
+    scene.host.apply_result.errors["run.fast"] = "must be a boolean";
+    scene.host.apply_result.errors["run.limit"] = "out of range";
+
+    open_settings(scene);
+    click_rect(scene, scene.surface->layout().settings_apply);
+    CHECK(scene.surface->settings_open());
+    CHECK(scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_heading(),
+             std::string("SETTINGS ERROR"));
+    const std::string text = scene.surface->build_error_text();
+    CHECK(text.find("run.fast: must be a boolean") != std::string::npos);
+    CHECK(text.find("run.limit: out of range") != std::string::npos);
+    click_rect(scene, scene.surface->layout().build_error_copy);
+    CHECK(scene.host.clipboard.find("run.fast: must be a boolean") !=
+          std::string::npos);
+    CHECK(scene.host.clipboard.find("run.limit: out of range") !=
+          std::string::npos);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(scene.surface->settings_open());
+
+    // A corrected apply closes the dialog normally and clears the retained text
+    // so the toolbar ERROR entry cannot reopen a resolved failure.
+    scene.host.apply_result.ok = true;
+    click_rect(scene, scene.surface->layout().settings_apply);
+    CHECK(!scene.surface->settings_open());
+    CHECK(!scene.surface->build_error_visible());
+    CHECK(scene.surface->build_error_text().empty());
+    CHECK(scene.surface->layout().toolbar_error.empty());
 }
 
 // The group list names only groups the current filter can put a row in: a
@@ -3041,6 +3137,254 @@ KRDBG_TEST(surface_project_editor_debug_returns_to_the_surface_after_build) {
     CHECK(scene.surface->project_editor_visible());
     click_rect(scene, scene.surface->layout().project_editor_debug);
     CHECK(!scene.surface->project_editor_visible());
+}
+
+// Settings Apply & Reload in a project session rebuilds through the same host
+// reload path. A failed rebuild opens the complete BUILD ERROR popup, leaves the
+// changed settings editable in the dialog, and leaves the open project intact.
+KRDBG_TEST(surface_settings_project_apply_reload_failure_opens_the_popup) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    scene.host.schema.groups = {
+        krdbg::SettingsGroup{"run", "Run", "Run settings", 10}};
+    scene.host.schema.settings.push_back(bool_setting("run.fast", "run", true));
+    scene.host.values.values["run.fast"] = true;
+    scene.host.values.origins["run.fast"] = krdbg::SettingOrigin::Default;
+    scene.host.reload_ok = false;
+    scene.host.reload_error =
+        "krc failed\n"
+        "krc: lib/util.c:2:1: error: expected ';'\n"
+        "krld: unresolved symbol _start\n";
+    attach_open_project(scene, loaded.project, loaded.location);
+
+    open_settings(scene);
+    click_rect(scene, scene.surface->layout().settings_apply_reload);
+    CHECK_EQ(scene.host.reload_calls, 1);
+    CHECK(scene.surface->settings_open());
+    CHECK(scene.surface->build_error_visible());
+    CHECK(scene.surface->build_error_text().find("expected ';'") !=
+          std::string::npos);
+    CHECK(scene.surface->build_error_text().find("unresolved symbol _start") !=
+          std::string::npos);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(scene.surface->settings_open());
+    // The project session is untouched: closing the dialog and opening the
+    // editor still lands on the same document.
+    click_rect(scene, scene.surface->layout().settings_cancel);
+    CHECK(!scene.surface->settings_open());
+    open_editor_from_toolbar(scene);
+    CHECK_EQ(scene.surface->project_editor_root(), loaded.location.root);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+}
+
+// The window close is one more editor exit path. A dirty draft raises the same
+// SAVE / DISCARD / CANCEL card DEBUG, CANCEL and Escape use; CANCEL keeps the
+// editor, DISCARD closes it and answers the window close.
+KRDBG_TEST(surface_project_editor_window_close_prompts_for_a_dirty_draft) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 0);
+    click_editor_row(scene, 0);
+    editor_replace(scene, "renamed-project");
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK(scene.surface->project_editor_dirty());
+
+    // The close request is consumed while the confirmation is up.
+    CHECK(scene.close_window());
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(scene.surface->project_editor_confirm_visible());
+    click_rect(scene, scene.surface->layout().project_editor_confirm_cancel);
+    CHECK(!scene.surface->project_editor_confirm_visible());
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(scene.surface->project_editor_dirty());
+
+    // A second close request asks again; DISCARD closes the editor and the
+    // same click answers the window close (handle_event reports quit).
+    CHECK(scene.close_window());
+    const krdbg::Rect discard =
+        scene.surface->layout().project_editor_confirm_discard;
+    CHECK(!scene.click(center_x(discard), center_y(discard)));
+    CHECK(!scene.surface->project_editor_visible());
+}
+
+// A dirty window close can SAVE: the committed document is written and the
+// window close that raised the card is answered by the same Enter.
+KRDBG_TEST(surface_project_editor_window_close_can_save_and_quit) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 0);
+    click_editor_row(scene, 0);
+    editor_replace(scene, "saved-project");
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+
+    CHECK(scene.close_window());
+    CHECK(scene.surface->project_editor_confirm_visible());
+    // Focus starts on SAVE; Enter commits the draft, closes the editor and asks
+    // the event loop to quit.
+    CHECK(!scene.send_key(krdbg::platform::key::Enter));
+    CHECK_EQ(scene.host.save_project_calls, 1);
+    CHECK(!scene.surface->project_editor_visible());
+    const krdbg::project::LoadResult reloaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(reloaded.ok);
+    if (reloaded.ok) {
+        CHECK_EQ(reloaded.project.name, std::string("saved-project"));
+    }
+}
+
+// A clean editor closes and lets the window close finish; nothing is written.
+KRDBG_TEST(surface_project_editor_window_close_exits_a_clean_editor) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    CHECK(!scene.surface->project_editor_dirty());
+    CHECK(!scene.close_window());
+    CHECK(!scene.surface->project_editor_visible());
+    CHECK_EQ(scene.host.save_project_calls, 0);
+    CHECK(scene.surface->program_info().loaded);
+}
+
+// The last build's results and complete log outlive the editor session: leaving
+// and returning to the Build tab, and closing and reopening the editor, keep the
+// failed build inspectable through the existing LOG view.
+KRDBG_TEST(surface_project_editor_retains_the_last_build_error_across_reopen) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 4);
+    scene.host.next_build_ok = false;
+    scene.host.next_build_error = "link failed";
+    scene.host.next_build_log =
+        "krc: main.cpp:2: error: unknown identifier 'value'\n"
+        "krld: unresolved symbol _start\n";
+    click_rect(scene, scene.surface->layout().project_editor_build_all);
+    CHECK(scene.surface->project_editor_build_log_visible());
+    click_rect(scene, scene.surface->layout().project_editor_log_close);
+    CHECK(!scene.surface->project_editor_build_log_visible());
+
+    // Leaving the Build tab and returning keeps both the result rows and the
+    // complete log one LOG click away.
+    click_editor_tab(scene, 0);
+    click_editor_tab(scene, 4);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("build: 0 ok, 2 failed"));
+    CHECK(!scene.surface->layout().project_editor_log_button.empty());
+    CHECK(scene.surface->project_editor_rows().at(0).find("failed: link failed") !=
+          std::string::npos);
+
+    // Closing the (clean) editor and reopening it restores the same build state.
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_visible());
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 4);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("build: 0 ok, 2 failed"));
+    CHECK(scene.surface->project_editor_rows().at(0).find("failed: link failed") !=
+          std::string::npos);
+    const krdbg::Rect log_button =
+        scene.surface->layout().project_editor_log_button;
+    CHECK(!log_button.empty());
+    click_rect(scene, log_button);
+    CHECK(scene.surface->project_editor_build_log_visible());
+    CHECK(scene.surface->project_editor_build_log_text().find(
+              "unresolved symbol _start") != std::string::npos);
+    click_rect(scene, scene.surface->layout().project_editor_log_copy);
+    CHECK(scene.host.clipboard.find("unknown identifier") != std::string::npos);
+    click_rect(scene, scene.surface->layout().project_editor_log_close);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+}
+
+// With no image loaded (a project opened from the chooser) the editor keeps the
+// session's last target selection across close/reopen instead of snapping back to
+// the first enabled target.
+KRDBG_TEST(surface_project_editor_preserves_the_selected_target_across_reopen) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 3);
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
+             std::string("target: kr32   (click to switch target)"));
+    // Select kr232 on the TARGETS tab, then close the clean editor.
+    click_editor_tab(scene, 2);
+    click_editor_row(scene, 2);
+    click_editor_tab(scene, 3);
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
+             std::string("target: kr232   (click to switch target)"));
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_visible());
+
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 3);
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
+             std::string("target: kr232   (click to switch target)"));
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+}
+
+// Reopening the editor after DEBUG reflects the machine on screen: a Build All
+// fallback loaded kr232, so the reopened editor selects kr232 and still shows the
+// build it came from.
+KRDBG_TEST(surface_project_editor_reopen_after_debug_reflects_the_loaded_target) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 4);
+    scene.host.next_build_ok = false;
+    scene.host.next_build_ok_by_target = {{"kr32", false}, {"kr232", true}};
+    click_rect(scene, scene.surface->layout().project_editor_build_all);
+    CHECK_EQ(scene.host.active_target_value, std::string("kr232"));
+    // The failed selected target opened the read-only build log over the tab;
+    // close it before using the footer's DEBUG exit.
+    CHECK(scene.surface->project_editor_build_log_visible());
+    click_rect(scene, scene.surface->layout().project_editor_log_close);
+
+    click_rect(scene, scene.surface->layout().project_editor_debug);
+    CHECK(!scene.surface->project_editor_visible());
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 3);
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
+             std::string("target: kr232   (click to switch target)"));
+    click_editor_tab(scene, 4);
+    CHECK(scene.surface->project_editor_build_status().find(
+              "loaded kr232 .krdbg/build/kr232/debug/") != std::string::npos);
+    CHECK(scene.surface->project_editor_rows().at(0).find("failed") !=
+          std::string::npos);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
 }
 
 // A Build All whose selected target failed still loads another successful

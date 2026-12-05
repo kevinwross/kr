@@ -1268,10 +1268,15 @@ debugger text and `ui.display_font_scale` for the guest DISPLAY terminal) are
 #### Apply semantics
 
 - **Transactional:** validate every changed value first; if any field is invalid,
-  nothing is applied and the errors map carries per-field messages.
+  nothing is applied and the errors map carries per-field messages. The dialog
+  keeps the draft on screen and lists every rejected field in the read-only
+  `SETTINGS ERROR` popup, whose complete text is copyable; Escape or CLOSE
+  closes only the popup and returns to the still-editable dialog.
 - **Live vs restart:** fields with `requires_restart == false` apply immediately;
   those with `requires_restart == true` set `reload_required`. The dialog offers
-  **Apply** and **Apply & Reload**.
+  **Apply** and **Apply & Reload**. A failed Apply & Reload rebuild opens the
+  same complete, copyable `BUILD ERROR` popup as a failed BUILD and keeps the
+  dialog (and its changed values) up.
 - **Defaults and reset:** every field has a canonical default; reset restores it.
   `RESET` on the dialog does not touch the VM until Apply.
 - **Secrets:** `secret` fields are masked in the form and omitted or redacted in
@@ -1794,8 +1799,8 @@ hardcoded.
 - Footer: the layer selector (`SAVE: USER` / `SAVE: PROJ`, user by default),
   `ADV` (advanced settings), `APPLY`, `APPLY & RELOAD`, `CANCEL`. `Delete`
   clears the selected override; there is no reset-to-defaults control.
-  Errors appear inline at the offending field; Apply is disabled while any value
-  is invalid.
+  Errors appear inline above the footer; Apply is disabled while any value
+  is invalid in the local form.
 
 **Behaviour.**
 
@@ -1808,11 +1813,14 @@ hardcoded.
   not touch the VM until Apply.
 - Apply validates the whole snapshot, then calls
   `IHostServices::apply_settings(snapshot, layer)`. Invalid input applies
-  nothing.
+  nothing; the host's per-field errors are shown in full in a read-only
+  `SETTINGS ERROR` popup over the still-open dialog (complete text copyable).
 - Fields without `requires_restart` take effect immediately. Fields with it set
   `reload_required`; the dialog offers `APPLY & RELOAD`, which reloads (and
   rebuilds source-origin programs). For compiler/linker/assembler fields,
-  reload means the host rebuilds and reloads.
+  reload means the host rebuilds and reloads. A failed rebuild keeps the
+  dialog open and opens the complete compiler/linker text in the same
+  `BUILD ERROR` popup a failed BUILD uses; Escape/CLOSE returns to the dialog.
 - `CANCEL` discards edits.
 - The schema is refreshed after LOAD/RESET because the loaded target or
   toolchain can expose different fields. Values are host-owned and persisted by
@@ -2052,7 +2060,9 @@ estimate is 6–7 weeks. Tasks and the gate checklist are in `implementation.md`
 - **Golden images:** 1440x900 PPM/hash for empty, loaded, running, error,
   settings, context menu, tooltip, variable expansion, COM port with bytes,
   video preview at 4:3 and 16:9, a no-framebuffer layout, a no-COM-port layout,
-  and the 16-bit profile. Store hashes, not large images, in the repo.
+  the 16-bit profile, the Settings Apply & Reload failure popup, and the
+  reopened project editor's retained build. Store hashes, not large images, in
+  the repo.
 - **Interaction tests:** call `click`/`key`/`wheel` with coordinates from the
   layout; assert state transitions (breakpoint set, register edited, source
   pinned, COM port focused, video preview focused, video window opened/closed).
@@ -2077,6 +2087,12 @@ estimate is 6–7 weeks. Tasks and the gate checklist are in `implementation.md`
 - **Project editor tests:** the modal manager edits a draft (shared source
   add/folder/remove/reorder, per-target overrides, Save and Save As, dirty-close
   prompt, build/clean status) and validates through the shared project model.
+  The dirty-close SAVE / DISCARD / CANCEL prompt covers every exit: DEBUG,
+  CANCEL, Escape and the window close, and a close-raised prompt's DISCARD/SAVE
+  also closes the window. The last build's rows/status/complete log survive
+  leaving the Build tab and closing/reopening the editor for the same project,
+  the selected target survives reopening (the loaded image always wins), and a
+  reopened editor after DEBUG names the machine on screen.
   The Targets tab's TARGET SOURCES section adds files/folders to and excludes
   shared units from the selected target's source overrides, reorders and removes
   additions, shows the effective set with conflict/stale markers, persists both

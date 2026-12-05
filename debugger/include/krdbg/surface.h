@@ -259,8 +259,9 @@ struct SurfaceLayout {
     Rect project_editor_log_content;
     Rect project_editor_log_button;
 
-    // Read-only BUILD ERROR popup for a failed single-source build or rebuild:
-    // the complete host error plus compiler/linker output, its COPY and CLOSE
+    // Read-only BUILD/SETTINGS ERROR popup for a failed single-source build or
+    // rebuild, a failed Settings Apply & Reload rebuild, or a rejected settings
+    // apply: the complete host error plus tool output, its COPY and CLOSE
     // actions, and the scrollable text area. Empty while the popup is closed.
     Rect build_error_panel;
     Rect build_error_content;
@@ -599,13 +600,18 @@ public:
     [[nodiscard]] std::vector<std::string> project_load_confirm_command() const;
     [[nodiscard]] std::string project_load_confirm_image() const;
 
-    // The single-source BUILD ERROR popup: whether it is open, the complete
-    // failed build text it retains (the host error followed by the compiler and
-    // linker output), the notice left by the last COPY attempt, and the index of
-    // the first wrapped line it draws. The text survives CLOSE so the toolbar's
-    // ERROR button can reopen it; a successful rebuild clears it.
+    // The BUILD/SETTINGS ERROR popup: whether it is open, the complete failed
+    // build text it retains (the host error followed by the compiler and linker
+    // output), the notice left by the last COPY attempt, and the index of the
+    // first wrapped line it draws. The same read-only card serves a failed
+    // single-source BUILD/LOAD/RESET, a failed Settings Apply & Reload rebuild,
+    // and a rejected settings validation. The text survives CLOSE so the
+    // toolbar's ERROR button can reopen it; a successful action clears it.
     [[nodiscard]] bool build_error_visible() const;
     [[nodiscard]] std::string build_error_text() const;
+    // The card heading: "BUILD ERROR" for a build/reload failure and
+    // "SETTINGS ERROR" when the settings dialog's apply validation failed.
+    [[nodiscard]] std::string build_error_heading() const;
     [[nodiscard]] std::string build_error_notice() const;
     [[nodiscard]] int build_error_scroll() const;
 

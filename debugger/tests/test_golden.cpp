@@ -115,7 +115,11 @@ krdbg::SettingsSnapshot demo_settings_values() {
 
 void write_golden(const char* name, const std::string& value) {
     const std::string path = golden_path(name, true);
-    std::ofstream output(path);
+    // Binary mode: a rewritten hash must be a 16-character value plus "\n", not
+    // the host's text newline. Otherwise a Windows update run leaves CRLF files
+    // that show up as spurious working-tree modifications and do not compare
+    // byte-for-byte with a Linux checkout.
+    std::ofstream output(path, std::ios::binary);
     output << value << "\n";
     if (!output) {
         krdbg::test::fail(__FILE__, __LINE__, "cannot write golden " + path);
@@ -613,6 +617,62 @@ KRDBG_TEST(golden_build_error_popup_matches_the_committed_hash) {
     CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
     CHECK(scene.surface->build_error_visible());
     expect_golden("build-error.hash", scene.render_hash());
+}
+
+// The same read-only card used by Settings APPLY & RELOAD: a failed rebuild opens
+// the complete compiler/linker text over the still-open settings dialog (whose
+// changed settings stay editable). The fake host returns a fixed text, so the
+// hash does not depend on an installed toolchain.
+KRDBG_TEST(golden_settings_error_popup_matches_the_committed_hash) {
+    krdbg::test::TestScene scene(true);
+    scene.host.schema = demo_settings_schema();
+    scene.host.values = demo_settings_values();
+    scene.host.reload_ok = false;
+    scene.host.reload_error =
+        "krc failed\n"
+        "krc: main.cpp:3:5: error: unknown identifier 'value'\n"
+        "    value = 1;\n"
+        "    ^\n"
+        "krld: unresolved symbol _start\n";
+    const krdbg::Rect gear = scene.surface->layout().toolbar_gear;
+    CHECK(scene.click(gear.x + gear.width / 2, gear.y + gear.height / 2));
+    CHECK(scene.surface->settings_open());
+    const krdbg::Rect reload = scene.surface->layout().settings_apply_reload;
+    CHECK(scene.click(reload.x + reload.width / 2,
+                      reload.y + reload.height / 2));
+    CHECK(scene.surface->settings_open());
+    CHECK(scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_heading(), std::string("BUILD ERROR"));
+    expect_golden("settings-error.hash", scene.render_hash());
+}
+
+// The project editor reopened after a failed build still shows the Build tab's
+// result rows and keeps the complete log one LOG click away: the last build's
+// history survives DEBUG/CANCEL/close instead of being lost with the modal.
+KRDBG_TEST(golden_project_editor_retained_error_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 4);
+    scene.host.next_build_ok = false;
+    scene.host.next_build_error = "link failed";
+    scene.host.next_build_log =
+        "krc: main.cpp:2: error: unknown identifier 'value'\n"
+        "krld: unresolved symbol _start\n";
+    const krdbg::Rect build = scene.surface->layout().project_editor_build_all;
+    CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
+    CHECK(scene.surface->project_editor_build_log_visible());
+    const krdbg::Rect close_log = scene.surface->layout().project_editor_log_close;
+    CHECK(scene.click(close_log.x + close_log.width / 2,
+                      close_log.y + close_log.height / 2));
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_visible());
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 4);
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("build: 0 ok, 2 failed"));
+    CHECK(!scene.surface->layout().project_editor_log_button.empty());
+    expect_golden("project-editor-retained.hash", scene.render_hash());
 }
 
 KRDBG_TEST(golden_project_editor_dirty_confirm_matches_the_committed_hash) {

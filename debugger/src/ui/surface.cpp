@@ -1069,6 +1069,25 @@ struct DebuggerSurface::Impl {
         int external_focus = 0;  // 0 = TRUST & RUN, 1 = CANCEL
     };
     ProjectEditorState editor;
+    // The parts of a closed editor session that outlive it for the same project:
+    // the last build's per-target results and complete log, and the target the
+    // user last selected. Reopening the editor restores them, so a failed build
+    // stays inspectable after DEBUG/CANCEL and the selection does not snap back
+    // to the first enabled target. The identity fields key the record: opening a
+    // different project starts clean instead of showing another project's log.
+    struct ProjectEditorRetained {
+        bool valid = false;
+        std::string root;
+        std::string file;
+        std::string target;
+        std::vector<ProjectBuildStatus> build_results;
+        std::map<std::string, std::string> last_good_images;
+        std::string build_error;
+        std::string build_status;
+        std::string build_log;
+        int build_log_scroll = 0;
+    };
+    ProjectEditorRetained retained_editor;
     [[nodiscard]] bool project_editor_available() const;
     [[nodiscard]] bool project_editor_visible() const { return editor.open; }
     [[nodiscard]] bool project_editor_dirty() const;
@@ -1098,7 +1117,18 @@ struct DebuggerSurface::Impl {
     void note_load_result(const std::string& before_target);
     void open_project_editor(int tab);
     void close_project_editor();
+    // Records the closed editor's build history and target for the same project.
+    void retain_project_editor_state();
+    // Restores the recorded build history and target selection for this project;
+    // the machine on screen (`active_target()`) still wins over the record.
+    void restore_project_editor_state();
     void project_editor_request_close();
+    // Window-close entry: a dirty draft raises the same SAVE / DISCARD / CANCEL
+    // card the editor's own exit paths use. Returns true when the card is now up
+    // (the window stays open); false when the editor closed and the window may
+    // quit. A later DISCARD/SAVE sets `quit_requested`, so the event's return
+    // value closes the window without a second confirmation.
+    bool project_editor_request_quit();
     void draw_project_editor(Canvas& canvas);
     void draw_project_editor_confirm(Canvas& canvas);
     void draw_project_editor_log(Canvas& canvas);
@@ -1163,12 +1193,15 @@ struct DebuggerSurface::Impl {
     bool project_editor_save();
     bool project_editor_save_as();
     void project_editor_run_build(bool clean, bool all_targets);
-    // --- Single-source BUILD ERROR popup ------------------------------------
+    // --- BUILD/SETTINGS ERROR popup -----------------------------------------
     // A failed single-source build (or a source LOAD/RESET rebuild that returned
     // compiler/linker diagnostics) retains its complete text here, keeps the
-    // status bar to one line, and opens the read-only popup. A successful action
-    // clears the text and hides the toolbar ERROR entry.
-    void show_action_error(const std::string& error, bool auto_open);
+    // status bar to one line, and opens the read-only popup. A failed Settings
+    // Apply & Reload rebuild and a rejected settings validation use the same
+    // card (`heading` names the failure). A successful action clears the text
+    // and hides the toolbar ERROR entry.
+    void show_action_error(const std::string& error, bool auto_open,
+                           std::string_view heading = "BUILD ERROR");
     void clear_build_error();
     void copy_build_error();
     void close_build_error();
@@ -1434,6 +1467,10 @@ struct DebuggerSurface::Impl {
     // startup chooser never replaces the committed empty-state golden.
     bool interactive = false;
     bool quit_requested = false;
+    // A window-close request while the project editor's dirty-close card is up:
+    // the card is answering the window close, so DISCARD/SAVE closes the window
+    // instead of returning to the editor. CANCEL clears it.
+    bool quit_after_editor_close = false;
     int chooser_hover = -1;
     // The PROJECTS rows are described from the host's recent roots on demand, not
     // every frame: describing a root parses its project document. `projects_dirty`
@@ -1452,10 +1489,12 @@ struct DebuggerSurface::Impl {
     // a source dropped from view keeps its scroll-independent text (M7.16).
     std::map<std::uint32_t, std::vector<std::string>> source_cache;
     std::string error_text;
-    // The retained single-source build failure: the complete host error plus
-    // compiler/linker output. `build_error_text` survives CLOSE so the toolbar's
-    // ERROR button can reopen it; `build_error_notice` reports the last COPY.
+    // The retained tool failure: the complete host error plus compiler/linker
+    // output. `build_error_text` survives CLOSE so the toolbar's ERROR button
+    // can reopen it; `build_error_notice` reports the last COPY, and `heading`
+    // names the card's source ("BUILD ERROR" or "SETTINGS ERROR").
     std::string build_error_text;
+    std::string build_error_heading = "BUILD ERROR";
     std::string build_error_notice;
     int build_error_scroll = 0;
     bool build_error_open = false;
@@ -4261,6 +4300,9 @@ void DebuggerSurface::Impl::open_project_editor(int tab) {
     if (open == nullptr) {
         return;
     }
+    if (editor.open) {
+        retain_project_editor_state();
+    }
     // A project session supersedes single-source build diagnostics; the popup
     // would otherwise stay retained behind a modal that owns the input.
     clear_build_error();
@@ -4270,12 +4312,24 @@ void DebuggerSurface::Impl::open_project_editor(int tab) {
     editor.draft = *open;
     editor.saved = *open;
     editor.location = host->open_project_location();
+    quit_after_editor_close = false;
+    // The last build's rows/log and the target selection are keyed by the
+    // project identity: reopening the same project restores them (so a failed
+    // build stays inspectable after DEBUG/CANCEL), a different project starts
+    // clean rather than showing another document's log.
+    restore_project_editor_state();
     // The program on screen fixed a machine (a LOAD/OPEN or a build auto-load),
     // so the target selection follows it: the editor never presents a different
-    // target as the one being debugged.
+    // target as the one being debugged. With no image loaded the session's last
+    // selection for this project is kept instead of snapping to the first target.
     const std::string active = host->active_target();
     if (!active.empty()) {
         project_editor_select_target(active);
+    } else if (retained_editor.valid && !retained_editor.target.empty()) {
+        project_editor_select_target(retained_editor.target);
+    }
+    if (!editor_target_id().empty()) {
+        retained_editor.target = editor_target_id();
     }
     // The editor is the active modal, so a stale wizard cannot draw behind it.
     wizard = ProjectWizardState{};
@@ -4284,8 +4338,46 @@ void DebuggerSurface::Impl::open_project_editor(int tab) {
     recompute_layout();
 }
 
+void DebuggerSurface::Impl::retain_project_editor_state() {
+    if (!editor.open) {
+        return;
+    }
+    retained_editor.valid = true;
+    retained_editor.root = editor.location.root;
+    retained_editor.file = editor.location.file;
+    retained_editor.target = editor_target_id();
+    retained_editor.build_results = editor.build_results;
+    retained_editor.last_good_images = editor.last_good_images;
+    retained_editor.build_error = editor.build_error;
+    retained_editor.build_status = editor.build_status;
+    retained_editor.build_log = editor.build_log;
+    retained_editor.build_log_scroll = editor.build_log_scroll;
+}
+
+void DebuggerSurface::Impl::restore_project_editor_state() {
+    const bool matches = retained_editor.valid &&
+                         retained_editor.root == editor.location.root &&
+                         retained_editor.file == editor.location.file;
+    if (!matches) {
+        retained_editor = ProjectEditorRetained{};
+        return;
+    }
+    editor.build_results = retained_editor.build_results;
+    editor.last_good_images = retained_editor.last_good_images;
+    editor.build_error = retained_editor.build_error;
+    editor.build_status = retained_editor.build_status;
+    editor.build_log = retained_editor.build_log;
+    editor.build_log_scroll = retained_editor.build_log_scroll;
+    // The wrapped log stays closed on reopen: the Build tab's retained rows and
+    // LOG button make the complete text one click away without a modal popping
+    // up over the restored editor.
+    editor.build_log_open = false;
+}
+
 void DebuggerSurface::Impl::close_project_editor() {
+    retain_project_editor_state();
     editor = ProjectEditorState{};
+    quit_after_editor_close = false;
     recompute_layout();
 }
 
@@ -4300,6 +4392,36 @@ void DebuggerSurface::Impl::project_editor_request_close() {
         return;
     }
     close_project_editor();
+}
+
+bool DebuggerSurface::Impl::project_editor_request_quit() {
+    if (!editor.open) {
+        return false;
+    }
+    // The window close is a close request like any other: a dirty draft gets the
+    // same SAVE / DISCARD / CANCEL card the DEBUG, CANCEL and Escape exits use,
+    // and a dirty-less draft returns to the debugger and lets the window close.
+    // A pending decision or read-only overlay is drawn above that card, so drop
+    // it first (nothing has run for a pending external build).
+    if (editor.build_log_open) {
+        editor.build_log_open = false;
+    }
+    if (editor.external_confirm) {
+        editor.external_confirm = false;
+        editor.build_status = "external: cancelled; nothing ran";
+    }
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (project_editor_dirty()) {
+        quit_after_editor_close = true;
+        editor.confirm = true;
+        editor.confirm_focus = 0;
+        recompute_layout();
+        return true;
+    }
+    close_project_editor();
+    return false;
 }
 
 std::string DebuggerSurface::Impl::editor_target_id() const {
@@ -5731,18 +5853,26 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         return;
     }
     if (editor.confirm) {
+        // A window-close request raised this card: the decision also answers the
+        // window close, so DISCARD/SAVE asks the event loop to quit.
+        const auto finish_close = [this]() {
+            const bool quit = quit_after_editor_close;
+            close_project_editor();
+            quit_requested = quit;
+        };
         if (layout.project_editor_confirm_save.contains(event.x, event.y)) {
             if (project_editor_save()) {
-                close_project_editor();
+                finish_close();
             }
             return;
         }
         if (layout.project_editor_confirm_discard.contains(event.x, event.y)) {
-            close_project_editor();
+            finish_close();
             return;
         }
         if (layout.project_editor_confirm_cancel.contains(event.x, event.y)) {
             editor.confirm = false;
+            quit_after_editor_close = false;
             recompute_layout();
         }
         return;
@@ -6072,6 +6202,7 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
     if (editor.confirm) {
         if (event.key == platform::key::Escape) {
             editor.confirm = false;
+            quit_after_editor_close = false;
             recompute_layout();
             return true;
         }
@@ -6085,14 +6216,20 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
             return true;
         }
         if (event.key == platform::key::Enter) {
+            const auto finish_close = [this]() {
+                const bool quit = quit_after_editor_close;
+                close_project_editor();
+                quit_requested = quit;
+            };
             if (editor.confirm_focus == 0) {
                 if (project_editor_save()) {
-                    close_project_editor();
+                    finish_close();
                 }
             } else if (editor.confirm_focus == 1) {
-                close_project_editor();
+                finish_close();
             } else {
                 editor.confirm = false;
+                quit_after_editor_close = false;
                 recompute_layout();
             }
             return true;
@@ -7886,7 +8023,8 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
 }
 
 void DebuggerSurface::Impl::show_action_error(const std::string& error,
-                                              bool auto_open) {
+                                              bool auto_open,
+                                              std::string_view heading) {
     if (error.empty()) {
         return;
     }
@@ -7901,6 +8039,8 @@ void DebuggerSurface::Impl::show_action_error(const std::string& error,
     // The status bar keeps the failing tool's line; the popup holds everything.
     error_text = first_error_line(error);
     build_error_text = error;
+    build_error_heading = heading.empty() ? std::string("BUILD ERROR")
+                                          : std::string(heading);
     build_error_open = true;
     build_error_scroll = 0;
     build_error_notice.clear();
@@ -7925,10 +8065,10 @@ void DebuggerSurface::Impl::copy_build_error() {
     // The whole retained text goes to the clipboard; a host without a clipboard
     // says so without dropping the text from the popup.
     if (host->set_clipboard_text(build_error_text)) {
-        build_error_notice = "copied the complete build error to the clipboard";
+        build_error_notice = "copied the complete error to the clipboard";
     } else {
         build_error_notice =
-            "clipboard unavailable; the complete build error is still shown";
+            "clipboard unavailable; the complete error is still shown";
     }
     recompute_layout();
 }
@@ -8022,9 +8162,12 @@ void DebuggerSurface::Impl::draw_build_error(Canvas& canvas) {
     canvas.frame(card, ui::theme::kAccent);
     canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kBad);
     const int left = card.x + 20;
-    canvas.text(left, card.y + 14, "BUILD ERROR", ui::theme::kText,
+    const std::string heading = build_error_heading.empty()
+                                    ? std::string("BUILD ERROR")
+                                    : build_error_heading;
+    canvas.text(left, card.y + 14, heading, ui::theme::kText,
                 FontRole::UiBold);
-    canvas.text(left + Canvas::text_width("BUILD ERROR", FontRole::UiBold) + 16,
+    canvas.text(left + Canvas::text_width(heading, FontRole::UiBold) + 16,
                 card.y + 17, "read-only; Ctrl+C copies all", ui::theme::kDim,
                 FontRole::MonoSmall);
 
@@ -8093,6 +8236,13 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         chooser_mouse(event);
         return;
     }
+    // The error popup is drawn above the settings dialog (see key_down); a click
+    // that misses its card is consumed there, so it cannot close the dialog
+    // behind it while the user is reading the failure.
+    if (build_error_open) {
+        build_error_click(event);
+        return;
+    }
     if (settings_open) {
         settings_click(event);
         return;
@@ -8125,10 +8275,6 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             activate_context_menu_item(index);
         }
         menu_open = false;
-        return;
-    }
-    if (build_error_open) {
-        build_error_click(event);
         return;
     }
     if (popup) {
@@ -9170,21 +9316,41 @@ void DebuggerSurface::Impl::apply_settings(bool reload) {
     SettingsApplyResult result =
         host->apply_settings(settings_snapshot, settings_layer);
     if (!result.ok) {
+        // The dialog keeps the draft on screen; the complete validation text
+        // goes to the same read-only popup a failed build uses, so every
+        // rejected field is readable (and copyable) instead of one clipped line.
         settings_error = "apply failed";
-        if (!result.errors.empty()) {
-            settings_error += ": " + result.errors.begin()->second;
+        std::string text;
+        for (const auto& [id, message] : result.errors) {
+            if (!text.empty()) {
+                text.push_back('\n');
+            }
+            text += id + ": " + message;
         }
+        if (text.empty()) {
+            text = "the settings were rejected by the active provider";
+        }
+        show_action_error("settings validation failed\n" + text, true,
+                          "SETTINGS ERROR");
         return;
     }
     if (reload) {
         std::string error;
         if (!host->reload(error)) {
-            settings_error = error.empty() ? "reload failed" : error;
+            // Apply & Reload rebuilds a source program (and a project's active
+            // unit); a failure keeps the dialog and its changed settings
+            // editable and opens the complete compiler/linker text in the
+            // BUILD ERROR popup instead of a one-line inline status.
+            settings_error = "reload failed";
+            show_action_error(error.empty() ? "reload failed" : error, true);
             return;
         }
     }
     apply_presentation_settings();
     recompute_layout();
+    // A successful apply supersedes the retained validation/rebuild failure, so
+    // the toolbar's ERROR entry cannot reopen text the dialog has resolved.
+    clear_build_error();
     close_settings();
 }
 
@@ -9962,11 +10128,14 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
     if (chooser_shown()) {
         return chooser_key(event);
     }
-    if (settings_open) {
-        return settings_key(event);
-    }
+    // The read-only error popup is drawn above the settings dialog (a failed
+    // Settings Apply & Reload opens it there), so it also owns the keyboard:
+    // Escape closes the popup and returns to the still-editable dialog.
     if (build_error_open) {
         return build_error_key(event);
+    }
+    if (settings_open) {
+        return settings_key(event);
     }
     if (memory_edit_byte != static_cast<std::uint64_t>(-1) &&
         focus == SurfacePanel::Memory) {
@@ -10715,6 +10884,10 @@ std::string DebuggerSurface::build_error_text() const {
     return impl_->build_error_text;
 }
 
+std::string DebuggerSurface::build_error_heading() const {
+    return impl_->build_error_heading;
+}
+
 std::string DebuggerSurface::build_error_notice() const {
     return impl_->build_error_notice;
 }
@@ -10882,6 +11055,12 @@ bool DebuggerSurface::handle_event(const platform::Event& event) {
     case platform::Event::Kind::None:
         return true;
     case platform::Event::Kind::Quit:
+        // The window close is one more editor exit path: an unsaved draft asks
+        // SAVE / DISCARD / CANCEL first (docs/projects.md). A clean editor closes
+        // and lets the window go.
+        if (impl_->editor.open) {
+            return impl_->project_editor_request_quit();
+        }
         return false;
     case platform::Event::Kind::Resize:
         resize(event.width, event.height);
@@ -10890,8 +11069,10 @@ bool DebuggerSurface::handle_event(const platform::Event& event) {
     case platform::Event::Kind::MouseUp:
         impl_->mouse_up();
         return true;
-    case platform::Event::Kind::KeyDown:
-        return impl_->key_down(event);
+    case platform::Event::Kind::KeyDown: {
+        const bool handled = impl_->key_down(event);
+        return handled && !impl_->quit_requested;
+    }
     case platform::Event::Kind::MouseDown:
         impl_->mouse_down(event);
         return !impl_->quit_requested;

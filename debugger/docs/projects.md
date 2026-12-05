@@ -218,7 +218,25 @@ the Phase-1 writer and root-aware validation. SAVE AS asks the host for a folder
 validates the draft against that new root (a source that escapes it is refused
 with its field and nothing is written), writes there, adopts the new root and
 reports it to the host. Closing with a dirty draft asks SAVE / DISCARD / CANCEL;
-SAVE that fails leaves the editor open with the field error.
+SAVE that fails leaves the editor open with the field error. The prompt is the
+one exit path for every way out of the editor: the DEBUG and CANCEL buttons,
+Escape, and the window's close button all go through it. A window close raised
+the prompt, so DISCARD (or a successful SAVE) closes the editor and the window;
+CANCEL clears the pending close and returns to the draft. A clean editor closes
+and lets the window quit directly.
+
+The editor session keeps its last-build outcome for the same project. Reopening
+the editor restores the Build tab's per-target result rows, the last status, and
+the complete build log (one LOG click away), so a failed build stays inspectable
+after DEBUG/CANCEL/close and after leaving and returning to the Build tab. The
+record is keyed by the project root and file: opening a different project starts
+clean rather than showing another document's log. The selected target is kept
+too: reopening without a loaded image restores the session's last selection, and
+a program on screen always wins so the reopened editor names the machine being
+debugged (a Build All fallback that loaded kr232 reopens on kr232). The startup
+chooser, OPEN PROJECT and NEW PROJECT are not reachable while the editor is
+modal, so there is no project-switch exit path to confirm; the window close and
+the editor's own buttons are the complete set.
 
 Phase 4B (the incremental project-build cache and its clean-hygiene tests) is
 owned by the build engine; the UI above calls it through the same host hooks and
@@ -285,6 +303,15 @@ Interaction rows in [`tests/test_surface.cpp`](../tests/test_surface.cpp):
 - `surface_project_editor_build_all_does_not_switch_a_successful_target`
 - `surface_project_editor_external_build_confirms_then_runs_and_loads`
 - `surface_project_editor_external_build_failure_and_refused_trust`
+- `surface_project_editor_window_close_prompts_for_a_dirty_draft`
+- `surface_project_editor_window_close_can_save_and_quit`
+- `surface_project_editor_window_close_exits_a_clean_editor`
+- `surface_project_editor_retains_the_last_build_error_across_reopen`
+- `surface_project_editor_preserves_the_selected_target_across_reopen`
+- `surface_project_editor_reopen_after_debug_reflects_the_loaded_target`
+- `surface_settings_apply_reload_failure_opens_the_complete_error_popup`
+- `surface_settings_validation_failure_opens_the_complete_error_popup`
+- `surface_settings_project_apply_reload_failure_opens_the_popup`
 - `surface_load_external_project_confirms_then_builds_and_loads`
 - `surface_load_external_project_cancel_runs_nothing`
 - `surface_load_external_project_refused_trust_runs_nothing`
@@ -298,8 +325,12 @@ Golden rows in [`tests/test_golden.cpp`](../tests/test_golden.cpp):
 `project-editor-targets.hash`, `project-editor-target-sources.hash`,
 `project-editor-libraries.hash`, `project-editor-build.hash`,
 `project-editor-confirm.hash`, `project-editor-external.hash`,
-`load-external-confirm.hash` (plus the per-platform `-linux` variants). The
+`project-editor-retained.hash`, `load-external-confirm.hash` (plus the
+per-platform `-linux` variants). The
 `project-editor-target-sources.hash` frame is the Targets tab with one addition,
-one exclusion and the derived effective set. The wizard and editor goldens use a
+one exclusion and the derived effective set. `project-editor-retained.hash` is
+the reopened editor's Build tab still showing a failed build's rows and LOG
+button, and `settings-error.hash` is the Settings Apply & Reload failure popup
+over the dialog. The wizard and editor goldens use a
 fixed folder under the test build tree and show a folder by its last two path
 components, so no absolute checkout path enters a hash.
