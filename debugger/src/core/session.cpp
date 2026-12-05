@@ -111,6 +111,11 @@ struct DebugSession::Impl {
     std::atomic<bool> pause_requested{false};
     std::vector<Breakpoint> breakpoints;
     BreakpointId next_breakpoint = 1;
+    // A user-initiated step/run from a breakpoint stop consumes this one-shot
+    // exemption for the current PC. It must not survive the first retired
+    // instruction: a branch back to the same address stops normally.
+    bool skip_breakpoint_once = false;
+    std::uint64_t skip_breakpoint_pc = 0;
 
     [[nodiscard]] std::chrono::steady_clock::time_point now() const {
         return clock ? clock() : std::chrono::steady_clock::now();
@@ -164,6 +169,17 @@ struct DebugSession::Impl {
                 resolve(breakpoint);
             }
         }
+    }
+
+    [[nodiscard]] BreakpointId breakpoint_at(std::uint64_t pc) const {
+        if (skip_breakpoint_once && pc == skip_breakpoint_pc) {
+            return kInvalidBreakpoint;
+        }
+        return hit_breakpoint(pc);
+    }
+
+    void clear_breakpoint_skip() {
+        skip_breakpoint_once = false;
     }
 
     [[nodiscard]] BreakpointId hit_breakpoint(std::uint64_t pc) const {
@@ -428,11 +444,12 @@ StopResult DebugSession::run(std::uint64_t budget) {
             result = StopResult{StopKind::Interrupted, "paused"};
             break;
         }
-        if (impl_->hit_breakpoint(target.pc()) != kInvalidBreakpoint) {
+        if (impl_->breakpoint_at(target.pc()) != kInvalidBreakpoint) {
             result = StopResult{StopKind::Retired, "breakpoint"};
             break;
         }
         const StopResult step = target.step_instruction();
+        impl_->clear_breakpoint_skip();
         if (step.kind != StopKind::Retired) {
             result = step;
             break;
@@ -440,6 +457,17 @@ StopResult DebugSession::run(std::uint64_t budget) {
     }
     impl_->accumulate(start);
     return result;
+}
+
+void DebugSession::resume_over_current_breakpoint() {
+    if (impl_->target == nullptr) {
+        return;
+    }
+    const std::uint64_t pc = impl_->target->pc();
+    if (impl_->hit_breakpoint(pc) != kInvalidBreakpoint) {
+        impl_->skip_breakpoint_once = true;
+        impl_->skip_breakpoint_pc = pc;
+    }
 }
 
 StopResult DebugSession::step(StepMode mode) {
@@ -463,10 +491,11 @@ StopResult DebugSession::step(StepMode mode) {
             return false;
         }
         result = target.step_instruction();
+        impl_->clear_breakpoint_skip();
         if (result.kind != StopKind::Retired) {
             return false;
         }
-        if (impl_->hit_breakpoint(target.pc()) != kInvalidBreakpoint) {
+        if (impl_->breakpoint_at(target.pc()) != kInvalidBreakpoint) {
             result = StopResult{StopKind::Retired, "breakpoint"};
             hit_breakpoint = true;
             return false;
@@ -475,7 +504,7 @@ StopResult DebugSession::step(StepMode mode) {
     };
     const auto finish_first = [&]() {
         if (result.kind == StopKind::Retired &&
-            impl_->hit_breakpoint(target.pc()) != kInvalidBreakpoint) {
+            impl_->breakpoint_at(target.pc()) != kInvalidBreakpoint) {
             result = StopResult{StopKind::Retired, "breakpoint"};
             hit_breakpoint = true;
         }
@@ -484,6 +513,7 @@ StopResult DebugSession::step(StepMode mode) {
     switch (mode) {
     case StepMode::Instruction:
         result = target.step_instruction();
+        impl_->clear_breakpoint_skip();
         finish_first();
         break;
     case StepMode::InstructionOver: {
@@ -493,6 +523,7 @@ StopResult DebugSession::step(StepMode mode) {
         // is the target-independent signal that a call was entered (M7.20).
         const FunctionInfo* start_function = function_at(target.pc());
         result = target.step_instruction();
+        impl_->clear_breakpoint_skip();
         finish_first();
         const auto inside_call = [&]() {
             if (impl_->depth() > depth) {
@@ -542,6 +573,7 @@ StopResult DebugSession::step(StepMode mode) {
         const LineKey start_key = line_key(info, target.pc());
         const std::uint64_t start_depth = impl_->depth();
         result = target.step_instruction();
+        impl_->clear_breakpoint_skip();
         finish_first();
         if (result.kind == StopKind::Retired && !hit_breakpoint &&
             start_key.valid) {
@@ -571,6 +603,7 @@ StopResult DebugSession::step(StepMode mode) {
         const std::uint32_t start_function =
             start_line != nullptr ? start_line->function : kInvalidFunction;
         result = target.step_instruction();
+        impl_->clear_breakpoint_skip();
         finish_first();
         if (result.kind != StopKind::Retired || hit_breakpoint) {
             break;

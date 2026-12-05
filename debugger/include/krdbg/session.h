@@ -79,9 +79,12 @@ public:
     const TargetLayout& layout() const;
     const TargetLayout& layout(std::uint32_t context) const;
 
-    // Execution.
+    // Execution. `resume_over_current_breakpoint` lets the next step/run
+    // execute the instruction at the current PC even when an enabled breakpoint
+    // sits there; the same breakpoint is still live if execution returns to it.
     StopResult step(StepMode mode);
     StopResult run(std::uint64_t budget);
+    void resume_over_current_breakpoint();
     StopResult run_to_address(std::uint64_t address);
     StopResult run_to_line(std::string_view file, int line);
     bool pause();

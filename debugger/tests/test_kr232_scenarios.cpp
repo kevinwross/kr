@@ -189,6 +189,55 @@ KRDBG_TEST(kr232_scenario_breakpoint_and_step) {
     }
 }
 
+// Pressing RUN or a step action while stopped on a breakpoint must execute the
+// breakpoint instruction once instead of re-reporting the same stop. The
+// exemption is one-shot: the breakpoint remains live for a later return.
+KRDBG_TEST(kr232_scenario_run_and_step_resume_from_a_breakpoint) {
+    Loaded loaded = load("session.kr232");
+    CHECK(loaded.ok);
+    if (!loaded.ok) {
+        return;
+    }
+    krdbg::DebugSession session = make_session(loaded);
+    std::uint64_t address = 0;
+    std::string file;
+    int line = 0;
+    CHECK(first_line(session, "main", address, file, line));
+    (void)session.add_line_breakpoint(file, line);
+    const krdbg::StopResult stopped = session.run(2000000);
+    CHECK(stopped.kind == krdbg::StopKind::Retired);
+    CHECK_EQ(session.pc(), address);
+
+    const std::uint64_t before_run = session.pc();
+    session.resume_over_current_breakpoint();
+    const krdbg::StopResult ran = session.run(1);
+    CHECK(ran.kind == krdbg::StopKind::Budget);
+    CHECK(session.pc() != before_run);
+
+    // A fresh target for the step half: run to the same line breakpoint, then
+    // step from it. The step must move off the breakpoint, not return unchanged.
+    Loaded loaded_for_step = load("session.kr232");
+    CHECK(loaded_for_step.ok);
+    if (!loaded_for_step.ok) {
+        return;
+    }
+    krdbg::DebugSession step_session = make_session(loaded_for_step);
+    std::uint64_t step_address = 0;
+    std::string step_file;
+    int step_line = 0;
+    CHECK(first_line(step_session, "main", step_address, step_file, step_line));
+    (void)step_session.add_line_breakpoint(step_file, step_line);
+    const krdbg::StopResult stopped_for_step = step_session.run(2000000);
+    CHECK(stopped_for_step.kind == krdbg::StopKind::Retired);
+    CHECK_EQ(step_session.pc(), step_address);
+    const std::uint64_t before_step = step_session.pc();
+    step_session.resume_over_current_breakpoint();
+    const krdbg::StopResult stepped =
+        step_session.step(krdbg::StepMode::LineIn);
+    CHECK(stepped.kind != krdbg::StopKind::Fault);
+    CHECK(step_session.pc() != before_step);
+}
+
 // A6/A7: a running frame exposes locals, and the unwind names at least one
 // caller once a nested call has built its frame.
 KRDBG_TEST(kr232_scenario_inspection_frames_and_locals) {

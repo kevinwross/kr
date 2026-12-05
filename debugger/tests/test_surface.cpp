@@ -626,6 +626,14 @@ KRDBG_TEST(surface_toolbar_build_steps_and_breakpoint) {
     const std::uint64_t before = scene.session->pc();
     CHECK(scene.click(center_x(layout.toolbar_over), center_y(layout.toolbar_over)));
     CHECK(scene.session->pc() != before);
+    // A step action must leave a breakpoint at the current PC instead of
+    // re-reporting it as an immediate stop.
+    const std::uint64_t step_pc = scene.session->pc();
+    const krdbg::BreakpointId at_pc =
+        scene.session->add_address_breakpoint(step_pc);
+    CHECK(scene.click(center_x(layout.toolbar_over), center_y(layout.toolbar_over)));
+    CHECK(scene.session->pc() != step_pc);
+    scene.session->remove_breakpoint(at_pc);
     const std::size_t count = scene.session->breakpoints().size();
     CHECK(scene.click(center_x(layout.toolbar_breakpoint),
                       center_y(layout.toolbar_breakpoint)));
@@ -634,6 +642,23 @@ KRDBG_TEST(surface_toolbar_build_steps_and_breakpoint) {
     scene.surface->resize(900, 600);
     CHECK(!scene.surface->layout().step_visible);
     CHECK(scene.surface->layout().toolbar_over.empty());
+}
+
+KRDBG_TEST(surface_run_from_a_breakpoint_advances) {
+    krdbg::test::TestScene scene(true);
+    const krdbg::Rect run = scene.surface->layout().toolbar_run;
+    const krdbg::BreakpointId at_pc =
+        scene.session->add_address_breakpoint(scene.session->pc());
+    CHECK(scene.click(center_x(run), center_y(run)));
+    for (int tick = 0; tick < 100 && scene.surface->running(); ++tick) {
+        scene.surface->tick();
+    }
+    CHECK(!scene.surface->running());
+    // The first slice executed the breakpoint instruction; if it had not, the
+    // stop would be the same address and the status would still name a
+    // breakpoint.
+    CHECK(scene.surface->status_text().find("breakpoint") == std::string::npos);
+    scene.session->remove_breakpoint(at_pc);
 }
 
 KRDBG_TEST(surface_status_text_names_the_stop) {

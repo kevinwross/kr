@@ -2723,6 +2723,9 @@ bool DebuggerSurface::Impl::line_breakpoint_resolved(
 }
 
 void DebuggerSurface::Impl::begin_run() {
+    // RUN from a breakpoint stop must execute the breakpoint instruction once;
+    // otherwise the first slice immediately reports the same breakpoint again.
+    session->resume_over_current_breakpoint();
     last_stop_known = false;
     load_notice.clear();
     run_limit_remaining = 0;
@@ -2756,6 +2759,7 @@ void DebuggerSurface::Impl::step_and_note(StepMode mode) {
     running = false;
     // Stepping supersedes a load's target notice; the stop reason replaces it.
     load_notice.clear();
+    session->resume_over_current_breakpoint();
     note_stop(session->step(mode));
 }
 
@@ -7977,8 +7981,10 @@ void DebuggerSurface::Impl::activate_context_menu_item(int index) {
     case MenuAction::RunTo:
         running = false;
         if (menu_mode == 0) {
+            session->resume_over_current_breakpoint();
             note_stop(session->run_to_line(menu_file, menu_line));
         } else {
+            session->resume_over_current_breakpoint();
             note_stop(session->run_to_address(menu_address));
         }
         break;
@@ -8213,6 +8219,7 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         return;
     case ToolbarAction::StepOut:
         running = false;
+        session->resume_over_current_breakpoint();
         note_stop(session->step(focus == SurfacePanel::Disassembly
                                     ? StepMode::InstructionOut
                                     : StepMode::LineOut));
@@ -10631,6 +10638,7 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
         // Source-level by default; Shift+F11 steps out. Focusing the
         // disassembly pane makes F10/F11 instruction steps.
         running = false;
+        session->resume_over_current_breakpoint();
         if (focus == SurfacePanel::Disassembly) {
             note_stop(session->step(event.shift ? StepMode::InstructionOut
                                                 : StepMode::Instruction));

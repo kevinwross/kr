@@ -1407,6 +1407,9 @@ void Server::Impl::handle_continue(const Json& request, bool step,
         }
     }
     write_response(request, Json::object());
+    // Continue/step from a breakpoint stop executes the breakpoint instruction
+    // once; otherwise the synchronous continue would stop at the same PC.
+    session.resume_over_current_breakpoint();
     const StopResult result =
         step ? session.step(mode) : session.run(kRunBudget);
     report_stop(result, step);
