@@ -93,6 +93,47 @@ const krcm::display::GlyphSource& embedded_glyphs() noexcept {
     return source;
 }
 
+TextCellMetrics text_cell_metrics(const krcm::display::GlyphSource& glyphs,
+                                  int font_scale) noexcept {
+    const int scale = std::clamp(font_scale, kMinFontScale, kMaxFontScale);
+    const auto scaled = [scale](std::uint32_t native) noexcept {
+        // Round half up, in integer arithmetic, so every host composes the same
+        // pixels; 100% is the native bitmap and therefore exact.
+        const std::uint64_t value =
+            (static_cast<std::uint64_t>(native) * static_cast<std::uint64_t>(scale) + 50u) /
+            100u;
+        return static_cast<std::uint32_t>(std::max<std::uint64_t>(1u, value));
+    };
+    return TextCellMetrics{scaled(glyphs.cell_width()), scaled(glyphs.cell_height())};
+}
+
+bool text_grid_for_client_size(int client_width, int client_height, int cell_width,
+                               int cell_height, std::uint16_t& rows,
+                               std::uint16_t& columns) noexcept {
+    if (client_width <= 0 || client_height <= 0 || cell_width <= 0 ||
+        cell_height <= 0) {
+        return false;
+    }
+    const auto cells = [](int extent, int cell) noexcept {
+        const std::uint64_t rounded =
+            (static_cast<std::uint64_t>(extent) +
+             static_cast<std::uint64_t>(cell) / 2u) /
+            static_cast<std::uint64_t>(cell);
+        return static_cast<std::uint32_t>(
+            std::clamp<std::uint64_t>(rounded, 1u, krcm::display::kMaximumFieldValue));
+    };
+    const std::uint32_t candidate_rows = cells(client_height, cell_height);
+    const std::uint32_t candidate_columns = cells(client_width, cell_width);
+    if (!krcm::display::TextDisplay::valid_geometry(
+            static_cast<std::uint16_t>(candidate_rows),
+            static_cast<std::uint16_t>(candidate_columns))) {
+        return false;
+    }
+    rows = static_cast<std::uint16_t>(candidate_rows);
+    columns = static_cast<std::uint16_t>(candidate_columns);
+    return true;
+}
+
 bool TextSnapshot::valid() const noexcept {
     if (rows == 0 || cols == 0) return false;
     return cells.size() == static_cast<std::size_t>(rows) * cols;

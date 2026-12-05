@@ -58,6 +58,9 @@ enum class DisplaySource : std::uint8_t {
 struct DisplayOptions {
     DisplayBackend backend = DisplayBackend::Window;
     DisplaySource source = DisplaySource::Auto;
+    // Text-display font scale in percent. 130 is krcm::presenter's shipped default
+    // (the krdbg DISPLAY default); a frame (framebuffer) is never scaled.
+    int font_scale = 130;
     // A binary P6 PPM path, empty for no screenshot.
     std::string screenshot;
 };

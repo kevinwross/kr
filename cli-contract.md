@@ -174,7 +174,17 @@ display device; it declares no keyboard device.
 |---|---|---|---|---|---|---|
 | `--display [auto\|window\|null]` | enum | `window` | ✓ | ✓ | ✓ | `--display` |
 | `--display-source [auto\|framebuffer\|text]` | enum | `auto` | ✓ (`auto`, `framebuffer`) | n/a (text only) | ✓ | `--display-source` |
+| `--display-font-scale <count>` | count (percent) | `130` | ✓ | ✓ | ✓ | — |
 | `--screenshot <path>` | path | none | ✓ | ✓ | ✓ | `--screenshot` |
+
+`--display-font-scale` sizes a text-display presentation in percent, 50-200, with the
+debugger DISPLAY terminal's default of 130. It composes the text grid at a scaled
+cell (130% is 10x21 pixels) and opens/keeps a text window at the grid's natural
+size; a committed framebuffer is presented at its own size and is not scaled. A
+value outside 50-200 is a named usage error (status 125), not a silent clamp. A
+text window resizes in whole cells: an unlocked grid follows a user drag (the guest
+observes the new `INFO` geometry), a guest-locked grid disables the resize and
+snaps the window back to its locked natural size.
 
 All three machines present through `krcm::presenter`. A `--screenshot` taken before the first FLIP
 is the family host error (125); kr32OS paints text into its framebuffer and has no standalone terminal

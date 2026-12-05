@@ -10,20 +10,20 @@
 krc_	1017
 krld_	1
 krcm_	10
-kr216_	90
-kr232_	33
-kr32_	63
+kr216_	93
+kr232_	37
+kr32_	69
 krdbg_	33
 other	3
-total	1250
+total	1263
 
 [sanitize]
 krc_	1017
 krld_	1
 krcm_	10
-kr216_	90
-kr232_	31
-kr32_	63
+kr216_	93
+kr232_	35
+kr32_	69
 krdbg_	33
 other	3
-total	1248
+total	1261

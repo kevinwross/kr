@@ -70,11 +70,18 @@ public:
     void set_title(std::string_view title) override;
     bool poll(Event& event) override;
     void present(const FrameView& image) override;
+    void resize_client(int width, int height) override;
+    void set_resize_unit(int width, int height) override;
+    void set_resizable(bool resizable) override;
 
 private:
     void map(const SDL_Event& source, Event& event);
     void recreate_texture(std::uint32_t width, std::uint32_t height);
     void render_last();
+    // Rounds the current client size to whole resize units. Called when SDL reports
+    // a user-driven size change, so a dragged text window changes its grid in
+    // cells; returns true when it asked SDL for a different size.
+    bool snap_to_resize_unit();
     void push(Event event) { events_.push_back(std::move(event)); }
 
     SDL_Window* window_ = nullptr;
@@ -86,8 +93,13 @@ private:
     std::uint32_t image_height_ = 0;
     int width_ = 0;
     int height_ = 0;
+    int resize_unit_width_ = 0;
+    int resize_unit_height_ = 0;
     bool fit_ = true;
     bool quit_pending_ = false;
+    // Set while snap_to_resize_unit() applies its own SDL_SetWindowSize, so the
+    // resulting SIZE_CHANGED event is absorbed instead of delivered to the host.
+    bool snapping_ = false;
     std::deque<Event> events_;
 };
 
@@ -95,7 +107,10 @@ bool Sdl2Window::open(const WindowConfig& config) {
     if (config.width <= 0 || config.height <= 0) return false;
     if (SDL_Init(SDL_INIT_VIDEO) != 0) return false;
     const std::string title(config.title);
-    Uint32 flags = SDL_WINDOW_RESIZABLE;
+    Uint32 flags = SDL_WINDOW_SHOWN;
+    if (config.resizable) {
+        flags |= SDL_WINDOW_RESIZABLE;
+    }
     flags |= config.hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN;
     window_ = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED,
                                SDL_WINDOWPOS_CENTERED, config.width, config.height,
@@ -143,6 +158,45 @@ void Sdl2Window::set_title(std::string_view title) {
     }
 }
 
+void Sdl2Window::resize_client(int width, int height) {
+    if (window_ == nullptr || width <= 0 || height <= 0) return;
+    SDL_SetWindowSize(window_, width, height);
+    width_ = width;
+    height_ = height;
+    render_last();
+}
+
+void Sdl2Window::set_resize_unit(int width, int height) {
+    resize_unit_width_ = std::max(0, width);
+    resize_unit_height_ = std::max(0, height);
+}
+
+void Sdl2Window::set_resizable(bool resizable) {
+    if (window_ != nullptr) {
+        SDL_SetWindowResizable(window_, resizable ? SDL_TRUE : SDL_FALSE);
+    }
+}
+
+bool Sdl2Window::snap_to_resize_unit() {
+    if (window_ == nullptr || resize_unit_width_ <= 0 || resize_unit_height_ <= 0) {
+        return false;
+    }
+    const auto snap = [](int extent, int unit) noexcept {
+        return std::max(unit, (extent + unit / 2) / unit * unit);
+    };
+    const int snapped_width = snap(width_, resize_unit_width_);
+    const int snapped_height = snap(height_, resize_unit_height_);
+    if (snapped_width == width_ && snapped_height == height_) {
+        return false;
+    }
+    snapping_ = true;
+    SDL_SetWindowSize(window_, snapped_width, snapped_height);
+    snapping_ = false;
+    width_ = snapped_width;
+    height_ = snapped_height;
+    return true;
+}
+
 void Sdl2Window::map(const SDL_Event& source, Event& event) {
     event = Event{};
     switch (source.type) {
@@ -158,6 +212,12 @@ void Sdl2Window::map(const SDL_Event& source, Event& event) {
         case SDL_WINDOWEVENT_RESIZED:
             width_ = source.window.data1;
             height_ = source.window.data2;
+            if (snapping_) {
+                // This size change came from our own cell snap; the host asked
+                // for the snapped size, so it is not a user request to report.
+                event.type = EventType::None;
+                break;
+            }
             event.type = EventType::Resize;
             event.width = static_cast<std::uint32_t>(std::max(0, width_));
             event.height = static_cast<std::uint32_t>(std::max(0, height_));
@@ -247,6 +307,10 @@ bool Sdl2Window::poll(Event& event) {
                 continue;
             }
             if (mapped.type == EventType::Resize) {
+                if (snap_to_resize_unit()) {
+                    mapped.width = static_cast<std::uint32_t>(width_);
+                    mapped.height = static_cast<std::uint32_t>(height_);
+                }
                 push(mapped);
                 render_last();
                 continue;

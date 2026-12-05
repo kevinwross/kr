@@ -1,5 +1,6 @@
 #include "krcm/presenter/presenter.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <deque>
 #include <fstream>
@@ -31,6 +32,17 @@ public:
     [[nodiscard]] int window_width() const noexcept;
     [[nodiscard]] int window_height() const noexcept;
 
+    [[nodiscard]] int font_scale() const noexcept { return config_.font_scale; }
+    void set_font_scale(int percent);
+    [[nodiscard]] int text_cell_width() const noexcept;
+    [[nodiscard]] int text_cell_height() const noexcept;
+    void resize_client(int width, int height);
+    void set_resize_unit(int width, int height);
+    void set_resizable(bool resizable);
+    [[nodiscard]] bool text_cell_at(int client_x, int client_y, std::uint16_t columns,
+                                    std::uint16_t rows, std::uint16_t& row,
+                                    std::uint16_t& column) const noexcept;
+
     void set_content(Content content);
     [[nodiscard]] bool pump();
     std::uint64_t run(const RunOptions& options);
@@ -54,6 +66,10 @@ private:
     void render_text();
     void render_frame();
     void present_view(const FrameView& view);
+    // Presents the composed native text image, scaled to the font's cell size. At
+    // 100% the native buffer is presented directly.
+    void present_text_image(std::uint32_t scaled_width, std::uint32_t scaled_height,
+                            TextCellMetrics cells);
     [[nodiscard]] std::size_t cursor_cell() const noexcept;
 
     PresenterConfig config_;
@@ -70,8 +86,12 @@ private:
     std::uint64_t last_frame_hash_ = 0;
 
     // The composed text image. Frame content is presented as a view over the VM's
-    // own committed storage and is never copied into a Surface (ADR 0074).
+    // own committed storage and is never copied into a Surface (ADR 0074). Text is
+    // composed at the font's native 8x16 cell and then scaled by the font scale, so
+    // a fractional scale is one deterministic nearest-neighbour pass over integer
+    // cell geometry rather than a per-glyph approximation.
     krcm::display::Surface presentation_;
+    std::vector<std::uint32_t> scaled_pixels_;
     FrameView presented_;
     std::uint64_t presentation_hash_ = 0;
 
@@ -85,6 +105,8 @@ Presenter::Impl::Impl(const PresenterConfig& config) : config_(config) {
         throw std::invalid_argument(
             "krcm::presenter::Presenter: window width and height must be positive");
     }
+    config_.font_scale =
+        std::clamp(config_.font_scale, kMinFontScale, kMaxFontScale);
     backend_ = config_.backend == Backend::Auto ? compiled_backend() : config_.backend;
     if (!backend_available(backend_)) {
         throw std::invalid_argument(
@@ -110,6 +132,74 @@ int Presenter::Impl::window_width() const noexcept {
 int Presenter::Impl::window_height() const noexcept {
     if (!valid_ || !window_) return 0;
     return window_->height();
+}
+
+void Presenter::Impl::set_font_scale(int percent) {
+    const int clamped = std::clamp(percent, kMinFontScale, kMaxFontScale);
+    if (clamped == config_.font_scale) return;
+    config_.font_scale = clamped;
+    // The cell metrics changed, so the next text render is a full repaint at the
+    // new geometry even when the cells themselves are unchanged. Frame content is
+    // independent of the font.
+    has_text_ = false;
+}
+
+int Presenter::Impl::text_cell_width() const noexcept {
+    return static_cast<int>(text_cell_metrics(embedded_glyphs(), config_.font_scale).width);
+}
+
+int Presenter::Impl::text_cell_height() const noexcept {
+    return static_cast<int>(text_cell_metrics(embedded_glyphs(), config_.font_scale).height);
+}
+
+void Presenter::Impl::resize_client(int width, int height) {
+    if (window_ != nullptr && width > 0 && height > 0) {
+        window_->resize_client(width, height);
+    }
+}
+
+void Presenter::Impl::set_resize_unit(int width, int height) {
+    if (window_ != nullptr) {
+        window_->set_resize_unit(std::max(0, width), std::max(0, height));
+    }
+}
+
+void Presenter::Impl::set_resizable(bool resizable) {
+    if (window_ != nullptr) {
+        window_->set_resizable(resizable);
+    }
+}
+
+bool Presenter::Impl::text_cell_at(int client_x, int client_y, std::uint16_t columns,
+                                   std::uint16_t rows, std::uint16_t& row,
+                                   std::uint16_t& column) const noexcept {
+    if (content_.kind() != ContentKind::Text || !has_text_ || columns == 0 || rows == 0) {
+        return false;
+    }
+    const int image_width = static_cast<int>(presentation_width());
+    const int image_height = static_cast<int>(presentation_height());
+    const int client_width = window_width();
+    const int client_height = window_height();
+    const Rect fitted =
+        fit_rect(image_width, image_height, client_width, client_height);
+    if (fitted.empty() || client_x < fitted.x || client_y < fitted.y ||
+        client_x >= fitted.x + fitted.width || client_y >= fitted.y + fitted.height) {
+        return false;
+    }
+    // The fit rectangle may round one pixel over the native image at its far
+    // border; clamp like the display session always has rather than dropping a
+    // legitimate click on the last cell.
+    const int image_x = (client_x - fitted.x) * image_width / fitted.width;
+    const int image_y = (client_y - fitted.y) * image_height / fitted.height;
+    const int cell = image_x / std::max(1, text_cell_width());
+    const int line = image_y / std::max(1, text_cell_height());
+    if (cell < 0 || line < 0 || cell >= static_cast<int>(columns) ||
+        line >= static_cast<int>(rows)) {
+        return false;
+    }
+    column = static_cast<std::uint16_t>(cell);
+    row = static_cast<std::uint16_t>(line);
+    return true;
 }
 
 void Presenter::Impl::set_content(Content content) {
@@ -217,10 +307,16 @@ void Presenter::Impl::render_text() {
         return;
     }
 
+    const krcm::display::GlyphSource& glyphs = embedded_glyphs();
+    const TextCellMetrics cells = text_cell_metrics(glyphs, config_.font_scale);
     const auto width = static_cast<std::uint32_t>(
-        static_cast<std::uint64_t>(next.cols) * EmbeddedGlyphSource::kCellWidth);
+        static_cast<std::uint64_t>(next.cols) * glyphs.cell_width());
     const auto height = static_cast<std::uint32_t>(
-        static_cast<std::uint64_t>(next.rows) * EmbeddedGlyphSource::kCellHeight);
+        static_cast<std::uint64_t>(next.rows) * glyphs.cell_height());
+    const auto scaled_width = static_cast<std::uint32_t>(
+        static_cast<std::uint64_t>(next.cols) * cells.width);
+    const auto scaled_height = static_cast<std::uint32_t>(
+        static_cast<std::uint64_t>(next.rows) * cells.height);
     const bool geometry = diff.geometry_changed || !presentation_.has_mode() ||
                           presentation_.width() != width ||
                           presentation_.height() != height;
@@ -240,23 +336,70 @@ void Presenter::Impl::render_text() {
         for (std::size_t index = 0; index < count; ++index) {
             const auto row = static_cast<std::uint16_t>(index / columns);
             const auto column = static_cast<std::uint16_t>(index % columns);
-            paint_text_cell(presentation_, embedded_glyphs(), last_text_.cells[index],
-                            row, column, index == cursor);
+            paint_text_cell(presentation_, glyphs, last_text_.cells[index], row, column,
+                            index == cursor);
         }
         stats_.cells_repainted += count;
     } else {
         for (const std::size_t index : diff.cells) {
             const auto row = static_cast<std::uint16_t>(index / columns);
             const auto column = static_cast<std::uint16_t>(index % columns);
-            paint_text_cell(presentation_, embedded_glyphs(), last_text_.cells[index],
-                            row, column, index == cursor);
+            paint_text_cell(presentation_, glyphs, last_text_.cells[index], row, column,
+                            index == cursor);
         }
         stats_.cells_repainted += diff.cells.size();
     }
 
     presentation_.flip();
-    present_view(FrameView(presentation_.width(), presentation_.height(),
-                           presentation_.stride(), presentation_.front()));
+    present_text_image(scaled_width, scaled_height, cells);
+}
+
+void Presenter::Impl::present_text_image(std::uint32_t scaled_width,
+                                         std::uint32_t scaled_height,
+                                         TextCellMetrics cells) {
+    const std::uint32_t native_width = presentation_.width();
+    const std::uint32_t native_height = presentation_.height();
+    if (native_width == 0 || native_height == 0 || scaled_width == 0 ||
+        scaled_height == 0) {
+        return;
+    }
+    if (cells.width == EmbeddedGlyphSource::kCellWidth &&
+        cells.height == EmbeddedGlyphSource::kCellHeight) {
+        present_view(FrameView(native_width, native_height, presentation_.stride(),
+                               presentation_.front()));
+        return;
+    }
+    // A fractional scale is a whole-image nearest-neighbour pass. The target is an
+    // exact whole number of cells, so cell boundaries land on the same source
+    // column whatever the percentage and the glyph stays one integer cell.
+    if (scaled_width > FrameView::kMaxDimension ||
+        scaled_height > FrameView::kMaxDimension ||
+        static_cast<std::uint64_t>(scaled_width) * scaled_height >
+            FrameView::kMaxPixels) {
+        return;
+    }
+    const std::size_t pixels =
+        static_cast<std::size_t>(scaled_width) * scaled_height;
+    if (scaled_pixels_.size() != pixels) {
+        scaled_pixels_.resize(pixels);
+    }
+    const std::uint32_t* source = presentation_.front();
+    const std::uint32_t source_stride = presentation_.stride();
+    for (std::uint32_t y = 0; y < scaled_height; ++y) {
+        const std::uint32_t source_y = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(y) * native_height / scaled_height);
+        const std::uint32_t* line =
+            source + static_cast<std::size_t>(source_y) * source_stride;
+        std::uint32_t* destination =
+            scaled_pixels_.data() + static_cast<std::size_t>(y) * scaled_width;
+        for (std::uint32_t x = 0; x < scaled_width; ++x) {
+            const std::uint32_t source_x = static_cast<std::uint32_t>(
+                static_cast<std::uint64_t>(x) * native_width / scaled_width);
+            destination[x] = line[source_x];
+        }
+    }
+    present_view(FrameView(scaled_width, scaled_height, scaled_width,
+                           scaled_pixels_.data()));
 }
 
 void Presenter::Impl::render_frame() {
@@ -324,6 +467,22 @@ Backend Presenter::backend() const noexcept { return impl_->backend(); }
 const PresenterStats& Presenter::stats() const noexcept { return impl_->stats(); }
 int Presenter::window_width() const noexcept { return impl_->window_width(); }
 int Presenter::window_height() const noexcept { return impl_->window_height(); }
+int Presenter::font_scale() const noexcept { return impl_->font_scale(); }
+void Presenter::set_font_scale(int percent) { impl_->set_font_scale(percent); }
+int Presenter::text_cell_width() const noexcept { return impl_->text_cell_width(); }
+int Presenter::text_cell_height() const noexcept { return impl_->text_cell_height(); }
+void Presenter::resize_client(int width, int height) {
+    impl_->resize_client(width, height);
+}
+void Presenter::set_resize_unit(int width, int height) {
+    impl_->set_resize_unit(width, height);
+}
+void Presenter::set_resizable(bool resizable) { impl_->set_resizable(resizable); }
+bool Presenter::text_cell_at(int client_x, int client_y, std::uint16_t columns,
+                            std::uint16_t rows, std::uint16_t& row,
+                            std::uint16_t& column) const noexcept {
+    return impl_->text_cell_at(client_x, client_y, columns, rows, row, column);
+}
 void Presenter::set_content(Content content) { impl_->set_content(std::move(content)); }
 bool Presenter::pump() { return impl_->pump(); }
 std::uint64_t Presenter::run(const RunOptions& options) { return impl_->run(options); }

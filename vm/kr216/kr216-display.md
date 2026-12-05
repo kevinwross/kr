@@ -394,6 +394,7 @@ Options:
 | Option | Effect |
 |---|---|
 | `--display[=MODE]` | present the text display; `MODE` is `auto` (the compiled backend: Win32 on Windows, SDL2 on Linux), `window` (require a platform window) or `headless`/`null` (the null backend, no window). `window` is the default; a bare `--display` is `auto`. The bare spelling is the VM's compatibility expansion of the surface option, which otherwise takes `--display=MODE` |
+| `--display-font-scale <percent>` | presentation font scale for the text grid, 50-200, default **130** — the debugger DISPLAY terminal's default. 130% composes 10x21-pixel cells (the default 80x30 grid is 800x630); 100% is the native 8x16 cell (640x480). The window opens at the scaled natural size, so the setting is visible instead of being fitted away. Out-of-range values are a named usage error (125) |
 | `--screenshot PATH` | after the run, write the last presented image as a binary P6 PPM; with no `--display` it stays headless and opens no window |
 | `--display-input TEXT` / `--display-inputfile PATH` | queues text for the display line editor, one line at a time, and closes the input source when it is exhausted, so a `getchar` loop reaches EOF |
 | `--kr216.display-dump` (`--display-dump`) | after the run, prints `console:` (the debug serial bytes) and `display:` (the screen rows as text) |
@@ -414,10 +415,18 @@ stays headless and writes the image without opening a window.
 A windowed run forwards the presenter's neutral events into the device: printable input and the
 editor keys (Backspace, Tab, Enter, Escape, Left, Right) call `push_text`/`push_key` exactly as
 the scripted input does, and a mouse button calls `push_click` at the cell under the pointer.
-Key-up, focus, resize and wheel events have no display queue. The presenter pumps between
+Key-up, focus and wheel events have no display queue. The presenter pumps between
 instruction chunks, so typing is delivered while the guest polls the display; the window closes
 with the run. Closing the window while the guest is still running stops the machine where it is
 and exits 0 with a diagnostic, because that stop is neither budget exhaustion nor a trap.
+
+The window resizes in display cells. With an unlocked grid a user drag changes the host grid —
+the guest observes the new geometry through `display_get_grid()`/`INFO` — and the window snaps
+to the new whole-cell natural size. A guest-locked grid (`display_set_grid(rows, cols, 1)`) owns
+the geometry: the window stops being user-resizable, any resize the host receives is followed by
+a snap back to the locked natural size, and a `display_set_grid()` from the running guest moves
+the window to the new natural size. The same policy is in `--display-font-scale`'s scaling: the
+window's natural size is the grid times the scaled cell.
 
 Every run with a presenter prints one diagnostic to stderr when it ends:
 

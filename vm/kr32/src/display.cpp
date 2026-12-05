@@ -12,6 +12,7 @@
 #include <krcm/presenter/event.h>
 #include <krcm/presenter/frame.h>
 #include <krcm/presenter/presenter.h>
+#include <krcm/presenter/text_window.h>
 #include <krcm/presenter/window.h>
 
 #include <krcm/display/text_display.h>
@@ -92,7 +93,7 @@ private:
 
 [[nodiscard]] int window_width_for(const core::DeviceBus& devices,
                                    const krcm::display::TextDisplay* text,
-                                   DisplaySource source) {
+                                   DisplaySource source, int font_scale) {
     const core::FramebufferDevice& framebuffer = devices.framebuffer();
     if (source == DisplaySource::Framebuffer) {
         return static_cast<int>(framebuffer.frame().number == 0 ? framebuffer.width()
@@ -100,8 +101,10 @@ private:
     }
     if (text != nullptr && (source == DisplaySource::Text ||
                             (source == DisplaySource::Auto && !has_committed_frame(devices)))) {
-        return static_cast<int>(text->cols()) *
-               static_cast<int>(krcm::presenter::EmbeddedGlyphSource::kCellWidth);
+        const krcm::presenter::TextCellMetrics cells =
+            krcm::presenter::text_cell_metrics(krcm::presenter::embedded_glyphs(),
+                                               font_scale);
+        return static_cast<int>(text->cols()) * static_cast<int>(cells.width);
     }
     return static_cast<int>(framebuffer.frame().number == 0 ? framebuffer.width()
                                                             : framebuffer.frame().width);
@@ -109,7 +112,7 @@ private:
 
 [[nodiscard]] int window_height_for(const core::DeviceBus& devices,
                                     const krcm::display::TextDisplay* text,
-                                    DisplaySource source) {
+                                    DisplaySource source, int font_scale) {
     const core::FramebufferDevice& framebuffer = devices.framebuffer();
     if (source == DisplaySource::Framebuffer) {
         return static_cast<int>(framebuffer.frame().number == 0 ? framebuffer.height()
@@ -117,8 +120,10 @@ private:
     }
     if (text != nullptr && (source == DisplaySource::Text ||
                             (source == DisplaySource::Auto && !has_committed_frame(devices)))) {
-        return static_cast<int>(text->rows()) *
-               static_cast<int>(krcm::presenter::EmbeddedGlyphSource::kCellHeight);
+        const krcm::presenter::TextCellMetrics cells =
+            krcm::presenter::text_cell_metrics(krcm::presenter::embedded_glyphs(),
+                                               font_scale);
+        return static_cast<int>(text->rows()) * static_cast<int>(cells.height);
     }
     return static_cast<int>(framebuffer.frame().number == 0 ? framebuffer.height()
                                                             : framebuffer.frame().height);
@@ -161,13 +166,20 @@ public:
         krcm::presenter::PresenterConfig config;
         config.backend = backend_for(options_.backend);
         config.window.title = std::move(title);
-        config.window.width = window_width_for(devices, text_, options_.source);
-        config.window.height = window_height_for(devices, text_, options_.source);
+        config.font_scale = options_.font_scale;
+        config.window.width =
+            window_width_for(devices, text_, options_.source, options_.font_scale);
+        config.window.height =
+            window_height_for(devices, text_, options_.source, options_.font_scale);
         config.fit = true;
         config.show_cursor = true;
         presenter_ = std::make_unique<krcm::presenter::Presenter>(config);
         if (!presenter_->valid()) {
             throw std::runtime_error("the display window could not be created");
+        }
+        if (text_ != nullptr) {
+            window_policy_ =
+                std::make_unique<krcm::presenter::TextWindowPolicy>(*presenter_, *text_);
         }
     }
 
@@ -189,11 +201,19 @@ public:
         }
         last_frame_number_ = number;
         select_content(devices);
+        if (window_policy_) {
+            window_policy_->set_text(text_presented_);
+        }
         if (!presenter_->pump()) {
             closed_ = true;
             return false;
         }
         forward_events(devices);
+        // A guest grid change (or a resize a locked grid refused) is followed so the
+        // window stays the grid's natural size; a frame keeps the user's resize.
+        if (window_policy_) {
+            window_policy_->apply();
+        }
         return true;
     }
 
@@ -301,7 +321,8 @@ private:
                     }
                     std::uint16_t row = 0;
                     std::uint16_t column = 0;
-                    if (!cell_for(event, row, column)) {
+                    if (!presenter_->text_cell_at(event.x, event.y, text_->cols(),
+                                                  text_->rows(), row, column)) {
                         break;
                     }
                     const std::uint16_t buttons =
@@ -311,9 +332,13 @@ private:
                     text_->push_click(row, column, buttons);
                     break;
                 }
+                case krcm::presenter::EventType::Resize:
+                    if (window_policy_) {
+                        window_policy_->on_resize(event);
+                    }
+                    break;
                 case krcm::presenter::EventType::None:
                 case krcm::presenter::EventType::Quit:
-                case krcm::presenter::EventType::Resize:
                 case krcm::presenter::EventType::MouseMove:
                 case krcm::presenter::EventType::MouseWheel:
                 case krcm::presenter::EventType::FocusIn:
@@ -323,42 +348,14 @@ private:
         }
     }
 
-    // Maps a client-area pixel to a text cell through the presenter's aspect fit.
-    // The window is resizable, so the mapping is recomputed for every click.
-    [[nodiscard]] bool cell_for(const krcm::presenter::Event& event, std::uint16_t& row,
-                                std::uint16_t& column) const {
-        const int image_width = static_cast<int>(presenter_->presentation_width());
-        const int image_height = static_cast<int>(presenter_->presentation_height());
-        const int client_width = presenter_->window_width();
-        const int client_height = presenter_->window_height();
-        const krcm::presenter::Rect rect =
-            krcm::presenter::fit_rect(image_width, image_height, client_width, client_height);
-        if (rect.empty() || event.x < rect.x || event.y < rect.y ||
-            event.x >= rect.x + rect.width || event.y >= rect.y + rect.height) {
-            return false;
-        }
-        const int image_x = (event.x - rect.x) * image_width / rect.width;
-        const int image_y = (event.y - rect.y) * image_height / rect.height;
-        const auto cell_width = static_cast<int>(
-            krcm::presenter::EmbeddedGlyphSource::kCellWidth);
-        const auto cell_height = static_cast<int>(
-            krcm::presenter::EmbeddedGlyphSource::kCellHeight);
-        const int cell_column = image_x / cell_width;
-        const int cell_row = image_y / cell_height;
-        if (cell_column < 0 || cell_row < 0 ||
-            cell_column >= static_cast<int>(text_->cols()) ||
-            cell_row >= static_cast<int>(text_->rows())) {
-            return false;
-        }
-        column = static_cast<std::uint16_t>(cell_column);
-        row = static_cast<std::uint16_t>(cell_row);
-        return true;
-    }
-
     DisplayOptions options_;
     DevicesFrameAccessor accessor_;
     krcm::display::TextDisplay* text_ = nullptr;
     std::unique_ptr<krcm::presenter::Presenter> presenter_;
+    // Shared family resize policy (krcm::presenter::TextWindowPolicy): the text
+    // grid resizes in cells and a guest lock removes the user's resize affordance;
+    // a frame keeps the platform's free resize and the presenter letterboxes it.
+    std::unique_ptr<krcm::presenter::TextWindowPolicy> window_policy_;
     std::uint64_t last_frame_number_ = 0;
     bool text_presented_ = false;
     bool closed_ = false;

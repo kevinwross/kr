@@ -2,7 +2,7 @@
 #
 #   cmake -DEMU=<kr216> [-DIMAGE=<program.kr216>] -DWORK=<dir> -DMODE=<mode>
 #         [-DEXPECT_GOLDEN=<committed.ppm>] [-DEXPECT_HASH=<decimal>]
-#         -P CheckDisplayCli.cmake
+#         [-DFONT_SCALE=<percent>] -P CheckDisplayCli.cmake
 #
 # Modes:
 #   equal-dump  a --screenshot run with no --display (headless by contract) must leave stdout
@@ -13,6 +13,9 @@
 #   hash        --display=null must report the expected presentation hash on stderr.
 #   invalid     --display with an unknown value must fail with the documented diagnostic and
 #               exit status 2, not fall back to a default.
+#
+# FONT_SCALE pins --display-font-scale for the committed-image rows: the golden and its hash are
+# the native 8x16 render (100%), while the product default is 130% and covered by its own rows.
 #
 # Every run that executes the guest passes --max-steps: the surface default is no limit, and a
 # window-close or a hang would otherwise replace the assertion with an unbounded run.
@@ -29,6 +32,13 @@ if(NOT EXISTS "${EMU}")
     message(FATAL_ERROR "CheckDisplayCli: emulator not found: ${EMU}")
 endif()
 file(MAKE_DIRECTORY "${WORK}")
+
+# The committed screenshot golden and its hash pin the native 8x16 cell: those rows pass
+# FONT_SCALE=100 explicitly. An unset FONT_SCALE keeps the product default (130%).
+set(scale_args)
+if(DEFINED FONT_SCALE AND NOT "${FONT_SCALE}" STREQUAL "")
+    set(scale_args --display-font-scale "${FONT_SCALE}")
+endif()
 
 # One emulator invocation. execute_process captures stdout and stderr separately, which is what
 # makes the equal-dump comparison meaningful: the presentation diagnostics go to stderr.
@@ -54,7 +64,7 @@ endfunction()
 if(MODE STREQUAL "equal-dump")
     require_image()
     run_emulator(null_output null_error null_result
-                 vm --display null --max-steps 1000000 --dump display "${IMAGE}")
+                 vm --display null --max-steps 1000000 ${scale_args} --dump display "${IMAGE}")
     if(NOT null_result EQUAL 0)
         message(FATAL_ERROR
             "the --display=null run failed (${null_result}):\n${null_output}${null_error}")
@@ -63,7 +73,7 @@ if(MODE STREQUAL "equal-dump")
     # opens no window and must print exactly what the explicit null run prints.
     run_emulator(shot_output shot_error shot_result
                  vm --screenshot "${WORK}/equal-dump.ppm" --max-steps 1000000
-                 --dump display "${IMAGE}")
+                 ${scale_args} --dump display "${IMAGE}")
     if(NOT shot_result EQUAL 0)
         message(FATAL_ERROR
             "the --screenshot run (no --display) failed (${shot_result}):\n"
@@ -88,7 +98,7 @@ elseif(MODE STREQUAL "screenshot")
     set(output "${WORK}/screenshot.ppm")
     # No --display: the no-option form must stay headless and write the last image.
     run_emulator(output_text error_text result
-                 vm --screenshot "${output}" --max-steps 1000000 "${IMAGE}")
+                 vm --screenshot "${output}" --max-steps 1000000 ${scale_args} "${IMAGE}")
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "the screenshot run failed (${result}):\n${output_text}${error_text}")
     endif()
@@ -120,7 +130,7 @@ elseif(MODE STREQUAL "hash")
         message(FATAL_ERROR "CheckDisplayCli: hash needs an EXPECT_HASH")
     endif()
     run_emulator(output_text error_text result
-                 vm --display null --max-steps 1000000 "${IMAGE}")
+                 vm --display null --max-steps 1000000 ${scale_args} "${IMAGE}")
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "the hash run failed (${result}):\n${output_text}${error_text}")
     endif()

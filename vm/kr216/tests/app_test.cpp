@@ -50,7 +50,8 @@ void check_coverage() {
                "--watch-page", "0x1000", "--watch-fp", "--console",
                "--console-input", "console hello", "--console-inputfile", KR216_ISA_PATH,
                "--display-input", "hi", "--display-inputfile", KR216_ISA_PATH,
-               "--display", "null", "--screenshot", "shot.ppm", "--dump", "display",
+               "--display", "null", "--display-font-scale", "120",
+               "--screenshot", "shot.ppm", "--dump", "display",
                "--dump", "disassembly"}));
     check(parsed.ok, "the conformance line parses");
     if (!parsed.ok) {

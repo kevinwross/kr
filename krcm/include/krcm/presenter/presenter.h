@@ -33,6 +33,10 @@ struct PresenterConfig {
     // Draw the TextDisplay cursor as an inverse block. A consumer that renders
     // its own cursor, or wants a screenshot without one, turns this off.
     bool show_cursor = true;
+    // Text-display font scale in percent (content.h kDefaultFontScale). It sizes
+    // the composed text image and its cells; a framebuffer is presented at its
+    // native size whatever this is. Clamped to kMinFontScale..kMaxFontScale.
+    int font_scale = kDefaultFontScale;
 };
 
 // Counters an embedder or a test can read. They are cumulative for the
@@ -77,6 +81,37 @@ public:
     // The client size in pixels the backend window reported.
     [[nodiscard]] int window_width() const noexcept;
     [[nodiscard]] int window_height() const noexcept;
+
+    // The text-display cell size at the current font scale, and the scale itself.
+    // A frame (framebuffer) is never resized by the scale.
+    [[nodiscard]] int font_scale() const noexcept;
+    // Sets the text font scale (clamped to 50..200). A change repaints the next
+    // text frame whole; frame content is unaffected.
+    void set_font_scale(int percent);
+    [[nodiscard]] int text_cell_width() const noexcept;
+    [[nodiscard]] int text_cell_height() const noexcept;
+
+    // Requests a client area from the backend. A text-display host uses this to
+    // open and keep the window at the grid's natural size; a framebuffer host
+    // leaves it to the user. The null backend records the request, so a headless
+    // test observes it.
+    void resize_client(int width, int height);
+
+    // Window resize policy: `width` x `height` is the manual-resize step the
+    // backend snaps user drags to (0 disables snapping, as for a framebuffer);
+    // set_resizable(false) removes the user's resize affordance, which is the
+    // host-side half of a guest-locked text grid.
+    void set_resize_unit(int width, int height);
+    void set_resizable(bool resizable);
+
+    // Maps client-area pixels to a text cell of the last presented text image,
+    // through the same aspect fit the backend draws with. False when nothing text
+    // has been presented, the content is a frame, or the point is in the
+    // letterbox/outside the grid. The caller passes the grid it is displaying
+    // (usually the TextDisplay's current geometry).
+    [[nodiscard]] bool text_cell_at(int client_x, int client_y, std::uint16_t columns,
+                                    std::uint16_t rows, std::uint16_t& row,
+                                    std::uint16_t& column) const noexcept;
 
     // Selects what to render. The referenced device must outlive the use of the
     // presenter; passing the same kind and address again keeps the current

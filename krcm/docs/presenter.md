@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Implemented** — null, Win32 and SDL2 backends; consumed by no VM yet |
+| Status | **Implemented** — null, Win32 and SDL2 backends; the three VM front ends present through it, with a presentation font scale and a text-window resize policy |
 | Date | 2026-12-01 |
 | Authority | [ADR 0074](decisions/0074-vm-host-surfaces.md), including the 2026-12-01 implementation decisions |
 | Applies to | KRCompiler's `krcm::presenter` package: the VMs that will render their devices through it, and `krdbg` when it becomes a consumer |
@@ -25,6 +25,7 @@ target_link_libraries(my_vm PRIVATE krcm::presenter)
 #include <krcm/presenter/event.h>
 #include <krcm/presenter/frame.h>
 #include <krcm/presenter/presenter.h>
+#include <krcm/presenter/text_window.h>
 #include <krcm/presenter/window.h>
 ```
 
@@ -62,8 +63,9 @@ A presenter renders one of two things, selected by `Content`:
   character grid. The presenter snapshots the cells and cursor, diffs them against
   the last painted snapshot, and repaints only changed cells plus the old and new
   cursor cells. A cell is composed into a `krcm::display::Surface` at the embedded
-  font's 8x16 cell: the background rectangle, then the glyph blended in the
-  foreground colour; the visible cursor is an inverse block.
+  font's 8x16 native cell: the background rectangle, then the glyph blended in the
+  foreground colour; the visible cursor is an inverse block. The composed grid is
+  then scaled to the presentation font scale (§7).
 - **`Content::of_frame(const krcm::presenter::FrameAccessor&)`** — a VM's committed
   framebuffer. `FrameAccessor` is the contract a VM implements over its own storage
   (width, height, stride in pixels, XRGB8888 pixels, and a commit counter).
@@ -113,7 +115,6 @@ order. The committed golden in `tests/fixtures/presenter/golden.ppm` is compared
 byte for byte by `cmake/CheckPresenterGolden.cmake`.
 
 ## 5. Font ownership and licensing
-
 The presenter owns the host font (ADR 0074 decision 2), a documented exception to
 ADR 0063's "the display package carries no font". `content.h` exposes
 `EmbeddedGlyphSource` — an 8x16 grayscale bitmap for printable ASCII, implementing
@@ -141,3 +142,57 @@ screenshot golden, the source-asset check row and the external
 `find_package(krc-presenter)` consumer. An interactive window test is not part of
 the suite: the Win32 and SDL2 backends are compiled and linked on their hosts but no
 test opens an OS window.
+
+## 7. Presentation font scale
+
+`PresenterConfig::font_scale` sizes a text-display presentation in percent,
+`kMinFontScale`..`kMaxFontScale` (50-200) with `kDefaultFontScale` **130** — the same
+default and range as the debugger's `ui.display_font_scale` DISPLAY setting. It is a
+presentation property, not guest state: the display ABI is unchanged and a guest
+still reads its own `INFO` geometry.
+
+The presenter composes the grid at the font's native 8x16 cell and then scales the
+whole composed image by the font scale, so the output is one deterministic
+nearest-neighbour pass over integer cell geometry: `text_cell_metrics()` rounds each
+axis to the nearest pixel (`130%` is a 10x21 cell), the image is
+`cols × cell_width` by `rows × cell_height`, and `text_cell_width()` /
+`text_cell_height()` report the result for a host that sizes or hit-tests a window.
+At 100% the native buffer is presented directly. `set_font_scale()` clamps and forces
+the next text frame to repaint whole; a **frame** (framebuffer) is presented at its
+own native size and is never scaled.
+
+`text_cell_at()` maps a client pixel to a cell through the same aspect fit the
+backend draws with, so a host does not keep a second copy of the hit-test
+arithmetic; it returns false for a frame, before the first text present, or in the
+letterbox.
+
+## 8. Text-window resize policy
+
+A text-display window resizes in display cells. `Presenter::resize_client()` changes
+the client area (a host opens the window at the grid's natural size at the configured
+scale and keeps it there); `set_resize_unit(cell_width, cell_height)` makes a user
+drag snap to whole cells; `set_resizable(false)` removes the user's resize
+affordance. `text_grid_for_client_size()` is the shared maths a host uses to turn a
+client size into the grid a drag asks for: each axis is rounded to the nearest cell,
+at least 1x1, and checked against `TextDisplay::valid_geometry`; false means "refuse
+the drag and snap back".
+
+The host-side policy the VM front ends apply (the same in all three machines) is
+`krcm::presenter::TextWindowPolicy`: construct it with the presenter and the
+`TextDisplay`, call `set_text()` with the content each pump resolves, `on_resize()`
+with every backend resize, and `apply()` after painting.
+
+- **unlocked grid** — a drag changes the host grid (the guest observes the new
+  geometry through `INFO`/`display_get_grid()`); the window then snaps to the new
+  whole-cell natural size.
+- **guest-locked grid** (`TextDisplay::set_grid(rows, cols, true)`) — the guest owns
+  the geometry: user resizing is disabled and any resize the host receives is
+  followed by a snap back to the locked natural size. A guest `set_grid()` while the
+  window is open moves the window to the new natural size.
+- **framebuffer content** — no resize unit and free resizing: the presenter
+  letterboxes the committed frame, exactly as before.
+
+The null backend records `resize_client()` in its client size, so all of this is
+testable headlessly; the platform backends implement the calls with the window style
+(Win32) or `SDL_SetWindowResizable`/`SDL_SetWindowSize` (SDL2) and snap the drag to
+the resize unit.

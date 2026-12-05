@@ -71,6 +71,39 @@ public:
 // The package's single embedded glyph source.
 [[nodiscard]] const krcm::display::GlyphSource& embedded_glyphs() noexcept;
 
+// The presentation font scale, in percent: the size of a text-display cell in the
+// composed image and the window. It is independent of a host's own UI scale and
+// is the same 50-200% range and 130% default as the krdbg DISPLAY terminal
+// (`ui.display_font_scale`). A framebuffer is presented at its native size and is
+// never scaled by this value.
+inline constexpr int kMinFontScale = 50;
+inline constexpr int kMaxFontScale = 200;
+inline constexpr int kDefaultFontScale = 130;
+
+// The pixel size of one text cell at a font scale. The embedded 8x16 cell is
+// reproduced exactly at 100%; another scale rounds each axis to the nearest pixel
+// independently (130% is 10x21) and never produces a zero dimension. The scale is
+// clamped to kMinFontScale..kMaxFontScale.
+struct TextCellMetrics {
+    std::uint32_t width = EmbeddedGlyphSource::kCellWidth;
+    std::uint32_t height = EmbeddedGlyphSource::kCellHeight;
+
+    friend bool operator==(const TextCellMetrics&, const TextCellMetrics&) = default;
+};
+
+[[nodiscard]] TextCellMetrics text_cell_metrics(const krcm::display::GlyphSource& glyphs,
+                                                int font_scale) noexcept;
+
+// The whole-cell grid a text window client area asks for when the user drags it:
+// each axis is rounded to the nearest cell (at least one) and the result is
+// checked with TextDisplay::valid_geometry. False means "do not apply the drag";
+// the caller keeps its grid and snaps the window back. A non-positive argument is
+// also false.
+[[nodiscard]] bool text_grid_for_client_size(int client_width, int client_height,
+                                             int cell_width, int cell_height,
+                                             std::uint16_t& rows,
+                                             std::uint16_t& columns) noexcept;
+
 // A copy of the cells and cursor a presenter last painted, used to repaint only
 // what changed. `cells` is row-major with rows * cols entries when valid.
 struct TextSnapshot {

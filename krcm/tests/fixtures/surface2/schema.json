@@ -40,6 +40,7 @@
     {"name": "--keyboard-inputfile", "kind": "value", "type": "path", "default": "none", "repeatable": false, "vms": ["implemented", "n/a:kr216 has no keyboard device", "implemented"]},
     {"name": "--display", "kind": "value", "type": "enum", "default": "window", "repeatable": false, "values": ["auto", "window", "null"], "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--display-source", "kind": "value", "type": "enum", "default": "auto", "repeatable": false, "values": ["auto", "framebuffer", "text"], "vm_values": {"kr32": ["auto", "framebuffer"]}, "vms": ["implemented", "n/a:kr216 presents text only", "implemented"]},
+    {"name": "--display-font-scale", "kind": "value", "type": "count", "default": "130", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--screenshot", "kind": "value", "type": "path", "default": "none", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--dump", "kind": "value", "type": "enum", "default": "none", "repeatable": true, "values": ["display", "disassembly", "frame-hash"], "vm_values": {"kr32": ["display", "disassembly", "frame-hash"], "kr216": ["display", "disassembly"], "kr232": ["display", "frame-hash", "disassembly"]}, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--fs-root", "kind": "value", "type": "path", "default": ".", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},

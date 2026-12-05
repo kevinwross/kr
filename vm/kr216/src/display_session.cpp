@@ -1,19 +1,17 @@
 #include "display_session.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 
 #include "krcm/display/text_display.h"
 #include "krcm/presenter/content.h"
 #include "krcm/presenter/presenter.h"
+#include "krcm/presenter/text_window.h"
 
 namespace kr216 {
 namespace {
-
-// The default 80x30 grid at the presenter's 8x16 font cell is 640x480: the window opens at the
-// image's native size, so every cell is one pixel-scale unit until the user resizes.
-constexpr int kInitialWidth = 640;
-constexpr int kInitialHeight = 480;
 
 // Printable input arrives as a code point. The display ABI's cells are 8-bit ASCII today
 // (kr216-display.md section 10 defers UTF-8), so a wider code has no cell to reach and is
@@ -26,13 +24,20 @@ constexpr std::uint32_t kLastPrintable = 0x7E;
 class DisplaySession::Impl {
 public:
     Impl(krcm::display::TextDisplay& display, krcm::presenter::Backend backend,
-         const std::string& title)
+         const std::string& title, int font_scale)
         : display_(display) {
         krcm::presenter::PresenterConfig config;
         config.backend = backend;
         config.window.title = title;
-        config.window.width = kInitialWidth;
-        config.window.height = kInitialHeight;
+        // The window opens at the grid's natural size at the shipped font scale, so every
+        // cell is one display cell and the font scale is visible instead of fitted away.
+        config.font_scale = font_scale;
+        const krcm::presenter::TextCellMetrics cells =
+            krcm::presenter::text_cell_metrics(krcm::presenter::embedded_glyphs(), font_scale);
+        config.window.width = static_cast<int>(display.cols()) *
+                              static_cast<int>(cells.width);
+        config.window.height = static_cast<int>(display.rows()) *
+                               static_cast<int>(cells.height);
         config.window.resizable = true;
         config.window.fit = true;
         config.fit = true;
@@ -40,6 +45,10 @@ public:
         presenter_ = std::make_unique<krcm::presenter::Presenter>(config);
         if (presenter_->valid()) {
             presenter_->set_content(krcm::presenter::Content::of_text(display_));
+            window_policy_ =
+                std::make_unique<krcm::presenter::TextWindowPolicy>(*presenter_, display_);
+            window_policy_->set_text(true);
+            window_policy_->apply();
         }
     }
 
@@ -58,6 +67,10 @@ public:
         while (presenter_->poll_event(event)) {
             forward(event);
         }
+        // A guest set_grid() between pumps changed the natural size; follow it. This
+        // also snaps back a resize a locked grid refused.
+        window_policy_->set_text(true);
+        window_policy_->apply();
         return true;
     }
 
@@ -66,6 +79,8 @@ public:
     [[nodiscard]] krcm::presenter::Backend backend() const noexcept {
         return presenter_->backend();
     }
+    [[nodiscard]] int window_width() const noexcept { return presenter_->window_width(); }
+    [[nodiscard]] int window_height() const noexcept { return presenter_->window_height(); }
     [[nodiscard]] std::uint64_t presentations() const noexcept {
         return presenter_->stats().presents;
     }
@@ -86,8 +101,9 @@ private:
     // Forwards one neutral event into the display device. Only the events the display ABI has a
     // meaning for are forwarded: printable text and the editor keys go through the same
     // push_text/push_key entry points the scripted input uses, a mouse button becomes a cell
-    // click, and resize/focus/wheel/quit have no display queue. KeyUp is ignored because the
-    // display is a polled character device, not a key-state device.
+    // click, and focus/wheel/quit have no display queue. KeyUp is ignored because the display
+    // is a polled character device, not a key-state device. A resize is a host-side grid
+    // request, not a guest input.
     void forward(const krcm::presenter::Event& event) {
         switch (event.type) {
             case krcm::presenter::EventType::TextInput:
@@ -103,6 +119,9 @@ private:
             case krcm::presenter::EventType::MouseDown:
                 forward_click(event);
                 return;
+            case krcm::presenter::EventType::Resize:
+                window_policy_->on_resize(event);
+                return;
             default:
                 return;
         }
@@ -116,38 +135,28 @@ private:
     }
 
     void forward_click(const krcm::presenter::Event& event) {
-        const auto image_width = static_cast<int>(presenter_->presentation_width());
-        const auto image_height = static_cast<int>(presenter_->presentation_height());
-        const krcm::presenter::Rect fitted = krcm::presenter::fit_rect(
-            image_width, image_height, presenter_->window_width(),
-            presenter_->window_height());
-        if (fitted.empty() || event.x < fitted.x || event.y < fitted.y ||
-            event.x >= fitted.x + fitted.width || event.y >= fitted.y + fitted.height) {
+        std::uint16_t row = 0;
+        std::uint16_t column = 0;
+        if (!presenter_->text_cell_at(event.x, event.y, display_.cols(), display_.rows(),
+                                      row, column)) {
             return;  // a click in the letterbox is not on a cell
         }
-        const int columns = static_cast<int>(display_.cols());
-        const int rows = static_cast<int>(display_.rows());
-        int column = (event.x - fitted.x) * columns / fitted.width;
-        int row = (event.y - fitted.y) * rows / fitted.height;
-        // fit_rect's rounding can put the far border one cell past the end; the host is trusted
-        // to queue in-bounds coordinates, so clamp a border click instead of dropping it.
-        if (column >= columns) column = columns - 1;
-        if (row >= rows) row = rows - 1;
         const std::uint16_t buttons = krcm::presenter::display_button_mask(event.button);
         if (buttons == 0) {
             return;
         }
-        display_.push_click(static_cast<std::uint16_t>(row),
-                            static_cast<std::uint16_t>(column), buttons);
+        display_.push_click(row, column, buttons);
     }
 
     krcm::display::TextDisplay& display_;
     std::unique_ptr<krcm::presenter::Presenter> presenter_;
+    std::unique_ptr<krcm::presenter::TextWindowPolicy> window_policy_;
 };
 
 DisplaySession::DisplaySession(krcm::display::TextDisplay& display,
-                               krcm::presenter::Backend backend, const std::string& title)
-    : impl_(std::make_unique<Impl>(display, backend, title)) {}
+                               krcm::presenter::Backend backend, const std::string& title,
+                               int font_scale)
+    : impl_(std::make_unique<Impl>(display, backend, title, font_scale)) {}
 
 DisplaySession::~DisplaySession() = default;
 
@@ -160,6 +169,10 @@ void DisplaySession::post_event(const krcm::presenter::Event& event) {
 }
 
 krcm::presenter::Backend DisplaySession::backend() const noexcept { return impl_->backend(); }
+
+int DisplaySession::window_width() const noexcept { return impl_->window_width(); }
+
+int DisplaySession::window_height() const noexcept { return impl_->window_height(); }
 
 std::uint64_t DisplaySession::presentations() const noexcept { return impl_->presentations(); }
 

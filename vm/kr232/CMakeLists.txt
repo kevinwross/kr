@@ -530,6 +530,43 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                 --display-input Z --max-steps 2000000 --display null --dump display)
     set_tests_properties(kr232_vm_transcript PROPERTIES
         LABELS "unit" PASS_REGULAR_EXPRESSION "first=Z second=eof")
+
+    # The presentation font scale (--display-font-scale): the standalone presenter
+    # ships the krdbg DISPLAY default (130%), 100 is the native 8x16 cell, and a
+    # committed frame is presented at its own size whatever the scale.
+    add_test(NAME kr232_display_font_scale_default
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/display-stdio.kr232|--display-input|Z|--display|null|--max-steps|2000000"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=display: text 800x630"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_display_font_scale_default PROPERTIES LABELS "unit")
+    add_test(NAME kr232_display_font_scale_native
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/display-stdio.kr232|--display-input|Z|--display|null|--display-font-scale|100|--max-steps|2000000"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=display: text 640x480"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_display_font_scale_native PROPERTIES LABELS "unit")
+    add_test(NAME kr232_display_font_scale_out_of_range
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/display-stdio.kr232|--display|null|--display-font-scale|10"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr232: invalid value for '--display-font-scale': '10' (out of range: 50..200)"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_display_font_scale_out_of_range PROPERTIES LABELS "unit")
+    add_test(NAME kr232_display_framebuffer_unscaled
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr232>
+                "-DARGS=vm|${KR232_FIXTURE_DIR}/blank-flip.kr232|--base|0x08000000|--display|null|--display-font-scale|200|--max-steps|200000"
+                -DEXPECT_EXIT=0
+                "-DSTDOUT_CONTAINS=display: framebuffer 800x600"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+    set_tests_properties(kr232_display_framebuffer_unscaled PROPERTIES LABELS "unit")
+
     add_test(NAME kr232_budget_stop
         COMMAND ${CMAKE_COMMAND}
                 -DVM=$<TARGET_FILE:kr232>

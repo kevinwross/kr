@@ -189,6 +189,16 @@ committed frame or the terminal grid, and `--screenshot` writes the presented im
 without `--display` the screenshot form stays headless and opens no window. That is host
 presentation only; the registers, the aperture and the guest-visible contract above are unchanged.
 
+`--display-font-scale <percent>` (50-200, default **130** — the debugger DISPLAY terminal's
+default) sizes only the terminal-grid presentation: 130% composes 10x21-pixel cells, so the
+default 80x30 grid is 800x630 and the window opens at that natural size; 100% is the presenter's
+native 8x16 cell (640x480). A committed frame is presented at its own size and is never scaled,
+which is why `--display-source framebuffer` runs keep their 800x600 summary line. A text window
+resizes in display cells: with an unlocked grid a user drag changes the host grid and the window
+snaps to the new whole-cell size; a guest-locked grid (`display_set_grid(rows, cols, 1)`) disables
+user resizing and snaps any resize back to the locked natural size. The null backend performs the
+same policy, so the rows can assert it headlessly.
+
 ## 6. Keyboard — page 6 (`0xFFF06000`)
 
 | Offset | Name | Access | Reset | Meaning |

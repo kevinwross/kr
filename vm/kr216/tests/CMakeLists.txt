@@ -218,6 +218,9 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
     # The display rows: --display=null must leave stdout identical to the dump
     # form, the screenshot must match the committed PPM, and the presentation hash
     # is pinned (the image is host-independent: compiled glyphs, integer drawing).
+    # The golden and its hash pin the native 8x16 cell, so those two rows name
+    # --display-font-scale 100; the shipped presentation default (130%, 10x21
+    # cells) and the option's limits have their own rows below.
     set(display_fixture "${CMAKE_CURRENT_BINARY_DIR}/kr216_guest_hello/program.kr216")
     set(display_golden "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/presenter/hello-golden.ppm")
     set(display_hash "10255113219835817495")
@@ -234,6 +237,7 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
                 "-DIMAGE=${display_fixture}"
                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/kr216_display_screenshot_golden"
                 "-DMODE=screenshot"
+                "-DFONT_SCALE=100"
                 "-DEXPECT_GOLDEN=${display_golden}"
                 "-DEXPECT_HASH=${display_hash}"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayCli.cmake)
@@ -243,10 +247,42 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
                 "-DIMAGE=${display_fixture}"
                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/kr216_display_presentation_hash"
                 "-DMODE=hash"
+                "-DFONT_SCALE=100"
                 "-DEXPECT_HASH=${display_hash}"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckDisplayCli.cmake)
     set_tests_properties(kr216_display_null_matches_dump kr216_display_screenshot_golden
                          kr216_display_presentation_hash PROPERTIES DEPENDS kr216_guest_hello)
+
+    # The presentation font scale (--display-font-scale): the shipped default is
+    # the debugger's DISPLAY default (130%), 100 is the committed native cell and
+    # out-of-range values are a named usage error instead of a silent clamp.
+    add_test(NAME kr216_display_font_scale_default
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr216>
+                "-DARGS=vm|--display|null|--max-steps|1000000|${display_fixture}"
+                -DEXPECT_EXIT=0
+                "-DSTDERR_CONTAINS=null backend 800x630"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr216Cli.cmake)
+    set_tests_properties(kr216_display_font_scale_default PROPERTIES
+        DEPENDS kr216_guest_hello)
+    add_test(NAME kr216_display_font_scale_native
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr216>
+                "-DARGS=vm|--display|null|--display-font-scale|100|--max-steps|1000000|${display_fixture}"
+                -DEXPECT_EXIT=0
+                "-DSTDERR_CONTAINS=null backend 640x480"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr216Cli.cmake)
+    set_tests_properties(kr216_display_font_scale_native PROPERTIES
+        DEPENDS kr216_guest_hello)
+    add_test(NAME kr216_display_font_scale_out_of_range
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=$<TARGET_FILE:kr216>
+                "-DARGS=vm|--display|null|--display-font-scale|10|${display_fixture}"
+                -DEXPECT_EXIT=125
+                "-DSTDERR_CONTAINS=kr216: invalid value for '--display-font-scale': '10' (out of range: 50..200)"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr216Cli.cmake)
+    set_tests_properties(kr216_display_font_scale_out_of_range PROPERTIES
+        DEPENDS kr216_guest_hello)
 
     # The trap report: the failing access, the labelled PC, the FP chain and the
     # scan above SP. EXPECT_TRAP entries are substrings of stderr; the exit status

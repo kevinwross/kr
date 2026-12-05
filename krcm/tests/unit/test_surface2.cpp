@@ -38,7 +38,7 @@ bool is_ascii(const std::string& text) {
 TEST_CASE("surface2: the tables are well formed") {
     const auto& model = spec();
     CHECK(model.commands.size() == 5);
-    CHECK(model.options.size() == 47);
+    CHECK(model.options.size() == 48);
     CHECK(model.vms.size() == kVmCount);
     for (const auto& command : model.commands) {
         CHECK(command.vm_mask != 0);
@@ -165,6 +165,29 @@ TEST_CASE("surface2: duplicate non-repeatable options are refused") {
     const auto result = run(VmId::Kr232, {"vm", "game.kr232", "--stats", "--stats"});
     CHECK_FALSE(result.ok);
     CHECK(result.error.find("'--stats' was given more than once") != std::string::npos);
+}
+
+TEST_CASE("surface2: the display font scale is a typed family count with the debugger default") {
+    const OptionSpec* option = find_option("--display-font-scale");
+    REQUIRE(option != nullptr);
+    CHECK(option->kind == OptionKind::Value);
+    CHECK(option->type == ValueType::Count);
+    CHECK(option->default_text == "130");
+    for (const auto& vm : spec().vms) {
+        CHECK(option->vms[vm_index(vm.id)].kind == Support::Kind::Implemented);
+    }
+
+    const auto parsed = run(VmId::Kr232, {"vm", "game.kr232", "--display-font-scale", "125"});
+    REQUIRE_MESSAGE(parsed.ok, parsed.error);
+    CHECK(parsed.parsed.find("--display-font-scale").number == 125);
+
+    // Counts are strict; the 50-200 range itself is the VM's host-error check.
+    const auto bad = run(VmId::Kr216, {"vm", "game.kr216", "--display-font-scale", "1.3"});
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.error.find("expected a non-negative count") != std::string::npos);
+
+    const auto help = help_text(VmId::Kr32, "vm");
+    CHECK(help.find("--display-font-scale <count>  default: 130") != std::string::npos);
 }
 
 TEST_CASE("surface2: help and version are deterministic and VM-aware") {

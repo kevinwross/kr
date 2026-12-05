@@ -343,6 +343,26 @@ stride), and renders with integer scaling. The Canvas path is unchanged, so
 the debugger and display-only window share the window, event, and texture
 plumbing.
 
+### 6.6 Standalone `--display` presenter (current)
+
+The shipped front end is `kr32 vm|os <image> --display auto|window|null` (the
+`display` command above is the historical design). It renders the committed
+framebuffer at its native size once the guest flips, and the common display
+device's text grid through `krcm::presenter` before that. Two presentation
+controls are shared with the other two machines:
+
+- `--display-font-scale <percent>` (50-200, default **130**, the debugger DISPLAY
+  default) sizes the text grid only: 130% composes 10x21-pixel cells, so the
+  80x30 default grid is 800x630 and a text window opens at that natural size;
+  100% is the presenter's native 8x16 cell. A committed frame is always presented
+  at its own native size (`display: framebuffer 800x600` is unaffected).
+- A text window resizes in display cells. An unlocked grid follows a user drag —
+  the host grid changes and the guest observes the new geometry through
+  `display_get_grid()`/`INFO` — and the window snaps to the new whole-cell size.
+  A guest-locked grid disables user resizing and snaps any resize back to the
+  locked natural size. Framebuffer windows keep their free resize and the
+  presenter letterboxes the frame.
+
 ## 7. System console
 
 The console is a **host terminal device**; [terminal.md](terminal.md) is

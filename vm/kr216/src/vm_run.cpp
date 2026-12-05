@@ -435,7 +435,8 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         }
         try {
             display_session = std::make_unique<kr216::DisplaySession>(
-                machine.display(), backend, std::string("kr216: ") + image_path);
+                machine.display(), backend, std::string("kr216: ") + image_path,
+                options.presentation.font_scale);
         } catch (const std::invalid_argument& error) {
             return host_error(std::string("kr216: ") + error.what());
         }

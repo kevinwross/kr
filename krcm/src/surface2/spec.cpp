@@ -79,7 +79,7 @@ constexpr std::array<CommandSpec, 5> kCommands{{
      "debug an image (or, on kr32, the embedded OS) in the krdbg window"},
 }};
 
-constexpr std::array<OptionSpec, 47> kOptions{{
+constexpr std::array<OptionSpec, 48> kOptions{{
     // 4.1 Load.
     value("--base", ValueType::Address, "per-VM",
           vms(implemented(), not_applicable("kr216 images are self-addressed"),
@@ -157,6 +157,7 @@ constexpr std::array<OptionSpec, 47> kOptions{{
         option.vm_values[0] = std::span<const std::string_view>(kDisplaySourceKr32);
         return option;
     }(),
+    value("--display-font-scale", ValueType::Count, "130", all_implemented()),
     value("--screenshot", ValueType::Path, "none",
           vms(implemented(), implemented(), implemented())),
     // 4.6 Observation.

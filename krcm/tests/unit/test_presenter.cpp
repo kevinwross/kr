@@ -16,6 +16,7 @@
 #include "krcm/presenter/event.h"
 #include "krcm/presenter/frame.h"
 #include "krcm/presenter/presenter.h"
+#include "krcm/presenter/text_window.h"
 #include "krcm/presenter/window.h"
 
 namespace {
@@ -379,6 +380,9 @@ TEST_CASE("presenter: a headless run presents and screenshots deterministically"
 
     PresenterConfig config;
     config.backend = Backend::Null;
+    // Geometry and PPM determinism are pinned at the native cell; the font-scale
+    // rows below cover the shipped 130% default.
+    config.font_scale = 100;
     Presenter presenter(config);
     REQUIRE(presenter.valid());
     CHECK(presenter.window_width() == 640);
@@ -426,6 +430,227 @@ TEST_CASE("presenter: a headless run presents and screenshots deterministically"
 
     std::filesystem::remove(first);
     std::filesystem::remove(second);
+}
+
+TEST_CASE("presenter: the display font scale is the debugger default and range") {
+    // The standalone presenter matches the krdbg DISPLAY terminal: 130% by default
+    // and the same 50-200% range (gaps.md G-214).
+    CHECK(krcm::presenter::kDefaultFontScale == 130);
+    CHECK(krcm::presenter::kMinFontScale == 50);
+    CHECK(krcm::presenter::kMaxFontScale == 200);
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    CHECK(config.font_scale == 130);
+
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    CHECK(presenter.font_scale() == 130);
+    CHECK(presenter.text_cell_width() == 10);   // 8 * 130% = 10.4 -> 10
+    CHECK(presenter.text_cell_height() == 21);  // 16 * 130% = 20.8 -> 21
+
+    // The metric helper is the one place the rounding rule lives.
+    using krcm::presenter::text_cell_metrics;
+    using krcm::presenter::TextCellMetrics;
+    CHECK(text_cell_metrics(krcm::presenter::embedded_glyphs(), 100) ==
+          TextCellMetrics{8, 16});
+    CHECK(text_cell_metrics(krcm::presenter::embedded_glyphs(), 125) ==
+          TextCellMetrics{10, 20});
+    CHECK(text_cell_metrics(krcm::presenter::embedded_glyphs(), 200) ==
+          TextCellMetrics{16, 32});
+
+    presenter.set_font_scale(100);
+    CHECK(presenter.font_scale() == 100);
+    CHECK(presenter.text_cell_width() == 8);
+    CHECK(presenter.text_cell_height() == 16);
+    presenter.set_font_scale(150);
+    CHECK(presenter.text_cell_width() == 12);
+    CHECK(presenter.text_cell_height() == 24);
+    // Out-of-range values clamp instead of refusing: the CLI validates and names
+    // a bad value, the package never renders a zero-size cell.
+    presenter.set_font_scale(10);
+    CHECK(presenter.font_scale() == krcm::presenter::kMinFontScale);
+    CHECK(presenter.text_cell_width() == 4);
+    CHECK(presenter.text_cell_height() == 8);
+    presenter.set_font_scale(500);
+    CHECK(presenter.font_scale() == krcm::presenter::kMaxFontScale);
+    CHECK(presenter.text_cell_width() == 16);
+    CHECK(presenter.text_cell_height() == 32);
+}
+
+TEST_CASE("presenter: the font scale sizes the composed text image") {
+    TextDisplay display(2, 3, kWhite, kBlack);
+    display.put_string("Hi");
+
+    const auto render = [&display](int scale, std::uint32_t& width,
+                                   std::uint32_t& height, std::uint64_t& hash) {
+        PresenterConfig config;
+        config.backend = Backend::Null;
+        config.font_scale = scale;
+        Presenter presenter(config);
+        REQUIRE(presenter.valid());
+        presenter.set_content(Content::of_text(display));
+        REQUIRE(presenter.pump());
+        width = presenter.presentation_width();
+        height = presenter.presentation_height();
+        hash = presenter.presentation_hash();
+    };
+
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint64_t native_hash = 0;
+    render(100, width, height, native_hash);
+    CHECK(width == 3 * 8);
+    CHECK(height == 2 * 16);
+
+    std::uint64_t doubled_hash = 0;
+    render(200, width, height, doubled_hash);
+    CHECK(width == 3 * 16);
+    CHECK(height == 2 * 32);
+    CHECK(doubled_hash != native_hash);
+
+    std::uint64_t default_hash = 0;
+    render(krcm::presenter::kDefaultFontScale, width, height, default_hash);
+    CHECK(width == 3 * 10);
+    CHECK(height == 2 * 21);
+    CHECK(default_hash != native_hash);
+
+    // The image is deterministic: the same cells at the same scale hash the same,
+    // and a screenshot reports the scaled native size.
+    std::uint64_t replay_hash = 0;
+    render(krcm::presenter::kDefaultFontScale, width, height, replay_hash);
+    CHECK(replay_hash == default_hash);
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    config.font_scale = krcm::presenter::kDefaultFontScale;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    presenter.set_content(Content::of_text(display));
+    REQUIRE(presenter.pump());
+    const std::filesystem::path path = unique_screenshot_path("presenter-scaled");
+    REQUIRE(presenter.screenshot_ppm(path.string()));
+    const Ppm ppm = parse_ppm(read_bytes(path));
+    REQUIRE(ppm.well_formed);
+    CHECK(ppm.width == 3 * 10);
+    CHECK(ppm.height == 2 * 21);
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("presenter: a text window resizes in cells and maps client pixels") {
+    TextDisplay display(30, 80, kWhite, kBlack);
+    display.put_string("Hello");
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    config.font_scale = krcm::presenter::kDefaultFontScale;
+    config.window.width = 800;
+    config.window.height = 630;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    presenter.set_content(Content::of_text(display));
+    REQUIRE(presenter.pump());
+    CHECK(presenter.window_width() == 800);
+    CHECK(presenter.window_height() == 630);
+
+    // A client pixel maps through the aspect fit to the displayed cell. The image
+    // fills the window here, so the arithmetic is one cell division.
+    std::uint16_t row = 0;
+    std::uint16_t column = 0;
+    CHECK(presenter.text_cell_at(5 * 10 + 4, 2 * 21 + 10, 80, 30, row, column));
+    CHECK(row == 2);
+    CHECK(column == 5);
+    CHECK_FALSE(presenter.text_cell_at(-1, 0, 80, 30, row, column));
+    CHECK_FALSE(presenter.text_cell_at(800, 0, 80, 30, row, column));
+
+    // A window smaller than the image letterboxes it; the fit is still applied.
+    presenter.resize_client(400, 315);
+    CHECK(presenter.window_width() == 400);
+    CHECK(presenter.window_height() == 315);
+    CHECK(presenter.text_cell_at(26, 26, 80, 30, row, column));
+    CHECK(row == 2);
+    CHECK(column == 5);
+
+    // The whole-cell grid a drag asks for rounds to the nearest cell and refuses a
+    // geometry the display itself would refuse.
+    std::uint16_t rows = 0;
+    std::uint16_t columns = 0;
+    CHECK(krcm::presenter::text_grid_for_client_size(1005, 500, 10, 21, rows, columns));
+    CHECK(rows == 24);
+    CHECK(columns == 101);
+    CHECK(krcm::presenter::text_grid_for_client_size(10, 21, 10, 21, rows, columns));
+    CHECK(rows == 1);
+    CHECK(columns == 1);
+    CHECK_FALSE(krcm::presenter::text_grid_for_client_size(0, 500, 10, 21, rows, columns));
+    CHECK_FALSE(
+        krcm::presenter::text_grid_for_client_size(1000000, 500, 10, 21, rows, columns));
+
+    // The resize policy calls reach the backend; the null window records the size
+    // and a locked grid's snap-back is the same call.
+    presenter.set_resize_unit(10, 21);
+    presenter.set_resizable(false);
+    presenter.resize_client(1010, 504);
+    CHECK(presenter.window_width() == 1010);
+    CHECK(presenter.window_height() == 504);
+    presenter.set_resizable(true);
+}
+
+TEST_CASE("presenter: the text-window policy resizes the grid in whole cells") {
+    TextDisplay display(30, 80, kWhite, kBlack);
+    PresenterConfig config;
+    config.backend = Backend::Null;
+    config.font_scale = 100;
+    config.window.width = 640;
+    config.window.height = 480;
+    Presenter presenter(config);
+    REQUIRE(presenter.valid());
+    presenter.set_content(Content::of_text(display));
+    krcm::presenter::TextWindowPolicy policy(presenter, display);
+    policy.set_text(true);
+    policy.apply();
+    CHECK(presenter.window_width() == 80 * 8);
+    CHECK(presenter.window_height() == 30 * 16);
+
+    // An unlocked drag is a host grid request: each axis rounds to the nearest
+    // cell, the grid changes, and the window snaps to the whole-cell size.
+    Event resize;
+    resize.type = EventType::Resize;
+    resize.width = 1005;  // 1005 / 8 = 125.6 -> 126 columns
+    resize.height = 500;  // 500 / 16 = 31.25 -> 31 rows
+    policy.on_resize(resize);
+    CHECK(display.cols() == 126);
+    CHECK(display.rows() == 31);
+    policy.apply();
+    CHECK(presenter.window_width() == 126 * 8);
+    CHECK(presenter.window_height() == 31 * 16);
+
+    // A guest-locked grid owns its geometry: the drag is refused and the window
+    // snaps back to the locked natural size.
+    REQUIRE(display.set_grid(20, 40, true));
+    policy.apply();
+    CHECK(presenter.window_width() == 40 * 8);
+    CHECK(presenter.window_height() == 20 * 16);
+    Event locked_resize;
+    locked_resize.type = EventType::Resize;
+    locked_resize.width = 700;
+    locked_resize.height = 500;
+    policy.on_resize(locked_resize);
+    policy.apply();
+    CHECK(display.cols() == 40);
+    CHECK(display.rows() == 20);
+    CHECK(presenter.window_width() == 40 * 8);
+    CHECK(presenter.window_height() == 20 * 16);
+
+    // A guest set_grid() while the window is open moves the window to the new
+    // natural size rather than stretching the new grid into the old client.
+    REQUIRE(display.set_grid(40, 100, false));
+    policy.apply();
+    CHECK(presenter.window_width() == 100 * 8);
+    CHECK(presenter.window_height() == 40 * 16);
+
+    // Frame content releases the text policy: the platform keeps its free resize
+    // and the presenter letterboxes the frame.
+    policy.set_text(false);
+    policy.apply();
+    CHECK(presenter.window_width() == 100 * 8);
+    CHECK(presenter.window_height() == 40 * 16);
 }
 
 TEST_CASE("presenter: run and post_event drive the loop without a window") {

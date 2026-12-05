@@ -55,6 +55,9 @@ struct InputOptions {
 struct PresentationOptions {
     DisplayMode display = DisplayMode::Window;
     bool display_given = false;
+    // Text-display font scale in percent (--display-font-scale); the presenter
+    // default, 130%, matches the krdbg DISPLAY terminal.
+    int font_scale = 130;
     std::string screenshot;
 };
 

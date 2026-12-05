@@ -46,6 +46,9 @@ enum class DisplaySource : std::uint8_t {
 struct DisplayOptions {
     DisplayBackend backend = DisplayBackend::Window;
     DisplaySource source = DisplaySource::Auto;
+    // Text-display font scale in percent. 130 is krcm::presenter's shipped default
+    // (the krdbg DISPLAY default); a committed frame is never scaled.
+    int font_scale = 130;
     // A binary P6 PPM path, empty for no screenshot.
     std::string screenshot;
 };
@@ -57,7 +60,7 @@ public:
     // Opens the window. `title` is the window title. Throws std::runtime_error /
     // std::invalid_argument when the requested backend is unavailable or the
     // window cannot be created, and names the problem for the caller's diagnostic.
-    DisplayHost(const DisplayOptions& options, const Machine& machine, std::string title);
+    DisplayHost(const DisplayOptions& options, Machine& machine, std::string title);
     ~DisplayHost();
 
     DisplayHost(const DisplayHost&) = delete;

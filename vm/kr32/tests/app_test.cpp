@@ -53,6 +53,7 @@ void check_coverage() {
                "--serial-input", "serial", "--serial-inputfile", KR32_DOC_PATH,
                "--fs-root", ".", "--fs-quota", "1M", "--fs-read-only",
                "--display", "null", "--display-source", "framebuffer",
+               "--display-font-scale", "120",
                "--screenshot", "out.ppm", "--keyboard-input", "hi",
                "--keyboard-inputfile", KR32_DOC_PATH,
                "--dump", "disassembly", "--dump", "display", "--dump", "frame-hash"}));

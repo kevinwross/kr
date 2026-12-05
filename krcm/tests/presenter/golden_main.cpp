@@ -40,6 +40,10 @@ int main(int argc, char** argv) {
     krcm::presenter::PresenterConfig config;
     config.backend = krcm::presenter::Backend::Null;
     config.show_cursor = true;
+    // The committed golden pins the font asset at its native 8x16 cell so a glyph
+    // or renderer change is the only thing that can move it. The shipped
+    // presentation default (130%, 10x21 cells) is covered by the unit rows.
+    config.font_scale = 100;
     krcm::presenter::Presenter presenter(config);
     if (!presenter.valid()) {
         std::fprintf(stderr, "the null presenter did not initialise\n");

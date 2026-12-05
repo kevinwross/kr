@@ -64,6 +64,7 @@ file(WRITE "${WORK}/consumer/main.cpp" [[
 #include <krcm/presenter/content.h>
 #include <krcm/presenter/event.h>
 #include <krcm/presenter/presenter.h>
+#include <krcm/presenter/text_window.h>
 #include <krcm/presenter/window.h>
 
 int main(int argc, char** argv) {
@@ -86,13 +87,27 @@ int main(int argc, char** argv) {
     config.backend = Backend::Null;
     Presenter presenter(config);
     if (!presenter.valid()) return 12;
+    // The shipped presentation default is the debugger DISPLAY scale: 130%, a
+    // 10x21 cell, so the 3x2 grid composes 30x42.
+    if (presenter.font_scale() != kDefaultFontScale) return 19;
+    if (presenter.text_cell_width() != 10) return 20;
+    if (presenter.text_cell_height() != 21) return 21;
     presenter.set_content(Content::of_text(display));
     if (!presenter.pump()) return 13;
     if (presenter.stats().presents != 1) return 14;
-    if (presenter.presentation_width() != 24) return 15;
-    if (presenter.presentation_height() != 32) return 16;
+    if (presenter.presentation_width() != 30) return 15;
+    if (presenter.presentation_height() != 42) return 16;
     if (presenter.presentation_hash() == 0) return 17;
     if (!presenter.screenshot_ppm(argv[1])) return 18;
+    // The installed library carries the shared text-window resize policy too:
+    // the 3x2 grid at 130% is 30x42, so applying the policy sizes the 640x480
+    // window to the grid's natural size.
+    TextWindowPolicy policy(presenter, display);
+    policy.set_text(true);
+    if (!policy.text()) return 22;
+    policy.apply();
+    if (presenter.window_width() != 30) return 23;
+    if (presenter.window_height() != 42) return 24;
     return 0;
 }
 ]])

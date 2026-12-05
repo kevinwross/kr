@@ -47,6 +47,7 @@ set(_krcm_presenter_sources
     src/presenter/frame.cpp
     src/presenter/glyphs.cpp
     src/presenter/presenter.cpp
+    src/presenter/text_window.cpp
     src/presenter/window.cpp
     src/presenter/window_null.cpp)
 set(_krcm_presenter_link_libraries krcm::display)

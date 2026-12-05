@@ -17,9 +17,21 @@
 #include <string>
 #include <string_view>
 
+#include <krcm/presenter/content.h>
+
 #include "vm_run.h"
 
 namespace {
+
+// The presentation font scale is the krdbg DISPLAY scale (default 130%, range
+// 50-200%); the package clamps, but a command line gets a named refusal instead of
+// a silent clamp so a typo does not change the picture quietly.
+krcm::app::Result display_font_scale_out_of_range(std::string_view value) {
+    return {false, "invalid value for '--display-font-scale': '" + std::string(value) +
+                       "' (out of range: " +
+                       std::to_string(krcm::presenter::kMinFontScale) + ".." +
+                       std::to_string(krcm::presenter::kMaxFontScale) + ")"};
+}
 
 bool read_input_file(const std::string& path, std::string& text, std::string& error) {
     std::ifstream input(path, std::ios::binary);
@@ -195,6 +207,18 @@ private:
         const auto source = reader.text("--display-source");
         if (source.set && source.value == "framebuffer") {
             options_.presentation.display.source = kr32::DisplaySource::Framebuffer;
+        }
+        const auto font_scale = reader.number("--display-font-scale");
+        options_.presentation.display.font_scale = krcm::presenter::kDefaultFontScale;
+        if (font_scale.set) {
+            if (font_scale.value <
+                    static_cast<std::uint64_t>(krcm::presenter::kMinFontScale) ||
+                font_scale.value >
+                    static_cast<std::uint64_t>(krcm::presenter::kMaxFontScale)) {
+                return display_font_scale_out_of_range(
+                    reader.text("--display-font-scale").value);
+            }
+            options_.presentation.display.font_scale = static_cast<int>(font_scale.value);
         }
         const auto screenshot = reader.text("--screenshot");
         options_.presentation.display.screenshot = std::string(screenshot.value);

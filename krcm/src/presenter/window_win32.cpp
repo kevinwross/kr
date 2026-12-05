@@ -68,6 +68,9 @@ public:
     void set_title(std::string_view title) override;
     bool poll(Event& event) override;
     void present(const FrameView& image) override;
+    void resize_client(int width, int height) override;
+    void set_resize_unit(int width, int height) override;
+    void set_resizable(bool resizable) override;
 
 private:
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam,
@@ -82,6 +85,12 @@ private:
     std::wstring title_;
     int client_width_ = 0;
     int client_height_ = 0;
+    // The non-client border of the current style, so a client size can be
+    // converted to a window rectangle when snapping a drag.
+    int border_x_ = 0;
+    int border_y_ = 0;
+    int resize_unit_width_ = 0;
+    int resize_unit_height_ = 0;
     bool fit_ = true;
     bool quit_pending_ = false;
     std::deque<Event> events_;
@@ -115,13 +124,28 @@ bool Win32Window::open(const WindowConfig& config) {
     }
 
     RECT bounds{0, 0, config.width, config.height};
-    const DWORD style = WS_OVERLAPPEDWINDOW;
+    DWORD style = WS_OVERLAPPEDWINDOW;
+    if (!config.resizable) {
+        // A locked text grid disables the user's resize affordance from the start.
+        style &= ~static_cast<DWORD>(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    }
     AdjustWindowRect(&bounds, style, FALSE);
     hwnd_ = CreateWindowExW(0, kWindowClass, title_.c_str(), style, CW_USEDEFAULT,
                             CW_USEDEFAULT, bounds.right - bounds.left,
                             bounds.bottom - bounds.top, nullptr, nullptr,
                             GetModuleHandleW(nullptr), this);
     if (hwnd_ == nullptr) return false;
+    // The border is what separates the client size from the window rectangle; a
+    // snapped drag computes one from the other.
+    RECT window_rect{};
+    RECT client_rect{};
+    if (GetWindowRect(hwnd_, &window_rect) != FALSE &&
+        GetClientRect(hwnd_, &client_rect) != FALSE) {
+        border_x_ = (window_rect.right - window_rect.left) -
+                    (client_rect.right - client_rect.left);
+        border_y_ = (window_rect.bottom - window_rect.top) -
+                    (client_rect.bottom - client_rect.top);
+    }
     if (!config.hidden) {
         ShowWindow(hwnd_, SW_SHOW);
         UpdateWindow(hwnd_);
@@ -142,6 +166,46 @@ void Win32Window::set_title(std::string_view title) {
     title_ = widen(title);
     if (hwnd_ != nullptr) {
         SetWindowTextW(hwnd_, title_.c_str());
+    }
+}
+
+void Win32Window::resize_client(int width, int height) {
+    if (hwnd_ == nullptr || width <= 0 || height <= 0) return;
+    RECT frame{0, 0, width, height};
+    AdjustWindowRect(&frame, static_cast<DWORD>(GetWindowLongW(hwnd_, GWL_STYLE)), FALSE);
+    SetWindowPos(hwnd_, nullptr, 0, 0, frame.right - frame.left,
+                 frame.bottom - frame.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void Win32Window::set_resize_unit(int width, int height) {
+    resize_unit_width_ = std::max(0, width);
+    resize_unit_height_ = std::max(0, height);
+}
+
+void Win32Window::set_resizable(bool resizable) {
+    if (hwnd_ == nullptr) return;
+    LONG_PTR style = GetWindowLongPtrW(hwnd_, GWL_STYLE);
+    if (resizable) {
+        style |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+    } else {
+        style &= ~static_cast<LONG_PTR>(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    }
+    SetWindowLongPtrW(hwnd_, GWL_STYLE, style);
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+    // Removing or adding a border changes the client/window offset.
+    RECT window_rect{};
+    RECT client_rect{};
+    if (GetWindowRect(hwnd_, &window_rect) != FALSE &&
+        GetClientRect(hwnd_, &client_rect) != FALSE) {
+        border_x_ = (window_rect.right - window_rect.left) -
+                    (client_rect.right - client_rect.left);
+        border_y_ = (window_rect.bottom - window_rect.top) -
+                    (client_rect.bottom - client_rect.top);
+        client_width_ = client_rect.right - client_rect.left;
+        client_height_ = client_rect.bottom - client_rect.top;
     }
 }
 
@@ -289,6 +353,49 @@ LRESULT Win32Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         info->ptMinTrackSize.x = kMinimumWidth;
         info->ptMinTrackSize.y = kMinimumHeight;
         return 0;
+    }
+    case WM_SIZING: {
+        // Snap a user drag to whole resize units (one text cell, when the host
+        // set them) so a text window changes its grid in cells, not pixels.
+        if (resize_unit_width_ <= 0 || resize_unit_height_ <= 0) {
+            return TRUE;
+        }
+        auto* rect = reinterpret_cast<RECT*>(lparam);
+        const LONG outer_width = rect->right - rect->left;
+        const LONG outer_height = rect->bottom - rect->top;
+        if (outer_width <= 0 || outer_height <= 0) {
+            return TRUE;
+        }
+        const int client_width =
+            std::max(1, static_cast<int>(outer_width) - border_x_);
+        const int client_height =
+            std::max(1, static_cast<int>(outer_height) - border_y_);
+        const auto snap = [](int extent, int unit) noexcept {
+            const int rounded = (extent + unit / 2) / unit * unit;
+            return std::max(unit, rounded);
+        };
+        const int snapped_width = snap(client_width, resize_unit_width_);
+        const int snapped_height = snap(client_height, resize_unit_height_);
+        if (snapped_width == client_width && snapped_height == client_height) {
+            return TRUE;
+        }
+        const int window_width = snapped_width + border_x_;
+        const int window_height = snapped_height + border_y_;
+        const bool moves_left =
+            wparam == WMSZ_LEFT || wparam == WMSZ_TOPLEFT || wparam == WMSZ_BOTTOMLEFT;
+        const bool moves_top =
+            wparam == WMSZ_TOP || wparam == WMSZ_TOPLEFT || wparam == WMSZ_TOPRIGHT;
+        if (moves_left) {
+            rect->left = rect->right - window_width;
+        } else {
+            rect->right = rect->left + window_width;
+        }
+        if (moves_top) {
+            rect->top = rect->bottom - window_height;
+        } else {
+            rect->bottom = rect->top + window_height;
+        }
+        return TRUE;
     }
     case WM_SIZE:
         if (wparam != SIZE_MINIMIZED) {

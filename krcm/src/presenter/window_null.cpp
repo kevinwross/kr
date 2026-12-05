@@ -28,6 +28,23 @@ public:
         config_.title = std::string(title);
     }
 
+    // The null window records a requested client size so a headless test observes
+    // the same host policy the platform backends apply: a grid change or a locked
+    // snap is visible through Presenter::window_width()/window_height().
+    void resize_client(int width, int height) override {
+        if (width > 0 && height > 0) {
+            config_.width = width;
+            config_.height = height;
+        }
+    }
+
+    void set_resize_unit(int width, int height) override {
+        (void)width;
+        (void)height;
+    }
+
+    void set_resizable(bool resizable) override { (void)resizable; }
+
     bool poll(Event& event) override {
         (void)event;
         return false;

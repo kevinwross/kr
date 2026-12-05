@@ -82,6 +82,22 @@ public:
 
     virtual void set_title(std::string_view title) = 0;
 
+    // Requests a client area, keeping the platform's frame decoration. A host
+    // uses this to open and keep a text-display window at its grid's natural
+    // size. The null backend records the request.
+    virtual void resize_client(int width, int height) = 0;
+
+    // The manual-resize step: a user drag is snapped to whole multiples of this
+    // pair, so a text window resizes in display cells. A zero pair (the default
+    // policy) disables snapping; a framebuffer window keeps the platform's own
+    // free resize and letterboxes what it presents.
+    virtual void set_resize_unit(int width, int height) = 0;
+
+    // Locks or unlocks the user's resize affordance. A guest-locked text grid
+    // disables it; the host also snaps the client back to the grid's natural size
+    // when it receives a resize it did not ask for.
+    virtual void set_resizable(bool resizable) = 0;
+
     // Pops the next queued neutral event; returns false when the queue is empty.
     // A queued quit is delivered as EventType::Quit and the backend then reports
     // no further events.
