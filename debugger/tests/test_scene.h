@@ -26,6 +26,9 @@ public:
 
     bool choose_and_load(std::string& error) override {
         ++load_calls;
+        if (install_pending_load(error)) {
+            return false;
+        }
         error = load_error.empty() ? "LOAD is not available in the M0 shell"
                                    : load_error;
         last_error = error;
@@ -33,6 +36,10 @@ public:
     }
     bool load_path(const std::string& path, std::string& error) override {
         (void)path;
+        ++load_path_calls;
+        if (install_pending_load(error)) {
+            return false;
+        }
         error = load_error.empty() ? "LOAD is not available in the M0 shell"
                                    : load_error;
         last_error = error;
@@ -330,6 +337,56 @@ public:
         return true;
     }
 
+    // --- Project LOAD external trust (Phase 4A) ------------------------------
+    // `next_project_load` is what the demo host's LOAD path reports when the
+    // picked `.krproj` declares an untrusted external command: choose_and_load /
+    // load_path install it as the waiting request and fail. The surface shows the
+    // card, then calls confirm_project_load() (which records the trust and
+    // performs the build and load) or cancel_project_load() (which runs nothing).
+    std::string active_target() const override { return active_target_value; }
+    void note_active_target(const std::string& target) override {
+        ++note_active_target_calls;
+        last_note_active_target = target;
+        active_target_value = target;
+    }
+    krdbg::ProjectLoadConfirmation pending_project_load() const override {
+        return pending_load;
+    }
+    bool confirm_project_load(std::string& error) override {
+        ++confirm_project_load_calls;
+        if (!pending_load.pending) {
+            error = "no project load is waiting for confirmation";
+            last_error = error;
+            return false;
+        }
+        // The waiting request is consumed either way, like the demo host: a
+        // refusal reports why and leaves nothing to re-confirm implicitly.
+        const std::string target = pending_load.target;
+        const std::string image = pending_load.command.image;
+        pending_load = krdbg::ProjectLoadConfirmation{};
+        if (!confirm_project_load_ok) {
+            error = confirm_project_load_error;
+            last_error = error;
+            return false;
+        }
+        // The real host records the session trust and re-runs the waiting load;
+        // the surface only reports the decision.
+        ++build_project_external_calls;
+        if (!load_project_image_ok) {
+            error = load_project_image_error;
+            last_error = error;
+            return false;
+        }
+        ++load_project_image_calls;
+        last_loaded_image = image;
+        active_target_value = target;
+        return true;
+    }
+    void cancel_project_load() override {
+        ++cancel_project_load_calls;
+        pending_load = krdbg::ProjectLoadConfirmation{};
+    }
+
     bool kernel_supported = false;
     bool last_load_source = false;
     int load_calls = 0;
@@ -420,6 +477,36 @@ public:
     bool load_project_image_ok = true;
     std::string load_project_image_error;
     std::string last_loaded_image;
+
+    // --- Project LOAD external trust and active target -----------------------
+    // `next_project_load` is consumed by the next LOAD/OPEN: the fake host
+    // reports it as the waiting request and fails the load, exactly like the demo
+    // host on an untrusted external project. A test sets `active_target_value` to
+    // model the machine a real load fixed.
+    std::string active_target_value;
+    int note_active_target_calls = 0;
+    std::string last_note_active_target;
+    krdbg::ProjectLoadConfirmation next_project_load;
+    krdbg::ProjectLoadConfirmation pending_load;
+    int confirm_project_load_calls = 0;
+    bool confirm_project_load_ok = true;
+    std::string confirm_project_load_error;
+    int cancel_project_load_calls = 0;
+    int load_path_calls = 0;
+
+    // Consumes `next_project_load` into the waiting request and reports the
+    // trust failure that made the host stop. Returns false when no request was
+    // staged, so the ordinary LOAD failure fields still apply.
+    bool install_pending_load(std::string& error) {
+        if (!next_project_load.pending) {
+            return false;
+        }
+        pending_load = next_project_load;
+        next_project_load = krdbg::ProjectLoadConfirmation{};
+        error = "the external build command has not been trusted in this session";
+        last_error = error;
+        return true;
+    }
 };
 
 // Owns the session, host and surface in the order the surface needs. `loaded`

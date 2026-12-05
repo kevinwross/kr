@@ -1072,6 +1072,30 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] bool project_editor_available() const;
     [[nodiscard]] bool project_editor_visible() const { return editor.open; }
     [[nodiscard]] bool project_editor_dirty() const;
+    // LOAD/OPEN external-project trust: the waiting request the host reported
+    // and the TRUST & RUN / CANCEL card over it. The surface never runs the
+    // command itself; TRUST & RUN calls the host, which records the trust and
+    // completes the build/load.
+    struct ProjectLoadConfirmState {
+        bool visible = false;
+        ProjectLoadConfirmation request;
+        int focus = 0;  // 0 = TRUST & RUN, 1 = CANCEL
+    };
+    ProjectLoadConfirmState load_confirm;
+    // The last successful LOAD/OPEN's target, shown in the status bar so the
+    // loaded machine is named after a load that switched target. Cleared by the
+    // next action; an error or a running program takes precedence.
+    std::string load_notice;
+    [[nodiscard]] bool project_load_confirm_begin();
+    void project_load_confirm_trust();
+    void project_load_confirm_cancel();
+    void draw_project_load_confirm(Canvas& canvas);
+    bool project_load_confirm_key(const platform::Event& event);
+    void project_load_confirm_click(const platform::Event& event);
+    // Names the loaded machine when a LOAD/OPEN switched it (the host's active
+    // target before and after the load differ); the demo window title derives
+    // from the same value.
+    void note_load_result(const std::string& before_target);
     void open_project_editor(int tab);
     void close_project_editor();
     void project_editor_request_close();
@@ -1110,9 +1134,20 @@ struct DebuggerSurface::Impl {
     void project_editor_commit_edit();
     void project_editor_cancel_edit();
     // Loads the active target's successful image after a native/external build;
-    // returns the project-relative path it loaded, empty when none (clean, a
-    // failed build, or no successful active target).
-    [[nodiscard]] std::string project_editor_auto_load(const std::string& target);
+    // returns the target and project-relative image it loaded (both empty when
+    // none: clean, a failed build, or no successful requested target). A fallback
+    // load also makes the loaded target the active one and selects it in the
+    // editor, so the window title, settings target section and Target selection
+    // agree with the image on screen.
+    struct ProjectAutoLoad {
+        std::string target;
+        std::string image;
+    };
+    [[nodiscard]] ProjectAutoLoad project_editor_auto_load(
+        const std::string& target);
+    // Selects `target` (when enabled) in the editor's TARGETS/LIBRARIES target
+    // selection, resetting the per-target source-override selection.
+    void project_editor_select_target(const std::string& target);
     [[nodiscard]] std::string editor_field_value(int tab, int field) const;
     void editor_set_field(int tab, int field, const std::string& value);
     [[nodiscard]] std::vector<std::string> editor_rows() const;
@@ -2093,6 +2128,28 @@ void DebuggerSurface::Impl::recompute_layout() {
     external_button(layout.project_editor_external_cancel, "CANCEL");
     external_button(layout.project_editor_external_trust, "TRUST & RUN");
 
+    // The LOAD/OPEN confirmation is the same card for a project the user opened
+    // through LOAD/OPEN; it is not tied to the editor, so it is centred over
+    // whatever owns the screen (the startup chooser or the debugger).
+    const int load_confirm_width = std::min(760, w - 80);
+    const int load_confirm_height = 260;
+    layout.load_confirm_panel =
+        Rect{(w - load_confirm_width) / 2, (h - load_confirm_height) / 2,
+             load_confirm_width, load_confirm_height};
+    int load_confirm_right =
+        layout.load_confirm_panel.x + load_confirm_width - 24;
+    const int load_confirm_y =
+        layout.load_confirm_panel.y + load_confirm_height - 48;
+    const auto load_confirm_button = [&](Rect& rect, std::string_view label) {
+        const int width =
+            std::max(110, Canvas::text_width(label, FontRole::MonoSmall) + 24);
+        load_confirm_right -= width;
+        rect = Rect{load_confirm_right, load_confirm_y, width, 28};
+        load_confirm_right -= 10;
+    };
+    load_confirm_button(layout.load_confirm_cancel, "CANCEL");
+    load_confirm_button(layout.load_confirm_trust, "TRUST & RUN");
+
     popup_rect = Rect{(w - 360) / 2, (h - 120) / 2, 360, 120};
     clamp_scrolls();
 }
@@ -2502,6 +2559,7 @@ bool DebuggerSurface::Impl::line_breakpoint_resolved(
 
 void DebuggerSurface::Impl::begin_run() {
     last_stop_known = false;
+    load_notice.clear();
     run_limit_remaining = 0;
     run_limit_active = false;
     if (host == nullptr) {
@@ -2531,6 +2589,8 @@ void DebuggerSurface::Impl::note_stop(const StopResult& result) {
 
 void DebuggerSurface::Impl::step_and_note(StepMode mode) {
     running = false;
+    // Stepping supersedes a load's target notice; the stop reason replaces it.
+    load_notice.clear();
     note_stop(session->step(mode));
 }
 
@@ -3170,6 +3230,10 @@ std::string DebuggerSurface::Impl::status_line() const {
     std::string left = "no program loaded";
     if (!error_text.empty()) {
         left = error_text;
+    } else if (!load_notice.empty()) {
+        // A LOAD/OPEN that switched the machine names the loaded target; the next
+        // action clears it.
+        left = load_notice;
     } else if (running) {
         left = "running";
     } else if (program.loaded) {
@@ -3336,9 +3400,15 @@ void DebuggerSurface::Impl::chooser_open() {
     error_text.clear();
     chooser_message.clear();
     chooser_message_error = false;
+    load_notice.clear();
     std::string error;
+    const std::string before = host->active_target();
     if (host->choose_and_load(error)) {
         clear_build_error();
+        note_load_result(before);
+    } else if (project_load_confirm_begin()) {
+        // The picked project's external build command needs trust; the card is
+        // drawn in front of the chooser and nothing has run.
     } else if (!error.empty()) {
         show_action_error(error, false);
     }
@@ -3466,8 +3536,12 @@ void DebuggerSurface::Impl::chooser_load_recent(int index) {
     error_text.clear();
     chooser_message.clear();
     chooser_message_error = false;
+    load_notice.clear();
+    const std::string before = host->active_target();
     std::string error;
-    if (!host->load_path(path, error) && !error.empty()) {
+    if (host->load_path(path, error)) {
+        note_load_result(before);
+    } else if (!project_load_confirm_begin() && !error.empty()) {
         show_action_error(error, false);
     }
 }
@@ -4196,6 +4270,13 @@ void DebuggerSurface::Impl::open_project_editor(int tab) {
     editor.draft = *open;
     editor.saved = *open;
     editor.location = host->open_project_location();
+    // The program on screen fixed a machine (a LOAD/OPEN or a build auto-load),
+    // so the target selection follows it: the editor never presents a different
+    // target as the one being debugged.
+    const std::string active = host->active_target();
+    if (!active.empty()) {
+        project_editor_select_target(active);
+    }
     // The editor is the active modal, so a stale wizard cannot draw behind it.
     wizard = ProjectWizardState{};
     project_editor_validate();
@@ -5242,9 +5323,19 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
     // --build CLI run does. A clean loads nothing, a failed build keeps the last
     // good image (and the session's current program) untouched.
     if (!clean) {
-        const std::string loaded = project_editor_auto_load(editor_target_id());
-        if (!loaded.empty()) {
-            editor.build_status += "; loaded " + loaded;
+        // Capture the requested target before the auto-load: a fallback selects
+        // the loaded target in the editor, so the comparison below has to name
+        // what BUILD ALL actually asked for.
+        const std::string requested = editor_target_id();
+        const ProjectAutoLoad loaded = project_editor_auto_load(requested);
+        if (!loaded.image.empty()) {
+            // A load that fixed another machine names that target in the status;
+            // a success on the selected target keeps the existing image-only
+            // phrasing (the image path already carries the target directory).
+            editor.build_status += requested == loaded.target
+                                       ? "; loaded " + loaded.image
+                                       : "; loaded " + loaded.target + " " +
+                                             loaded.image;
         }
     }
     recompute_layout();
@@ -5252,12 +5343,14 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
 
 // The image a successful build reported is loaded through the normal host load
 // path, which is what makes BUILD and BUILD ALL usable without a separate LOAD.
-// The active target is preferred. If it was not requested or failed while
+// The selected target is preferred. If it was not requested or failed while
 // another requested target succeeded, load that successful image instead: a
 // Build All run that produced a usable binary should not leave the debugger
-// empty just because the selected target could not build.
-std::string DebuggerSurface::Impl::project_editor_auto_load(
-    const std::string& target) {
+// empty just because the selected target could not build. Such a fallback also
+// switches the active target and the editor's Target selection, because the load
+// fixed another machine; a successful selected target never switches.
+DebuggerSurface::Impl::ProjectAutoLoad
+DebuggerSurface::Impl::project_editor_auto_load(const std::string& target) {
     const auto load = [&](const ProjectBuildStatus& status) {
         const std::string absolute =
             project::resolve_relative_path(editor.location.root, status.image);
@@ -5275,17 +5368,216 @@ std::string DebuggerSurface::Impl::project_editor_auto_load(
             continue;
         }
         if (status.ok && !status.clean && !status.image.empty()) {
-            return load(status);
+            const std::string image = load(status);
+            if (!image.empty()) {
+                return ProjectAutoLoad{status.target, image};
+            }
         }
         break;
     }
     for (const ProjectBuildStatus& status : editor.build_results) {
         if (!status.target.empty() && status.target != target && status.ok &&
             !status.clean && !status.image.empty()) {
-            return load(status);
+            const std::string image = load(status);
+            if (!image.empty()) {
+                // The loaded image is another target's machine: the window
+                // title and the settings target section follow the active target,
+                // and the editor selects it so its Target row names the image.
+                project_editor_select_target(status.target);
+                host->note_active_target(status.target);
+                return ProjectAutoLoad{status.target, image};
+            }
         }
     }
     return {};
+}
+
+void DebuggerSurface::Impl::project_editor_select_target(
+    const std::string& target) {
+    if (target.empty()) {
+        return;
+    }
+    const std::vector<std::string> ids = enabled_target_ids(editor.draft);
+    const auto found = std::find(ids.begin(), ids.end(), target);
+    if (found == ids.end()) {
+        return;
+    }
+    editor.target_cursor = static_cast<int>(found - ids.begin());
+    // The per-target source-override rows belong to the previously selected
+    // profile; start that selection over instead of reinterpreting the index.
+    editor.target_source_selected = -1;
+    editor.target_source_scroll = 0;
+}
+
+// --- LOAD/OPEN external-project trust (Phase 4A) ----------------------------
+//
+// LOAD/OPEN may pick a `.krproj` whose project declares an external build
+// command. That command is arbitrary code from a document, so the host refuses to
+// run it before the user has seen the resolved argv and trusted it, exactly like
+// the project editor's Build tab. The host reports the waiting load; the surface
+// shows the card, and only TRUST & RUN calls the host again to record the trust
+// and complete the build and load. CANCEL drops the request and changes nothing.
+
+bool DebuggerSurface::Impl::project_load_confirm_begin() {
+    ProjectLoadConfirmation request = host->pending_project_load();
+    if (!request.pending) {
+        return false;
+    }
+    load_confirm = ProjectLoadConfirmState{};
+    load_confirm.visible = true;
+    load_confirm.focus = 0;
+    load_confirm.request = std::move(request);
+    // The waiting confirmation owns the screen; a background failure message
+    // would only distract from the decision.
+    error_text.clear();
+    chooser_message.clear();
+    chooser_message_error = false;
+    load_notice.clear();
+    recompute_layout();
+    return true;
+}
+
+void DebuggerSurface::Impl::project_load_confirm_trust() {
+    if (!load_confirm.visible) {
+        return;
+    }
+    // The host records the trust and completes the build/load; the surface never
+    // executes the command itself.
+    const std::string target = load_confirm.request.target;
+    std::string error;
+    const bool confirmed = host->confirm_project_load(error);
+    load_confirm = ProjectLoadConfirmState{};
+    if (!confirmed) {
+        error_text = error.empty() ? "the external build command was not trusted"
+                                   : error;
+        recompute_layout();
+        return;
+    }
+    clear_build_error();
+    // The confirmed load fixed its machine: name it, so the status bar and the
+    // window title agree with the image on screen.
+    const std::string loaded = host->active_target();
+    const std::string named = loaded.empty() ? target : loaded;
+    if (!named.empty()) {
+        load_notice = "loaded " + named;
+    }
+    error_text.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_load_confirm_cancel() {
+    if (!load_confirm.visible) {
+        return;
+    }
+    load_confirm = ProjectLoadConfirmState{};
+    host->cancel_project_load();
+    // Cancelling runs nothing and leaves the session's program untouched.
+    load_notice.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::note_load_result(const std::string& before_target) {
+    const std::string loaded = host->active_target();
+    load_notice.clear();
+    if (!loaded.empty() && loaded != before_target) {
+        load_notice = "loaded " + loaded;
+    }
+}
+
+void DebuggerSurface::Impl::draw_project_load_confirm(Canvas& canvas) {
+    if (!load_confirm.visible) {
+        return;
+    }
+    const ProjectLoadConfirmation& request = load_confirm.request;
+    const Rect card = layout.load_confirm_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kBad);
+    canvas.text(card.x + 24, card.y + 20, "RUN EXTERNAL PROJECT BUILD?",
+                ui::theme::kText, FontRole::UiBold);
+    canvas.text(
+        card.x + 24, card.y + 46,
+        clip("LOAD/OPEN picked a project whose build command is arbitrary code "
+             "from the document.",
+             card.width - 48, FontRole::MonoSmall),
+        ui::theme::kDim, FontRole::MonoSmall);
+    canvas.text(
+        card.x + 24, card.y + 66,
+        clip("project: " + request.name + "   target: " + request.target,
+             card.width - 48, FontRole::MonoSmall),
+        ui::theme::kStats, FontRole::MonoSmall);
+    canvas.text(card.x + 24, card.y + 86, "argv (no shell):", ui::theme::kAccent,
+                FontRole::MonoSmall);
+    constexpr std::size_t kMaxArgvLines = 3;
+    int y = card.y + 106;
+    for (std::size_t index = 0; index < request.command.argv.size(); ++index) {
+        if (index == kMaxArgvLines) {
+            canvas.text(card.x + 24, y,
+                        "... (+" +
+                            std::to_string(request.command.argv.size() -
+                                           kMaxArgvLines) +
+                            " more)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            break;
+        }
+        canvas.text(card.x + 24, y,
+                    clip("  " + request.command.argv[index], card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+        y += 18;
+    }
+    if (!request.command.image.empty()) {
+        canvas.text(card.x + 24, card.y + 166,
+                    clip("image: " + request.command.image, card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kStats, FontRole::MonoSmall);
+    }
+    canvas.text(card.x + 24, card.y + 186,
+                "TRUST & RUN records the trust, builds and loads; CANCEL runs "
+                "nothing.",
+                ui::theme::kBad, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.load_confirm_trust, "TRUST & RUN",
+                        load_confirm.focus == 0);
+    draw_chooser_button(canvas, layout.load_confirm_cancel, "CANCEL",
+                        load_confirm.focus == 1);
+}
+
+bool DebuggerSurface::Impl::project_load_confirm_key(
+    const platform::Event& event) {
+    if (event.key == platform::key::Escape) {
+        project_load_confirm_cancel();
+        return true;
+    }
+    if (event.key == platform::key::Tab ||
+        event.key == platform::key::Left ||
+        event.key == platform::key::Right) {
+        load_confirm.focus = (load_confirm.focus + 1) % 2;
+        recompute_layout();
+        return true;
+    }
+    if (event.key == platform::key::Enter) {
+        if (load_confirm.focus == 0) {
+            project_load_confirm_trust();
+        } else {
+            project_load_confirm_cancel();
+        }
+        return true;
+    }
+    return true;  // the card is modal
+}
+
+void DebuggerSurface::Impl::project_load_confirm_click(
+    const platform::Event& event) {
+    if (event.button != 0) {
+        return;
+    }
+    if (layout.load_confirm_trust.contains(event.x, event.y)) {
+        project_load_confirm_trust();
+        return;
+    }
+    if (layout.load_confirm_cancel.contains(event.x, event.y)) {
+        project_load_confirm_cancel();
+    }
 }
 
 // --- External project build (Phase 4A) -------------------------------------
@@ -5408,9 +5700,12 @@ void DebuggerSurface::Impl::project_editor_run_external_build() {
     }
     editor.build_log_scroll = 0;
     editor.build_log_open = failed > 0 && !editor.build_log.empty();
-    const std::string loaded = project_editor_auto_load(target);
-    if (!loaded.empty()) {
-        editor.build_status += "; loaded " + loaded;
+    const ProjectAutoLoad loaded = project_editor_auto_load(target);
+    if (!loaded.image.empty()) {
+        editor.build_status += loaded.target == target
+                                   ? "; loaded " + loaded.image
+                                   : "; loaded " + loaded.target + " " +
+                                         loaded.image;
     }
     recompute_layout();
 }
@@ -7358,6 +7653,9 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
     }
     if (chooser_shown()) {
         draw_chooser(canvas);
+        // A LOAD/OPEN of an untrusted external project waits in front of the
+        // chooser: the user picked the document from here.
+        draw_project_load_confirm(canvas);
         return;
     }
     draw_toolbar(canvas);
@@ -7401,8 +7699,10 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
     draw_inspector(canvas);
     draw_tooltip(canvas);
     draw_settings(canvas);
-    // The BUILD ERROR popup is the topmost single-source overlay.
+    // The BUILD ERROR popup is the topmost single-source overlay; a waiting
+    // LOAD/OPEN trust decision is above it because it owns the whole input path.
     draw_build_error(canvas);
+    draw_project_load_confirm(canvas);
 }
 
 DebuggerSurface::Impl::ToolbarAction DebuggerSurface::Impl::toolbar_at(int x,
@@ -7441,6 +7741,8 @@ DebuggerSurface::Impl::ToolbarAction DebuggerSurface::Impl::toolbar_at(int x,
 
 void DebuggerSurface::Impl::activate(ToolbarAction action) {
     std::string error;
+    // Any toolbar action supersedes the previous load's target notice.
+    load_notice.clear();
     switch (action) {
     case ToolbarAction::None:
         return;
@@ -7472,18 +7774,25 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
             show_action_error(error, false);
         }
         return;
-    case ToolbarAction::Load:
+    case ToolbarAction::Load: {
         running = false;
         session->pause();
         error_text.clear();
+        const std::string before = host->active_target();
         if (host->choose_and_load(error)) {
             clear_build_error();
+            note_load_result(before);
+        } else if (project_load_confirm_begin()) {
+            // A project with an untrusted external build command: the host
+            // stopped before running it and the confirmation card owns the
+            // screen. Nothing has been built or loaded.
         } else if (!error.empty()) {
             // LOAD builds a source before loading it, so a failure can carry the
             // same build diagnostics as BUILD.
             show_action_error(error, false);
         }
         return;
+    }
     case ToolbarAction::Build:
         // On an open project BUILD opens the manager's Build tab; a single-source
         // session keeps the rebuild-and-reload meaning (docs/project-manager-plan
@@ -7768,6 +8077,10 @@ void DebuggerSurface::Impl::draw_build_error(Canvas& canvas) {
 }
 
 void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
+    if (load_confirm.visible) {
+        project_load_confirm_click(event);
+        return;
+    }
     if (editor.open) {
         project_editor_click(event);
         return;
@@ -9637,6 +9950,9 @@ bool DebuggerSurface::Impl::settings_key(const platform::Event& event) {
 
 
 bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
+    if (load_confirm.visible) {
+        return project_load_confirm_key(event);
+    }
     if (editor.open) {
         return project_editor_key(event);
     }
@@ -10369,6 +10685,26 @@ bool DebuggerSurface::project_editor_external_trusted() const {
 
 bool DebuggerSurface::project_editor_external_confirm_visible() const {
     return impl_->editor.external_confirm;
+}
+
+bool DebuggerSurface::project_load_confirm_visible() const {
+    return impl_->load_confirm.visible;
+}
+
+std::string DebuggerSurface::project_load_confirm_project() const {
+    return impl_->load_confirm.request.name;
+}
+
+std::string DebuggerSurface::project_load_confirm_target() const {
+    return impl_->load_confirm.request.target;
+}
+
+std::vector<std::string> DebuggerSurface::project_load_confirm_command() const {
+    return impl_->load_confirm.request.command.argv;
+}
+
+std::string DebuggerSurface::project_load_confirm_image() const {
+    return impl_->load_confirm.request.command.image;
 }
 
 bool DebuggerSurface::build_error_visible() const {

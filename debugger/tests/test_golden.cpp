@@ -650,3 +650,28 @@ KRDBG_TEST(golden_project_editor_external_confirm_matches_the_committed_hash) {
     CHECK(scene.surface->project_editor_external_confirm_visible());
     expect_golden("project-editor-external.hash", scene.render_hash());
 }
+
+// The LOAD/OPEN external-project confirmation card (Phase 4A): the same expanded
+// argv is shown before LOAD runs anything. The waiting request comes from the
+// fake host with fixed strings, so the hash does not depend on the checkout or an
+// installed toolchain.
+KRDBG_TEST(golden_load_external_confirm_matches_the_committed_hash) {
+    krdbg::test::TestScene scene(true);
+    krdbg::ProjectLoadConfirmation request;
+    request.pending = true;
+    request.name = "external-project";
+    request.target = "kr32";
+    request.command.available = true;
+    request.command.confirmed = false;
+    request.command.argv = {"cmake", "-DKRC=/opt/krc/bin/krc", "-P",
+                            "build.cmake"};
+    request.command.image = "out/external.kr32";
+    scene.host.next_project_load = request;
+    const krdbg::Rect load = scene.surface->layout().toolbar_load;
+    CHECK(scene.click(load.x + load.width / 2, load.y + load.height / 2));
+    CHECK(scene.surface->project_load_confirm_visible());
+    CHECK(scene.surface->project_load_confirm_command() ==
+          std::vector<std::string>({"cmake", "-DKRC=/opt/krc/bin/krc", "-P",
+                                    "build.cmake"}));
+    expect_golden("load-external-confirm.hash", scene.render_hash());
+}

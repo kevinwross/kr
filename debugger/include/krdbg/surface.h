@@ -61,6 +61,26 @@ struct ProjectExternalBuild {
     bool operator==(const ProjectExternalBuild&) const = default;
 };
 
+// A LOAD/OPEN the host stopped before running because the project document's
+// external `build` command has not been trusted in this session
+// (docs/project-manager-plan.md Phase 4A). The host resolves the project and the
+// expanded argv without executing anything and reports the waiting load here; the
+// surface draws the same TRUST & RUN / CANCEL card the project editor's Build tab
+// uses, and only confirm_project_load() runs the build and load. A cancelled or
+// refused request runs nothing and leaves the current session as it was.
+struct ProjectLoadConfirmation {
+    bool pending = false;
+    // The project's display name, as the document or its root folder names it.
+    std::string name;
+    // The enabled target the waiting load would build.
+    std::string target;
+    // The resolved external command: expanded argv, project-relative image, and
+    // `confirmed = false` until this session trusts it.
+    ProjectExternalBuild command;
+
+    bool operator==(const ProjectLoadConfirmation&) const = default;
+};
+
 // A focusable pane. `None` means no panel has focus.
 enum class SurfacePanel {
     None,
@@ -225,6 +245,12 @@ struct SurfaceLayout {
     Rect project_editor_external_panel;
     Rect project_editor_external_trust;
     Rect project_editor_external_cancel;
+    // LOAD/OPEN external-project confirmation: the same argv card and TRUST & RUN
+    // / CANCEL actions, drawn over the startup chooser or the debugger because a
+    // project LOAD needs no open editor.
+    Rect load_confirm_panel;
+    Rect load_confirm_trust;
+    Rect load_confirm_cancel;
     // Read-only build-log overlay: the complete diagnostics text, its COPY and
     // CLOSE actions, and the scrollable text area.
     Rect project_editor_log_panel;
@@ -413,6 +439,36 @@ public:
         return false;
     }
 
+    // --- Project LOAD trust and target coherence -----------------------------
+    //
+    // A LOAD/OPEN of a `.krproj` whose project declares an external build
+    // command is not a plain load: the command is arbitrary code from a document,
+    // so the host stops at the same trust boundary the project editor uses. It
+    // resolves the project and the expanded argv without running anything and
+    // reports the waiting request through pending_project_load(); the surface
+    // shows the TRUST & RUN / CANCEL card. confirm_project_load() records the
+    // trust and completes the build/load; cancel_project_load() drops the request
+    // and runs nothing. The host still refuses to execute an unconfirmed command
+    // if a caller invokes load_path() directly.
+    virtual ProjectLoadConfirmation pending_project_load() const { return {}; }
+    virtual bool confirm_project_load(std::string& error) {
+        error = "project loads are not available in this host";
+        return false;
+    }
+    virtual void cancel_project_load() {}
+
+    // The VM target of the program on screen: empty when nothing has fixed a
+    // machine or the host keeps no target selection. The surface reads it to
+    // select the loaded target in the project editor; the demo host derives the
+    // window title and the settings target section from the same value.
+    virtual std::string active_target() const { return {}; }
+    // A successful build loaded another target's image (the selected target
+    // failed and another requested target succeeded) or the load switched
+    // machine. The host makes `target` the active target so the window title and
+    // the settings target section name the image on screen. Empty never
+    // switches, and a successful selected target does not call this.
+    virtual void note_active_target(const std::string& /*target*/) {}
+
     // Load the image a successful project build reported (auto-load after a
     // build). A host without a load path reports the failure; the build result
     // itself is kept either way. The default forwards to load_path().
@@ -530,6 +586,18 @@ public:
     [[nodiscard]] bool project_editor_external_trusted() const;
     // True while the external command's TRUST & RUN / CANCEL card is up.
     [[nodiscard]] bool project_editor_external_confirm_visible() const;
+
+    // --- LOAD/OPEN external-project confirmation -----------------------------
+    // True while a LOAD/OPEN of a `.krproj` waits on the TRUST & RUN / CANCEL
+    // card for its external build command. The card shows the project name, the
+    // enabled target and the expanded argv exactly as the host resolved them,
+    // without running anything; the image is the project-relative artifact the
+    // command writes.
+    [[nodiscard]] bool project_load_confirm_visible() const;
+    [[nodiscard]] std::string project_load_confirm_project() const;
+    [[nodiscard]] std::string project_load_confirm_target() const;
+    [[nodiscard]] std::vector<std::string> project_load_confirm_command() const;
+    [[nodiscard]] std::string project_load_confirm_image() const;
 
     // The single-source BUILD ERROR popup: whether it is open, the complete
     // failed build text it retains (the host error followed by the compiler and

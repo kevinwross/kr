@@ -3043,8 +3043,11 @@ KRDBG_TEST(surface_project_editor_debug_returns_to_the_surface_after_build) {
     CHECK(!scene.surface->project_editor_visible());
 }
 
-// A Build All whose active target failed still loads another successful target,
-// rather than leaving the debugger empty after a usable image was produced.
+// A Build All whose selected target failed still loads another successful
+// target, rather than leaving the debugger empty after a usable image was
+// produced. The fallback load fixes another machine, so the active target, the
+// status and the editor's Target selection all name the loaded image: the demo
+// window title and settings target section derive from the same active target.
 KRDBG_TEST(surface_project_editor_build_all_loads_a_successful_fallback_target) {
     EditorScene fixture;
     const krdbg::project::LoadResult loaded =
@@ -3062,8 +3065,42 @@ KRDBG_TEST(surface_project_editor_build_all_loads_a_successful_fallback_target) 
     CHECK(scene.host.last_loaded_image.find("kr232") != std::string::npos);
     const std::string status = scene.surface->project_editor_build_status();
     CHECK(status.find("1 ok, 1 failed") != std::string::npos);
-    CHECK(status.find("loaded .krdbg/build/kr232/debug/") !=
+    // The status names the loaded target, not just a path that contains it.
+    CHECK(status.find("loaded kr232 .krdbg/build/kr232/debug/") !=
           std::string::npos);
+    // The active target follows the image on screen (window title, settings
+    // target section), and the editor's Target selection agrees with it.
+    CHECK_EQ(scene.host.note_active_target_calls, 1);
+    CHECK_EQ(scene.host.last_note_active_target, std::string("kr232"));
+    CHECK_EQ(scene.host.active_target_value, std::string("kr232"));
+    click_editor_tab(scene, 3);
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
+             std::string("target: kr232   (click to switch target)"));
+}
+
+// A successful selected target never switches: no active-target hand-off, and
+// the editor keeps presenting the target it built. This is the guard against a
+// silent switch the user did not ask for.
+KRDBG_TEST(surface_project_editor_build_all_does_not_switch_a_successful_target) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 4);
+    click_rect(scene, scene.surface->layout().project_editor_build_all);
+    CHECK_EQ(scene.host.load_project_image_calls, 1);
+    CHECK_EQ(scene.host.note_active_target_calls, 0);
+    CHECK(scene.host.active_target_value.empty());
+    CHECK_EQ(scene.surface->project_editor_build_status(),
+             std::string("build: 2 ok, 0 failed; loaded "
+                         ".krdbg/build/kr32/debug/editor-project.kr32"));
+    click_editor_tab(scene, 3);
+    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
+             std::string("target: kr32   (click to switch target)"));
 }
 
 // ---------------------------------------------------------------------------
@@ -3215,6 +3252,163 @@ KRDBG_TEST(surface_project_editor_external_build_failure_and_refused_trust) {
           std::string::npos);
     CHECK_EQ(scene.surface->project_editor_build_status(),
              std::string("external: the command did not run"));
+}
+
+// ---------------------------------------------------------------------------
+// LOAD/OPEN external project trust (docs/project-manager-plan.md Phase 4A).
+//
+// LOAD/OPEN accepts a `.krproj`. When that document's project declares an
+// external build command, the command is arbitrary code, so the host resolves its
+// argv without running it and reports the waiting load. The surface shows the same
+// TRUST & RUN / CANCEL card the project editor uses; only TRUST & RUN builds and
+// loads. CANCEL (or Escape) runs nothing and leaves the loaded program untouched.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The waiting load the demo host reports for a picked `.krproj` with an untrusted
+// external build command: name, enabled target, expanded argv and image, no trust.
+krdbg::ProjectLoadConfirmation staged_external_project_load() {
+    krdbg::ProjectLoadConfirmation request;
+    request.pending = true;
+    request.name = "external-project";
+    request.target = "kr32";
+    request.command.available = true;
+    request.command.confirmed = false;
+    request.command.argv = {"cmake", "-DKRC=/tool/krc", "-DKRLD=/tool/krld",
+                            "-P", "build.cmake"};
+    request.command.image = "build/external.kr32";
+    return request;
+}
+
+// Stages the request and clicks the toolbar's LOAD; the host stops before
+// building and the surface must be showing the confirmation card.
+void begin_staged_project_load(krdbg::test::TestScene& scene) {
+    scene.host.next_project_load = staged_external_project_load();
+    const int builds = scene.host.build_project_external_calls;
+    const int loads = scene.host.load_project_image_calls;
+    click_rect(scene, scene.surface->layout().toolbar_load);
+    CHECK(scene.surface->project_load_confirm_visible());
+    // The card is display-only: resolving the command ran nothing.
+    CHECK_EQ(scene.host.build_project_external_calls, builds);
+    CHECK_EQ(scene.host.load_project_image_calls, loads);
+}
+
+} // namespace
+
+KRDBG_TEST(surface_load_external_project_confirms_then_builds_and_loads) {
+    krdbg::test::TestScene scene(true);
+    const std::string program_before = scene.surface->program_info().name;
+    begin_staged_project_load(scene);
+
+    // The card shows exactly the argv and image the host resolved; the session's
+    // program is still the one that was on screen.
+    CHECK_EQ(scene.surface->project_load_confirm_project(),
+             std::string("external-project"));
+    CHECK_EQ(scene.surface->project_load_confirm_target(), std::string("kr32"));
+    CHECK(scene.surface->project_load_confirm_command() ==
+          std::vector<std::string>({"cmake", "-DKRC=/tool/krc",
+                                    "-DKRLD=/tool/krld", "-P", "build.cmake"}));
+    CHECK_EQ(scene.surface->project_load_confirm_image(),
+             std::string("build/external.kr32"));
+    CHECK_EQ(scene.surface->program_info().name, program_before);
+    CHECK(!scene.surface->layout().load_confirm_trust.empty());
+    CHECK(!scene.surface->layout().load_confirm_cancel.empty());
+
+    // TRUST & RUN: the host records the trust the surface collected, builds and
+    // loads; the card closes and the status names the loaded target.
+    click_rect(scene, scene.surface->layout().load_confirm_trust);
+    CHECK(!scene.surface->project_load_confirm_visible());
+    CHECK_EQ(scene.host.confirm_project_load_calls, 1);
+    CHECK_EQ(scene.host.build_project_external_calls, 1);
+    CHECK_EQ(scene.host.load_project_image_calls, 1);
+    CHECK_EQ(scene.host.active_target_value, std::string("kr32"));
+    CHECK(scene.surface->status_text().find("loaded kr32") != std::string::npos);
+}
+
+KRDBG_TEST(surface_load_external_project_cancel_runs_nothing) {
+    krdbg::test::TestScene scene(true);
+    const std::string program_before = scene.surface->program_info().name;
+    begin_staged_project_load(scene);
+
+    // CANCEL: the host drops the waiting request; no trust, build or load.
+    click_rect(scene, scene.surface->layout().load_confirm_cancel);
+    CHECK(!scene.surface->project_load_confirm_visible());
+    CHECK_EQ(scene.host.cancel_project_load_calls, 1);
+    CHECK_EQ(scene.host.confirm_project_load_calls, 0);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK_EQ(scene.host.load_project_image_calls, 0);
+    CHECK_EQ(scene.surface->program_info().name, program_before);
+    CHECK(scene.surface->program_info().loaded);
+
+    // Escape cancels the same way, so a keyboard user never runs the command by
+    // accident.
+    begin_staged_project_load(scene);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_load_confirm_visible());
+    CHECK_EQ(scene.host.cancel_project_load_calls, 2);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK_EQ(scene.host.load_project_image_calls, 0);
+
+    // Tab moves the focus to CANCEL; Enter then takes that action.
+    begin_staged_project_load(scene);
+    CHECK(scene.send_key(krdbg::platform::key::Tab));
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK(!scene.surface->project_load_confirm_visible());
+    CHECK_EQ(scene.host.cancel_project_load_calls, 3);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+}
+
+KRDBG_TEST(surface_load_external_project_refused_trust_runs_nothing) {
+    krdbg::test::TestScene scene(true);
+    begin_staged_project_load(scene);
+
+    // The host refuses to record the trust; the card closes with the reason and
+    // the command still never ran.
+    scene.host.confirm_project_load_ok = false;
+    scene.host.confirm_project_load_error = "the command cannot be trusted";
+    click_rect(scene, scene.surface->layout().load_confirm_trust);
+    CHECK(!scene.surface->project_load_confirm_visible());
+    CHECK_EQ(scene.host.confirm_project_load_calls, 1);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK_EQ(scene.host.load_project_image_calls, 0);
+    CHECK(!scene.host.pending_load.pending);
+    CHECK(scene.surface->status_text().find("cannot be trusted") !=
+          std::string::npos);
+    CHECK(scene.surface->program_info().loaded);
+}
+
+// A host that refuses an unconfirmed command without a confirmable request (a
+// direct load call) reports a plain LOAD failure; the surface must not invent a
+// confirmation card it cannot complete.
+KRDBG_TEST(surface_load_external_project_direct_refusal_shows_no_card) {
+    krdbg::test::TestScene scene(true);
+    scene.host.load_error =
+        "the external build command has not been trusted in this session";
+    click_rect(scene, scene.surface->layout().toolbar_load);
+    CHECK(!scene.surface->project_load_confirm_visible());
+    CHECK(scene.surface->status_text().find("has not been trusted") !=
+          std::string::npos);
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+}
+
+// The same confirmation is on the startup chooser's OPEN IMAGE path, which LOAD
+// shares: the card is drawn in front of the chooser and the chooser survives a
+// cancel.
+KRDBG_TEST(surface_chooser_open_external_project_confirms_before_loading) {
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    CHECK(scene.surface->chooser_visible());
+    scene.host.next_project_load = staged_external_project_load();
+    click_rect(scene, scene.surface->layout().chooser_open_image);
+    CHECK(scene.surface->project_load_confirm_visible());
+    CHECK(scene.surface->chooser_visible());
+    CHECK_EQ(scene.surface->project_load_confirm_command().size(), 5U);
+
+    click_rect(scene, scene.surface->layout().load_confirm_trust);
+    CHECK(!scene.surface->project_load_confirm_visible());
+    CHECK_EQ(scene.host.confirm_project_load_calls, 1);
+    CHECK_EQ(scene.host.build_project_external_calls, 1);
 }
 
 // Clicking a target row (outside its checkbox) selects that target's override

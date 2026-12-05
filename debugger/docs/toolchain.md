@@ -90,6 +90,23 @@ The active model filter is selected by default, so a kr232 session starts on
 its own image type while C, C++ and assembly sources remain one choice away.
 Linux uses the same filter order through `zenity` (with a `kdialog` fallback).
 
+## Project documents on LOAD
+
+The picker also accepts `project.krproj`. A project LOAD opens the document,
+builds the active (or first enabled) target through the project builder, and
+loads the image with the project root as the source root, so relative KDBG paths
+resolve. The build needs the installed tools: pass `--toolchain <prefix>` or set
+`KRDBG_KRC_PREFIX`; an interactive session resolves the launch `--toolchain`
+prefix for its project actions too.
+
+A project whose document declares an external `build` command is arbitrary code,
+so LOAD/OPEN does not run it silently. The host resolves the expanded argv (no
+shell) and reports the waiting load; the surface shows the same TRUST & RUN /
+CANCEL card the project editor's Build tab uses. TRUST & RUN records the session
+trust, builds and loads; CANCEL runs nothing. A host asked to load the project
+without that confirmation refuses the command and reports why — the builder-level
+refusal is the same one `docs/projects.md` describes for the editor.
+
 ## Build recipes
 
 - KR32 C/C++: `krc --target=kr32 --sysroot=<prefix>/share/krc/sysroot -O0 -c

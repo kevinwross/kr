@@ -33,7 +33,16 @@ RECENT FILES
   behaviour: they call `IHostServices::choose_and_load()`. The LOAD picker also
   accepts a `.krproj` file: the host opens that project, builds its preferred or
   first buildable enabled target, and loads the resulting image with the project
-  root as the source root.
+  root as the source root. A project document whose `build` section names an
+  external command is arbitrary code, so LOAD/OPEN stops at the same trust
+  boundary as the project editor's Build tab: the host resolves the expanded argv
+  without running it and reports the waiting load through
+  `pending_project_load()`; the surface draws the TRUST & RUN / CANCEL card
+  (project name, enabled target, argv, image) over the chooser or debugger. Only
+  `confirm_project_load()` records the trust and completes the build and load;
+  CANCEL (or Escape) calls `cancel_project_load()`, runs nothing and leaves the
+  current program on screen. A host called directly still refuses an unconfirmed
+  external command. A native project keeps the direct build-and-load path.
 - **OPEN PROJECT** or `P` calls `open_project_dialog()`. The host owns the folder
   picker, discovery and validation. A cancelled picker is not an error; a failed
   open is reported inside the card (`chooser_message()`), so the user stays on
@@ -182,13 +191,18 @@ build root: .krdbg/build
   failure kept is named in the row. Build is blocked while the draft has field
   errors. A successful build auto-loads the image it produced through the
   normal host load path, so BUILD/BUILD ALL reach the state a `--build` CLI run
-  does. The active target's image is preferred; if the active target failed
-  while another requested target succeeded, that successful image is loaded
-  instead of leaving the debugger empty. BUILD ALL still reports every target,
-  a failed build loads nothing, and CLEAN loads nothing and keeps its per-target
-  clean rows. The project root is used as the source root for a project-built
-  image even when the project was opened interactively, so relative debug paths
-  resolve. If the document declares an external `build` command,
+  does. The selected target's image is preferred; if it failed while another
+  requested target succeeded, that successful image is loaded instead of leaving
+  the debugger empty. A fallback load fixed a different machine, so it also makes
+  the loaded target the active one (`active_target()`/`note_active_target()`) and
+  selects it in the Target row: the window title, the settings target section,
+  the status (`loaded <target> <path>`) and the editor's Target selection then
+  name the image on screen. A successful selected target never switches. BUILD
+  ALL still reports every target, a failed build loads nothing, and CLEAN loads
+  nothing and keeps its per-target clean rows. The project root is used as the
+  source root for a project-built image even when the project was opened
+  interactively, so relative debug paths resolve. If the document declares an
+  external `build` command,
   an **EXTERNAL BUILD** button appears beside the native actions and the resolved
   argv is displayed on the tab without running it. Pressing it opens a
   confirmation card that lists the expanded argv and the image the command
@@ -232,6 +246,8 @@ the `override` keyword, though adding it there is welcome):
 | BUILD-tab external command display | `project_external_build(project, location, command, error)` |
 | EXTERNAL BUILD confirmation TRUST & RUN | `confirm_project_external_build(project, location, error)`, then `build_project_external(project, location, target, results, error)` |
 | after a successful native/external build | `load_project_image(image, error)` |
+| LOAD/OPEN external-project trust | `pending_project_load()` (the resolved argv to display), then `confirm_project_load(error)` or `cancel_project_load()` |
+| loaded-image target coherence | `active_target()` (the machine on screen), `note_active_target(target)` after a fallback build load |
 
 The host keeps the native folder pickers (`platform::open_folder_dialog`), the
 recent-root store and its persistence; the surface keeps layout, drawing, the
@@ -265,8 +281,15 @@ Interaction rows in [`tests/test_surface.cpp`](../tests/test_surface.cpp):
 - `surface_project_editor_save_as_refuses_an_escaping_source`
 - `surface_project_editor_libraries_edit_manual_lists_and_link_order`
 - `surface_project_editor_build_status_and_last_good_image`
+- `surface_project_editor_build_all_loads_a_successful_fallback_target`
+- `surface_project_editor_build_all_does_not_switch_a_successful_target`
 - `surface_project_editor_external_build_confirms_then_runs_and_loads`
 - `surface_project_editor_external_build_failure_and_refused_trust`
+- `surface_load_external_project_confirms_then_builds_and_loads`
+- `surface_load_external_project_cancel_runs_nothing`
+- `surface_load_external_project_refused_trust_runs_nothing`
+- `surface_load_external_project_direct_refusal_shows_no_card`
+- `surface_chooser_open_external_project_confirms_before_loading`
 
 Golden rows in [`tests/test_golden.cpp`](../tests/test_golden.cpp):
 `chooser.hash`, `chooser-projects.hash`, `wizard-project.hash`,
@@ -274,9 +297,9 @@ Golden rows in [`tests/test_golden.cpp`](../tests/test_golden.cpp):
 `project-editor-general.hash`, `project-editor-sources.hash`,
 `project-editor-targets.hash`, `project-editor-target-sources.hash`,
 `project-editor-libraries.hash`, `project-editor-build.hash`,
-`project-editor-confirm.hash`, `project-editor-external.hash` (plus the
-per-platform `-linux` variants). The `project-editor-target-sources.hash` frame
-is the Targets tab with one addition, one exclusion and the derived effective
-set. The wizard and editor goldens use a fixed folder under the test build tree
-and show a folder by its last two path components, so no absolute checkout path
-enters a hash.
+`project-editor-confirm.hash`, `project-editor-external.hash`,
+`load-external-confirm.hash` (plus the per-platform `-linux` variants). The
+`project-editor-target-sources.hash` frame is the Targets tab with one addition,
+one exclusion and the derived effective set. The wizard and editor goldens use a
+fixed folder under the test build tree and show a folder by its last two path
+components, so no absolute checkout path enters a hash.

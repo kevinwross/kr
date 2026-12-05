@@ -654,7 +654,10 @@ public:
     // report the current reason rather than a stale one.
     bool project_toolchain(krdbg::host::ToolchainPaths& paths,
                            std::string& error) const {
-        std::string prefix = environment_value("KRDBG_KRC_PREFIX");
+        std::string prefix = launch_toolchain_prefix_;
+        if (prefix.empty()) {
+            prefix = environment_value("KRDBG_KRC_PREFIX");
+        }
         if (prefix.empty()) {
             prefix = krdbg::embed::default_toolchain_prefix();
         }
@@ -887,6 +890,85 @@ public:
         return load_callback(image, error);
     }
 
+    // --- Project LOAD external trust (Phase 4A) ------------------------------
+    //
+    // LOAD/OPEN of a `.krproj` runs the same trust boundary as the editor's
+    // Build tab: the load path resolves the document and the expanded argv,
+    // records the waiting request and refuses to build. The surface shows the
+    // TRUST & RUN / CANCEL card and calls confirm_project_load(), which records
+    // the trust exactly as the editor does and then re-runs the load through the
+    // normal path. A direct load_path() call with no confirmation therefore still
+    // runs nothing: the builder refuses the unconfirmed command.
+    bool external_build_trusted(const std::string& root) const {
+        return confirmed_external_roots_.find(root) !=
+               confirmed_external_roots_.end();
+    }
+
+    void record_pending_project_load(
+        const std::string& document, const krdbg::project::Project& project,
+        const krdbg::project::ProjectLocation& location,
+        const std::string& target,
+        const krdbg::ProjectExternalBuild& command) {
+        PendingProjectLoad pending;
+        pending.document = document;
+        pending.project = project;
+        pending.location = location;
+        pending.confirmation.pending = true;
+        pending.confirmation.name =
+            krdbg::project::resolve_name(project, location.root);
+        pending.confirmation.target = target;
+        pending.confirmation.command = command;
+        pending.confirmation.command.confirmed = false;
+        pending_project_load_ = std::move(pending);
+    }
+
+    krdbg::ProjectLoadConfirmation pending_project_load() const override {
+        return pending_project_load_.has_value()
+                   ? pending_project_load_->confirmation
+                   : krdbg::ProjectLoadConfirmation{};
+    }
+
+    bool confirm_project_load(std::string& error) override {
+        if (!pending_project_load_.has_value()) {
+            error = "no project load is waiting for confirmation";
+            return false;
+        }
+        // Record the trust with the same call the editor uses, then let the
+        // normal load path build and load with the command now confirmed.
+        const PendingProjectLoad pending = std::move(*pending_project_load_);
+        pending_project_load_.reset();
+        if (!confirm_project_external_build(pending.project, pending.location,
+                                            error)) {
+            return false;
+        }
+        if (!load_callback) {
+            error = "this host has no image load path";
+            return false;
+        }
+        return load_callback(pending.document, error);
+    }
+
+    void cancel_project_load() override { pending_project_load_.reset(); }
+
+    // The hand-off that keeps the loaded image and the UI coherent: after a
+    // fallback build loaded another target's image, the active target follows the
+    // image, so the window title and the settings target section name the machine
+    // on screen.
+    std::string active_target() const override { return active_target_; }
+
+    void note_active_target(const std::string& target) override {
+        if (target.empty() || target == active_target_) {
+            return;
+        }
+        std::string error;
+        const std::string seed = !opened_location_.root.empty()
+                                     ? opened_location_.root
+                                     : project_directory_;
+        if (!activate_target(target, seed, error)) {
+            show_error("settings: " + error);
+        }
+    }
+
     bool choose_and_load(std::string& error) override {
         if (!load_callback) {
             error = "LOAD needs a host-provided path";
@@ -979,7 +1061,11 @@ public:
         active_target_ = std::move(target_id);
         authoritative_target_ = std::move(target_id);
     }
-    const std::string& active_target() const { return active_target_; }
+    // The toolchain prefix `--toolchain` named. The interactive project actions
+    // use it first, so they resolve the same tools the command line would.
+    void set_toolchain_prefix(std::string prefix) {
+        launch_toolchain_prefix_ = std::move(prefix);
+    }
 
     // Reads the user document and the project document the seed path names. A
     // missing file is not an error; a malformed one is. Documents are parsed
@@ -1135,6 +1221,20 @@ public:
     // session (Phase 4A). Session-scoped on purpose: a document's command is
     // arbitrary code and a new session means a new consent.
     std::set<std::string> confirmed_external_roots_;
+    // The LOAD/OPEN a `.krproj` is waiting on: the picked document, its resolved
+    // project/location (the trust key and re-run inputs) and what the confirmation
+    // card displays. Empty when no load is waiting.
+    struct PendingProjectLoad {
+        std::string document;
+        krdbg::project::Project project;
+        krdbg::project::ProjectLocation location;
+        krdbg::ProjectLoadConfirmation confirmation;
+    };
+    std::optional<PendingProjectLoad> pending_project_load_;
+    // The toolchain prefix the demo was launched with (`--toolchain`), so an
+    // interactive project action resolves the same krc/krld/sysroot a command-line
+    // build would. Empty keeps the environment/embedded default.
+    std::string launch_toolchain_prefix_;
     krdbg::project::ProjectHost projects_;
     std::function<bool(const std::string&, std::string&)> load_callback;
     std::function<bool(std::string&)> reload_callback;
@@ -2138,6 +2238,9 @@ int run(std::span<const std::string_view> arguments) {
             return 1;
         }
     }
+    // Interactive project actions (Build tab, external confirmation) resolve the
+    // same tools the command line named, not just the environment's prefix.
+    host.set_toolchain_prefix(toolchain_prefix);
 
     const auto set_program = [&surface](const std::string& path,
                                         const std::string& name,
@@ -2153,6 +2256,9 @@ int run(std::span<const std::string_view> arguments) {
             error = "empty load path";
             return false;
         }
+        // A new load supersedes any earlier wait for external-build trust; the
+        // superseded request is dropped rather than left to surface later.
+        host.cancel_project_load();
         std::string lower = path;
         std::transform(lower.begin(), lower.end(), lower.begin(),
                        [](unsigned char ch) {
@@ -2182,27 +2288,30 @@ int run(std::span<const std::string_view> arguments) {
         };
         std::string target_name;
         if (project_file) {
-            // LOAD accepts a project document: open it, choose the active
-            // enabled target, build natively, and continue with the resulting
-            // image through the normal adapter path.
-            if (!host.open_project(path, error)) {
+            // LOAD accepts a project document. The document is resolved first,
+            // without touching the session, so an external build command that
+            // this session has not trusted can be handed to the surface's
+            // confirmation card instead of silently failing: nothing is opened,
+            // built or loaded until TRUST & RUN. A native project (or an already
+            // trusted external one) keeps the direct build path below.
+            const krdbg::project::LoadResult resolved =
+                krdbg::project::load_project(path);
+            if (!resolved.ok) {
+                error = krdbg::project::first_project_error(
+                    resolved.diagnostics);
+                if (error.empty()) {
+                    error = "cannot load project " + path;
+                }
                 return false;
             }
-            const std::optional<krdbg::project::Project>& project =
-                host.opened_project();
-            if (!project.has_value() ||
-                host.opened_project_location().root.empty()) {
-                error = "cannot open project " + path;
-                return false;
-            }
-            const krdbg::project::ProjectLocation& location =
-                host.opened_project_location();
             target_name = options.build_target_set ? options.build_target
                                                    : host.active_target();
-            if (project->targets.find(target_name) == project->targets.end()) {
+            if (resolved.project.targets.find(target_name) ==
+                resolved.project.targets.end()) {
                 target_name.clear();
                 for (const std::string& id : krdbg::project::target_ids()) {
-                    if (project->targets.find(id) != project->targets.end()) {
+                    if (resolved.project.targets.find(id) !=
+                        resolved.project.targets.end()) {
                         target_name = id;
                         break;
                     }
@@ -2217,6 +2326,52 @@ int run(std::span<const std::string_view> arguments) {
                         "or KRDBG_KRC_PREFIX";
                 return false;
             }
+            const bool external = resolved.project.build.has_value();
+            const bool external_confirmed =
+                !external || options.trust_external_build ||
+                host.external_build_trusted(resolved.location.root);
+            if (external && !external_confirmed) {
+                // Resolve the argv the user is about to trust; the host stores
+                // the waiting load and refuses it until confirm_project_load().
+                krdbg::ProjectExternalBuild command;
+                std::string resolve_error;
+                if (!host.project_external_build(resolved.project,
+                                                 resolved.location, command,
+                                                 resolve_error)) {
+                    error = resolve_error.empty()
+                                ? "cannot resolve the project's external build "
+                                  "command"
+                                : resolve_error;
+                    return false;
+                }
+                if (!command.available || command.argv.empty()) {
+                    error = "the project declares no runnable external build "
+                            "command";
+                    return false;
+                }
+                host.record_pending_project_load(path, resolved.project,
+                                                 resolved.location, target_name,
+                                                 command);
+                error = "the external build command has not been trusted in this "
+                        "session";
+                return false;
+            }
+            // The document is loadable and trusted: open it and build the
+            // selected target. A native build falls back through the other
+            // enabled targets; an external command is project-wide and names one
+            // image, so it has no fallback.
+            if (!host.open_project(path, error)) {
+                return false;
+            }
+            const std::optional<krdbg::project::Project>& project =
+                host.opened_project();
+            if (!project.has_value() ||
+                host.opened_project_location().root.empty()) {
+                error = "cannot open project " + path;
+                return false;
+            }
+            const krdbg::project::ProjectLocation& location =
+                host.opened_project_location();
             std::vector<std::string> candidates{target_name};
             if (!project->build.has_value()) {
                 for (const std::string& id : krdbg::project::target_ids()) {
@@ -2233,8 +2388,7 @@ int run(std::span<const std::string_view> arguments) {
                 krdbg::host::ProjectBuildOptions build_options;
                 build_options.target = candidate;
                 build_options.source_root = location.root;
-                build_options.external_command_confirmed =
-                    options.trust_external_build;
+                build_options.external_command_confirmed = external_confirmed;
                 built = builder.build(*project, location, build_options);
                 if (built.ok) {
                     target_name = candidate;
