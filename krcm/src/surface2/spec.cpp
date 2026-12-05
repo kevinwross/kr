@@ -70,16 +70,14 @@ constexpr OptionSpec value_enum(std::string_view name,
                       repeatable, values, {}, supports};
 }
 
-constexpr std::array<CommandSpec, 5> kCommands{{
+constexpr std::array<CommandSpec, 4> kCommands{{
     {"vm", kAll, "<image>", "run an image"},
     {"dis", kAll, "<image>", "disassemble an image, no execution"},
     {"size", kAll, "<image>", "section table: name, address, size, alignment, entry, base"},
-    {"os", bit(VmId::Kr32), "[<kernel>]", "boot KR32OS (embedded or BIOS+kernel)"},
-    {"dbg", kAll, "[<image>|os]",
-     "debug an image (or, on kr32, the embedded OS) in the krdbg window"},
+    {"dbg", kAll, "[<image>]", "debug an image in the krdbg window"},
 }};
 
-constexpr std::array<OptionSpec, 49> kOptions{{
+constexpr std::array<OptionSpec, 48> kOptions{{
     // 4.1 Load.
     value("--base", ValueType::Address, "per-VM",
           vms(implemented(), not_applicable("kr216 images are self-addressed"),
@@ -87,9 +85,6 @@ constexpr std::array<OptionSpec, 49> kOptions{{
     flag("--flat", "off",
          vms(implemented(), not_applicable("kr216 images carry their own addresses"),
              implemented())),
-    value("--bios", ValueType::Path, "embedded",
-          vms(implemented(), not_applicable("kr216 boots a self-contained image"),
-              not_applicable("kr232 has no BIOS"))),
     value("--user", ValueType::Path, "none",
           vms(not_applicable("kr32 has no user image"),
               not_applicable("kr216 has no user image"), implemented())),

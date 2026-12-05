@@ -45,7 +45,8 @@ Related documents, each the owner of its subject:
 
 KR32 ships as one executable, `kr32.exe` on Windows and `kr32` on Linux, that
 contains the emulator, the disassembler, the debugger, the DAP server, the
-shell, the host file services, and the embedded KR32OS images. The default
+shell and the host file services. The KR32OS sources are retained for future OS
+work but are not built, embedded or loaded by this executable. The default
 Windows build links SDL2 into that executable, so `SDL2.dll` is a load-time
 dependency of every command; only the windowed debugger opens a window, and a
 build configured with `KR32_BUILD_UI=OFF` has no SDL2 dependency at all.
@@ -60,7 +61,7 @@ loads.
 The presets are the supported build commands. Windows writes the result to
 `build\windows-msvc\Debug\kr32.exe`; Linux to
 `build/linux-gcc-debug/kr32`. The configure needs the krc package prefix,
-because the embedded OS images and the test images are built with it:
+because the test images are built with it:
 
 ```powershell
 # Windows (CMake and ctest are not on PATH in a plain PowerShell)
@@ -87,7 +88,6 @@ preset, and it builds with the UI off.
 | `version` | print the version tuple |
 | `help` | print the command list |
 | `vm <file>` / `run <file>` | load and execute a `.kr32` image or a flat image |
-| `os [kernel]` | boot KR32OS with a BIOS and kernel |
 | `dis <image>` | disassemble a raw image |
 | `size <image.kr32>` | print section sizes, entry, and base |
 | `debug <image.kr32>` | dump the parsed debug records |
@@ -213,9 +213,6 @@ stderr so stdout stays the guest stream.
 | Option | Meaning |
 | --- | --- |
 | `--base <addr>` | load address and initial `PC` for a flat image |
-| `--bios <rom>` | load a flat BIOS into ROM and reset to it instead of running the image |
-| `--os [kernel]` | boot the OS path (§2.5) |
-| `--embedded` | with `--os`, use the images built into `kr32.exe` |
 | `--ram-size <bytes>` | RAM size, default `0x0800_0000` (128 MiB) |
 | `--max-steps <n>` | instruction budget, default `1_000_000`; `0` runs until the machine stops |
 | `--trace` | print `0xPC: 0xWORD` before each instruction |
@@ -232,36 +229,18 @@ stderr so stdout stays the guest stream.
 `--base` does not move the stack; the stack is always at the top of RAM. Keep
 the image well below `RAM base + RAM size`.
 
-### 2.5 Booting KR32OS
+### 2.5 KR32OS sources
 
-```powershell
-& $KR32 os                       # embedded BIOS and kernel
-& $KR32 os --embedded            # same, stated explicitly
-& $KR32 os build\windows-msvc\os-images\kernel.kr32 --bios build\windows-msvc\os-images\bios.kr32
-& $KR32 gui --os
-```
-
-`os` loads the kernel at `0x0002_0000` and the BIOS into ROM at `0xFFFF_0000`,
-resets the core, writes the 14-word boot-info block at `0x0003_F000`, puts its
-address in `R2`, and starts the BIOS. Kernel and BIOS must both be `.kr32` or
-both be raw; the pair is judged by the file header, not the extension.
-
-With no explicit kernel the image is resolved from `KR32OS_BIN`, then
-`kr32os/build/<platform>/`, then the executable's own directory, then the
-embedded pair. `KR32OS_BIOS` and the kernel's sibling `bios.kr32`/`bios.bin`
-cover the BIOS. `--embedded` refuses to combine with an explicit image. A raw
-kernel's metadata supplies the initrd offset and size; a container kernel is
-measured from its allocated sections.
-
-The embedded pair is built from `kr32os/` by the configure, with `krc`, into
-`build/<preset>/os-images`; it is a build product, not a checked-in fixture.
+`kr32` has no OS or BIOS boot command. The guest OS sources remain under
+`kr32os/` for future development, and a standalone `kr32os/build.ps1` or
+`build.sh` can still compile them; the normal configure and command line neither
+build nor load them.
 
 ### 2.6 Debugging front ends
 
 `kr32 gui <file.kr32>` opens the windowed debugger, and `kr32 gui <source.c>`
 compiles and links the source with krc first. `kr32 gui --headless --screenshot
-out.ppm <image>` renders one frame without a window; `kr32 gui --os` loads the
-kernel and BIOS debug records together. `kr32 dap --stdio <file.kr32>` or `kr32
+out.ppm <image>` renders one frame without a window. `kr32 dap --stdio <file.kr32>` or `kr32
 dap --port 4711 <file.kr32>` serves the Debug Adapter Protocol. A raw image has
 no sections or debug records, so these load a `.kr32` executable. See
 [HowToDebugUsingKR32.md](../HowToDebugUsingKR32.md) and [ui.md](ui.md).

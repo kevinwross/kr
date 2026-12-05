@@ -49,23 +49,18 @@ unit rows carry CTest's `unit` label, so `ctest -L unit` runs every one of them.
 | `kr32_version`, `kr32_help`, `kr32_help_command`, `kr32_dump_schema` | The version string, the command list, per-command help, and the surface-2 schema dump |
 | `kr32_run_c_*`, `kr32_build_c_*`, `kr32_run_cxx_*` | The krc-built example images run to their expected output |
 | `kr32_run_c_hello_zero_budget` | A zero step budget halts the hello image |
-| `kr32_display_screenshot`, `kr32_dump_frame_hash`, `kr32_display_window_smoke` | Presentation (G-002): the guest frame is presented, written as PPM, and hashed |
 | `kr32_display_device`, `kr32_display_line_editor`, `kr32_display_input_keys` | The common display ABI (G-023) under `kr32 vm`: commands and statuses, scripted line editor, and raw keys, read back with `--dump display` |
-| `kr32_os_display_syscall`, `kr32_os_display_screen` | The common display ABI from KR32OS user mode through kernel vector 79: the program's status marker and the rendered screen |
 | `kr32_trap_*` | Fault reports: the access shape, the labelled instruction, the caller chain, and the frameless scan |
-| `kr32_dbg_headless_image`, `kr32_dbg_headless_os` | The in-VM debugger surface in headless mode |
+| `kr32_dbg_headless_image` | The in-VM debugger surface in headless mode |
 | `kr32_app` | The surface-2 application: every declared option is consumed and each command runs in process |
 | `kr32_unknown_option`, `kr32_na_option`, `kr32_missing_image` | The CLI rejection shapes |
 | `kr32_vm_disassembly`, `kr32_dis_command`, `kr32_size_command` | `vm --dump disassembly`, `dis`, and `size` |
 | `kr32_host_smoke` | Host file services through a krc-built image |
-| `kr32_run_os_embedded`, `kr32_run_os_fixture`, `kr32_os_bulk_memory` | KR32OS boots from the embedded pair and from build images, and user-mode bulk memory runs under it |
-| `kr32_os_images_match_source`, `kr32_os_images_no_build_paths` | The OS images are byte-identical across builds and carry no checkout paths (G-108) |
 
 The test images in `build/<preset>/vm/kr32/test-images/` are built at build time
 by the in-tree `krc` toolchain through the `kr32_krc_image` helper; no test
-invokes a compiler command. The OS images in `build/<preset>/vm/kr32/os-images/` are
-built from the same compiler by `kr32os/build.{ps1,sh}`, so a test never builds
-KR32OS itself. Both are per-host outputs, not fixtures.
+invokes a compiler command. KR32OS is not built by the configure or exercised by
+the suite; its sources remain for future OS work.
 
 ## Full gate
 

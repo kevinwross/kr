@@ -92,9 +92,6 @@ krdbg_demo --headless --load image.kr232
 # rebuild a source-origin program (RESET)
 krdbg_demo --headless --load source.c --target kr232 \
     --toolchain build/m5-toolchain --reset
-
-# load the embedded KR32OS pair
-krdbg_demo --headless --kernel
 ```
 
 `--source-root` names the directory used to resolve KDBG source paths; the

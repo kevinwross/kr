@@ -172,15 +172,13 @@ ParseResult parse(VmId vm, std::vector<std::string_view> args) {
 
     std::size_t index = 0;
     if (index >= args.size()) {
-        result.error = line(vm, "expected a command (vm, dis, size, dbg" +
-                                    std::string(vm == VmId::Kr32 ? ", os" : "") + ")");
+        result.error = line(vm, "expected a command (vm, dis, size, dbg)");
         return result;
     }
     const CommandSpec* command = find_command(args[index]);
     if (command == nullptr) {
         result.error = line(vm, "unknown command " + quote(args[index]) +
-                                    "; expected vm, dis, size, dbg" +
-                                    std::string(vm == VmId::Kr32 ? ", os" : ""));
+                                    "; expected vm, dis, size, dbg");
         return result;
     }
     const std::uint8_t vm_bit = static_cast<std::uint8_t>(1u << vm_index(vm));

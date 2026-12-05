@@ -5,9 +5,6 @@
 #include "kr32/debug/fault_report.h"
 #include "kr32/debug/debug.h"
 #include "kr32/dis/disassembler.h"
-#include "kr32/os/bootinfo.h"
-#include "kr32/os/kernel_meta.h"
-#include "kr32/os/defaults.h"
 #include "krcm/app/app.h"
 
 #include "input_encoding.h"
@@ -613,148 +610,6 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     host_options.display_input = options.input.display_input;
     host_options.display_input_given = options.input.display_input_given;
 
-    if (options.load.os) {
-        // The image is the kernel when given; without one the embedded images boot.
-        const std::string kernel_path = options.load.program;
-        os::ImagePaths paths;
-        std::string resolve_error;
-        if (!os::resolve("kr32", kernel_path, options.load.bios, paths, resolve_error,
-                         options.load.embedded)) {
-            std::fprintf(stderr, "kr32 os: %s\n", resolve_error.c_str());
-            return {krcm::app::StopKind::HostError, 0};
-        }
-        std::vector<std::uint8_t> kernel;
-        std::vector<std::uint8_t> rom;
-        std::string error;
-        if (paths.embedded) {
-            const os::EmbeddedOs& images = os::embedded_os();
-            kernel.assign(images.kernel.begin(), images.kernel.end());
-            rom.assign(images.bios.begin(), images.bios.end());
-        } else {
-            if (!read_file(paths.kernel, kernel, error)) {
-                std::fprintf(stderr, "kr32 os: %s\n", error.c_str());
-                return {krcm::app::StopKind::HostError, 0};
-            }
-            if (!read_file(paths.bios, rom, error)) {
-                std::fprintf(stderr, "kr32 os: %s\n", error.c_str());
-                return {krcm::app::StopKind::HostError, 0};
-            }
-        }
-        core::Machine machine(core::Machine::Options{ram_size});
-        const auto is_container_bytes = [](const std::vector<std::uint8_t>& bytes) {
-            return bytes.size() >= 4 && bytes[0] == 'K' && bytes[1] == '3' &&
-                   bytes[2] == '2' && bytes[3] == 0;
-        };
-        const bool kernel_container = is_container_bytes(kernel);
-        const bool bios_container = is_container_bytes(rom);
-        std::uint32_t kernel_size = static_cast<std::uint32_t>(kernel.size());
-        if (kernel_container || bios_container) {
-            if (!kernel_container || !bios_container) {
-                std::fprintf(stderr,
-                             "kr32 os: kernel and BIOS must both be .kr32 or both be raw .bin\n");
-                return {krcm::app::StopKind::HostError, 0};
-            }
-            container::Image kernel_image;
-            container::Image bios_image;
-            container::Error container_error;
-            if (!container::read(kernel, kernel_image, container_error) ||
-                !container::read(rom, bios_image, container_error)) {
-                std::fprintf(stderr, "kr32 os: %s\n", container_error.message.c_str());
-                return {krcm::app::StopKind::HostError, 0};
-            }
-            const auto load_sections = [&](const container::Image& image) {
-                for (const container::Section& section : image.sections) {
-                    if ((section.flags & container::Alloc) == 0) continue;
-                    if (section.type == container::SectionType::Bss) {
-                        for (std::uint32_t offset = 0; offset < section.size; ++offset) {
-                            if (!machine.write8(section.address + offset, 0)) {
-                                return false;
-                            }
-                        }
-                    } else if (!section.data.empty() &&
-                               !machine.load_image(section.address, section.data)) {
-                        return false;
-                    }
-                }
-                return true;
-            };
-            if (!load_sections(kernel_image) || !load_sections(bios_image)) {
-                std::fprintf(stderr, "kr32 os: .kr32 sections do not fit\n");
-                return {krcm::app::StopKind::HostError, 0};
-            }
-            kernel_size = 0;
-            for (const container::Section& section : kernel_image.sections) {
-                if ((section.flags & container::Alloc) != 0) {
-                    kernel_size = std::max(kernel_size,
-                                           section.address + section.size - 0x0002'0000U);
-                }
-            }
-        } else {
-            if (!machine.load_image(0x0002'0000, kernel)) {
-                std::fprintf(stderr, "kr32 os: kernel does not fit at 0x00020000\n");
-                return {krcm::app::StopKind::HostError, 0};
-            }
-            if (!machine.load_image(core::kRomBase, rom)) {
-                std::fprintf(stderr, "kr32 os: BIOS does not fit in ROM\n");
-                return {krcm::app::StopKind::HostError, 0};
-            }
-        }
-        machine.reset();
-        os::BootInfo boot{};
-        boot.magic = os::kBootInfoMagic;
-        boot.version = os::kBootInfoVersion;
-        boot.size = sizeof(os::BootInfo);
-        boot.ram_base = core::kRamBase;
-        boot.ram_size = ram_size;
-        boot.kernel_base = 0x0002'0000;
-        boot.kernel_size = kernel_size;
-        boot.kernel_entry = 0x0002'0000;
-        boot.framebuffer_base = core::kFramebufferBase;
-        boot.framebuffer_size = core::kFramebufferSize;
-        boot.framebuffer_stride = core::kFramebufferStride;
-        boot.framebuffer_format = 1;
-        os::KernelMeta meta{};
-        std::string meta_error;
-        if (!kernel_container && os::load_kernel_meta(paths.kernel, meta, meta_error)) {
-            boot.initrd_base = 0x0002'0000U + meta.initrd_offset;
-            boot.initrd_size = meta.initrd_size;
-        } else if (!kernel_container && !meta_error.empty()) {
-            std::fprintf(stderr, "kr32 os: %s\n", meta_error.c_str());
-            return {krcm::app::StopKind::HostError, 0};
-        }
-        std::string boot_error;
-        if (!os::write_boot_info(machine, boot, boot_error)) {
-            std::fprintf(stderr, "kr32 os: %s\n", boot_error.c_str());
-            return {krcm::app::StopKind::HostError, 0};
-        }
-        core::DeviceBus devices;
-        devices.attach_machine(machine);
-        machine.attach_devices(&devices);
-        devices.serial().push_input(options.input.serial_input);
-        for (const std::uint32_t event : encode_keyboard_text(options.input.keyboard_input)) {
-            (void)devices.keyboard().push_event(event);
-        }
-        for (const std::uint32_t event : encode_keyboard_text(options.input.display_input)) {
-            (void)devices.keyboard().push_event(event);
-        }
-        if (paths.embedded) {
-            std::printf("os: embedded kernel (%.*s)\nbios: embedded (%.*s)\n",
-                        static_cast<int>(os::embedded_os().build_id.size()),
-                        os::embedded_os().build_id.data(),
-                        static_cast<int>(os::embedded_os().build_id.size()),
-                        os::embedded_os().build_id.data());
-        } else {
-            std::printf("os: %s\nbios: %s\n", paths.kernel.c_str(), paths.bios.c_str());
-        }
-        const std::string title = paths.embedded ? "kr32: embedded KR32OS"
-                                                 : "kr32: " + paths.kernel;
-        return run_machine(machine, max_steps, trace, stats_flag, host_options, true,
-                           &devices, options.input.console, options.presentation.display,
-                           options.presentation.display_given,
-                           options.observation.transcript, options.observation.frame_hash,
-                           title, stats);
-    }
-
     if (options.load.program.empty()) {
         std::fprintf(stderr, "kr32 vm: no program\n");
         return {krcm::app::StopKind::HostError, 0};
@@ -808,19 +663,6 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         machine.reset(options.load.base);
     }
 
-    if (!options.load.bios.empty()) {
-        std::vector<std::uint8_t> rom;
-        if (!read_file(options.load.bios, rom, error)) {
-            std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
-            return {krcm::app::StopKind::HostError, 0};
-        }
-        if (!machine.load_image(core::kRomBase, rom)) {
-            std::fprintf(stderr, "kr32 vm: BIOS does not fit in ROM\n");
-            return {krcm::app::StopKind::HostError, 0};
-        }
-        machine.reset();
-    }
-
     core::DeviceBus devices;
     devices.attach_machine(machine);
     machine.attach_devices(&devices);
@@ -831,8 +673,8 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     for (const std::uint32_t event : encode_keyboard_text(options.input.display_input)) {
         (void)devices.keyboard().push_event(event);
     }
-    return run_machine(machine, max_steps, trace, stats_flag, host_options,
-                       options.load.bios.empty(), &devices, options.input.console,
+    return run_machine(machine, max_steps, trace, stats_flag, host_options, true,
+                       &devices, options.input.console,
                        options.presentation.display, options.presentation.display_given,
                        options.observation.transcript, options.observation.frame_hash,
                        "kr32: " + options.load.program, stats);

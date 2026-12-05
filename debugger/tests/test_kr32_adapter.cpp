@@ -299,28 +299,6 @@ KRDBG_TEST(kr32_adapter_line_over_skips_the_call) {
     CHECK_EQ(session.call_stack().size(), 1U);
 }
 
-KRDBG_TEST(kr32_adapter_os_mode_loads_embedded_images_and_video) {
-    krdbg::kr32adapter::LoadedProgram program;
-    std::string error;
-    CHECK(krdbg::kr32adapter::load_embedded_os(fixture_options(), program, error));
-    CHECK(program.target != nullptr);
-    CHECK(program.target->layout(1).has_framebuffer);
-    CHECK(program.target->video() != nullptr);
-    CHECK(program.target->com_port() != nullptr);
-    // The embedded OS image carries KDBG in the current package; the adapter's
-    // contract is to load the target and its devices, not to strip debug info.
-
-    const krdbg::StopResult boot = program.target->run(2'000'000);
-    (void)boot;
-    CHECK(program.target->com_port()->write_input('A'));
-    CHECK(program.target->com_port()->status().rx_ready);
-    krdbg::FramebufferView frame;
-    CHECK(program.target->video()->frame(frame));
-    CHECK(frame.width > 0);
-    CHECK(frame.height > 0);
-    CHECK(!frame.pixels.empty());
-}
-
 KRDBG_TEST(kr32_ui_loaded_state_matches_the_committed_golden) {
     krdbg::kr32adapter::LoadedProgram program;
     std::string error;
@@ -402,21 +380,6 @@ KRDBG_TEST(kr32_adapter_reports_extended_instruction_lengths) {
     CHECK_EQ(instruction.length, 8U);
     CHECK(instruction.operands.find("0x00000400") != std::string::npos);
 }
-KRDBG_TEST(kr32_adapter_timer_interrupts_do_not_stop_the_debugger) {
-    krdbg::kr32adapter::LoadedProgram program;
-    std::string error;
-    CHECK(krdbg::kr32adapter::load_embedded_os(fixture_options(), program, error));
-    const krdbg::DebugInfo info = *program.info;
-    std::unique_ptr<krdbg::IDebugTarget> target = std::move(program.target);
-    krdbg::DebugSession session(
-        std::move(target), info,
-        std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
-    // The OS enables its 10,000-tick periodic timer before init. The first tick
-    // is delivered as hardware IRQ vector 16, which the kernel handles; it must
-    // not surface as a fault stop, or a run looks like a halted boot.
-    const krdbg::StopResult result = session.run(500'000);
-    CHECK(result.kind == krdbg::StopKind::Budget);
-}
 namespace {
 
 const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
@@ -431,10 +394,6 @@ const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
 
 } // namespace
 
-// Memory-usage phase 2: the loaded image's sections become code/data spans with
-// the bytes the loader placed, and the machine's stack and device windows follow
-// them. The values are m3.kr32's own section table: .text at 0x00010000 with
-// 0x026C bytes, then .data and .cpp_except from 0x0001026C to 0x00010298.
 KRDBG_TEST(kr32_adapter_reports_memory_spans_from_the_loaded_image) {
     krdbg::kr32adapter::LoadedProgram program;
     std::string error;
@@ -506,82 +465,6 @@ KRDBG_TEST(kr32_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(find_span(spans, "heap") == nullptr);
 }
 
-// Under KR32OS the two loaded images are labelled, the kernel stack is the low
-// 1 MiB window, a user process's stack is the guarded window near the top of the
-// low 4 MiB, and the kernel's bump heap window is known but its occupancy is not.
-KRDBG_TEST(kr32_adapter_os_memory_spans_label_images_and_windows) {
-    krdbg::kr32adapter::LoadedProgram program;
-    std::string error;
-    CHECK(krdbg::kr32adapter::load_embedded_os(fixture_options(), program, error));
-    CHECK(program.target != nullptr);
-    if (program.target == nullptr) {
-        return;
-    }
-    krdbg::IDebugTarget& target = *program.target;
-    const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
-    CHECK_EQ(spans.size(), 7U);
-    const krdbg::MemorySpan* kernel_code = find_span(spans, "kernel code");
-    CHECK(kernel_code != nullptr);
-    if (kernel_code != nullptr) {
-        CHECK(kernel_code->role == krdbg::MemoryRole::Code);
-        CHECK_EQ(kernel_code->base, 0x0002'0000U);
-        CHECK(kernel_code->used_known);
-        CHECK(kernel_code->used > 0U);
-    }
-    const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
-    CHECK(kernel_data != nullptr);
-    if (kernel_data != nullptr) {
-        CHECK(kernel_data->role == krdbg::MemoryRole::Data);
-        CHECK(kernel_data->used_known);
-        CHECK(kernel_data->used > 0U);
-    }
-    const krdbg::MemorySpan* bios_code = find_span(spans, "bios code");
-    CHECK(bios_code != nullptr);
-    if (bios_code != nullptr) {
-        CHECK_EQ(bios_code->role, krdbg::MemoryRole::Code);
-        CHECK_EQ(bios_code->base, 0xFFFF'0000U);
-        CHECK(bios_code->used_known);
-    }
-
-    // The kernel stack runs from the first page above the kernel image to the
-    // OS's 1 MiB stack top. FP/SP in the trap-stack region is measured from it.
-    krdbg::ScalarValue sp;
-    sp.bits = 0x000D'FFF0U;
-    sp.width = 32;
-    CHECK(target.write_value("core", 1, sp));
-    const krdbg::StackUsage kernel_stack = target.stack_usage();
-    CHECK(kernel_stack.known());
-    CHECK_EQ(kernel_stack.top, 0x0010'0000U);
-    CHECK(kernel_stack.base >= 0x0002'0000U);
-    CHECK_EQ(kernel_stack.base % 0x1000U, 0U);
-    CHECK_EQ(kernel_stack.current, 0x0010'0000U - 0x000D'FFF0U);
-    CHECK(!kernel_stack.peak_known);
-
-    // A user process's SP selects its own guarded window instead.
-    sp.bits = 0x07EF'0000U;
-    CHECK(target.write_value("core", 1, sp));
-    const krdbg::StackUsage user_stack = target.stack_usage();
-    CHECK(user_stack.known());
-    CHECK_EQ(user_stack.base, 0x07E0'1000U);
-    CHECK_EQ(user_stack.top, 0x07F0'0000U);
-    CHECK_EQ(user_stack.current, 0x07F0'0000U - 0x07EF'0000U);
-
-    // The bump heap window is a machine constant; its occupancy is guest state
-    // the debugger cannot read, so the count stays unknown.
-    const krdbg::MemorySpan* heap = find_span(spans, "heap");
-    CHECK(heap != nullptr);
-    if (heap != nullptr) {
-        CHECK(heap->role == krdbg::MemoryRole::Heap);
-        CHECK_EQ(heap->base, 0x0030'0000U);
-        CHECK_EQ(heap->reserved, 0x000F'0000U);
-        CHECK(!heap->used_known);
-    }
-}
-
-// Cross-adapter parity: the kr32, kr216 and kr232 suites run the same scripted
-// display/input transcript from adapter_display_parity.h and compare it to one
-// shared expected value. The adapters serve the common krcm terminal through the
-// shared krdbg::GuestTextDisplay, so a per-VM copy of the wrapper shows up here.
 KRDBG_TEST(kr32_adapter_display_parity_with_the_family) {
     krdbg::kr32adapter::LoadedProgram program;
     std::string error;

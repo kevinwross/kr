@@ -1,7 +1,8 @@
 # KR32
 
-KR32 is a 32-bit teaching computer: an ISA, an emulator, a debugger and the
-KR32OS boot images, built into one `kr32` executable. Guest C and C++ is
+KR32 is a 32-bit teaching computer: an ISA, an emulator and a debugger in one
+`kr32` executable. The KR32OS sources under `kr32os/` are retained for future OS
+development; this build does not build, embed or load OS/BIOS images. Guest C and C++ is
 compiled by the installed **krc** toolchain (`krc` and `krld`, from KRCompiler);
 this repository contains no compiler, assembler, linker or libc.
 
@@ -19,8 +20,7 @@ C++ front end, libc, ABI and object model now live in KRCompiler.
 ## Build
 
 The configure requires the `krc-toolchain` CMake package: it owns the guest
-sysroot and the KR32 runtime, and every test image and the embedded OS images are
-built through it. Pass its prefix with `-DCMAKE_PREFIX_PATH`; configure prints
+sysroot and the KR32 runtime, and every test image is built through it. Pass its prefix with `-DCMAKE_PREFIX_PATH`; configure prints
 `KRC_SYSROOT` and `KRC_KR32_RUNTIME_DIR` and fails naming the missing file.
 `krc --version` in the family prefix reports `krc 0.2.0`.
 
@@ -81,20 +81,14 @@ SDL2 is installed locally by `scripts/install-sdl2.ps1` on Windows; see
 
 - `KR32_BUILD_UI=OFF` removes SDL2 from the build; the CLI and the non-UI tests
   still run, and `gui`/`display` report that the GUI was not built.
-- `KR32_EMBED_OS=OFF` builds without the embedded KR32OS images; `kr32 os` then
-  needs explicit `--os`/`--bios` paths.
-- `KR32_CHECK_OS_IMAGES=ON` (the default) rebuilds the OS images twice and
-  requires both builds, and the copy the VM embedded, to match byte for byte.
 - `KR32_BUILD_TESTS=OFF` drops the unit tests and the krc-built test images.
 - `KR32_WARNINGS_AS_ERRORS=ON` (the default) makes `/W4 /WX` or
   `-Wall -Wextra -Wpedantic -Werror` the warning gate.
 
-KR32OS is built from `kr32os/` by the same configure: `kr32os/build.ps1` or
-`build.sh` compiles the BIOS and kernel with `krc` into
-`build/<preset>/os-images`, and `tools/embed_os` turns the pair into the
-generated `embedded_os.cpp`. The images are per host because the compiler embeds
-source paths in the debug sections, so they are build products and are not
-committed. `KR32_CHECK_OS_IMAGES` is the reproducibility row.
+The KR32OS guest sources under `kr32os/` remain in the tree for future OS work,
+but the default configure does not build them, does not embed them and the
+`kr32` command line has no OS/BIOS loader. A standalone `kr32os/build.ps1` or
+`build.sh` can still compile the sources when that work resumes.
 
 ## Commands
 
@@ -111,22 +105,20 @@ kr32 vm <file> [--max-steps <n>] [--trace] [--stats] [--arg <value>]
               [--input <text>] [--inputfile <path>] [--console]
               [--fs-root <dir>] [--read-only] [--quota <bytes>]
 kr32 run <file>                       # alias for vm
-kr32 os [kernel] [--embedded] [--bios <rom>] [--serial-input <text>]
 kr32 size <file.kr32>
 kr32 debug <file.kr32>
 kr32 gui <image.kr32|source.c|source.cpp> [--headless] [--screenshot <ppm>]
-kr32 gui --os [--embedded] [--headless]
 kr32 display [<image>] [--os] [--screen-shot <ppm>] [--steps <n>]
 kr32 shell
 kr32 dap [<image.kr32>] [--stdio | --port <n>]
 kr32 --smoke-ui
 ```
 
-`vm`, `run`, `os` and `dap` accept `--help`. `--max-steps 0` runs until the
+`vm`, `run` and `dap` accept `--help`. `--max-steps 0` runs until the
 guest stops. A `.kr32` container is recognised by its `K32\0` magic, not by its
 name; any other file is loaded as a flat image at `--base` (default
-`0x0001_0000`). `vm` with `--os` and `os` boot KR32OS, resolving the images from
-`KR32OS_BIN`/`KR32OS_BIOS`, the build tree, or the embedded pair.
+`0x0001_0000`). There is no OS/BIOS boot command: `kr32` runs ordinary guest
+images only, and `kr32os/` is source for future OS work.
 
 `--console` makes stdin and stdout the guest console; `--inputfile` feeds a
 script and then continues interactively. `--watch`, `--break`, `--watch-page`,
@@ -151,7 +143,7 @@ src/adapter/       krdbg adapter for the in-process debugger
 src/debug/         debug information and fault reports
 src/dis/           disassembler
 app.cpp, vm_run.cpp, commands.cpp  the surface-2 CLI and runner
-kr32os/            the guest BIOS and kernel, built with krc
+kr32os/            retained guest OS sources (not built by default)
 tools/             embed_os and font8x16 host generators
 tests/             unit tests, fixtures and CLI rows
 third_party/       vendored headers and local SDK notes

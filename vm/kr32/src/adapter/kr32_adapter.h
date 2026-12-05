@@ -26,14 +26,4 @@ struct LoadedProgram {
 bool load_standalone(const std::string& image_path, const Options& options,
                      LoadedProgram& program, std::string& error);
 
-// Loads an OS kernel and BIOS pair. Debug payloads are merged when present;
-// the OS images in KR32 currently carry the legacy `.debug_info` bridge rather
-// than `.kdbg`, so an image without KDBG loads with no debug information.
-bool load_os(const std::string& kernel_path, const std::string& bios_path,
-             const Options& options, LoadedProgram& program, std::string& error);
-
-// Loads the embedded KR32OS pair compiled into KR32 (`kr32_os_images`).
-bool load_embedded_os(const Options& options, LoadedProgram& program,
-                      std::string& error);
-
 } // namespace krdbg::kr32adapter

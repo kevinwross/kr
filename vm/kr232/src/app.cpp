@@ -246,10 +246,6 @@ private:
             std::fprintf(stderr, "kr232: dbg takes an image or --load, not both\n");
             return {krcm::app::StopKind::HostError, 0};
         }
-        if (image_path_ == "os") {
-            std::fprintf(stderr, "kr232: dbg os is kr32 only\n");
-            return {krcm::app::StopKind::HostError, 0};
-        }
         krdbg::embed::DebugOptions options;
         options.target = "kr232";
         options.toolchain = debugger_.toolchain.empty()

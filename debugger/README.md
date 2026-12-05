@@ -45,8 +45,8 @@ SOURCE, QUIT, and recent files from the session). `--load <source-or-image>`
 builds a `.c`, `.cpp` or `.s` through the installed `krc`/`krld` package (set
 `KRDBG_KRC_PREFIX` or pass `--toolchain <prefix>`), or opens a `.kr32`, `.kr16`,
 `.kr216` or `.kr232` image directly. Source builds currently cover kr32, kr16 and
-kr232; load a kr216 image with `--kr216` or `--load`. `--kernel` loads the
-embedded KR32OS pair.
+kr232; load a kr216 image with `--kr216` or `--load`. There is no embedded
+KR32OS pair: the OS sources are retained but not built or loaded.
 
 The Windows artifact is a single executable and contains no `SDL2.dll`. The
 Linux x64 tarball requires SDL2 **2.32** from the system package manager and

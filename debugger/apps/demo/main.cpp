@@ -1404,7 +1404,6 @@ struct Options {
     bool display = false;
     bool no_com = false;
     bool no_video = false;
-    bool kernel = false;
     bool reset = false;
     bool version = false;
     bool help = false;
@@ -1442,7 +1441,6 @@ struct Options {
     int run_instructions = 0;
     std::string screenshot;
     std::string kr32_image;
-    bool kr32_os = false;
     std::string kr216_image;
     std::string kr232_image;
     std::string kr232_kernel_path;
@@ -1468,11 +1466,11 @@ struct Options {
 // True when the command line names a program to debug, so the project flow must
 // not take over: an explicit image/source/kernel load or a synthetic demo state.
 bool names_a_program(const Options& options) {
-    return !options.load_path.empty() || options.kr32_os ||
+    return !options.load_path.empty() ||
            !options.kr32_image.empty() || !options.kr216_image.empty() ||
            !options.kr232_image.empty() ||
            !options.kr232_kernel_path.empty() ||
-           !options.kr232_program_path.empty() || options.kernel ||
+           !options.kr232_program_path.empty() ||
            options.loaded || options.running || options.video ||
            options.video16 || options.display || options.error ||
            options.settings || options.context || options.tooltip ||
@@ -1516,7 +1514,6 @@ void print_usage() {
         "                         video, video16, display, error, settings, context,\n"
         "                         tooltip, variables, com, no-com, or no-video\n"
         "  --kr32 FILE            Load a KR32 image\n"
-        "  --kr32-os              Load the embedded KR32 OS image\n"
         "  --kr216 FILE           Load a KR216 image\n"
         "  --kr232 FILE           Load a KR232 image\n"
         "  --kr232-kernel FILE    With --kr232-program, load a kr232 kernel\n"
@@ -1535,7 +1532,6 @@ void print_usage() {
         "  --trust-external-build Allow the project's external build command to\n"
         "                         run; without it the command is never executed\n"
         "  --source-root DIR      Root for source paths in debug information\n"
-        "  --kernel               Load the embedded KR32 OS kernel\n"
         "  --reset                Reset the loaded program after it is loaded\n"
         "  --run N                Execute N instructions before the first render\n"
         "  --frames N             Exit after rendering N frames (windowed mode)\n"
@@ -1577,16 +1573,12 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
             options.screenshot = std::string(arguments[++index]);
         } else if (argument == "--kr32" && index + 1 < arguments.size()) {
             options.kr32_image = arguments[++index];
-        } else if (argument == "--kr32-os") {
-            options.kr32_os = true;
         } else if (argument == "--kr232" && index + 1 < arguments.size()) {
             options.kr232_image = arguments[++index];
         } else if (argument == "--kr232-kernel" && index + 1 < arguments.size()) {
             options.kr232_kernel_path = arguments[++index];
         } else if (argument == "--kr232-program" && index + 1 < arguments.size()) {
             options.kr232_program_path = arguments[++index];
-        } else if (argument == "--kernel") {
-            options.kernel = true;
         } else if (argument == "--reset") {
             options.reset = true;
         } else if (argument == "--version") {
@@ -1924,7 +1916,7 @@ int run(std::span<const std::string_view> arguments) {
         if (!options.kr216_image.empty()) {
             return "kr216";
         }
-        if (options.kr32_os || !options.kr32_image.empty()) {
+        if (!options.kr32_image.empty()) {
             return "kr32";
         }
         return {};
@@ -2048,7 +2040,7 @@ int run(std::span<const std::string_view> arguments) {
         return true;
     };
 #if defined(KRDBG_HAVE_KR32)
-    if (options.kr32_os || !options.kr32_image.empty()) {
+    if (!options.kr32_image.empty()) {
         if (!activate_for_load("kr32", options.kr32_image)) {
             return 1;
         }
@@ -2056,16 +2048,7 @@ int run(std::span<const std::string_view> arguments) {
         krdbg::kr32adapter::Options adapter_options;
         adapter_options.source_roots = configured_source_roots();
         std::string error;
-        if (options.kr32_os) {
-            if (!krdbg::kr32adapter::load_embedded_os(adapter_options, loaded,
-                                                      error)) {
-                std::fprintf(stderr, "krdbg: KR32OS load failed: %s\n",
-                             error.c_str());
-                return 1;
-            }
-            real_program =
-                krdbg::ProgramInfo{"<embedded KR32OS>", "KR32OS", 0, true};
-        } else if (!krdbg::kr32adapter::load_standalone(
+        if (!krdbg::kr32adapter::load_standalone(
                        options.kr32_image, adapter_options, loaded, error)) {
             std::fprintf(stderr, "krdbg: KR32 load failed: %s\n", error.c_str());
             return 1;
@@ -2079,15 +2062,10 @@ int run(std::span<const std::string_view> arguments) {
         session = std::make_unique<krdbg::DebugSession>(
             std::move(loaded.target), loaded.info,
             std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
-        if (options.kr32_os) {
-            session->run(2'000'000);
-            real_program->entry = session->pc();
-        } else {
-            // The first frame runs to main when the stop-at-main setting is on;
-            // headless renders apply the same pending stop before drawing.
-            pending_initial_stop =
+        // The first frame runs to main when the stop-at-main setting is on;
+        // headless renders apply the same pending stop before drawing.
+        pending_initial_stop =
             stop_at_main_enabled() ? first_line_of_main(session->info()) : 0;
-        }
     }
 #endif
 #if defined(KRDBG_HAVE_KR216)
@@ -2653,29 +2631,6 @@ int run(std::span<const std::string_view> arguments) {
         };
     }
 #endif
-#if defined(KRDBG_HAVE_KR32)
-    if (!host.kernel_supported) {
-        host.kernel_supported = true;
-        host.kernel_callback = [&](std::string& error) {
-            if (!host.activate_target("kr32", "", error)) {
-                return false;
-            }
-            krdbg::kr32adapter::LoadedProgram loaded;
-            krdbg::kr32adapter::Options adapter_options;
-            adapter_options.source_roots = configured_source_roots();
-            if (!krdbg::kr32adapter::load_embedded_os(adapter_options, loaded,
-                                                       error)) {
-                return false;
-            }
-            session->replace_target(std::move(loaded.target), loaded.info);
-            loaded_source.clear();
-            loaded_image = "<embedded KR32OS>";
-            host.last_load_source = false;
-            set_program(loaded_image, "KR32OS", session->pc());
-            return true;
-        };
-    }
-#endif
 
     // Project build/load: resolve the selected target's image and hand it to the
     // normal load path. A load-only project needs no toolchain; a build needs
@@ -2762,14 +2717,6 @@ int run(std::span<const std::string_view> arguments) {
             return 1;
         }
     }
-    if (options.kernel) {
-        std::string error;
-        if (!host.load_kernel(error)) {
-            std::fprintf(stderr, "krdbg: kernel load failed: %s\n",
-                         error.c_str());
-            return 1;
-        }
-    }
     if (options.reset) {
         std::string error;
         if (!host.reload(error)) {
@@ -2797,7 +2744,7 @@ int run(std::span<const std::string_view> arguments) {
     // a protocol stream.
     if (options.dap) {
         const bool preloaded =
-            !options.load_path.empty() || options.kr32_os ||
+            !options.load_path.empty() ||
             !options.kr32_image.empty() || !options.kr216_image.empty() ||
             !options.kr232_image.empty() ||
             !options.kr232_kernel_path.empty();
@@ -3010,9 +2957,7 @@ int run(std::span<const std::string_view> arguments) {
 std::vector<std::string> command_arguments(const DebugOptions& options,
                                            std::string_view image_flag) {
     std::vector<std::string> words;
-    if (options.embedded_os) {
-        words.emplace_back(std::string(image_flag) + "-os");
-    } else if (!options.image.empty()) {
+    if (!options.image.empty()) {
         words.emplace_back(image_flag);
         words.push_back(options.image);
     }

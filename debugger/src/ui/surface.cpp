@@ -10766,9 +10766,9 @@ void DebuggerSurface::set_program_info(ProgramInfo program) {
     }
     if (impl_->program.loaded && !impl_->program.path.empty() &&
         impl_->program.path.front() != '<') {
-        // The host reports a successful load here; an embedded program uses a
-        // display path like "<embedded KR32OS>" that is not worth offering back
-        // to the picker.
+        // The host reports a successful load here; a synthetic program uses a
+        // display path like "<catalog>" that is not worth offering back to the
+        // picker.
         impl_->remember_recent(impl_->program.path);
     }
     if (impl_->program.loaded) {

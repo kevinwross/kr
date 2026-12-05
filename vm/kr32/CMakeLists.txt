@@ -2,7 +2,6 @@ cmake_minimum_required(VERSION 3.28)
 project(kr32 VERSION 0.3.0 LANGUAGES CXX)
 
 option(KR32_BUILD_TESTS "Build tests" ON)
-option(KR32_EMBED_OS "Embed the default KR32OS BIOS and kernel" ON)
 option(KR32_WARNINGS_AS_ERRORS "Treat compile-time warnings as errors" ON)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -21,39 +20,12 @@ if(NOT TARGET krc::toolchain)
     find_package(krc-toolchain CONFIG REQUIRED)
 endif()
 
-# The OS images are a build product: kr32os/build.ps1 or build.sh compiles the
-# guest OS with krc and links the containers, and tools/embed_os turns them into
-# generated/os/embedded_os.cpp.
-option(KR32_CHECK_OS_IMAGES "Rebuild the OS images and require reproducible bytes" ON)
 option(KR32_WITH_PRESENTER "Build the host display on krcm::presenter" ON)
-set(KRG_KRC "" CACHE FILEPATH "krc executable used to build the OS images")
-set(KRG_KRLD "" CACHE FILEPATH "krld executable (resolved with krc)")
-set(KRG_TOOLCHAIN "krc" CACHE STRING "Program build path: krc (this tree has one path)")
-set_property(CACHE KRG_TOOLCHAIN PROPERTY STRINGS krc)
-if(NOT KRG_TOOLCHAIN STREQUAL "krc")
-  message(FATAL_ERROR
-    "KRG_TOOLCHAIN must be 'krc' in this tree: guest code here is built by krc")
-endif()
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/KrGuest.cmake")
-set(KR32_KRC_DEPENDENCY "")
-if(TARGET krc)
-    # Merged-tree build: the guest toolchain is the compiler in this configure.
-    set(KRG_KRC "$<TARGET_FILE:krc>")
-    set(KRG_KRLD "$<TARGET_FILE:krld>")
-    set(KR32_KRC_DEPENDENCY krc)
-    set(KR32_IN_TREE_KRC ON)
-else()
-    set(KRG_LEGACY_KRC "${KR32_KRC}")
-    set(KRG_LEGACY_KRLD "${KR32_KRLD}")
-    if(KR32_EMBED_OS)
-        krguest_find_toolchain()
-    endif()
-endif()
 
-# The staged target sysroot and runtime: the in-tree krc registers the same two
-# cache paths, so the OS build and the test-image tool read them without an
-# installed package.
-if((KR32_EMBED_OS OR KR32_BUILD_TESTS) AND NOT KRC_SYSROOT)
+# The staged target sysroot and runtime are inputs to the compiler-backed test
+# images. The guest OS sources under kr32os/ stay in the tree, but the OS images
+# are no longer built or embedded by this project.
+if(KR32_BUILD_TESTS AND NOT KRC_SYSROOT)
     message(FATAL_ERROR
         "KRC_SYSROOT is not set: the in-tree krc did not register its staged sysroot. "
         "Configure krc before this component (the merged root does).")
@@ -117,74 +89,6 @@ target_link_libraries(kr32_debug PUBLIC kr32_core kr32_container kr32_host)
 
 kr32_add_library(kr32_vm src/vm/vm.cpp)
 target_link_libraries(kr32_vm PUBLIC kr32_core kr32_host kr32_container)
-
-set(KR32_OS_IMAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/os-images")
-if(KR32_EMBED_OS)
-    file(GLOB_RECURSE KR32_OS_SOURCES CONFIGURE_DEPENDS
-        "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/*.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/*.h"
-        "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/*.s"
-        "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/*.S"
-        "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/*.py"
-        "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/*.ps1"
-        "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/*.sh")
-    set(KR32_OS_IMAGES
-        "${KR32_OS_IMAGE_DIR}/bios.kr32"
-        "${KR32_OS_IMAGE_DIR}/kernel.kr32")
-    if(WIN32)
-        find_program(KR32_PWSH NAMES pwsh powershell)
-        if(NOT KR32_PWSH)
-            message(FATAL_ERROR
-                "no PowerShell was found to run kr32os/build.ps1, which builds the "
-                "embedded OS images with ${KRG_KRC}")
-        endif()
-        add_custom_command(
-            OUTPUT ${KR32_OS_IMAGES}
-            COMMAND ${CMAKE_COMMAND} -E rm -rf "${KR32_OS_IMAGE_DIR}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${KR32_OS_IMAGE_DIR}"
-            COMMAND "${KR32_PWSH}" -NoProfile -ExecutionPolicy Bypass
-                    -File "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/build.ps1"
-                    -Krc "${KRG_KRC}" -Out "${KR32_OS_IMAGE_DIR}"
-            DEPENDS ${KR32_OS_SOURCES} ${KR32_KRC_DEPENDENCY}
-            COMMENT "Building KR32OS images with ${KRG_KRC}"
-            VERBATIM)
-    else()
-        add_custom_command(
-            OUTPUT ${KR32_OS_IMAGES}
-            COMMAND ${CMAKE_COMMAND} -E rm -rf "${KR32_OS_IMAGE_DIR}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${KR32_OS_IMAGE_DIR}"
-            COMMAND ${CMAKE_COMMAND} -E env
-                    "KRC=${KRG_KRC}" "KR32OS_BUILD_DIR=${KR32_OS_IMAGE_DIR}"
-                    bash "${CMAKE_CURRENT_SOURCE_DIR}/kr32os/build.sh"
-            DEPENDS ${KR32_OS_SOURCES} ${KR32_KRC_DEPENDENCY}
-            COMMENT "Building KR32OS images with ${KRG_KRC}"
-            VERBATIM)
-    endif()
-endif()
-set(KR32_EMBEDDED_OS_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/os")
-set(KR32_EMBEDDED_OS_SOURCE "${KR32_EMBEDDED_OS_DIR}/embedded_os.cpp")
-file(MAKE_DIRECTORY "${KR32_EMBEDDED_OS_DIR}")
-
-add_executable(kr32_embed_os tools/embed_os/main.cpp)
-target_compile_features(kr32_embed_os PRIVATE cxx_std_20)
-
-set(KR32_EMBED_OS_ARGS --output "${KR32_EMBEDDED_OS_SOURCE}")
-set(KR32_EMBED_OS_DEPENDS kr32_embed_os)
-if(KR32_EMBED_OS)
-    list(APPEND KR32_EMBED_OS_ARGS
-        --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
-        --kernel "${KR32_OS_IMAGE_DIR}/kernel.kr32")
-    list(APPEND KR32_EMBED_OS_DEPENDS ${KR32_OS_IMAGES})
-else()
-    list(APPEND KR32_EMBED_OS_ARGS --empty)
-endif()
-add_custom_command(
-    OUTPUT "${KR32_EMBEDDED_OS_SOURCE}"
-    COMMAND kr32_embed_os ${KR32_EMBED_OS_ARGS}
-    DEPENDS ${KR32_EMBED_OS_DEPENDS}
-    COMMENT "Generating embedded KR32OS images"
-    VERBATIM)
-kr32_add_library(kr32_os_images "${KR32_EMBEDDED_OS_SOURCE}")
 
 if(KR32_BUILD_TESTS)
     add_executable(kr32_krc_image tools/krc_image/main.cpp)
@@ -268,7 +172,7 @@ target_link_libraries(kr32_app PUBLIC
     kr32_dis
     kr32_debug
     kr32_vm
-    kr32_os_images
+
     kr32_warnings
     krcm::app
     krcm::presenter)

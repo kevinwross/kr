@@ -472,9 +472,9 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
     add_test(NAME kr232_na_option
         COMMAND ${CMAKE_COMMAND}
                 -DVM=$<TARGET_FILE:kr232>
-                "-DARGS=vm|image.kr232|--bios|bios.bin"
+                "-DARGS=vm|image.kr232|--ram|1M"
                 -DEXPECT_EXIT=125
-                "-DSTDERR_CONTAINS=kr232: '--bios' is not applicable; kr232 has no BIOS"
+                "-DSTDERR_CONTAINS=kr232: '--ram' is not applicable; kr232 memory is fixed by its image"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
     set_tests_properties(kr232_na_option PROPERTIES LABELS "unit")
     # G-008: the scripted console bytes and keyboard events reach the devices.

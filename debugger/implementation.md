@@ -777,7 +777,7 @@ the same schema dialog.
 - [x] **M5.1.3** Build errors surface through `show_error`; no silent fallback.
 - [x] **M5.1.4** `RESET` rebuilds source-origin programs; address/line
       breakpoint rules.
-- [x] **M5.1.5** `KERNEL` loads the embedded pair; hidden when unsupported.
+- [x] **M5.1.5** `KERNEL` was retired with the kr32 embedded OS; the button is hidden and no host exposes an OS loader.
 
 The host runs the installed KRCompiler package at `402cfaf` (item 4.14):
 `bin/krc`, `bin/krld` and `share/krc/sysroot`. `--toolchain <prefix>` or

@@ -74,8 +74,8 @@ public:
         if (command_ == "dbg") {
             return {};
         }
-        if (command_ == "vm" || command_ == "os") {
-            return configure_run(reader, command_ == "os");
+        if (command_ == "vm") {
+            return configure_run(reader);
         }
         (void)reader.texts("--dump");
         return {};
@@ -83,7 +83,7 @@ public:
 
     krcm::app::Stop run(const krcm::app::RunContext& context) override {
         stats_ = {};
-        if (command_ == "vm" || command_ == "os") {
+        if (command_ == "vm") {
             return kr32::run_image(options_, context, stats_);
         }
         if (command_ == "dbg") {
@@ -98,8 +98,7 @@ public:
     krcm::app::Stats stats() const noexcept override { return stats_; }
 
 private:
-    krcm::app::Result configure_run(krcm::app::Reader& reader, bool os) {
-        options_.load.os = os;
+    krcm::app::Result configure_run(krcm::app::Reader& reader) {
         options_.load.program = image_path_;
         options_.load.flat = reader.flag("--flat");
         const auto base = reader.number("--base");
@@ -108,15 +107,10 @@ private:
         }
         options_.load.ram_size = static_cast<std::uint32_t>(reader.number("--ram").value);
 
-        const auto bios = reader.text("--bios");
-        options_.load.bios = std::string(bios.value);
-        // The os command's default is the images built into the executable.
-        options_.load.embedded = os && !bios.set && image_path_.empty();
-
         const auto max_steps = reader.number("--max-steps");
         // The family default is 0 = run until the machine stops (cli-contract
         // §4.9 and the help/schema text). kr32 alone used to apply an implicit
-        // one-million-step budget, which made `kr32 os` stop with LIMIT although
+        // one-million-step budget, which made a run stop with LIMIT although
         // the flag was never given and the contract promises no limit.
         options_.execution.max_steps = max_steps.set ? max_steps.value : 0;
         options_.execution.trace = reader.flag("--trace");
@@ -281,8 +275,7 @@ private:
                                   ? krdbg::embed::project_root()
                                   : debugger_.source_root;
         options.source_root_set = debugger_.source_root_set;
-        options.embedded_os = image_path_ == "os";
-        options.image = image_path_ == "os" ? std::string{} : image_path_;
+        options.image = image_path_;
         options.load = debugger_.load;
         options.break_line = debugger_.break_line;
         options.instructions = debugger_.instructions;

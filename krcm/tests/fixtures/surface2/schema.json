@@ -7,13 +7,11 @@
     {"name": "vm", "arguments": "<image>", "purpose": "run an image", "vms": ["kr32", "kr216", "kr232"]},
     {"name": "dis", "arguments": "<image>", "purpose": "disassemble an image, no execution", "vms": ["kr32", "kr216", "kr232"]},
     {"name": "size", "arguments": "<image>", "purpose": "section table: name, address, size, alignment, entry, base", "vms": ["kr32", "kr216", "kr232"]},
-    {"name": "os", "arguments": "[<kernel>]", "purpose": "boot KR32OS (embedded or BIOS+kernel)", "vms": ["kr32"]},
-    {"name": "dbg", "arguments": "[<image>|os]", "purpose": "debug an image (or, on kr32, the embedded OS) in the krdbg window", "vms": ["kr32", "kr216", "kr232"]}
+    {"name": "dbg", "arguments": "[<image>]", "purpose": "debug an image in the krdbg window", "vms": ["kr32", "kr216", "kr232"]}
   ],
   "options": [
     {"name": "--base", "kind": "value", "type": "addr", "default": "per-VM", "repeatable": false, "vms": ["implemented", "n/a:kr216 images are self-addressed", "implemented"]},
     {"name": "--flat", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "n/a:kr216 images carry their own addresses", "implemented"]},
-    {"name": "--bios", "kind": "value", "type": "path", "default": "embedded", "repeatable": false, "vms": ["implemented", "n/a:kr216 boots a self-contained image", "n/a:kr232 has no BIOS"]},
     {"name": "--user", "kind": "value", "type": "path", "default": "none", "repeatable": false, "vms": ["n/a:kr32 has no user image", "n/a:kr216 has no user image", "implemented"]},
     {"name": "--ram", "kind": "value", "type": "size", "default": "128M", "repeatable": false, "vms": ["implemented", "n/a:kr216 memory is fixed by its image", "n/a:kr232 memory is fixed by its image"]},
     {"name": "--max-steps", "kind": "value", "type": "count", "default": "0", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},

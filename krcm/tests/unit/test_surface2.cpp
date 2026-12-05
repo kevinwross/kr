@@ -37,8 +37,8 @@ bool is_ascii(const std::string& text) {
 
 TEST_CASE("surface2: the tables are well formed") {
     const auto& model = spec();
-    CHECK(model.commands.size() == 5);
-    CHECK(model.options.size() == 49);
+    CHECK(model.commands.size() == 4);
+    CHECK(model.options.size() == 48);
     CHECK(model.vms.size() == kVmCount);
     for (const auto& command : model.commands) {
         CHECK(command.vm_mask != 0);
@@ -92,9 +92,9 @@ TEST_CASE("surface2: no numbered gap cells remain") {
 }
 
 TEST_CASE("surface2: a structurally n/a option says why") {
-    const auto result = run(VmId::Kr232, {"vm", "game.kr232", "--bios", "bios.bin"});
+    const auto result = run(VmId::Kr216, {"vm", "game.kr216", "--ram", "1M"});
     CHECK_FALSE(result.ok);
-    CHECK(result.error.find("'--bios' is not applicable; kr232 has no BIOS") !=
+    CHECK(result.error.find("'--ram' is not applicable; kr216 memory is fixed by its image") !=
           std::string::npos);
 }
 
@@ -155,10 +155,9 @@ TEST_CASE("surface2: structural command errors are one line") {
     CHECK_FALSE(extra.ok);
     CHECK(extra.error.find("only one image is accepted") != std::string::npos);
 
-    const auto os_on_kr232 = run(VmId::Kr232, {"os", "kernel.kr232"});
-    CHECK_FALSE(os_on_kr232.ok);
-    CHECK(os_on_kr232.error.find("'os' command is not available on this machine") !=
-          std::string::npos);
+    const auto os_removed = run(VmId::Kr32, {"os"});
+    CHECK_FALSE(os_removed.ok);
+    CHECK(os_removed.error.find("unknown command 'os'") != std::string::npos);
 }
 
 TEST_CASE("surface2: duplicate non-repeatable options are refused") {
@@ -214,7 +213,6 @@ TEST_CASE("surface2: the schema names the whole family and is stable") {
     for (const auto& option : spec().options) {
         CHECK(schema.find("\"" + std::string(option.name) + "\"") != std::string::npos);
     }
-    CHECK(schema.find("n/a:kr232 has no BIOS") != std::string::npos);
 }
 
 TEST_CASE("surface2: the schema golden is byte-identical") {

@@ -14,9 +14,6 @@ namespace kr32 {
 
 struct LoadOptions {
     std::string program;
-    std::string bios;
-    bool os = false;        // the os command: boot KR32OS
-    bool embedded = false;  // boot the images built into the executable
     bool flat = false;      // force the raw-image path even for a container magic
     std::uint32_t base = 0x0001'0000;
     std::uint32_t ram_size = 0;  // 0 = the machine default
@@ -55,9 +52,7 @@ struct InputOptions {
     std::string serial_input;
     std::string keyboard_input;
     // --display-input/--display-inputfile: text for the common display device's
-    // line editor and key queue (SYS 60). It still becomes MMIO keyboard events
-    // for kr32OS, which has always consumed these options that way, so the same
-    // script reaches either device a guest uses.
+    // line editor and key queue (SYS 60).
     std::string display_input;
     bool display_input_given = false;
 };

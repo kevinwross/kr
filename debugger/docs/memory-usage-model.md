@@ -84,13 +84,11 @@ than being counted twice.
 - **kr32** (`vm/kr32/src/adapter/kr32_adapter.cpp`): image sections grouped as
   `code` (executable), `rodata` (read-only), `data` (writable), `bss`
   (a `SectionType::Bss` section; the kr32 backend puts zero-initialized globals
-  in `.data`, so the committed fixtures have no BSS span). Under KR32OS the
-  kernel and BIOS images are labelled (`kernel code`, `bios code`, ...). The
-  stack is the machine stack window: the first RAM byte to the machine stack
-  top for a standalone image, the kernel stack above the loaded kernel image,
-  or the guarded user stack window when SP is in user RAM. Under KR32OS a
-  `heap` span reports the kernel bump-heap range with its occupancy unknown,
-  and `framebuffer`/`mmio` report the device windows with no used count.
+  in `.data`, so the committed fixtures have no BSS span). The stack is the
+  machine stack window from the first RAM byte to the machine stack top.
+  `framebuffer`/`mmio` report the device windows with no used count. The
+  retained KR32OS sources are not loaded by this build, so no kernel/BIOS/heap
+  spans appear.
 - **kr216** (`vm/kr216/src/adapter/kr216_adapter.cpp`): image sections grouped
   as `code` (the `.reset` section is read-only by flag but holds the boot
   entry, so it counts as code), `rodata`, `data`, `bss`; the stack window
@@ -123,9 +121,8 @@ Loaded values from the committed fixtures (hex, `used/reserved`):
 | framebuffer | ?/2000000 | — | ?/2000000 |
 | mmio | ?/F0000 | ?/80 | ?/F0000 |
 
-The KR32OS pair adds `kernel code`, `kernel data`, `bios code`, a `heap` span
-and the kernel/user stack windows; the kr232 kernel+program pair adds
-`kernel code`, `kernel data`, `user code` and `user data`.
+The kr232 kernel+program pair adds `kernel code`, `kernel data`, `user code`
+and `user data`. The kr32 executable has no OS/BIOS loading path.
 
 ## The State panel MEMORY group
 

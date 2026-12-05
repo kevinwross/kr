@@ -21,7 +21,6 @@
 #include "kr32/core/machine.h"
 #include "kr32/dis/disassembler.h"
 #include "kr32/os/bootinfo.h"
-#include "kr32/os/embedded_os.h"
 #include "kr32/vm/display_bridge.h"
 
 #include <krcm/display/text_display.h>
@@ -736,18 +735,6 @@ public:
         return true;
     }
 
-    bool load_embedded(const Options& options, std::string& error) {
-        const kr32::os::EmbeddedOs& embedded = kr32::os::embedded_os();
-        if (embedded.bios.empty() || embedded.kernel.empty()) {
-            error = "KR32 has no embedded OS images";
-            return false;
-        }
-        std::vector<std::uint8_t> kernel(embedded.kernel.begin(),
-                                         embedded.kernel.end());
-        std::vector<std::uint8_t> bios(embedded.bios.begin(), embedded.bios.end());
-        return load_os_bytes(std::move(kernel), std::move(bios), options, error);
-    }
-
     const DebugInfo& info() const { return info_; }
 
 private:
@@ -1183,30 +1170,6 @@ bool load_standalone(const std::string& image_path, const Options& options,
     }
     program.info = target->info();
     program.image_path = image_path;
-    program.target = std::move(target);
-    return true;
-}
-
-bool load_os(const std::string& kernel_path, const std::string& bios_path,
-             const Options& options, LoadedProgram& program, std::string& error) {
-    auto target = std::make_unique<Kr32Target>();
-    if (!target->load_os(kernel_path, bios_path, options, error)) {
-        return false;
-    }
-    program.info = target->info();
-    program.image_path = kernel_path;
-    program.target = std::move(target);
-    return true;
-}
-
-bool load_embedded_os(const Options& options, LoadedProgram& program,
-                      std::string& error) {
-    auto target = std::make_unique<Kr32Target>();
-    if (!target->load_embedded(options, error)) {
-        return false;
-    }
-    program.info = target->info();
-    program.image_path = "<embedded KR32OS>";
     program.target = std::move(target);
     return true;
 }

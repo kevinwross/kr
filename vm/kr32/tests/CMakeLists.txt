@@ -20,7 +20,6 @@ set(KR32_TEST_SOURCES
     unit/test_guest_headers.cpp
     unit/test_text_display.cpp
     unit/test_adapter_display.cpp
-    unit/test_embedded_os.cpp
     unit/test_fault_report.cpp)
 
 add_executable(kr32_tests ${KR32_TEST_SOURCES})
@@ -42,12 +41,11 @@ target_link_libraries(kr32_tests PRIVATE
     kr32_container
     kr32_debug
     kr32_vm
-    kr32_os_images
+
     krdbg_kr32
     krc::toolchain
     kr32_warnings)
 target_compile_definitions(kr32_tests PRIVATE
-    KR32_HAS_EMBEDDED_OS=$<BOOL:${KR32_EMBED_OS}>
     KR32_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     KR32_TEST_IMAGE_DIR="${KR32_TEST_IMAGE_DIR}"
     KR32_TEST_KRC_SYSROOT="${KRC_SYSROOT}"
@@ -126,37 +124,6 @@ set_tests_properties(kr32_run_c_hello PROPERTIES
     PASS_REGULAR_EXPRESSION "Hello, KR32!")
 
 
-# G-002 presentation rows. The embedded KR32OS kernel sets up the device mapping,
-# so its committed 800x600 surface is the display the presenter renders; the null
-# backend keeps these rows headless and deterministic. The OS is stopped by the
-# step budget (124). A screenshot needs a presented frame, so it requests enough
-# steps for the first FLIP.
-set(KR32_DISPLAY_WORK "${CMAKE_CURRENT_BINARY_DIR}/display")
-file(MAKE_DIRECTORY "${KR32_DISPLAY_WORK}")
-file(REMOVE "${KR32_DISPLAY_WORK}/frame.ppm")
-add_test(NAME kr32_display_screenshot
-    COMMAND ${CMAKE_COMMAND}
-        -DVM=$<TARGET_FILE:kr32>
-        "-DARGS=os|--display|null|--max-steps|200000|--screenshot|${KR32_DISPLAY_WORK}/frame.ppm"
-        -DEXPECT_EXIT=124
-        "-DSTDOUT_CONTAINS=display: framebuffer 800x600"
-        "-DSCREENSHOT=${KR32_DISPLAY_WORK}/frame.ppm"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
-add_test(NAME kr32_dump_frame_hash
-    COMMAND ${CMAKE_COMMAND}
-        -DVM=$<TARGET_FILE:kr32>
-        "-DARGS=os|--display|null|--max-steps|200000|--dump|frame-hash"
-        -DEXPECT_EXIT=124
-        "-DSTDOUT_REGEX=frame [0-9a-f]+"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
-add_test(NAME kr32_display_window_smoke
-    COMMAND ${CMAKE_COMMAND}
-        -DVM=$<TARGET_FILE:kr32>
-        "-DARGS=os|--display|null|--display-font-scale|200|--max-steps|200000"
-        -DEXPECT_EXIT=124
-        "-DSTDOUT_CONTAINS=display: framebuffer 800x600 hash "
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
-
 # The presentation font scale (--display-font-scale): the standalone presenter
 # ships the krdbg DISPLAY default (130%); 100 is the native cell, and a frame is
 # presented at its own size whatever the scale (the row above pins that).
@@ -180,23 +147,6 @@ add_test(NAME kr32_display_font_scale_out_of_range
         "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/hello_c.kr32|--display|null|--display-font-scale|10"
         -DEXPECT_EXIT=125
         "-DSTDERR_CONTAINS=kr32: invalid value for '--display-font-scale': '10' (out of range: 50..200)"
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
-
-# G-020: the uniform text->event convention is unit-tested in
-# unit/test_input_encoding.cpp; these rows prove the two CLI spellings are accepted
-# and reach the engine without an error. The guest-level delivery row needs a
-# kernel-mode fixture (user-mode MMIO faults by design) and is reported open.
-add_test(NAME kr32_keyboard_input
-    COMMAND ${CMAKE_COMMAND}
-        -DVM=$<TARGET_FILE:kr32>
-        "-DARGS=os|--display|null|--max-steps|5000|--keyboard-input|A"
-        -DEXPECT_EXIT=124
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
-add_test(NAME kr32_keyboard_input_file
-    COMMAND ${CMAKE_COMMAND}
-        -DVM=$<TARGET_FILE:kr32>
-        "-DARGS=os|--display|null|--max-steps|5000|--keyboard-inputfile|${CMAKE_CURRENT_SOURCE_DIR}/../docs/isa-v1.md"
-        -DEXPECT_EXIT=124
         -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 # The common display device (SYS 60, docs/display-abi.md). The guest program
@@ -318,10 +268,6 @@ add_test(NAME kr32_dbg_headless_image
     COMMAND $<TARGET_FILE:kr32> dbg ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --headless --frames 1)
 set_tests_properties(kr32_dbg_headless_image PROPERTIES
     PASS_REGULAR_EXPRESSION "frame hash")
-add_test(NAME kr32_dbg_headless_os
-    COMMAND $<TARGET_FILE:kr32> dbg os --headless --frames 1)
-set_tests_properties(kr32_dbg_headless_os PROPERTIES
-    PASS_REGULAR_EXPRESSION "frame hash")
 set_tests_properties(kr32_run_cxx_demo PROPERTIES PASS_REGULAR_EXPRESSION "HALTED exit=42")
 
 add_test(NAME kr32_run_cxx_libc
@@ -392,80 +338,3 @@ add_test(NAME kr32_host_smoke
         -DIMAGE=${KR32_TEST_IMAGE_DIR}/fileio_c.kr32
         -DBINARY_DIR=${PROJECT_BINARY_DIR}
         -P ${PROJECT_SOURCE_DIR}/cmake/RunHostSmoke.cmake)
-
-if(KR32_EMBED_OS)
-    add_test(NAME kr32_run_os_embedded
-        COMMAND ${CMAKE_COMMAND}
-            -DKR32=$<TARGET_FILE:kr32>
-            -DBINARY_DIR=${PROJECT_BINARY_DIR} -DSKIP_BUILD=1
-            -P ${PROJECT_SOURCE_DIR}/cmake/RunOsEmbedded.cmake)
-endif()
-
-add_test(NAME kr32_run_os_fixture
-    COMMAND $<TARGET_FILE:kr32> os
-            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null
-            --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
-            --max-steps 12000000 --serial-input "exit 0\n")
-set_tests_properties(kr32_run_os_fixture PROPERTIES
-    LABELS "integration"
-    PASS_REGULAR_EXPRESSION "HALTED exit=0")
-
-# G-218 under KR32OS: a user program moves, fills and overlaps buffers through
-# the host bulk-memory syscalls, and an unmapped page in either range returns
-# -EFAULT with no partial effect.
-add_test(NAME kr32_os_bulk_memory
-    COMMAND $<TARGET_FILE:kr32> os
-            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null
-            --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
-            --max-steps 4000000 --serial-input "run bulkcheck\nexit 0\n")
-set_tests_properties(kr32_os_bulk_memory PROPERTIES
-    LABELS "integration"
-    PASS_REGULAR_EXPRESSION "bulkcheck: ok")
-
-# The common display ABI from a KR32OS user process (kernel syscall 79): the
-# kernel validates the canonical block and every guest buffer against the user
-# page tables, then issues the host hypercall SYS 60 from kernel mode. The
-# program checks INFO, colours, cursor and text commands, a prefilled line from
-# --display-input, the raw key queue, and the statuses for a bad block and a
-# kernel address. Rows: the serial marker (the program returns its failure
-# count) and the screen the host device rendered (--dump display).
-add_test(NAME kr32_os_display_syscall
-    COMMAND $<TARGET_FILE:kr32> os
-            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null
-            --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
-            --max-steps 8000000 --serial-input "run displaycheck\nexit 0\n"
-            --display-input "d\nAB\n")
-set_tests_properties(kr32_os_display_syscall PROPERTIES
-    LABELS "integration"
-    PASS_REGULAR_EXPRESSION "displaycheck: ok")
-
-add_test(NAME kr32_os_display_screen
-    COMMAND $<TARGET_FILE:kr32> os
-            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null --dump display
-            --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
-            --max-steps 8000000 --serial-input "run displaycheck\nexit 0\n"
-            --display-input "d\nAB\n")
-set_tests_properties(kr32_os_display_screen PROPERTIES
-    LABELS "integration"
-    PASS_REGULAR_EXPRESSION "kr32OS display ok")
-
-# The embedded OS images are build output. This row rebuilds them twice from the
-# same sources and requires both builds, and the copy the VM embedded, to be
-# identical: a nondeterministic OS build fails here.
-if(KR32_CHECK_OS_IMAGES AND KR32_EMBED_OS)
-    add_test(NAME kr32_os_images_match_source
-        COMMAND ${CMAKE_COMMAND}
-            -DKRC=${KRG_KRC}
-            -DROOT=${PROJECT_SOURCE_DIR}
-            -DSCRATCH=${PROJECT_BINARY_DIR}/os-repro
-            -DOS_DIR=${KR32_OS_IMAGE_DIR}
-            -P ${PROJECT_SOURCE_DIR}/cmake/CheckOsImages.cmake)
-
-    # G-108: the builders pass --source-root, so the images are identical under
-    # any checkout path; this row refuses the absolute checkout path in them.
-    add_test(NAME kr32_os_images_no_build_paths
-        COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/../..
-            "-DBINARIES=${KR32_OS_IMAGE_DIR}/bios.kr32;${KR32_OS_IMAGE_DIR}/kernel.kr32"
-            -P ${PROJECT_SOURCE_DIR}/cmake/CheckOsPathHygiene.cmake)
-endif()

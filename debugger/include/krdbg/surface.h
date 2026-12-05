@@ -279,7 +279,7 @@ public:
     virtual bool choose_and_load(std::string& error) = 0;
     // Drag/drop or a command-line path: same build-then-load rule.
     virtual bool load_path(const std::string& path, std::string& error) = 0;
-    // KERNEL: load the host's embedded kernel/BIOS pair. Hosts without one
+    // KERNEL: load the host's kernel/BIOS pair. Hosts without one
     // hide the KERNEL button.
     virtual bool supports_kernel_load() const { return false; }
     virtual bool load_kernel(std::string&) { return false; }

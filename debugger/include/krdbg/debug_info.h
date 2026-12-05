@@ -154,7 +154,7 @@ struct DebugInfo {
 };
 
 // Concatenates a second payload, renumbering source ids and merging type
-// tables. KR32's --os mode needs this: the kernel and BIOS images each carry
+// tables. A host that merges multiple image payloads uses this: each image carries
 // their own debug info.
 void merge_debug_info(DebugInfo& into, const DebugInfo& other);
 

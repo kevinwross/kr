@@ -4,7 +4,7 @@ target_include_directories(krdbg_kr32
 target_link_libraries(krdbg_kr32
     PUBLIC krdbg_core krdbg_kdbg
     PRIVATE krdbg_warnings kr32_warnings
-            kr32::core kr32_container kr32_dis kr32_os_images kr32_host)
+            kr32::core kr32_container kr32_dis kr32_host)
 target_compile_features(krdbg_kr32 PUBLIC cxx_std_20)
 
 # The dependency scanner's command line names this directory, and that text is

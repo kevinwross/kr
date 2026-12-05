@@ -424,13 +424,13 @@ Legend: **KEEP** unchanged, **EDIT** mechanical, **DROP** left behind.
 | `src/debug/debug.cpp` session/stepping | DROP | krdbg owns debugging |
 | `src/dap/` (966) | DROP | no DAP endpoint in krdbg; the capability is dropped (Q4) |
 | `src/ui/` (debugger GUI), `src/resources/embedded_fonts.cpp`, `src/platform/sdl2/`, `include/kr32/{ui,platform,resources,file_dialog}`, stb/OFL | DROP | the GUI **is** the debugger and the only display host; `gui`/`display`/`--smoke-ui` go with it |
-| `src/cli/cli.cpp` | EDIT | delete the debugger verbs; keep `vm`, `run`, `os`, `size`, `dis`; surface 2 replaces the parser and drops `shell` (decided, [`cli-contract.md`](cli-contract.md) §8) |
+| `src/cli/cli.cpp` | EDIT | delete the debugger verbs; keep `vm`, `run`, `size`, `dis`; surface 2 replaces the parser and drops `shell` and the OS/BIOS loaders (decided, [`cli-contract.md`](cli-contract.md) §8) |
 | `tools/krc_image` | KEEP | the merged tree builds it and every kr32 test image depends on it |
-| `tools/embed_os` | KEEP | generates the embedded OS |
+| `tools/embed_os` | KEEP | source retained for future OS embedding; not built by default |
 | `tools/font8x16`; 11 unreferenced examples; `cmake/Run*.cmake`; `tests/boundary`; `src/vm/threads.cpp` | MIXED | `font8x16` is deliberately retained as provenance for the live `font10x20` glyphs but is no longer buildable; the 11 examples and the orphaned boundary fixture are deleted; the two referenced `Run*.cmake` remain; `threads.cpp` is gone (G-106). |
-| `kr32os/**` (guest OS) | KEEP | built by `krc` into `build/<preset>/os-images`; no committed images |
-| `tests/` | EDIT | the merged tree has 59 `kr32_*` rows: UI/DAP/boundary families are gone, the image/CLI/OS rows remain, and `tests/boundary` is deleted (G-106). |
-| exported targets `kr32::core`, `kr32_container`, `kr32_dis`, `kr32_os_images` | KEEP | krdbg's adapter links four of them |
+| `kr32os/**` (guest OS) | KEEP | source retained for future OS work; the default configure does not build, embed or load it |
+| `tests/` | EDIT | the merged tree keeps the image/CLI/display rows; the OS/BIOs rows and `tests/boundary` are gone (G-106). |
+| exported targets `kr32::core`, `kr32_container`, `kr32_dis` | KEEP | krdbg's adapter links them; `kr32_os_images` is retired with the embedded images |
 | `CMakeLists.txt` | EDIT | keep `KRC_SYSROOT`/`KRC_KR32_RUNTIME_DIR` introspection; drop SDL2/PkgConfig, the DLL copy, CPack, `KR32_BUILD_UI` |
 
 ### 5.5 `debugger/` — krdbg with three adapters
@@ -917,7 +917,7 @@ place.
 
 The row-count table in `scripts/row-counts.tsv` is asserted by every gate; the
 sanitizer row's two-row difference is the two release path-hygiene rows. The
-current table is 1268 rows for `[default]` and 1266 for `[sanitize]`
+current table is 1254 rows for `[default]` and 1252 for `[sanitize]`
 (2026-12-04); the tables above record the counts at their stated certification
 dates.
 

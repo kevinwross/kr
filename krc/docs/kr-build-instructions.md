@@ -246,7 +246,7 @@ and it is not run per push.
 | Repository | Generated at build time | Target |
 |---|---|---|
 | kr16 | the two golden containers | `<build>/golden`, from `tests/golden/generate.cpp` |
-| kr32 | the KR32OS images | `<build>/os-images`, from `kr32os/build.ps1` |
+| kr32 | the krc test images | `<build>/vm/kr32/test-images`, from `kr32_krc_image`; KR32OS sources are retained but not built |
 | kr232 | the fixture images and the kernel | `<build>/fixtures` and `<build>/kernel.kr232`, from `cmake/BuildKr232Fixtures.cmake` |
 | krcompiler | its two kr232 containers | `<build>/<preset>/kr232-images`, from `kr232-fixture.s` and `kr232-draw.s`, by the `krc_kr232_images` target |
 
@@ -400,12 +400,12 @@ in the same `build/` directory and are never committed:
 
 ```text
 kr16:   build/golden/                 exec_min.kr16, rel_min.o
-kr32:   build/os-images/              bios.kr32, kernel.kr32 and the initrd
+kr32:   build/vm/kr32/test-images/     the krc-built guest test images
 kr232:  build/fixtures/               the user and gate programs, halt.bin, kernel-draw.bin
         build/kernel.kr232            the kernel the user programs run under
 ```
 
-Each has a source beside it: `tests/golden/generate.cpp`, `kr32os/build.ps1`,
+Each has a source beside it: `tests/golden/generate.cpp`, the krc-built fixtures,
 `cmake/BuildKr232Fixtures.cmake` (with `tests/fixtures/halt.s` and
 `kernel-draw.s`), and `tests/fixtures/kr232-fixture.s`. Delete the build directory
 and the build recreates all of them.

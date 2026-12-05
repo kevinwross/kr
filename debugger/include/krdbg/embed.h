@@ -21,7 +21,6 @@ namespace krdbg::embed {
 struct DebugOptions {
     std::string image;         // container image; empty when not given
     std::string target;        // build target for --load sources
-    bool embedded_os = false;  // kr32's `dbg os`
     std::string load;          // --load source or image
     std::string toolchain;     // --toolchain prefix (with --load of a source)
     std::string source_root;   // --source-root
@@ -39,7 +38,7 @@ struct DebugOptions {
 };
 
 // The krdbg_demo argument words for one request. `image_flag` is the machine's
-// selector ("--kr32", "--kr216", "--kr232"); `embedded_os` selects its "-os" form.
+// selector ("--kr32", "--kr216", "--kr232").
 [[nodiscard]] std::vector<std::string> command_arguments(const DebugOptions& options,
                                                          std::string_view image_flag);
 

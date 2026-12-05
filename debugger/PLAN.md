@@ -1857,11 +1857,10 @@ Wraps `kr32::core::Machine` and `kr32::container::Image`:
   `IVideoSource`. The adapter presents committed pixels only; the preview and
   the separate video window consume the same frames. A cell console drawn into
   the framebuffer is guest software and stays separate from the COM port.
-- OS mode: load the kernel and BIOS images and merge their debug payloads;
-  KR32's updated `--os` path merges `.debug_info`, and the adapter does the same
-  for KDBG via `merge_debug_info`. The toolbar `KERNEL` button uses the embedded
-  kernel/BIOS pair (the `gui --os --embedded` path), stops at the entry, and
-  lets the video window open on the first frame.
+- OS mode: retired for kr32. The embedded kernel/BIOS images, the `os`/`dbg os`
+  paths, `--kr32-os`/`--kernel` and the KERNEL action are removed. The KR32OS
+  sources remain under `vm/kr32/kr32os/` for future OS work; no adapter exposes
+  an OS loader. The kr232 kernel+program pair remains a separate feature.
 - Load/build: host-defined. `LOAD` compiles/assembles/links source and then
   loads the result; `RESET` rebuilds when the current program came from source.
   KR32's chain always optimizes, so an `-O0` session stays a command-line

@@ -58,7 +58,7 @@ Toolchain properties (target, sysroot, optimisation) are `krc`'s, not the VM's.
 |---|---|
 | unknown option | `kr232: unknown option '--dump-schema2'; did you mean '--dump-schema'?` |
 | gap | `kr32: '--display' is not implemented on this machine (G-002)` |
-| structurally n/a | `kr216: '--bios' is not applicable; kr216 boots a self-contained image` |
+| structurally n/a | `kr216: '--ram' is not applicable; kr216 memory is fixed by its image` |
 | invalid value | `kr32: invalid value for '--fs-quota': '5MM' (one suffix allowed)` |
 | missing value | `kr216: option '--screenshot' needs a value (<path>)` |
 
@@ -71,8 +71,7 @@ Toolchain properties (target, sysroot, optimisation) are `krc`'s, not the VM's.
 | `vm` | all three | `<image>` | run an image | `krNN vm` / `run` |
 | `dis` | all three | `<image>` | disassemble, no execution | kr32 `dis`, `kr232-dis`, `kr216-dis` executables |
 | `size` | all three | `<image>` | section table: name, address, size, alignment, entry, base | kr32 `size`; new for the other two |
-| `os` | kr32 | optional kernel | boot KR32OS (embedded or BIOS+kernel); shares the machine path the old `--os` flag set | `kr32 os`, `kr32 vm --os` |
-| `dbg` | all three | `[<image>|os]` | open the debugger on an image, or on kr32's embedded OS; `--load <source>` builds and debugs a source | krdbg's separate demo binary as the only host |
+| `dbg` | all three | `[<image>]` | open the debugger on an image; `--load <source>` builds and debugs a source | krdbg's separate demo binary as the only host |
 
 `dis` and `size` becoming commands deletes two shipped executables (`kr232-dis.exe`,
 `kr216-dis`). The compiler's round-trip rows run `kr232 dis`, so no separate
@@ -95,21 +94,20 @@ Every VM parses the whole family table. Each option × VM cell is one of:
 |---|---|---|
 | implemented | the VM honours it | normal behaviour |
 | gap `G-nnn` | the grammar accepts it, the machine cannot honour it yet | one named line, status 125: `kr32: '--display' is not implemented on this machine (G-002)` |
-| n/a | the machine has no such concept and never will | one named line: `kr216: '--bios' is not applicable; …` |
+| n/a | the machine has no such concept and never will | one named line: `kr216: '--ram' is not applicable; …` |
 
 [`gaps.md`](gaps.md) is the worklist: every gap cell is an item, and closing one turns it
 into implemented. In the tables below `✓` = implemented, `—` = not implemented today; the
 register says whether a `—` is a planned gap or structurally n/a. Defaults and per-VM support
 are printed by `--help` and published by `--dump-schema`.
 
-### 4.1 Load (command: `vm`, `os`)
+### 4.1 Load (command: `vm`)
 
 | Option | Kind | Default | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
 | `<image>` | path | required | ✓ | ✓ | ✓ | — |
 | `--base <addr>` | address | per-VM (`0x10000`, none, `0`) | ✓ | — | ✓ | `--base` |
 | `--flat` | flag | off | ✓ | — | ✓ | — |
-| `--bios <path>` | path | embedded BIOS | ✓ | — | — | `--bios` |
 | `--user <path>` | path | none | — | — | ✓ | `--user` |
 | `--ram <bytes>` | size (K/M/G) | 128 MiB | ✓ | — | — | `--ram-size` |
 
@@ -187,20 +185,16 @@ observes the new `INFO` geometry), a guest-locked grid disables the resize and
 snaps the window back to its locked natural size.
 
 All three machines present through `krcm::presenter`. A `--screenshot` taken before the first FLIP
-is the family host error (125); kr32OS paints text into its framebuffer and has no standalone terminal
-snapshot, so `--display-source text` is a named kr32 difference.
-All three machines present through `krcm::presenter`. kr32OS draws text into its framebuffer and
-has no standalone terminal snapshot yet, so kr32 accepts `--display-source auto|framebuffer` and
-rejects `text` as a named difference; kr216 presents text only and declares no `--display-source`.
+is the family host error (125). kr32 presents a framebuffer and accepts `--display-source
+auto|framebuffer`; kr216 presents text only and declares no `--display-source`.
 
-### 4.6 Observation (command: `vm`, `os`, `dis`)
+### 4.6 Observation (command: `vm`, `dis`)
 
 | Option | Kind | Values | kr32 | kr216 | kr232 | Replaces |
 |---|---|---|---|---|---|---|
 | `--dump <kind>` (repeatable) | enum | `display`, `disassembly`, `frame-hash` | ✓ (`display`, `disassembly`, `frame-hash`) | ✓ (`display`, `disassembly`) | ✓ (`display`, `disassembly`, `frame-hash`) | `--display-dump`, `--dump-disassembly`, `--transcript`, `--frame-hash` |
 
-`--dump display` prints the terminal grid as a `transcript:`; kr32OS paints into the framebuffer, so
-its transcript is the terminal's text grid. `--dump frame-hash` prints `frame <16 hex>` on every stop
+`--dump display` prints the terminal grid as a `transcript:`. `--dump frame-hash` prints `frame <16 hex>` on every stop
 path, the same FNV-1a field as kr232.
 One concept — "print something observable at the end" — was four names, and two of them
 (`--display-dump` on kr216, `--transcript` on kr232) were the **same** thing on different
@@ -275,7 +269,7 @@ automated rows drive the same host as the window.
 | `--quiet` | it only suppressed deprecation warnings, which no longer exist |
 | `--exit-policy` | one policy now (§5) |
 | `--input`, `--inputfile` | the per-device names cover all meanings |
-| `--os`, `--embedded` on kr32 | `os` is a command; `--embedded` is an option of `os` |
+| kr32 OS/BIOS command and options | the embedded images and loaders were retired; `kr32os/` remains source for future work |
 | `--arg` | guest arguments go after `--` |
 | `--ram-size` | `--ram` |
 | `--read-only`, `--quota` | `--fs-read-only`, `--fs-quota` |
@@ -373,7 +367,7 @@ the testable entry; one end-to-end row per VM against the executable.
 
 | VM | Front end | Gains | Loses |
 |---|---|---|---|
-| kr32 | new `krcm::app` front end; `vm`, `os`, `dis`, `size` | `--ram`, `--fs-*`, `--console`, `--dump disassembly`, `--stats`, `--flat` | `gui`, `display`, `debug`, `dap`, `shell`, `--arg`, `--os`/`--embedded` (command/option), `--input`/`--inputfile`, `krc_image` |
+| kr32 | new `krcm::app` front end; `vm`, `dis`, `size` | `--ram`, `--fs-*`, `--console`, `--dump disassembly`, `--stats`, `--flat` | `gui`, `display`, `debug`, `dap`, `shell`, `os`/`--os`/`--bios`/`--embedded`, `--arg`, `--input`/`--inputfile`, `krc_image` |
 | kr216 | new front end; drop the optional `vm` word; `vm`, `dis`, `size` | `size` command, `--stats` and `--trace` when G-003/G-004 close | bare `kr216-emu` form, `kr216-dis` executable, `--display-dump`/`--dump-disassembly` (now `--dump`), `--max-instructions`, bundled toolchain |
 | kr232 | new front end; `vm`, `dis`, `size` | `size` command, `--stats` | `kr232-dis` executable, `--transcript`/`--frame-hash` (now `--dump`), `--input` (display-input) |
 
@@ -391,7 +385,7 @@ Recorded 2026-12-01 after the owner reviewed the panel:
 
 | # | Decision | Consequence |
 |---|---|---|
-| A | `kr32 os` is a **command**, sharing the machine path the old `--os` flag set. | The OS bring-up gets its own option subset (`--bios`, `--embedded`) and one implementation, not two. |
+| A | **KR32 OS/BIOS loading is retired.** | The embedded images, `os` command, `dbg os`, `--bios`/`--embedded` and the KERNEL debugger action are removed; `kr32os/` remains unbuilt source for future OS work. |
 | B | **No `shell` command** on any machine. | kr32's `shell` verb disappears with its front end; no REPL, no line-editor surface, one fewer command in the schema. |
 | C | `--dump` takes a **fixed, declared set of kinds** per VM. | Values are enumerated in help and schema; a typo is a named error; adding a kind is a spec change plus a golden. |
 | D | `size` exists on **all three** machines. | kr216 and kr232 gain a section-table command over their loaders; one introspection tool, no per-VM holes. |
@@ -417,7 +411,7 @@ Intended machine differences (recorded, not accidental):
 
 | Difference | Machines | Why |
 |---|---|---|
-| `--bios`, `--user`, BIOS+kernel `os` images | kr32 / kr232 respectively | hardware model |
+| `--user` | kr232 | kernel/user image model |
 | self-addressed images: no `--base`/`--flat` | kr216 | image format |
 | fixed memory: no `--ram` | kr216, kr232 | machine model |
 | `--serial-input` | kr32 only | kr32 has a separate serial device |

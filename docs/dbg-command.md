@@ -7,7 +7,7 @@ tracked in the session that created it.
 ## Decisions
 
 - **`dbg` is a command**, not an optional word: `kr32 dbg <image>`,
-  `kr216 dbg <image>`, `kr232 dbg <image>`, `kr32 dbg os`,
+  `kr216 dbg <image>`, `kr232 dbg <image>`,
   and source debug via `--load <source> --toolchain <prefix>`. This keeps surface 2's
   "verbs are commands" rule (cli-contract.md §2, P8) and avoids a second spelling for
   the same execution.
@@ -29,14 +29,14 @@ tracked in the session that created it.
 - `debugger` is configured **after** the VMs (`KR_COMPONENTS` order) and its adapters
   depend on the VM cores, so a VM executable cannot link an adapter target as the
   tree stands.
-- The `os` boot path, display and fault-report code live in the VM's engine; the
-  adapters load a container image into an `IDebugTarget`.
+- The display and fault-report code live in the VM's engine; the adapters load a
+  container image into an `IDebugTarget`. The KR32OS sources are retained, but
+  neither the `dbg` command nor the runner loads an OS or BIOS image.
 
 ## Target surface 2 shape
 
 ```
 <vm> dbg <image> [execution options] [debugger options]
-<vm> dbg os [execution options]          # kr32 only, as `os` itself
 <vm> dbg --load <source> --toolchain <prefix> [--target ...] [debugger options]
 ```
 
@@ -69,10 +69,9 @@ not the process status of a debug session.
    window, the VM's settings document, and no compiler unless a toolchain prefix is
    supplied (then `krc::toolchain`, already linked by `krdbg_host`, builds sources).
    File-picker/demo states stay in the demo.
-4. **`os` debug (kr32).** The `dbg os` path builds the booted machine through the
-   same embedded-host entry with an adapter load function for the OS images,
-   symmetric to the non-debug `os` command. If the adapter cannot express the boot
-   path, this case is a declared gap in `gaps.md`, not a silent fallback.
+4. **KR32OS debug is retired.** The former `dbg os` path is removed with the
+   embedded images; `kr32os/` remains source for future OS work and no adapter
+   exposes an OS loader.
 5. **Release.** The archive's three VM executables carry the debugger. On Windows the
    platform is the win32 window; on Linux VMs need the SDL2 window layer and the
    archive must either bundle the SDL2 runtime or document it (`ldd` measurement and
@@ -134,9 +133,9 @@ not the process status of a debug session.
   (`vm/krN/src/adapter/`), and each VM executable builds a VM-local `krN_embed` from
   the shared entry and links it through its app library, so the `dbg` command runs the
   debugger in process: `kr32 dbg <image>`, `kr216 dbg <image>`, `kr232 dbg <image>`,
-  `kr32 dbg os`, and `--load <source> --toolchain <prefix>` all work, headless or
+  and `--load <source> --toolchain <prefix>` all work, headless or
   windowed. Four smoke rows drive the same host as the window:
-  `kr32_dbg_headless_image`, `kr32_dbg_headless_os`, `kr216_dbg_headless`,
+  `kr32_dbg_headless_image`, `kr216_dbg_headless`,
   `kr232_dbg_headless`; the row table is now 1190 default / 1188 sanitizer.
 
   Two issues the switch exposed: the adapters did not inherit their VM's
@@ -166,7 +165,7 @@ not the process status of a debug session.
   parity corpus is **216/216 byte-identical**.
 
   **Goal exit:** every VM executable hosts the krdbg surface (`<vm> dbg <image>`,
-  `kr32 dbg os`, `--load <source> --toolchain <prefix>`), the debugger is linked into
+  `--load <source> --toolchain <prefix>`), the debugger is linked into
   and shipped with each VM including the release archive, `krdbg_demo` is the test /
   screenshot harness, and the contract, help, schema golden, tests, gates, release
   archive and docs reflect it.
