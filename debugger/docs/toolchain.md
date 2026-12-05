@@ -48,6 +48,31 @@ package must already be discoverable by CMake. The vendored KDBG copy under
 `third_party/krc-debug/` supplies decoder source and the parity test; it does not
 remove the `krc-debug`/`krc-toolchain` package requirement.
 
+## Canonical collections
+
+The repository-root collections are toolchain roots beside the installed prefix:
+`<repo>/bin` holds the Release `krc`, `krld`, `kr32`, `kr216` and `kr232`, and
+`<repo>/bin/debug` holds the Debug build. Each collection also stages
+`share/krc/sysroot`, so `<vm> dbg --load <source>` resolves the compiler, linker
+and sysroot beside it without `--toolchain`.
+
+A default preset's `kr_bin` target fills its collection during `cmake --build`.
+The supported way to refresh the final set is `scripts/refresh-canonical-bins.ps1`
+(Windows) or `scripts/refresh-canonical-bins.sh` (Linux): a running collection
+executable is locked on Windows, so the in-place build copy cannot be the final
+step while a VM, the debugger or the compiler is in use. The refresh script
+builds in its own directory with `KR_BIN_COLLECT=OFF`, stages and verifies the
+whole set (including the built compiler's revision), replaces it only when no
+collection executable is held or `-StopRunning` explicitly stops those
+processes, and writes a `.revision` stamp holding the git revision, the
+configuration, the compiler version, the platform and the SHA-256 of every
+executable and of the sysroot manifest. `-Check` recomputes the stamp hashes and
+the sysroot manifest and fails when the stamp names a revision other than the
+tree's HEAD (or `-Revision`); `-AllowStaleRevision` verifies integrity only.
+
+The commands, the stamp format, the lock/stop semantics and the Windows/Linux
+limits live in [scripts/README.md](../../scripts/README.md).
+
 ## Host commands
 
 ```sh
@@ -146,5 +171,10 @@ source LOAD; the surface receives that complete string and retains it.
   opens the same popup. A plain one-line refusal (for example a missing
   toolchain) stays in the status bar.
 - A successful BUILD, LOAD or RESET clears the retained text and hides ERROR.
-- The settings dialog's Apply & Reload reports a failed rebuild inside the
-  dialog (`settings_error`), not through this popup.
+- The settings dialog's **Apply & Reload** rebuilds through the same host reload
+  path. A failed rebuild opens the same complete BUILD ERROR popup: the dialog
+  stays open with the changed settings still editable, Escape/CLOSE closes only
+  the popup, and COPY carries the whole compiler/linker text.
+- A rejected **Apply** validation lists every field failure in the same popup
+  under the heading `SETTINGS ERROR`; CLOSE returns to the still-editable
+  dialog.

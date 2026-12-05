@@ -1763,6 +1763,86 @@ Recorded 2026-11-20T22:14:07-08:00.
   font-scale control; these are debugger presentation preferences. The
   `<vm> dbg` in-process path is covered because it runs this same surface.
 
+### 2026-12-04 Canonical bin refresh automation
+
+- **The collections have a safe final refresh and a stamp.** `scripts/refresh-canonical-bins.ps1` and its Linux twin `.sh` configure and build the requested Debug/Release preset in `build/refresh-canonical/<preset>` with `KR_BIN_COLLECT=OFF` (so `kr_bin` never writes the collection while a binary may be running), build only the five executables plus `krc_stage_sysroot` and the staged runtimes, stage the whole set beside `<repo>/bin` or `<repo>/bin/debug`, and replace it with a backup/rollback. Each collection now carries `.revision`: the git revision (from the built `krc --version` stamp, compared with HEAD), configuration, compiler version, platform, the SHA-256 of each executable and the hash/count of the sorted sysroot manifest. `-Check` recomputes all of it and fails when the stamp names a revision other than HEAD unless `-AllowStaleRevision` is passed.
+- **Lock handling.** Windows: a `FileShare.None` open plus a `Win32_Process` image-path match. Linux: `/proc/<pid>/exe` plus an `ETXTBSY` write attempt. A locked collection without `-StopRunning` fails after naming the owning process and PID, and before anything is replaced (checked once before the build and again before the swap). With `-StopRunning`, only processes whose image is one of the five collection executables are stopped, with a release timeout; any other holder is reported and never stopped. See `scripts/README.md` for the workflow.
+- **Verification.** Focused fake-build/locked-file tests: `pwsh -NoProfile -File scripts/tests/test-refresh-canonical-bins.ps1` **PASS (8 scenarios)** on Windows, and `sh scripts/tests/test-refresh-canonical-bins.sh` **PASS (8 scenarios)** in WSL Ubuntu 26.04 (scratch tree under `/tmp`, `--in-place`). The scenarios cover a fresh refresh, a tampered executable, a stale revision with/without `-AllowStaleRevision`, a running collection executable (fails with its PID and leaves the previous set byte-identical), `-StopRunning` (stops that process, refreshes), and a missing stamp.
+- **Real run at HEAD `f042e9a`.** `pwsh -NoProfile -File scripts/refresh-canonical-bins.ps1 -Configuration Debug,Release` refreshed `bin` and `bin/debug` to `f042e9a1f95eed6cac09066df5dec44f7d3ec99b`, 74 sysroot files each; a `-SkipBuild` refresh from those same build directories with the final script, and `pwsh -NoProfile -File scripts/refresh-canonical-bins.ps1 -Check -Configuration Debug,Release`, are also green. The refreshed tools report it: `bin/krc.exe` → `krc 0.2.0 / build Release, revision f042e9a`, `bin/debug/krc.exe` → `build Debug, revision f042e9a`, and `bin/kr32.exe --version` / `bin/debug/kr232.exe --version` print the surface-2 lines. `-Check` now identifies the collections as HEAD's; the previous `bin` was `ec51f79` and `bin/debug` `cfc5fff`.
+- **Scope and limits.** No VM, debugger-surface, `krcm` or CMake behaviour changed; `kr_bin` and `cmake/CopyConfigBinaries.cmake` are untouched. The Linux script and its test are exercised in WSL, but a real Linux refresh (from the ext4 mirror) was not run; its build path is the same preset/target sequence the gate already uses. The swap is transactional against failure (the previous set is restored) but not atomic against a reader during the brief rename window; the lock check keeps collection processes out of it. A lock held by a non-collection process is reported as unidentified rather than stopped.
+
+### 2026-12-04T23:41:38-08:00 Settings error popup and editor usability
+
+- **Settings Apply & Reload failures use the complete error popup.** A failed
+  host rebuild now keeps the Settings dialog and its changed, still-editable
+  snapshot on screen and opens the existing read-only, word-wrapped BUILD ERROR
+  popup with the complete compiler/linker text (COPY puts the whole string on
+  the clipboard; a host without a clipboard says so and keeps the text).
+  Escape/CLOSE closes only the popup and returns to the dialog. A rejected
+  APPLY validation lists every `field: message` from
+  `SettingsApplyResult::errors` in the same card under a `SETTINGS ERROR`
+  heading, instead of the previous one-line `settings_error`. The error popup
+  now owns keyboard and mouse input ahead of the settings dialog (it is drawn
+  above it), so an Escape or a click cannot dismiss the dialog behind it. The
+  popup heading is context-aware (`build_error_heading()`), the copy notice is
+  no longer build-specific, and the toolbar ERROR entry still reopens the
+  retained text. Tests:
+  `surface_settings_apply_reload_failure_opens_the_complete_error_popup`,
+  `surface_settings_validation_failure_opens_the_complete_error_popup`,
+  `surface_settings_project_apply_reload_failure_opens_the_popup`
+  (single-source, validation, and project-session reload).
+- **Every project-editor exit asks about unsaved changes.** DEBUG, CANCEL,
+  Escape, the window's close button and (should it ever become reachable) a
+  project switch all route through the same dirty-close SAVE / DISCARD / CANCEL
+  card. A window close is now consumed while the card is up; DISCARD or a
+  successful SAVE closes the editor and answers the window close in the same
+  event (`quit_requested`), CANCEL clears the pending close, and a clean editor
+  closes and lets the window quit. The startup chooser, OPEN PROJECT and NEW
+  PROJECT are not reachable while the editor is modal, so no project-switch
+  path exists to prompt (recorded as an audited, intentionally-left gap rather
+  than new UI).
+- **Build history and target survive the editor session.** A retained
+  per-project record (keyed by root + project file) keeps the last build's
+  per-target result rows, status, `build_error`, last-good-image map and the
+  complete log, plus the selected target. Reopening the editor restores them
+  (the log overlay starts closed, the Build tab's LOG button opens the complete
+  text), so a failed build stays inspectable after leaving the Build tab and
+  after DEBUG/CANCEL/close; opening a different project starts clean. With no
+  image loaded the last selection is restored; the machine on screen
+  (`active_target()`, including a Build All fallback load) always wins, so the
+  reopened editor after DEBUG names the loaded target. Tests:
+  `surface_project_editor_window_close_prompts_for_a_dirty_draft`,
+  `surface_project_editor_window_close_can_save_and_quit`,
+  `surface_project_editor_window_close_exits_a_clean_editor`,
+  `surface_project_editor_retains_the_last_build_error_across_reopen`,
+  `surface_project_editor_preserves_the_selected_target_across_reopen`,
+  `surface_project_editor_reopen_after_debug_reflects_the_loaded_target`.
+- **Files.** `debugger/include/krdbg/surface.h`,
+  `debugger/src/ui/surface.cpp`, `debugger/tests/test_surface.cpp`,
+  `debugger/tests/test_scene.h` (a `close_window()` helper), and
+  `debugger/tests/test_golden.cpp`. Docs: `docs/toolchain.md`,
+  `docs/settings.md`, `docs/projects.md`, `PLAN.md` (apply semantics, golden
+  list, editor/settings tests).
+- **Goldens.** New `settings-error.hash` (Apply & Reload failure popup over the
+  dialog) and `project-editor-retained.hash` (reopened editor Build tab showing
+  a failed build's rows and LOG button); Windows and Linux record the same
+  values (`7C5DF59584E2E717` and `E2CF7FE3B4F94D91`) with `-linux` variants
+  present. All committed UI hashes are unchanged.
+- **Tooling gap found and partially fixed.** `write_golden()` in
+  `debugger/tests/test_golden.cpp` wrote the hash in text mode, so a documented
+  `KRDBG_UPDATE_GOLDENS=1` run on Windows left CRLF `*.hash` files: `git status`
+  then showed line-ending-only modifications and a copied file would not compare
+  byte-for-byte in the Linux mirror. It now opens the file in binary mode and
+  writes `<hash>\n`. The shared
+  `debugger/tests/test_framework.h::write_golden()` used by the settings-host and
+  kr32-adapter hash rows still opens in text mode; that header is outside this
+  task's write scope, so it is reported as a remaining tooling gap.
+- **Verification.** Windows MSVC Debug and Linux GCC Debug: focused
+  `surface_settings`/`surface_project_editor`/`golden` filters pass, and the
+  canonical `ctest -R krdbg_unit` row passes 378/378 on both hosts (run from the
+  test's `debugger/` working directory via ctest). Windows build dir
+  `build/team-editor-usability`; Linux via the ext4 mirror. No commit or push.
+
 ## 10. Blocked or external prerequisites
 
 These are not krdbg implementation tasks. A gate that depends on one stays open.
