@@ -54,6 +54,11 @@ public:
         return true;
     }
     std::string clipboard_text() override { return clipboard; }
+    bool set_clipboard_text(std::string_view text) override {
+        clipboard = std::string(text);
+        ++clipboard_writes;
+        return clipboard_write_ok;
+    }
     void show_error(std::string_view message) override {
         last_error = std::string(message);
     }
@@ -228,6 +233,7 @@ public:
             status.target = target;
             status.clean = clean;
             status.ok = true;
+            status.log = next_build_log;
             status.image = krdbg::project::resolve_output(project, target,
                                                           location.root);
             if (!next_build_ok) {
@@ -323,6 +329,8 @@ public:
     int reload_calls = 0;
     std::string last_error;
     std::string clipboard;
+    bool clipboard_write_ok = true;
+    int clipboard_writes = 0;
     SettingsSchema schema;
     SettingsSnapshot values;
     SettingsSnapshot last_applied;
@@ -371,6 +379,7 @@ public:
     std::string build_error;
     bool next_build_ok = true;
     std::string next_build_error;
+    std::string next_build_log;
     std::map<std::string, std::string> preserved_images;
     std::vector<std::string> last_build_targets;
     bool last_build_clean = false;

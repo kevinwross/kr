@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <string>
 #include <string_view>
@@ -917,6 +918,38 @@ std::string clipboard_text() {
     }
     CloseClipboard();
     return text;
+}
+
+bool set_clipboard_text(std::string_view text) {
+    if (OpenClipboard(nullptr) == FALSE) {
+        return false;
+    }
+    EmptyClipboard();
+    if (!text.empty()) {
+        const std::wstring converted = wide(std::string(text));
+        const std::size_t bytes =
+            (converted.size() + 1) * sizeof(wchar_t);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (memory == nullptr) {
+            CloseClipboard();
+            return false;
+        }
+        void* target = GlobalLock(memory);
+        if (target == nullptr) {
+            GlobalFree(memory);
+            CloseClipboard();
+            return false;
+        }
+        std::memcpy(target, converted.c_str(), bytes);
+        GlobalUnlock(memory);
+        if (SetClipboardData(CF_UNICODETEXT, memory) == nullptr) {
+            GlobalFree(memory);
+            CloseClipboard();
+            return false;
+        }
+    }
+    CloseClipboard();
+    return true;
 }
 
 } // namespace krdbg::platform

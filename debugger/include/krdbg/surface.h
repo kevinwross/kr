@@ -38,6 +38,9 @@ struct ProjectBuildStatus {
     std::string image;
     std::string preserved_image;
     std::string error;
+    // Complete compiler/linker/external output for this target. The Build tab
+    // shows the one-line status; the read-only log view shows this text.
+    std::string log;
 
     bool operator==(const ProjectBuildStatus&) const = default;
 };
@@ -206,6 +209,13 @@ struct SurfaceLayout {
     Rect project_editor_external_panel;
     Rect project_editor_external_trust;
     Rect project_editor_external_cancel;
+    // Read-only build-log overlay: the complete diagnostics text, its COPY and
+    // CLOSE actions, and the scrollable text area.
+    Rect project_editor_log_panel;
+    Rect project_editor_log_copy;
+    Rect project_editor_log_close;
+    Rect project_editor_log_content;
+    Rect project_editor_log_button;
 };
 
 // The host owns everything VM- or platform-specific. krdbg calls only this
@@ -228,6 +238,8 @@ public:
     virtual bool last_load_was_source() const { return false; }
     virtual bool reload(std::string& error) = 0;
     virtual std::string clipboard_text() = 0;
+    // Replaces the host clipboard; false when the platform has no clipboard.
+    virtual bool set_clipboard_text(std::string_view /*text*/) { return false; }
     virtual void show_error(std::string_view message) = 0;
 
     // Settings (PLAN.md SS4.10). The host merges the VM, compiler, linker,
@@ -475,6 +487,9 @@ public:
     [[nodiscard]] std::vector<std::string> project_editor_library_rows() const;
     // The BUILD tab: per target build/clean result and the last-good image.
     [[nodiscard]] std::vector<std::string> project_editor_build_rows() const;
+    // The read-only build-log view: whether it is up and its complete text.
+    [[nodiscard]] bool project_editor_build_log_visible() const;
+    [[nodiscard]] std::string project_editor_build_log_text() const;
     // The BUILD tab's one-line status (empty before any build).
     [[nodiscard]] std::string project_editor_build_status() const;
     // The project's external build command as resolved for display, without

@@ -482,6 +482,68 @@ std::vector<std::string> split_list_field(std::string_view text) {
     return values;
 }
 
+// Word-wrap a plain-text log for the read-only build-log view. Newlines are
+// preserved as hard breaks; a single over-wide token is split so no content is
+// clipped away.
+std::vector<std::string> wrap_log_lines(std::string_view text, int pixel_width,
+                                        FontRole role) {
+    std::vector<std::string> lines;
+    std::string current;
+    const auto flush = [&]() {
+        lines.push_back(current);
+        current.clear();
+    };
+    std::size_t position = 0;
+    while (position <= text.size()) {
+        const std::size_t newline = text.find('\n', position);
+        const std::size_t end =
+            newline == std::string_view::npos ? text.size() : newline;
+        const std::string_view paragraph = text.substr(position, end - position);
+        std::size_t word_start = 0;
+        while (word_start <= paragraph.size()) {
+            const std::size_t space = paragraph.find(' ', word_start);
+            const std::size_t word_end =
+                space == std::string_view::npos ? paragraph.size() : space;
+            std::string word(paragraph.substr(word_start, word_end - word_start));
+            if (!current.empty()) {
+                const std::string candidate = current + " " + word;
+                if (Canvas::text_width(candidate, role) <= pixel_width) {
+                    current = candidate;
+                    word.clear();
+                } else {
+                    flush();
+                }
+            }
+            while (!word.empty()) {
+                std::size_t take = word.size();
+                while (take > 1 &&
+                       Canvas::text_width(word.substr(0, take), role) >
+                           pixel_width) {
+                    --take;
+                }
+                current = word.substr(0, take);
+                word.erase(0, take);
+                if (!word.empty()) {
+                    flush();
+                }
+            }
+            if (space == std::string_view::npos) {
+                break;
+            }
+            word_start = space + 1;
+        }
+        if (newline == std::string_view::npos) {
+            break;
+        }
+        flush();
+        position = newline + 1;
+    }
+    if (!current.empty()) {
+        lines.push_back(current);
+    }
+    return lines;
+}
+
 } // namespace
 
 struct DebuggerSurface::Impl {
@@ -715,6 +777,10 @@ struct DebuggerSurface::Impl {
         std::map<std::string, std::string> last_good_images;
         std::string build_error;
         std::string build_status;
+        // Complete build output plus its read-only, wrapped log overlay.
+        std::string build_log;
+        int build_log_scroll = 0;
+        bool build_log_open = false;
         // The external command (Phase 4A): what the host resolved without running
         // it, its resolution failure, and the confirmation card. `confirmed` in
         // the struct mirrors the host's session trust; the surface never runs the
@@ -733,6 +799,7 @@ struct DebuggerSurface::Impl {
     void project_editor_request_close();
     void draw_project_editor(Canvas& canvas);
     void draw_project_editor_confirm(Canvas& canvas);
+    void draw_project_editor_log(Canvas& canvas);
     bool project_editor_key(const platform::Event& event);
     void project_editor_click(const platform::Event& event);
     void project_editor_toggle_target(int index);
@@ -1509,14 +1576,47 @@ void DebuggerSurface::Impl::recompute_layout() {
             editor_button(layout.project_editor_external, editor_x,
                           layout.project_editor_panel.y + 114,
                           "EXTERNAL BUILD");
+            editor_x = layout.project_editor_external.x +
+                       layout.project_editor_external.width + 8;
         } else {
             layout.project_editor_external = Rect{};
+        }
+        if (!editor.build_log.empty()) {
+            editor_button(layout.project_editor_log_button, editor_x,
+                          layout.project_editor_panel.y + 114, "LOG");
+        } else {
+            layout.project_editor_log_button = Rect{};
         }
     } else {
         layout.project_editor_build = Rect{};
         layout.project_editor_build_all = Rect{};
         layout.project_editor_clean = Rect{};
         layout.project_editor_external = Rect{};
+        layout.project_editor_log_button = Rect{};
+    }
+    if (editor.build_log_open) {
+        const int log_width = std::min(1000, w - 40);
+        const int log_height = std::min(680, h - 40);
+        layout.project_editor_log_panel =
+            Rect{(w - log_width) / 2, (h - log_height) / 2, log_width,
+                 log_height};
+        layout.project_editor_log_content =
+            Rect{layout.project_editor_log_panel.x + 18,
+                 layout.project_editor_log_panel.y + 42,
+                 log_width - 36, log_height - 100};
+        const int log_footer =
+            layout.project_editor_log_panel.y + log_height - 38;
+        editor_button(layout.project_editor_log_close,
+                      layout.project_editor_log_panel.x + log_width - 18 - 84,
+                      log_footer, "CLOSE");
+        editor_button(layout.project_editor_log_copy,
+                      layout.project_editor_log_close.x - 8 - 84, log_footer,
+                      "COPY");
+    } else {
+        layout.project_editor_log_panel = Rect{};
+        layout.project_editor_log_content = Rect{};
+        layout.project_editor_log_copy = Rect{};
+        layout.project_editor_log_close = Rect{};
     }
     const int editor_footer_y =
         layout.project_editor_panel.y + editor_height - 44;
@@ -4318,6 +4418,25 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
     editor.build_status =
         std::string(clean ? "clean" : "build") + ": " +
         std::to_string(succeeded) + " ok, " + std::to_string(failed) + " failed";
+    editor.build_log.clear();
+    if (!error.empty()) {
+        editor.build_log += error + "\n";
+    }
+    for (const ProjectBuildStatus& status : results) {
+        editor.build_log += status.target + ": " +
+                            (status.ok ? "ok" : "failed") + "\n";
+        if (!status.error.empty()) {
+            editor.build_log += status.error + "\n";
+        }
+        if (!status.log.empty()) {
+            editor.build_log += status.log;
+            if (editor.build_log.back() != '\n') {
+                editor.build_log.push_back('\n');
+            }
+        }
+    }
+    editor.build_log_scroll = 0;
+    editor.build_log_open = failed > 0 && !editor.build_log.empty();
     // Load-after-build: a successful native build of the active target replaces
     // the debug session's program, so BUILD and BUILD ALL reach the same state a
     // --build CLI run does. A clean loads nothing, a failed build keeps the last
@@ -4461,6 +4580,25 @@ void DebuggerSurface::Impl::project_editor_run_external_build() {
     editor.error = error;
     editor.build_status = "external: " + std::to_string(succeeded) + " ok, " +
                           std::to_string(failed) + " failed";
+    editor.build_log.clear();
+    if (!error.empty()) {
+        editor.build_log += error + "\n";
+    }
+    for (const ProjectBuildStatus& status : results) {
+        editor.build_log += status.target + ": " +
+                            (status.ok ? "ok" : "failed") + "\n";
+        if (!status.error.empty()) {
+            editor.build_log += status.error + "\n";
+        }
+        if (!status.log.empty()) {
+            editor.build_log += status.log;
+            if (editor.build_log.back() != '\n') {
+                editor.build_log.push_back('\n');
+            }
+        }
+    }
+    editor.build_log_scroll = 0;
+    editor.build_log_open = failed > 0 && !editor.build_log.empty();
     const std::string loaded = project_editor_auto_load(target);
     if (!loaded.empty()) {
         editor.build_status += "; loaded " + loaded;
@@ -4470,6 +4608,22 @@ void DebuggerSurface::Impl::project_editor_run_external_build() {
 
 void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
     if (event.button != 0) {
+        return;
+    }
+    if (editor.build_log_open) {
+        if (layout.project_editor_log_copy.contains(event.x, event.y)) {
+            if (!host->set_clipboard_text(editor.build_log)) {
+                editor.build_status = "build log: clipboard unavailable";
+            } else {
+                editor.build_status = "build log copied";
+            }
+            recompute_layout();
+            return;
+        }
+        if (layout.project_editor_log_close.contains(event.x, event.y)) {
+            editor.build_log_open = false;
+            recompute_layout();
+        }
         return;
     }
     if (editor.confirm) {
@@ -4701,10 +4855,65 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
             project_editor_request_external_build();
             return;
         }
+        if (!layout.project_editor_log_button.empty() &&
+            layout.project_editor_log_button.contains(event.x, event.y)) {
+            editor.build_log_open = true;
+            editor.build_log_scroll = 0;
+            recompute_layout();
+            return;
+        }
     }
 }
 
 bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
+    if (editor.build_log_open) {
+        if (event.key == platform::key::Escape) {
+            editor.build_log_open = false;
+            recompute_layout();
+            return true;
+        }
+        if (event.control &&
+            (event.character == 'c' || event.character == 'C' ||
+             event.key == 'C')) {
+            if (!host->set_clipboard_text(editor.build_log)) {
+                editor.build_status = "build log: clipboard unavailable";
+            } else {
+                editor.build_status = "build log copied";
+            }
+            recompute_layout();
+            return true;
+        }
+        const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+        const int visible_lines =
+            std::max(1, layout.project_editor_log_content.height / line_step);
+        const int line_count = static_cast<int>(
+            wrap_log_lines(editor.build_log,
+                           layout.project_editor_log_content.width - 16,
+                           FontRole::MonoSmall)
+                .size());
+        const int max_scroll = std::max(0, line_count - visible_lines);
+        if (event.key == platform::key::PageUp ||
+            event.key == platform::key::Up) {
+            editor.build_log_scroll =
+                std::max(0, editor.build_log_scroll - visible_lines);
+            return true;
+        }
+        if (event.key == platform::key::PageDown ||
+            event.key == platform::key::Down) {
+            editor.build_log_scroll =
+                std::min(max_scroll, editor.build_log_scroll + visible_lines);
+            return true;
+        }
+        if (event.key == platform::key::Home) {
+            editor.build_log_scroll = 0;
+            return true;
+        }
+        if (event.key == platform::key::End) {
+            editor.build_log_scroll = max_scroll;
+            return true;
+        }
+        return true;
+    }
     if (editor.confirm) {
         if (event.key == platform::key::Escape) {
             editor.confirm = false;
@@ -5042,6 +5251,10 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
             draw_chooser_button(canvas, layout.project_editor_external,
                                 "EXTERNAL BUILD", false);
         }
+        if (!layout.project_editor_log_button.empty()) {
+            draw_chooser_button(canvas, layout.project_editor_log_button, "LOG",
+                                false);
+        }
         const std::string status =
             editor.build_status.empty() ? "not built yet" : editor.build_status;
         canvas.text(left + 400, card.y + 118,
@@ -5133,6 +5346,66 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
     draw_chooser_button(canvas, layout.project_editor_save_as, "SAVE AS",
                         false);
     draw_chooser_button(canvas, layout.project_editor_save, "SAVE", false);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_log(Canvas& canvas) {
+    if (!editor.build_log_open) {
+        return;
+    }
+    const Rect card = layout.project_editor_log_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = card.x + 20;
+    canvas.text(left, card.y + 14, "BUILD LOG", ui::theme::kText,
+                FontRole::UiBold);
+    canvas.text(left + Canvas::text_width("BUILD LOG", FontRole::UiBold) + 16,
+                card.y + 17, "read-only; Ctrl+C copies all", ui::theme::kDim,
+                FontRole::MonoSmall);
+
+    const Rect content = layout.project_editor_log_content;
+    canvas.fill(content, ui::theme::kBackground);
+    canvas.frame(content, ui::theme::kBorder);
+    const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+    const int visible_lines = std::max(1, content.height / line_step);
+    const std::vector<std::string> lines =
+        wrap_log_lines(editor.build_log, content.width - 16,
+                       FontRole::MonoSmall);
+    const int max_scroll = std::max(
+        0, static_cast<int>(lines.size()) - visible_lines);
+    editor.build_log_scroll =
+        std::clamp(editor.build_log_scroll, 0, max_scroll);
+    const int first = editor.build_log_scroll;
+    const int last =
+        std::min(static_cast<int>(lines.size()), first + visible_lines);
+    for (int index = first; index < last; ++index) {
+        const int y = content.y + 6 + (index - first) * line_step;
+        canvas.text(content.x + 8, y,
+                    lines[static_cast<std::size_t>(index)], ui::theme::kText,
+                    FontRole::MonoSmall);
+    }
+    if (max_scroll > 0) {
+        const int track_x = content.x + content.width - 8;
+        const int track_height = content.height - 8;
+        const int thumb_height = std::max(
+            18, track_height * visible_lines /
+                    static_cast<int>(lines.size()));
+        const int thumb_y =
+            content.y + 4 +
+            (track_height - thumb_height) * first / std::max(1, max_scroll);
+        canvas.fill(Rect{track_x, content.y + 4, 3, track_height},
+                    ui::theme::kBorder);
+        canvas.fill(Rect{track_x, thumb_y, 3, thumb_height},
+                    ui::theme::kAccent);
+    }
+    canvas.text(left, card.y + card.height - 62,
+                "PageUp/PageDown or Up/Down scrolls. COPY puts the complete log "
+                "on the clipboard.",
+                ui::theme::kDim, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.project_editor_log_close, "CLOSE",
+                        false);
+    draw_chooser_button(canvas, layout.project_editor_log_copy, "COPY",
+                        false);
 }
 
 void DebuggerSurface::Impl::draw_project_editor_external(Canvas& canvas) {
@@ -6087,6 +6360,7 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
         draw_project_editor(canvas);
         draw_project_editor_confirm(canvas);
         draw_project_editor_external(canvas);
+        draw_project_editor_log(canvas);
         return;
     }
     if (wizard.open) {
@@ -8797,6 +9071,14 @@ std::vector<std::string> DebuggerSurface::project_editor_build_rows() const {
 
 std::string DebuggerSurface::project_editor_build_status() const {
     return impl_->editor.build_status;
+}
+
+bool DebuggerSurface::project_editor_build_log_visible() const {
+    return impl_->editor.build_log_open;
+}
+
+std::string DebuggerSurface::project_editor_build_log_text() const {
+    return impl_->editor.build_log;
 }
 
 std::vector<std::string> DebuggerSurface::project_editor_external_command() const {

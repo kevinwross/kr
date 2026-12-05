@@ -93,4 +93,9 @@ std::string clipboard_text() {
     return {};
 }
 
+bool set_clipboard_text(std::string_view text) {
+    (void)text;
+    return false;
+}
+
 } // namespace krdbg::platform

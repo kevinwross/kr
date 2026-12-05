@@ -697,6 +697,7 @@ public:
                 project, location, options,
                 krdbg::host::ProjectBuildMode::Native);
             status.ok = built.ok;
+            status.log = built.log;
             if (built.ok) {
                 status.image = relative_image;
             } else {
@@ -814,6 +815,7 @@ public:
         status.target = target;
         status.image = project.build->image;
         status.ok = built.ok;
+        status.log = built.log;
         if (!built.ok) {
             status.error = built.error;
             if (status.error.empty() && built.plan.diagnostics.has_errors()) {
@@ -873,7 +875,12 @@ public:
     bool reload(std::string& error) override {
         return reload_callback ? reload_callback(error) : true;
     }
-    std::string clipboard_text() override { return {}; }
+    std::string clipboard_text() override {
+        return krdbg::platform::clipboard_text();
+    }
+    bool set_clipboard_text(std::string_view text) override {
+        return krdbg::platform::set_clipboard_text(text);
+    }
     void show_error(std::string_view message) override {
         std::fprintf(stderr, "krdbg: %.*s\n", static_cast<int>(message.size()),
                      message.data());

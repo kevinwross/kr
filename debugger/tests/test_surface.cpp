@@ -2748,6 +2748,9 @@ KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
     const int loads_before_failure = scene.host.load_project_image_calls;
     scene.host.next_build_ok = false;
     scene.host.next_build_error = "link failed";
+    scene.host.next_build_log =
+        "krc: game.cpp:12: error: unknown identifier\n"
+        "krld: unresolved symbol _start\n";
     click_rect(scene, scene.surface->layout().project_editor_build_all);
     CHECK_EQ(scene.surface->project_editor_build_status(),
              std::string("build: 0 ok, 2 failed"));
@@ -2757,6 +2760,19 @@ KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
     CHECK(failed.at(0).find("failed: link failed") != std::string::npos);
     CHECK(failed.at(0).find("kept last good image") != std::string::npos);
     CHECK(failed.at(0).find("editor-project.kr32") != std::string::npos);
+    // A failed build opens the wrapped, read-only log; COPY puts the complete
+    // compiler/linker output on the clipboard, not just the one-line error.
+    CHECK(scene.surface->project_editor_build_log_visible());
+    CHECK(scene.surface->project_editor_build_log_text().find(
+              "game.cpp:12") != std::string::npos);
+    CHECK(scene.surface->layout().project_editor_log_panel.width > 400);
+    CHECK(scene.render_hash() != 0U);
+    click_rect(scene, scene.surface->layout().project_editor_log_copy);
+    CHECK_EQ(scene.host.clipboard_writes, 1);
+    CHECK(scene.host.clipboard.find("unresolved symbol _start") !=
+          std::string::npos);
+    click_rect(scene, scene.surface->layout().project_editor_log_close);
+    CHECK(!scene.surface->project_editor_build_log_visible());
 
     // BUILD without ALL builds only the selected target (kr32) and loads it.
     scene.host.next_build_ok = true;

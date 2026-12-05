@@ -122,5 +122,8 @@ bool open_folder_dialog(std::string& path,
 // report it. Used to find the toolchain and the project root beside the binary.
 [[nodiscard]] std::filesystem::path executable_directory();
 std::string clipboard_text();
+// Replaces the host clipboard with UTF-8 text. Returns false when the platform
+// cannot provide a clipboard; a read-only text view may then only display text.
+bool set_clipboard_text(std::string_view text);
 
 } // namespace krdbg::platform

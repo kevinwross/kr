@@ -538,6 +538,22 @@ KRDBG_TEST(golden_project_editor_build_matches_the_committed_hash) {
     expect_golden("project-editor-build.hash", scene.render_hash());
 }
 
+KRDBG_TEST(golden_project_editor_build_log_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_editor_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 4);
+    scene.host.next_build_ok = false;
+    scene.host.next_build_error = "link failed";
+    scene.host.next_build_log =
+        "krc: main.cpp:2: error: unknown identifier 'value'\n"
+        "krld: unresolved symbol _start\n";
+    const krdbg::Rect build = scene.surface->layout().project_editor_build_all;
+    CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
+    CHECK(scene.surface->project_editor_build_log_visible());
+    expect_golden("project-editor-log.hash", scene.render_hash());
+}
+
 KRDBG_TEST(golden_project_editor_dirty_confirm_matches_the_committed_hash) {
     const std::filesystem::path root = golden_editor_folder();
     krdbg::test::TestScene scene(true);

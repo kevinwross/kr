@@ -568,4 +568,8 @@ std::string clipboard_text() {
     return result;
 }
 
+bool set_clipboard_text(std::string_view text) {
+    return SDL_SetClipboardText(std::string(text).c_str()) == 0;
+}
+
 } // namespace krdbg::platform
