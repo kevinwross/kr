@@ -3024,6 +3024,29 @@ KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
     CHECK_EQ(cleaned.at(0), std::string("kr32: clean"));
 }
 
+// A Build All whose active target failed still loads another successful target,
+// rather than leaving the debugger empty after a usable image was produced.
+KRDBG_TEST(surface_project_editor_build_all_loads_a_successful_fallback_target) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 4);
+    scene.host.next_build_ok = false;
+    scene.host.next_build_ok_by_target = {{"kr32", false}, {"kr232", true}};
+    click_rect(scene, scene.surface->layout().project_editor_build_all);
+    CHECK_EQ(scene.host.load_project_image_calls, 1);
+    CHECK(scene.host.last_loaded_image.find("kr232") != std::string::npos);
+    const std::string status = scene.surface->project_editor_build_status();
+    CHECK(status.find("1 ok, 1 failed") != std::string::npos);
+    CHECK(status.find("loaded .krdbg/build/kr232/debug/") !=
+          std::string::npos);
+}
+
 // ---------------------------------------------------------------------------
 // External project build confirmation (docs/project-manager-plan.md §6.3,
 // Phase 4A).

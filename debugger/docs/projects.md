@@ -149,11 +149,15 @@ build root: .krdbg/build
   through the host's project builder. Each target gets a result row (`built
   <path>`, `failed: <diagnostic>` or `clean`) and the last-good image a later
   failure kept is named in the row. Build is blocked while the draft has field
-  errors. A successful build of the active target auto-loads the image it
-  produced through the normal host load path, so BUILD/BUILD ALL reach the state
-  a `--build` CLI run does; BUILD ALL reports every target but loads only the
-  active one, a failed build loads nothing, and CLEAN loads nothing and keeps its
-  per-target clean rows. If the document declares an external `build` command,
+  errors. A successful build auto-loads the image it produced through the
+  normal host load path, so BUILD/BUILD ALL reach the state a `--build` CLI run
+  does. The active target's image is preferred; if the active target failed
+  while another requested target succeeded, that successful image is loaded
+  instead of leaving the debugger empty. BUILD ALL still reports every target,
+  a failed build loads nothing, and CLEAN loads nothing and keeps its per-target
+  clean rows. The project root is used as the source root for a project-built
+  image even when the project was opened interactively, so relative debug paths
+  resolve. If the document declares an external `build` command,
   an **EXTERNAL BUILD** button appears beside the native actions and the resolved
   argv is displayed on the tab without running it. Pressing it opens a
   confirmation card that lists the expanded argv and the image the command

@@ -62,6 +62,32 @@ std::string environment_value(const char* name) {
 #endif
 }
 
+// True when `path` lies within `root`, used to add the open project root as a
+// source root for an image loaded from its `.krdbg` build tree.
+bool path_is_within(const std::string& root, const std::string& path) {
+    if (root.empty() || path.empty()) {
+        return false;
+    }
+    std::error_code code;
+    const std::filesystem::path canonical_root =
+        std::filesystem::weakly_canonical(root, code);
+    if (code) {
+        return false;
+    }
+    const std::filesystem::path canonical_path =
+        std::filesystem::weakly_canonical(path, code);
+    if (code) {
+        return false;
+    }
+    const std::filesystem::path relative =
+        std::filesystem::relative(canonical_path, canonical_root, code);
+    if (code || relative.empty() || relative.is_absolute()) {
+        return false;
+    }
+    const std::string generic = relative.generic_string();
+    return generic != ".." && generic.rfind("../", 0) != 0;
+}
+
 // The lowest line address in `main`, or 0 when the image has no line for it.
 // Only the adapter-enabled build calls this; the adapter-free presets still
 // compile the demo and would otherwise warn about an unused static function.
@@ -402,6 +428,8 @@ public:
     void set_project_directory(std::string directory) {
         project_directory_ = std::move(directory);
     }
+
+    const std::string& project_directory() const { return project_directory_; }
 
     bool choose_project_folder(std::string& folder) const {
         return krdbg::platform::open_folder_dialog(folder, project_directory_);
@@ -2114,10 +2142,17 @@ int run(std::span<const std::string_view> arguments) {
             }
             return roots;
         };
-        const std::vector<std::string> settings_roots =
-            options.source_root_set ? std::vector<std::string>{}
-                                    : setting_list("dbg.source_roots");
-        const std::vector<std::string> source_roots = configured_source_roots();
+        std::vector<std::string> source_roots = configured_source_roots();
+        // A project image or source lives under the project root. The root is
+        // the debug source root for that load even when the project was opened
+        // interactively (the command-line source root is then the launch cwd).
+        const std::string& project_root = host.project_directory();
+        if (!options.source_root_set && !project_root.empty() &&
+            path_is_within(project_root, path) &&
+            std::find(source_roots.begin(), source_roots.end(), project_root) ==
+                source_roots.end()) {
+            source_roots.insert(source_roots.begin(), project_root);
+        }
         if (source) {
             if (build_chain == nullptr) {
                 error = "source loading needs --toolchain <krc-install-prefix> "
@@ -2141,8 +2176,8 @@ int run(std::span<const std::string_view> arguments) {
             build_options.source_root =
                 options.source_root_set
                     ? options.source_root
-                    : (settings_roots.empty() ? options.source_root
-                                              : settings_roots.front());
+                    : (source_roots.empty() ? options.source_root
+                                            : source_roots.front());
             const krdbg::host::BuildResult built =
                 build_chain->build(path, build_options);
             if (!built.ok) {

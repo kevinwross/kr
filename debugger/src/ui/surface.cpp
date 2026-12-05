@@ -4641,19 +4641,13 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
 
 // The image a successful build reported is loaded through the normal host load
 // path, which is what makes BUILD and BUILD ALL usable without a separate LOAD.
-// Only the active target is loaded: Build All reports every target's result, but
-// silently switching the debugger to another machine would be a surprise when a
-// non-active target succeeds.
+// The active target is preferred. If it was not requested or failed while
+// another requested target succeeded, load that successful image instead: a
+// Build All run that produced a usable binary should not leave the debugger
+// empty just because the selected target could not build.
 std::string DebuggerSurface::Impl::project_editor_auto_load(
     const std::string& target) {
-    if (target.empty()) {
-        return {};
-    }
-    for (const ProjectBuildStatus& status : editor.build_results) {
-        if (status.target != target || !status.ok || status.clean ||
-            status.image.empty()) {
-            continue;
-        }
+    const auto load = [&](const ProjectBuildStatus& status) {
         const std::string absolute =
             project::resolve_relative_path(editor.location.root, status.image);
         std::string load_error;
@@ -4663,7 +4657,22 @@ std::string DebuggerSurface::Impl::project_editor_auto_load(
         editor.build_error =
             load_error.empty() ? "the built image could not be loaded"
                                : load_error;
-        return {};
+        return std::string{};
+    };
+    for (const ProjectBuildStatus& status : editor.build_results) {
+        if (status.target != target) {
+            continue;
+        }
+        if (status.ok && !status.clean && !status.image.empty()) {
+            return load(status);
+        }
+        break;
+    }
+    for (const ProjectBuildStatus& status : editor.build_results) {
+        if (!status.target.empty() && status.target != target && status.ok &&
+            !status.clean && !status.image.empty()) {
+            return load(status);
+        }
     }
     return {};
 }

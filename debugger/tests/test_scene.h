@@ -239,7 +239,12 @@ public:
             status.log = next_build_log;
             status.image = krdbg::project::resolve_output(project, target,
                                                           location.root);
-            if (!next_build_ok) {
+            bool target_ok = next_build_ok;
+            const auto target_result = next_build_ok_by_target.find(target);
+            if (target_result != next_build_ok_by_target.end()) {
+                target_ok = target_result->second;
+            }
+            if (!target_ok) {
                 status.ok = false;
                 status.error = next_build_error;
                 const auto preserved = preserved_images.find(target);
@@ -387,6 +392,7 @@ public:
     bool next_build_ok = true;
     std::string next_build_error;
     std::string next_build_log;
+    std::map<std::string, bool> next_build_ok_by_target;
     std::map<std::string, std::string> preserved_images;
     std::vector<std::string> last_build_targets;
     bool last_build_clean = false;
