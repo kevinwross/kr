@@ -39,6 +39,7 @@ unit rows carry CTest's `unit` label, so `ctest -L unit` runs every one of them.
 | `kr32_unit_test_container` | `.kr32` write/read round-trip, CRC, and rejection of malformed images |
 | `kr32_unit_test_terminal`, `kr32_unit_test_graphics` | Terminal grid/scroll/palette and the graphics-command device |
 | `kr32_unit_test_bulk_memory` | The host-serviced bulk memory calls and their range validation (G-218) |
+| `kr32_unit_test_text_display`, `kr32_unit_test_adapter_display` | The common display device (SYS 60) through the machine, and through the `kr32 dbg` adapter: DISPLAY view, output, bad block/range/unknown statuses, and line/key input |
 | `kr32_unit_test_guest_headers` | The guest headers under `include/kr32/` compile against the krc sysroot |
 | `kr32_unit_test_embedded_os` | The embedded BIOS and kernel pair |
 | `kr32_unit_test_version` | The version tuple agrees with [isa-v1.md](isa-v1.md)'s frozen status line |
@@ -49,6 +50,8 @@ unit rows carry CTest's `unit` label, so `ctest -L unit` runs every one of them.
 | `kr32_run_c_*`, `kr32_build_c_*`, `kr32_run_cxx_*` | The krc-built example images run to their expected output |
 | `kr32_run_c_hello_zero_budget` | A zero step budget halts the hello image |
 | `kr32_display_screenshot`, `kr32_dump_frame_hash`, `kr32_display_window_smoke` | Presentation (G-002): the guest frame is presented, written as PPM, and hashed |
+| `kr32_display_device`, `kr32_display_line_editor`, `kr32_display_input_keys` | The common display ABI (G-023) under `kr32 vm`: commands and statuses, scripted line editor, and raw keys, read back with `--dump display` |
+| `kr32_os_display_syscall`, `kr32_os_display_screen` | The common display ABI from KR32OS user mode through kernel vector 79: the program's status marker and the rendered screen |
 | `kr32_trap_*` | Fault reports: the access shape, the labelled instruction, the caller chain, and the frameless scan |
 | `kr32_dbg_headless_image`, `kr32_dbg_headless_os` | The in-VM debugger surface in headless mode |
 | `kr32_app` | The surface-2 application: every declared option is consumed and each command runs in process |

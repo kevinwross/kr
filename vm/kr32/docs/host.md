@@ -42,6 +42,19 @@ bad argument or buffer).
 | 77 | mem_copy | destination, source, count | count or `-errno` |
 | 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 
+## Common display and the kernel's display entry
+
+Vector 60 is the common display family (`docs/display-abi.md`): the host owns the
+`krcm::display::TextDisplay` and serves the canonical block. KR32OS user programs
+reach it through the kernel. The kernel reserves the kernel-owned user vector 79
+(`SYSCALL_DISPLAY`), validates the block and every guest buffer against the user
+page tables, and then issues SYS 60 from kernel mode; 60 itself is a host-owned
+vector, so the host handler answers it before the kernel's vector table is
+consulted. The kernel entry takes `R0` command, `R1` block address, `R2` byte
+length and returns the family status/result in `R0` — the same registers as the
+direct binding. Vector 79 is not a host service; the host handler declines it and
+the software interrupt delivers to the kernel.
+
 Thread services are provided by `vm::ClusterHost`, which maps one guest thread
 per `core::Cluster` core and advances one core turn at a time. A thread handle
 is `core + 1`; a mismatch in `futex_wait` returns immediately with `1`, and a

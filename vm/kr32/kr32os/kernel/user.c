@@ -34,6 +34,37 @@ mem_phys_t user_virt_to_phys(mem_virt_t address) {
     return (table_entry & PAGE_FRAME_MASK) | (address & PAGE_OFFSET_MASK);
 }
 
+int user_range_accessible(mem_virt_t address, unsigned int length, int write) {
+    unsigned int *directory =
+        (unsigned int *)mem_phys_to_virt(USER_PAGE_DIRECTORY_PHYS);
+    while (length != 0) {
+        const unsigned int directory_entry =
+            directory[address >> PAGE_DIRECTORY_SHIFT];
+        if ((directory_entry & (PAGE_PRESENT | PAGE_USER)) !=
+            (PAGE_PRESENT | PAGE_USER)) {
+            return 0;
+        }
+        unsigned int *table =
+            (unsigned int *)mem_phys_to_virt(directory_entry & PAGE_FRAME_MASK);
+        const unsigned int table_entry =
+            table[(address >> PAGE_TABLE_SHIFT) & PAGE_TABLE_INDEX_MASK];
+        if ((table_entry & (PAGE_PRESENT | PAGE_USER)) !=
+            (PAGE_PRESENT | PAGE_USER)) {
+            return 0;
+        }
+        if (write != 0 && (table_entry & PAGE_WRITABLE) == 0) {
+            return 0;
+        }
+        unsigned int chunk = PAGE_SIZE - (address & PAGE_OFFSET_MASK);
+        if (chunk > length) {
+            chunk = length;
+        }
+        address += chunk;
+        length -= chunk;
+    }
+    return 1;
+}
+
 static void setup_user_pages(void) {
     unsigned int *directory =
         (unsigned int *)mem_phys_to_virt(USER_PAGE_DIRECTORY_PHYS);

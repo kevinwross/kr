@@ -15,6 +15,11 @@
 ; kernel vector table, so there is no kernel dispatch stub for them.
 .equ SYSCALL_MEM_COPY, 77
 .equ SYSCALL_MEM_FILL, 78
+; The common display ABI (docs/display-abi.md). The kernel owns vector 79: it
+; validates the canonical block and its guest buffers, then issues the host
+; hypercall SYS 60 from kernel mode. R0 = command -> status/result, R1 = block,
+; R2 = block byte length.
+.equ SYSCALL_DISPLAY, 79
 
     .text
     .global sys_exit
@@ -90,4 +95,9 @@ sys_mem_copy:
     .global sys_mem_fill
 sys_mem_fill:
     SYSCALL #SYSCALL_MEM_FILL
+    RET
+
+    .global sys_display
+sys_display:
+    SYSCALL #SYSCALL_DISPLAY
     RET

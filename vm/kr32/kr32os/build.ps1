@@ -115,6 +115,7 @@ $userPrograms = [ordered]@{
     'shutdown'  = 'shutdown'
     'readline'  = 'readline'
     'bulkcheck' = 'bulkcheck'
+    'displaycheck' = 'displaycheck'
 }
 $userImages = [ordered]@{}
 foreach ($entry in $userPrograms.GetEnumerator()) {

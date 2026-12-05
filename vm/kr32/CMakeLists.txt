@@ -103,9 +103,11 @@ target_link_libraries(kr32_container PUBLIC kr32_core)
 kr32_add_library(kr32_dis src/dis/disassembler.cpp)
 target_link_libraries(kr32_dis PUBLIC kr32_core kr32_container)
 
-kr32_add_library(kr32_host src/vm/host.cpp)
-# The host serves the common display device (SYS 44): the device model, the
-# command dispatcher and the line editor are the shared krc-display library.
+kr32_add_library(kr32_host src/vm/host.cpp src/vm/display_bridge.cpp)
+# The host serves the common display device (SYS 60): the device model, the
+# command dispatcher and the line editor are the shared krc-display library. The
+# canonical-block marshalling lives in display_bridge.cpp so the debugger adapter
+# serves SYS 60 through the same code.
 target_link_libraries(kr32_host PUBLIC kr32_core krcm::display)
 
 # The built-in debugger is gone; fault_report stays because the trap rows get

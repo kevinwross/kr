@@ -25,3 +25,16 @@ void sys_shutdown(int status);
 int sys_mem_copy(void *destination, const void *source, unsigned int count);
 int sys_mem_fill(void *destination, unsigned int pattern, unsigned int count,
                  unsigned int element_size);
+
+/*
+ * The common display ABI (docs/display-abi.md). `command` is a display command
+ * number, `block` the little-endian canonical 32-bit argument block and `length`
+ * its exact byte length; the result is the family status or result: 0 and
+ * non-negative results are success, -1 bad argument, -2 not ready, -3 unknown
+ * command, -4 end of input, -5 grid fixed. The kernel validates the block and
+ * every guest buffer it names against the user page tables before it forwards
+ * the call to the host's display service, so a bad address is a status and never
+ * a fault. A program that answers READ_LINE/GET_KEY must keep the same block and
+ * prefill buffer valid for the whole poll sequence.
+ */
+int sys_display(int command, const void *block, int length);

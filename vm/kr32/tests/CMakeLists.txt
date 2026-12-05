@@ -19,6 +19,7 @@ set(KR32_TEST_SOURCES
     unit/test_bulk_memory.cpp
     unit/test_guest_headers.cpp
     unit/test_text_display.cpp
+    unit/test_adapter_display.cpp
     unit/test_embedded_os.cpp
     unit/test_fault_report.cpp)
 
@@ -36,15 +37,19 @@ target_link_libraries(kr32_tests PRIVATE
     kr32_debug
     kr32_vm
     kr32_os_images
+    krdbg_kr32
     krc::toolchain
     kr32_warnings)
 target_compile_definitions(kr32_tests PRIVATE
     KR32_HAS_EMBEDDED_OS=$<BOOL:${KR32_EMBED_OS}>
     KR32_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    KR32_TEST_IMAGE_DIR="${KR32_TEST_IMAGE_DIR}"
     KR32_TEST_KRC_SYSROOT="${KRC_SYSROOT}"
     KR32_TEST_KRC_RUNTIME_DIR="${KRC_KR32_RUNTIME_DIR}")
 target_include_directories(kr32_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
-target_include_directories(kr32_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_include_directories(kr32_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/src"
+    "${PROJECT_SOURCE_DIR}/src/adapter")
 target_compile_features(kr32_tests PRIVATE cxx_std_20)
 
 # doctest 2.4.11 includes <ciso646>, which libstdc++ 15 flags with #warning.
@@ -85,6 +90,8 @@ kr32_add_test_image(bulk_memory_c ${PROJECT_SOURCE_DIR}/tests/fixtures/bulk_memo
 kr32_add_test_image(display_guest ${PROJECT_SOURCE_DIR}/tests/fixtures/display_guest.c FALSE)
 kr32_add_test_image(display_input ${PROJECT_SOURCE_DIR}/tests/fixtures/display_input.c FALSE)
 kr32_add_test_image(display_keys ${PROJECT_SOURCE_DIR}/tests/fixtures/display_keys.c FALSE)
+kr32_add_test_image(display_debug_errors ${PROJECT_SOURCE_DIR}/tests/fixtures/display_debug_errors.c FALSE)
+kr32_add_test_image(display_debug_input ${PROJECT_SOURCE_DIR}/tests/fixtures/display_debug_input.c FALSE)
 kr32_add_test_image(trap_null ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_null.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
@@ -138,9 +145,34 @@ add_test(NAME kr32_dump_frame_hash
 add_test(NAME kr32_display_window_smoke
     COMMAND ${CMAKE_COMMAND}
         -DVM=$<TARGET_FILE:kr32>
-        "-DARGS=os|--display|null|--max-steps|200000"
+        "-DARGS=os|--display|null|--display-font-scale|200|--max-steps|200000"
         -DEXPECT_EXIT=124
         "-DSTDOUT_CONTAINS=display: framebuffer 800x600 hash "
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+
+# The presentation font scale (--display-font-scale): the standalone presenter
+# ships the krdbg DISPLAY default (130%); 100 is the native cell, and a frame is
+# presented at its own size whatever the scale (the row above pins that).
+add_test(NAME kr32_display_font_scale_default
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/hello_c.kr32|--display|null"
+        -DEXPECT_EXIT=0
+        "-DSTDOUT_CONTAINS=display: text 800x630"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+add_test(NAME kr32_display_font_scale_native
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/hello_c.kr32|--display|null|--display-font-scale|100"
+        -DEXPECT_EXIT=0
+        "-DSTDOUT_CONTAINS=display: text 640x480"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+add_test(NAME kr32_display_font_scale_out_of_range
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/hello_c.kr32|--display|null|--display-font-scale|10"
+        -DEXPECT_EXIT=125
+        "-DSTDERR_CONTAINS=kr32: invalid value for '--display-font-scale': '10' (out of range: 50..200)"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 # G-020: the uniform text->event convention is unit-tested in
@@ -382,6 +414,33 @@ add_test(NAME kr32_os_bulk_memory
 set_tests_properties(kr32_os_bulk_memory PROPERTIES
     LABELS "integration"
     PASS_REGULAR_EXPRESSION "bulkcheck: ok")
+
+# The common display ABI from a KR32OS user process (kernel syscall 79): the
+# kernel validates the canonical block and every guest buffer against the user
+# page tables, then issues the host hypercall SYS 60 from kernel mode. The
+# program checks INFO, colours, cursor and text commands, a prefilled line from
+# --display-input, the raw key queue, and the statuses for a bad block and a
+# kernel address. Rows: the serial marker (the program returns its failure
+# count) and the screen the host device rendered (--dump display).
+add_test(NAME kr32_os_display_syscall
+    COMMAND $<TARGET_FILE:kr32> os
+            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null
+            --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
+            --max-steps 8000000 --serial-input "run displaycheck\nexit 0\n"
+            --display-input "d\nAB\n")
+set_tests_properties(kr32_os_display_syscall PROPERTIES
+    LABELS "integration"
+    PASS_REGULAR_EXPRESSION "displaycheck: ok")
+
+add_test(NAME kr32_os_display_screen
+    COMMAND $<TARGET_FILE:kr32> os
+            "${KR32_OS_IMAGE_DIR}/kernel.kr32" --display null --dump display
+            --bios "${KR32_OS_IMAGE_DIR}/bios.kr32"
+            --max-steps 8000000 --serial-input "run displaycheck\nexit 0\n"
+            --display-input "d\nAB\n")
+set_tests_properties(kr32_os_display_screen PROPERTIES
+    LABELS "integration"
+    PASS_REGULAR_EXPRESSION "kr32OS display ok")
 
 # The embedded OS images are build output. This row rebuilds them twice from the
 # same sources and requires both builds, and the copy the VM embedded, to be

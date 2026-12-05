@@ -379,6 +379,12 @@ void Session::install_syscall_handler() {
         if (vector >= 35 && vector <= 41) {
             return host_.handle(current, vector);
         }
+        // The common display device (SYS 60) is the same host service as under
+        // `kr32 vm`: the session's own handler used to answer only the console
+        // and file vectors, so a guest's display_* call trapped instead.
+        if (vector == 60) {
+            return host_.handle(current, vector);
+        }
         if (vector == 32) {
             current.halt(current.reg(0));
             return true;

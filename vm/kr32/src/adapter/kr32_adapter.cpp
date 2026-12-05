@@ -21,6 +21,9 @@
 #include "kr32/dis/disassembler.h"
 #include "kr32/os/bootinfo.h"
 #include "kr32/os/embedded_os.h"
+#include "kr32/vm/display_bridge.h"
+
+#include <krcm/display/text_display.h>
 
 #include "debug_info_util.h"
 
@@ -243,6 +246,78 @@ void append_image_spans(std::vector<MemorySpan>& spans,
         spans.push_back(std::move(span));
     }
 }
+
+// The common display device behind SYS 60. The adapter owns the host state the
+// guest's display_* calls act on (krcm::display::TextDisplay), exactly as
+// `kr32 vm`'s Host does, and the debugger's DISPLAY tab renders the cells and
+// forwards keys, text and clicks into the same device. The frame is a snapshot
+// copy because the debugger interface keeps the cells until its next call.
+class Kr32TextDisplay final : public ITextDisplay {
+public:
+    explicit Kr32TextDisplay(krcm::display::TextDisplay& display)
+        : display_(display) {}
+
+    bool frame(TextDisplayView& out) const override {
+        const int rows = display_.rows();
+        const int cols = display_.cols();
+        cells_.clear();
+        cells_.reserve(static_cast<std::size_t>(rows) *
+                       static_cast<std::size_t>(cols));
+        for (int row = 0; row < rows; ++row) {
+            for (int col = 0; col < cols; ++col) {
+                const krcm::display::Cell& cell = display_.cell(
+                    static_cast<std::uint16_t>(row),
+                    static_cast<std::uint16_t>(col));
+                cells_.push_back(
+                    TextCell{cell.code, cell.foreground, cell.background});
+            }
+        }
+        out.rows = rows;
+        out.cols = cols;
+        out.cells = std::span<const TextCell>(cells_);
+        out.cursor = TextCursor{display_.cursor_row(), display_.cursor_col(),
+                                display_.cursor_visible()};
+        return true;
+    }
+
+    bool send_key(int key) override {
+        if (key < 0 || key > 0xFFFF) {
+            return false;
+        }
+        display_.push_key(static_cast<std::uint16_t>(key));
+        return true;
+    }
+
+    bool send_text(std::string_view text) override {
+        display_.push_text(text);
+        return true;
+    }
+
+    bool send_click(int row, int col, std::uint16_t buttons) override {
+        if (row < 0 || col < 0 || row > 0xFFFF || col > 0xFFFF) {
+            return false;
+        }
+        display_.push_click(static_cast<std::uint16_t>(row),
+                            static_cast<std::uint16_t>(col), buttons);
+        return true;
+    }
+
+    bool resize_grid(int rows, int cols) override {
+        if (rows <= 0 || cols <= 0 || rows > 0xFFFF || cols > 0xFFFF) {
+            return false;
+        }
+        return display_.set_grid(static_cast<std::uint16_t>(rows),
+                                 static_cast<std::uint16_t>(cols), false);
+    }
+
+    [[nodiscard]] bool grid_locked() const override {
+        return display_.grid_locked();
+    }
+
+private:
+    krcm::display::TextDisplay& display_;
+    mutable std::vector<TextCell> cells_;
+};
 
 class Kr32Target final : public IDebugTarget,
                          public IComPort,
@@ -575,6 +650,15 @@ public:
     const IVideoSource* video() const override {
         return os_mode_ ? this : nullptr;
     }
+    // The common display device (SYS 60) is host state in both modes: a loaded
+    // standalone guest, a guest OS's kernel and its user programs all reach the
+    // same TextDisplay through the syscall handler below.
+    ITextDisplay* text_display() override {
+        if (display_view_ == nullptr) {
+            display_view_ = std::make_unique<Kr32TextDisplay>(display_);
+        }
+        return display_view_.get();
+    }
 
     // IComPort.
     std::string name() const override { return "COM1"; }
@@ -821,6 +905,7 @@ private:
         layout_.step_unit = "instructions";
         layout_.has_com_port = true;
         layout_.has_framebuffer = os_mode_;
+        layout_.has_text_display = true;
 
         RegisterGroup gpr;
         gpr.id = "gpr";
@@ -943,6 +1028,9 @@ private:
         images_.clear();
         images_.push_back(collect_sections(image, ""));
         machine_.reset(image.entry);
+        // A load is a fresh device state: the display starts blank with its
+        // default geometry, colours and input queues, as it does under `kr32 vm`.
+        display_.reset();
         if (!machine_.setup_arguments({}, "program", error)) {
             return false;
         }
@@ -977,6 +1065,9 @@ private:
         images_.push_back(collect_sections(kernel_image, "kernel"));
         images_.push_back(collect_sections(bios_image, "bios"));
         machine_.reset();
+        // KR32OS boots with a fresh common display; the kernel and its user
+        // programs then own it through SYS 60.
+        display_.reset();
         if (!machine_.setup_arguments({}, "program", error)) {
             return false;
         }
@@ -1070,6 +1161,17 @@ private:
                     current.halt(current.reg(0));
                     return true;
                 }
+                // The common display device (SYS 60): the adapter serves the
+                // family's canonical block through the same shared dispatch as
+                // `kr32 vm`, so a loaded guest can call display_* and poll input
+                // while a debugger session is attached. A kr32OS user program
+                // reaches it from kernel mode through the kernel's display
+                // syscall, and the current translation then validates the
+                // kernel's buffer instead of a user address.
+                if (vector == 60) {
+                    (void)kr32::vm::dispatch_display(current, display_);
+                    return true;
+                }
                 // Bulk guest memory (77/78): the host performs the move through
                 // the emulated MMU, so a debug session sees the same validated
                 // memmove/memset behaviour as `kr32 vm`.
@@ -1130,6 +1232,10 @@ private:
     std::deque<std::uint8_t> com_output_;
     std::deque<std::uint8_t> com_input_;
     std::string os_output_;
+    // The common display device (SYS 60) and the debugger view over it. The
+    // device is host state in both modes, like `kr32 vm`'s Host::display().
+    krcm::display::TextDisplay display_;
+    std::unique_ptr<Kr32TextDisplay> display_view_;
 };
 
 } // namespace

@@ -277,7 +277,7 @@ replacement stays behind the same `kmalloc`/`kfree` API.
 ## Syscall ABI
 
 KR32 software vectors `32..255` are available through the vector table. The host
-already uses `32..50` for its debug services, so the KR32OS ABI reserves a
+already uses `32..60` and `77..78` for its services, so the KR32OS ABI reserves a
 separate range starting at vector `64` (`0x40`):
 
 ```text
@@ -287,7 +287,7 @@ R0              return value / negative error
 ```
 
 The exact syscall numbers are assigned in a table and remain stable after the
-first user program depends on them. The initial table is:
+first user program depends on them. The current table is:
 
 | Vector | Call | Arguments | Returns |
 | --- | --- | --- | --- |
@@ -296,7 +296,22 @@ first user program depends on them. The initial table is:
 | 66 | `read` | fd, buffer, length | bytes read |
 | 67 | `yield` | none | 0 |
 | 68 | `getpid` | none | process id |
-| 69 | `brk` | new break | resulting break or `-ENOMEM` |
+| 69 | `brk` | new break | resulting break |
+| 70 | `gfx` | command block | status |
+| 71 | `gfx_alloc` | width, height | surface offset or 0 |
+| 72 | `input_poll` | event buffer | 1, 0 or `-EFAULT` |
+| 73 | `input_pending` | none | 1 or 0 |
+| 74 | `con` | op, value | 0 or `-EINVAL` |
+| 75 | `halt` | none | does not return |
+| 76 | `shutdown` | status | does not return |
+| 79 | `display` | command, canonical block, byte length | display status/result |
+
+Vectors 77 (`mem_copy`) and 78 (`mem_fill`) are guest-visible kernel-range
+vectors, but the VM host services them through the emulated MMU before the vector
+table delivers, so the kernel has no dispatch stub for them. `docs/display-abi.md`
+§4 owns the display entry: it validates the canonical block and its guest buffers
+against the user page tables and then issues the host display hypercall from
+kernel mode. Vector 79 is the only number this addition reserves.
 
 Errors are returned as negative errno values in `R0`; success is non-negative.
 The initial error set follows POSIX numbering:
@@ -318,9 +333,11 @@ Every user pointer is range-checked against the current user address space
 before use. Kernel copy-in/copy-out helpers validate the entire range, handle
 page boundaries, and never trust a user pointer directly.
 
-The host's `32..50` vectors remain debug/host services and must not become part
-of the OS ABI. The OS console path should use the MMIO console once devices are
-attached to an OS boot; the host console is only a temporary bring-up aid.
+The host's `32..60` and `77..78` vectors remain debug/host services and must not
+become part of the OS ABI; the kernel's display entry reaches the host display
+service through vector 60 from kernel mode after validating user memory. The OS
+console path should use the MMIO console once devices are attached to an OS boot;
+the host console is only a temporary bring-up aid.
 
 ## Serial console
 

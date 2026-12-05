@@ -29,3 +29,10 @@
 // Translate a user virtual address through the active user page directory.
 // Returns MEM_PHYS_NONE when the page is not present or not user-accessible.
 mem_phys_t user_virt_to_phys(mem_virt_t address);
+
+// 1 when every page of [address, address + length) is present and user
+// accessible, and, for a write, writable; 0 otherwise. The page-table walk
+// rejects kernel-only mappings, which is what keeps a user argument from aiming
+// a kernel-mediated service at kernel memory. A length of zero is accessible
+// without touching the tables.
+int user_range_accessible(mem_virt_t address, unsigned int length, int write);

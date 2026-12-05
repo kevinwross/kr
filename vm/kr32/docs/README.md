@@ -13,7 +13,7 @@ documents link to it.
 | [debug.md](debug.md) | `.debug_info` records and the `DebugSession` the CLI, GUI, and DAP share. |
 | [ui.md](ui.md) | Windowed debugger layout, panels, controls, and headless rendering. |
 | [terminal.md](terminal.md) | Host terminal and graphics-command devices: register contract and rendering model. |
-| [display-abi.md](display-abi.md) | The common display device on kr32: SYS 60 binding, canonical block, guest runtime/packaging, presentation, transcript and tests. The command semantics are `../../krcm/docs/display-abi.md`. |
+| [display-abi.md](display-abi.md) | The common display device on kr32: SYS 60 binding, canonical block, debugger and kr32OS user-mode routing, guest runtime/packaging, presentation, transcript and tests. The command semantics are `../../krcm/docs/display-abi.md`. |
 | [display.md](display.md) | Framebuffer v2 and host presentation design; the device contract is `devices.md`. |
 | [graphics.md](graphics.md) | The graphics and console API presented to guest programs. |
 | [testing.md](testing.md) | Test layout, focused runs, and the full gate. |

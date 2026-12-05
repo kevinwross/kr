@@ -120,10 +120,165 @@ int sys_con(int op, int value) {
 }
 
 void kernel_halt(int status);
+int kernel_display_call(unsigned int command, unsigned int block, unsigned int length);
+
+/*
+ * The common display syscall (SYSCALL_DISPLAY 79). User R0/R1/R2 are the same
+ * three registers the direct-guest SYS 60 binding uses: command, canonical
+ * 32-bit argument block, byte length. The kernel does not reinterpret the common
+ * commands; it validates the block and every guest buffer the service may touch
+ * against the user page tables, then forwards the block to the host through the
+ * SYS 60 hypercall from kernel mode. The host therefore never acts on an address
+ * the process could not legitimately map, and a user cannot aim the display
+ * service at kernel memory. The answer is the family status/result (-1, -2, -3,
+ * -4, -5 or a non-negative result), not an errno.
+ *
+ * The word counts below mirror the shared service (docs/display-abi.md §6); a
+ * command the kernel does not know is forwarded with no block so the host
+ * answers DISPLAY_UNKNOWN_COMMAND, exactly as a direct guest is answered.
+ */
+#define DISPLAY_CMD_PUT_STRING 5
+#define DISPLAY_CMD_READ_LINE 7
+#define DISPLAY_CMD_READ_LINE_PREFILL 14
+#define DISPLAY_STATUS_BAD_ARGUMENT (-1)
+#define DISPLAY_MAXIMUM_FIELD 0xFFFFU
+
+static int display_required_words(int command) {
+    if (command == 0) return 4;   /* INFO */
+    if (command == 1) return 0;   /* CLEAR */
+    if (command == 2) return 2;   /* SET_COLOR */
+    if (command == 3) return 2;   /* GET_COLOR */
+    if (command == 4) return 1;   /* PUT_CHAR */
+    if (command == 5) return 2;   /* PUT_STRING */
+    if (command == 6) return 3;   /* CURSOR */
+    if (command == 7) return 2;   /* READ_LINE */
+    if (command == 8) return 0;   /* GET_KEY */
+    if (command == 9) return 3;   /* GET_CLICK */
+    if (command == 10) return 3;  /* SET_GRID */
+    if (command == 11) return 1;  /* CLEAR_CELLS */
+    if (command == 12) return 0;  /* CLEAR_TO_EOL */
+    if (command == 13) return 3;  /* GET_CURSOR */
+    if (command == 14) return 3;  /* READ_LINE_PREFILL */
+    return -1;
+}
+
+/* True when address + length stays inside the 32-bit address space. The page
+   walk rejects the unmapped holes anyway; this keeps the loop arithmetic from
+   wrapping into the low kernel window. */
+static int display_range_fits(unsigned int address, unsigned int length) {
+    return length <= 0xFFFFFFFFU - address;
+}
+
+static int display_read_word(unsigned int address, unsigned int *value) {
+    unsigned int result = 0;
+    unsigned int index = 0;
+    while (index < 4) {
+        const mem_phys_t physical = user_virt_to_phys(address + index);
+        if (physical == MEM_PHYS_NONE) {
+            return 0;
+        }
+        result |= ((unsigned int)*(const unsigned char *)mem_phys_to_virt(
+                      physical))
+                  << (index * 8);
+        ++index;
+    }
+    *value = result;
+    return 1;
+}
+
+/* A READ_LINE output buffer: a 16-bit capacity, and every byte the service may
+   write must be a mapped, writable user page. */
+static int display_line_buffer_ok(unsigned int buffer, unsigned int capacity) {
+    if (capacity == 0 || capacity > DISPLAY_MAXIMUM_FIELD) {
+        return 0;
+    }
+    if (!display_range_fits(buffer, capacity)) {
+        return 0;
+    }
+    return user_range_accessible(buffer, capacity, 1);
+}
+
+/* A READ_LINE_PREFILL seed: the service reads bytes up to the NUL terminator or
+   the capacity, so the kernel scans the same window first. A NUL inside the
+   window is fine; no NUL at all is the service's own -1. */
+static int display_prefill_ok(unsigned int prefill, unsigned int capacity) {
+    unsigned int offset = 0;
+    if (!display_range_fits(prefill, capacity - 1)) {
+        return 0;
+    }
+    while (offset < capacity) {
+        const mem_phys_t physical = user_virt_to_phys(prefill + offset);
+        if (physical == MEM_PHYS_NONE) {
+            return 0;
+        }
+        if (*(const unsigned char *)mem_phys_to_virt(physical) == 0) {
+            return 1;
+        }
+        ++offset;
+    }
+    return 0;
+}
+
+int sys_display(int command, unsigned int address, int length) {
+    const int words = display_required_words(command);
+    unsigned int block[4];
+    unsigned int index = 0;
+
+    // No block: a no-block command ignores the registers, and an unknown command
+    // is answered -3 by the host's shared dispatcher.
+    if (words <= 0) {
+        return kernel_display_call((unsigned int)command, 0, 0);
+    }
+    if (length < 0 || (unsigned int)length != (unsigned int)words * 4U) {
+        return DISPLAY_STATUS_BAD_ARGUMENT;
+    }
+    if (!display_range_fits(address, (unsigned int)length) ||
+        !user_range_accessible(address, (unsigned int)length, 1)) {
+        return DISPLAY_STATUS_BAD_ARGUMENT;
+    }
+    while (index < (unsigned int)words) {
+        if (!display_read_word(address + index * 4U, &block[index])) {
+            return DISPLAY_STATUS_BAD_ARGUMENT;
+        }
+        ++index;
+    }
+
+    // Buffer-carrying commands: validate the guest addresses the shared service
+    // will read or write before it is allowed to see them.
+    if (command == DISPLAY_CMD_PUT_STRING) {
+        const unsigned int buffer = block[0];
+        const unsigned int count = block[1];
+        if (count > DISPLAY_MAXIMUM_FIELD ||
+            !display_range_fits(buffer, count) ||
+            !user_range_accessible(buffer, count, 0)) {
+            return DISPLAY_STATUS_BAD_ARGUMENT;
+        }
+    } else if (command == DISPLAY_CMD_READ_LINE) {
+        if (!display_line_buffer_ok(block[0], block[1])) {
+            return DISPLAY_STATUS_BAD_ARGUMENT;
+        }
+    } else if (command == DISPLAY_CMD_READ_LINE_PREFILL) {
+        if (!display_line_buffer_ok(block[0], block[1])) {
+            return DISPLAY_STATUS_BAD_ARGUMENT;
+        }
+        if (block[2] != 0 && !display_prefill_ok(block[2], block[1])) {
+            return DISPLAY_STATUS_BAD_ARGUMENT;
+        }
+    }
+
+    // The host block is still the user block: the kernel validated it, and the
+    // host writes the out words and a completed line back through the page
+    // tables in kernel mode.
+    return kernel_display_call((unsigned int)command, address,
+                               (unsigned int)length);
+}
 
 int sys_dispatch(int argument0, int argument1, int argument2) {
     volatile struct syscall_scratch *scratch =
         (volatile struct syscall_scratch *)SYSCALL_SCRATCH_PHYS;
+    if (scratch->vector == SYSCALL_DISPLAY) {
+        return sys_display(argument0, (unsigned int)argument1, argument2);
+    }
     if (scratch->vector == SYSCALL_READ) {
         return sys_read(argument0, (char *)argument1, argument2);
     }

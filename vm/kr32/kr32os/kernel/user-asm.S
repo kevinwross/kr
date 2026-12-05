@@ -20,6 +20,11 @@
 .equ SYSCALL_CON_OFFSET, 296
 .equ SYSCALL_HALT_OFFSET, 300
 .equ SYSCALL_SHUTDOWN_OFFSET, 304
+; The common display ABI's reserved user vector (SYSCALL_DISPLAY 79 in
+; kernel/syscall.h). A user program issues SYSCALL #79; the host does not own
+; that vector, so the software interrupt delivers here and the kernel validates
+; the user block before it issues the SYS 60 hypercall from kernel mode.
+.equ SYSCALL_DISPLAY_OFFSET, 316
 .equ SYSCALL_READ_VECTOR, 66
 .equ SYSCALL_YIELD_VECTOR, 67
 .equ SYSCALL_GETPID_VECTOR, 68
@@ -31,6 +36,7 @@
 .equ SYSCALL_CON_VECTOR, 74
 .equ SYSCALL_HALT_VECTOR, 75
 .equ SYSCALL_SHUTDOWN_VECTOR, 76
+.equ SYSCALL_DISPLAY_VECTOR, 79
 .equ SYSCALL_SCRATCH_PHYS, 0x0006F000
 .equ SYSCALL_VECTOR_ADDR, 0x0006F004
 .equ KERNEL_STACK_TOP, 0x00100000
@@ -114,6 +120,8 @@ user_install_syscalls:
     STORE R2, [R1 + SYSCALL_HALT_OFFSET]
     LEA R2, [syscall_shutdown_stub]
     STORE R2, [R1 + SYSCALL_SHUTDOWN_OFFSET]
+    LEA R2, [syscall_display_stub]
+    STORE R2, [R1 + SYSCALL_DISPLAY_OFFSET]
     RET
 
     .global kernel_enter_user
@@ -248,6 +256,20 @@ syscall_shutdown_stub:
     MOV R12, #SYSCALL_SHUTDOWN_VECTOR
     STORE R12, [SYSCALL_VECTOR_ADDR]
     JMP syscall_common
+
+syscall_display_stub:
+    MOV R12, #SYSCALL_DISPLAY_VECTOR
+    STORE R12, [SYSCALL_VECTOR_ADDR]
+    JMP syscall_common
+
+; The kernel's SYS 60 hypercall: the same three-register binding a direct guest
+; uses (R0 command, R1 canonical block, R2 byte length, result in R0). The host
+; services it with the kernel's page tables, which the kernel has already used to
+; validate every user address it forwarded.
+    .global kernel_display_call
+kernel_display_call:
+    SYSCALL #60
+    RET
 
 syscall_common:
     PUSHR

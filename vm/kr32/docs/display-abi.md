@@ -17,10 +17,11 @@ owns the grid, the cursor, the line editor and the input queues.
 KR32 `SYSCALL #vec` accepts `vec` 32–255. The host-service layout (`host.md`) is: 32–43
 (exit, console, files, time, arguments), 44–50 (thread/futex services, `vm::ClusterHost`),
 51 (file dialog) and 52–59 (filesystem and descriptor calls); 77–78 are bulk memory. The
-kr32OS kernel owns 64–78 for its own system calls. Vectors 60–63 are unassigned
-host-service slots, and 60 is reserved for the whole display family so no kernel vector
-or future thread service collides with it. It is one vector for every command; no
-command has a vector of its own.
+kr32OS kernel owns 64–79 for its own system calls (64–76 kernel calls, 77–78 the host
+bulk-memory services, 79 the kernel-mediated display entry described in §4). Vectors
+60–63 are unassigned host-service slots, and 60 is reserved for the whole display family
+so no kernel vector or future thread service collides with it. It is one vector for every
+command; no command has a vector of its own.
 
 The family number is per VM: kr216 and kr232 use SYS 5, kr32 uses SYS 60 because its
 ISA and host-service layout differ. The command numbers inside the family do not change
@@ -42,7 +43,8 @@ registers are 32-bit. Word counts are exact: INFO 4, CLEAR 0, SET_COLOR 2, GET_C
 PUT_CHAR 1, PUT_STRING 2, CURSOR 3, READ_LINE 2, GET_KEY 0, GET_CLICK 3, SET_GRID 3,
 CLEAR_CELLS 1, CLEAR_TO_EOL 0, GET_CURSOR 3, READ_LINE_PREFILL 3.
 
-The dispatcher (in `vm/kr32/src/vm/host.cpp`) validates and copies the block itself:
+The dispatcher (in `vm/kr32/src/vm/display_bridge.cpp`, shared by the `kr32 vm` host
+and the `kr32 dbg` adapter) validates and copies the block itself:
 
 - a command with a block requires `R2 == words * 4` and an accessible guest range for
   the whole block; a wrong length or an inaccessible block is `DISPLAY_BAD_ARGUMENT`
@@ -66,7 +68,45 @@ MMIO accessor. A null-page, unmapped, ROM-write or overflowed range is
 The same rule applies to the block itself: a block address in the null page, the device
 window or an unmapped hole is `-1`.
 
-## 4. Input and end of input
+## 4. Debugger and kr32OS routing
+
+Two modes reach the same host device through different front ends.
+
+`kr32 dbg` loads the guest through the krdbg adapter (`vm/kr32/src/adapter/`), which
+installs its own syscall handler. That handler answers SYS 60 with the shared
+canonical-block dispatch (`kr32::vm::dispatch_display`) against an adapter-owned
+`krcm::display::TextDisplay`, so a loaded guest calls `display_*` exactly as it does
+under `kr32 vm`, the debugger's DISPLAY tab renders the cells, and the tab's input
+(`send_key`, `send_text`, `send_click`) feeds the same key, click and line-editor
+queues. The marshaller reads the machine's current translation, so a kernel-mode guest
+call is validated against kernel memory and a user-mode call against user memory.
+
+A kr32OS user program does not call SYS 60 directly. It calls the kernel's
+`SYSCALL_DISPLAY` vector 79 with the same three registers (R0 command, R1 canonical
+block, R2 byte length) through the `<kr32/sys.h>` `sys_display` trampoline in
+`kr32os/libc/syscall.S`. Vector 79 is not a host-service vector, so the software
+interrupt reaches the kernel's vector table. `sys_display` then:
+
+- rejects a known command whose byte length is not its exact word count, or whose block
+  is not a mapped, writable user range, with -1;
+- validates each guest buffer the command names against the user page tables: the
+  `PUT_STRING` string, the `READ_LINE` output buffer, and the `READ_LINE_PREFILL` buffer
+  and seed. The walk requires the page-table present and user bits everywhere, plus the
+  writable bit for an output buffer, so a kernel address or the null page is -1 and the
+  host never reads or writes memory the process could not map;
+- forwards the user block through the host hypercall SYS 60 from kernel mode and returns
+  the family status/result. The kernel handles user addresses only as validated
+  pointers; the host acts in kernel mode on what the kernel proved is user memory.
+
+Two consequences follow from the validation being eager: a `READ_LINE_PREFILL` seed must
+stay a valid user buffer for the whole poll sequence (the kernel validates it on every
+poll, where the shared service reads it only when arming), and a command with no block is
+forwarded with `R1 = R2 = 0`, exactly like a direct call that leaves the block registers
+arbitrary. Command numbers, block layout and statuses stay the family's; 79 is the only
+ABI number the kernel adds, and the `user_range_accessible` page walk is the kernel's
+user/kernel boundary.
+
+## 5. Input and end of input
 
 The host device owns the key queue, the click queue and the line editor. `READ_LINE`
 and `READ_LINE_PREFILL` arm the editor at the cursor; a completed line is delivered on a
@@ -89,7 +129,7 @@ through GET_KEY/READ_LINE, and mouse down/up to GET_CLICK when the text grid is 
 presented content. The MMIO keyboard device still receives the same events, so
 `--display-input` continues to reach kr32OS programs that read the keyboard page.
 
-## 5. Presentation and the transcript
+## 6. Presentation and the transcript
 
 `--display auto` (the default) presents the committed framebuffer once the guest has
 flipped — that is what kr32OS does — and the common display's text grid before that, so
@@ -104,7 +144,7 @@ common display grid under `display:`, one trimmed row per line with cells outsid
 printable ASCII shown as a space. This is the headless observation path the desktop
 rows use, and it keeps the two devices distinguishable.
 
-## 6. Guest runtime and packaging
+## 7. Guest runtime and packaging
 
 - `krc/targets/kr32/runtime/display.c` implements every `<krc/display.h>` wrapper over
   the canonical 32-bit block and calls `__krc_display`. The wrappers validate the C-level
@@ -126,34 +166,50 @@ A VM without the display leaves SYS 60 reserved: a guest probes with
 host that never closes its input keeps the version-1 behaviour (`-2` means "nothing
 yet" forever); kr32 closes the source for a headless scripted run and reports `-4`.
 
-## 7. Limits
+## 8. Limits
 
-- The device is reached through the **host** SYS handler, so it is available to the
-  bare-metal `kr32 vm` command and to a kernel-mode guest. A kr32OS user-mode program
-  reaches the kernel's syscall layer instead, which does not route SYS 60; the display
-  API is a kernel-mode interface on kr32 today (the same status kr232's SYS 5 has for
-  user-mode programs).
-- The debugger's in-process session (`kr32 dbg`) installs its own syscall handler and
-  does not serve SYS 60 yet; a display program run under the debugger traps on that
-  vector. Running it under `kr32 vm` is the supported path.
+- A direct-guest call is reached through the **host** SYS handler; a kr32OS user program
+  reaches it through the kernel's `SYSCALL_DISPLAY` vector 79, which the kernel
+  validates and forwards from kernel mode. Both end in the same shared dispatcher, so
+  the statuses, block lengths and results are identical; the kernel's eager validation
+  is the one difference (a `READ_LINE_PREFILL` seed must be valid on every poll, §4).
+- The kernel-mediated path validates the block and the buffers the common commands name
+  (`PUT_STRING`, `READ_LINE`, `READ_LINE_PREFILL`). The block is still the user block: the
+  kernel proves the addresses and the host writes the out words and a delivered line back
+  through the page tables, so the kernel does not copy the block.
+- In `kr32 dbg` the adapter's DISPLAY tab forwards keys, text and clicks, but the CLI has
+  no scripted input for a debugger session: input is interactive in that mode. A headless
+  `kr32 dbg` guest that polls for input reports `-2` (not ready) and keeps polling; the
+  scripted source and `-4` belong to `kr32 vm`.
 - `GET_CLICK` is fed by the window's mouse events. The CLI has no scripted click
-  option, so click delivery is covered by the host unit test and is only reachable
-  interactively.
+  option, so click delivery is covered by the host unit test and the adapter test and is
+  only reachable interactively in a real session.
 - The kr32 front end never enables the shared library's fixed-grid policy, because its
   window is resizable: `SET_GRID` answers `-1` for an invalid geometry and never
   `DISPLAY_GRID_FIXED` (-5). `-5` is the shared library's refusal for a host that fixes its
   grid (`TextDisplay::set_grid_fixed`), and a fixed host still applies a lock-only request.
 
-## 8. Tests
+## 9. Tests
 
 - `vm/kr32/tests/unit/test_text_display.cpp` drives `SYSCALL #60` through the machine
   and covers INFO, output, colours, cursor, grid, erase, the line editor, key/click
   queues, unknown-command and bad-block statuses, the scripted source and end of input,
   and reset.
+- `vm/kr32/tests/unit/test_adapter_display.cpp` loads guest images through the krdbg
+  adapter (`kr32 dbg`'s front end): the adapter exposes a DISPLAY view with ABI geometry,
+  a loaded guest's canonical-block calls reach the same `TextDisplay`, the view's
+  `send_text`/`send_key` drive the guest's `READ_LINE`/`GET_KEY` polls, and the canonical
+  block's bad-length/unmapped-block/unknown-command statuses come back as statuses.
+  `display_debug_errors.c` and `display_debug_input.c` are its fixtures.
 - `vm/kr32/tests/fixtures/display_guest.c`, `display_input.c` and `display_keys.c` are
   guest programs built by the kr32 test image tool with the staged runtime; rows
   `kr32_display_device`, `kr32_display_line_editor` and `kr32_display_input_keys` run
   them headless and read the screen through `--dump display`.
+- `vm/kr32/kr32os/user/displaycheck.c` is the KR32OS user-mode row. It calls the kernel
+  vector 79 through `<kr32/sys.h>` for INFO, colours, cursor, text, a prefilled
+  `READ_LINE` and `GET_KEY` fed by `--display-input`, and for a bad block length, a kernel
+  address and an unknown command. Rows `kr32_os_display_syscall` (the program's serial
+  marker and failure count) and `kr32_os_display_screen` (`--dump display`) run it.
 - `krc/tests/fixtures/c/guest_display_kr32.c` links through
   `krc/cmake/LinkRuntime.cmake` and runs as `krc_link_kr32_display` /
   `krc_run_kr32_display`, proving the staged `display.kro`/`display_call.s` reach a
