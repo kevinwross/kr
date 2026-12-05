@@ -10,14 +10,48 @@ own conventions. `PLAN.md` §4.10 is the design of record.
 
 | File | Owner | Purpose |
 |---|---|---|
-| `%APPDATA%\krdbg\settings.json` (Windows) | krdbg | The user document. The only settings file krdbg writes. |
-| `$XDG_CONFIG_HOME/krdbg/settings.json` or `~/.config/krdbg/settings.json` (Linux/macOS) | krdbg | The same user document. |
-| `<project>/.krdbg/settings.json` | the checkout | A project document: overrides that apply to this checkout. Read-only to the debugger. |
+| `--settings FILE` | the user | An explicit user document, used exactly as given. |
+| `$KRDBG_SETTINGS` | the user | The environment equivalent of `--settings`. |
+| `%APPDATA%\krdbg\settings.json` (Windows) | krdbg | The primary user document: the only settings file krdbg writes by default. |
+| `$XDG_CONFIG_HOME/krdbg/settings.json` or `~/.config/krdbg/settings.json` (Linux/macOS) | krdbg | The same primary user document. |
+| `%LOCALAPPDATA%\krdbg\settings.json` (Windows) | krdbg | The local-state fallback used when the primary user path cannot be written. |
+| `$XDG_STATE_HOME/krdbg/settings.json` or `~/.local/state/krdbg/settings.json` (Linux/macOS) | krdbg | The same local-state fallback. |
+| `<workspace>/.krdbg/user-settings.json` | krdbg | The workspace fallback, used only when the workspace was configured explicitly (`--source-root` or `--project`) and the user paths cannot be written. |
+| `<project>/.krdbg/settings.json` | the checkout | A project document: overrides that apply to this checkout. Read-only to the debugger; never written, and never used as a settings fallback. |
+
+The user document's location is resolved deterministically, highest precedence
+first:
+
+1. `--settings FILE` (explicit);
+2. `KRDBG_SETTINGS` (explicit);
+3. the primary user config path (`%APPDATA%` / `$XDG_CONFIG_HOME` /
+   `~/.config`);
+4. the local-state fallback (`%LOCALAPPDATA%` / `$XDG_STATE_HOME` /
+   `~/.local/state`);
+5. `<workspace>/.krdbg/user-settings.json`, only for an explicitly configured
+   workspace.
+
+An explicit path is used exactly as given: a failure to write it is reported and
+is never silently redirected to another file. For the user paths, the highest
+precedence candidate that exists is read; when no document exists yet the
+primary path is the one the first save creates. A save tries the active path
+first, then the local-state path, then the configured workspace path. The first
+file that accepts the write becomes the active document for the rest of the
+session, and the warning names the failed path, the reason and the file now in
+use. If no candidate accepts the write the save is refused with a blocking
+warning naming every path tried; `--set` then exits non-zero. The debugger never
+writes a project document.
+
+`--settings FILE` here is the debugger's own user-document override
+(`krdbg_demo --settings ...`). The separate `krdbg_settings --settings
+<file.json>` script contract below reads a JSON values file and does not change
+the user document.
 
 The user file is created lazily on the first successful `APPLY` or `--set`; its
 parent directories are created with it. Starting krdbg never creates a file. A
 missing file means "no user overrides", not an error; a malformed one is
-reported and startup continues without the user layer.
+reported by name and startup continues without that layer (the project document
+and recent-project history still load).
 
 The project file is discovered from the path being debugged: the first
 `.krdbg/settings.json` found by walking up from the loaded source or image (or
@@ -26,6 +60,23 @@ directory is the start when the path is a directory. Saving never touches the
 project file. The dialog's `SAVE: PROJ` layer applies the change to the running
 session, reports that the project file is read-only, and leaves the file's bytes
 unchanged.
+
+## Diagnostics
+
+Settings-file activity is reported on stderr with a `krdbg: settings:` prefix:
+
+- `using <path> (<origin>)` at startup names the active document and why it was
+  chosen: `override` (`--settings`), `environment` (`KRDBG_SETTINGS`), `user`,
+  `local` or `workspace`.
+- `loaded <path>` after a document is read and `wrote <path>` after a save.
+- `cannot write <path>: <reason>` when an explicit document cannot be written,
+  or when no user-path candidate accepts the write. `--set` fails in that case.
+- `cannot write <path> (<reason>); now using <fallback>` when a save falls
+  through the user-path chain; the session then writes the fallback.
+- `<path>: <error>` when a document is malformed; startup continues from the
+  defaults and the file keeps its bytes until the next successful save.
+- `no user settings location; changes are session-only` when the environment
+  names no writable location at all.
 
 ## Format
 
@@ -110,7 +161,13 @@ Lowest precedence first:
 4. **Project shared** — the project document's `shared` section.
 5. **Project target** — the active target's section of the project document.
 6. **Command line and environment** — a flag or variable where one exists
-   (`--target`, `--source-root`, `KRDBG_KRC_PREFIX`, ...).
+   (`--target`, `--source-root`, `--settings`, `KRDBG_SETTINGS`,
+   `KRDBG_KRC_PREFIX`, ...).
+
+The location of the user document itself is chosen before the layers resolve:
+`--settings`, then `KRDBG_SETTINGS`, then the platform user path and its
+fallbacks (see Files). Those flags select the document; they do not change a
+setting's value.
 
 A value missing from every layer is synthesised from its canonical default, so
 the dialog shows the real value with a `D` badge instead of an empty

@@ -121,24 +121,37 @@ std::string window_title(const std::string& target, const std::string& image) {
     return title;
 }
 
-// The host-owned settings file: `%APPDATA%\krdbg\settings.json` on Windows and
-// `$XDG_CONFIG_HOME/krdbg/settings.json` (or `~/.config/...`) elsewhere. An
-// empty result means the environment names no home directory.
-std::string settings_file_path() {
+// The pure inputs for the settings-file resolver: the `--settings` override, the
+// `KRDBG_SETTINGS` environment override, the explicitly configured workspace (the
+// only workspace eligible for the user-file fallback) and the platform
+// environment bases. The resolver itself lives in settings_json so its
+// precedence and fallback are tested without a process environment.
+krdbg::settings_json::SettingsPathInputs settings_path_inputs(
+    const std::string& override_path, const std::string& workspace_root) {
+    krdbg::settings_json::SettingsPathInputs inputs;
+    inputs.override_path = override_path;
+    inputs.environment_path = environment_value("KRDBG_SETTINGS");
+    inputs.workspace_root = workspace_root;
 #if defined(_WIN32)
-    const std::string base = environment_value("APPDATA");
-    return base.empty() ? std::string{} : base + "\\krdbg\\settings.json";
+    inputs.app_data = environment_value("APPDATA");
+    inputs.local_app_data = environment_value("LOCALAPPDATA");
 #else
-    std::string base = environment_value("XDG_CONFIG_HOME");
-    if (base.empty()) {
-        const std::string home = environment_value("HOME");
-        if (home.empty()) {
-            return {};
-        }
-        base = home + "/.config";
-    }
-    return base + "/krdbg/settings.json";
+    inputs.app_data = environment_value("XDG_CONFIG_HOME");
+    inputs.local_app_data = environment_value("XDG_STATE_HOME");
 #endif
+    inputs.home = environment_value("HOME");
+    return inputs;
+}
+
+// True when a settings document exists at `path`. A directory of that name is
+// not a document, so it is left for the save path to report as unwritable.
+bool settings_file_exists(const std::string& path) {
+    if (path.empty()) {
+        return false;
+    }
+    std::error_code code;
+    const bool regular = std::filesystem::is_regular_file(path, code);
+    return !code && regular;
 }
 
 // Parses one `--set id=value` assignment against the schema's type. The dialog
@@ -940,9 +953,13 @@ public:
         return result;
     }
 
-    // The host owns the settings file; the surface only asks for a layer.
-    void set_settings_path(std::string path) {
-        settings_path_ = std::move(path);
+    // The host owns the settings file: the location was resolved before the
+    // documents were loaded (override, environment, user path, local fallback,
+    // explicitly configured workspace). The surface only asks for a layer.
+    void set_settings_location(krdbg::settings_json::SettingsLocation location) {
+        settings_path_ = std::move(location.path);
+        settings_fallbacks_ = std::move(location.write_fallbacks);
+        settings_explicit_path_ = location.explicit_path;
     }
 
     // The path whose ancestors are searched for `.krdbg/settings.json` before a
@@ -970,16 +987,26 @@ public:
     // target value never becomes the session's selection.
     bool load_documents(std::string& error) {
         user_document_ = {};
-        if (!settings_path_.empty() &&
-            std::filesystem::exists(settings_path_)) {
+        error.clear();
+        if (settings_file_exists(settings_path_)) {
+            std::string load_error;
             if (!krdbg::settings_json::load_document_file(
                     settings_path_, document_schema(), user_document_,
-                    error)) {
-                return false;
+                    load_error)) {
+                // A malformed or unreadable user document is reported by name
+                // and the session continues from no overrides; it does not take
+                // the project layer or the recent-project history with it.
+                error = settings_path_ + ": " + load_error;
+                user_document_ = {};
+            } else {
+                std::fprintf(stderr, "krdbg: settings: loaded %s\n",
+                             settings_path_.c_str());
             }
         }
-        if (!load_project_document(project_seed_path_, error)) {
-            return false;
+        std::string project_error;
+        if (!load_project_document(project_seed_path_, project_error) &&
+            error.empty()) {
+            error = project_error;
         }
         normalize_documents();
         // The recent-project history is a user-document field, not a schema
@@ -987,7 +1014,7 @@ public:
         // storing it back means the next settings save rewrites the cleaned list.
         projects_.load(user_document_);
         projects_.store(user_document_);
-        return true;
+        return error.empty();
     }
 
     // The target the user last selected, from the shared section the layers
@@ -1115,6 +1142,11 @@ public:
     bool kernel_supported = false;
     bool last_load_source = false;
     std::string settings_path_;
+    // Paths tried, in order, when the active user settings path cannot be
+    // created or written. Always empty for an explicit path (--settings or
+    // KRDBG_SETTINGS), which is used exactly as given.
+    std::vector<std::string> settings_fallbacks_;
+    bool settings_explicit_path_ = false;
     DemoVmProvider vm_;
     krdbg::PresentationSettingsProvider ui_;
     krdbg::CompilerSettingsProvider cc_;
@@ -1206,12 +1238,45 @@ private:
         }
     }
 
+    // Writes the user document to the active path. A user path that cannot be
+    // created or written falls through the deterministic chain (LOCALAPPDATA /
+    // XDG state, then an explicitly configured workspace) and the file that
+    // accepted the write becomes the active one for the rest of the session. An
+    // explicit `--settings`/`KRDBG_SETTINGS` path is never redirected: its
+    // failure is reported. Every attempt names the path and the reason.
     bool save_user_document(std::string& error) {
         if (settings_path_.empty()) {
-            return true;  // no user configuration directory: session-only
+            return true;  // no user configuration location: session-only
         }
-        return krdbg::settings_json::save_document_file(
-            settings_path_, aggregator_.schema(), user_document_, error);
+        std::string write_error;
+        if (krdbg::settings_json::save_document_file(
+                settings_path_, aggregator_.schema(), user_document_,
+                write_error)) {
+            std::fprintf(stderr, "krdbg: settings: wrote %s\n",
+                         settings_path_.c_str());
+            return true;
+        }
+        if (settings_explicit_path_) {
+            error = "cannot write " + settings_path_ + ": " + write_error;
+            return false;
+        }
+        std::string tried = settings_path_ + " (" + write_error + ")";
+        while (!settings_fallbacks_.empty()) {
+            const std::string candidate = settings_fallbacks_.front();
+            settings_fallbacks_.erase(settings_fallbacks_.begin());
+            std::string fallback_error;
+            if (krdbg::settings_json::save_document_file(
+                    candidate, aggregator_.schema(), user_document_,
+                    fallback_error)) {
+                show_error("settings: cannot write " + tried +
+                           "; now using " + candidate);
+                settings_path_ = candidate;
+                return true;
+            }
+            tried += ", " + candidate + " (" + fallback_error + ")";
+        }
+        error = "cannot write settings file " + tried;
+        return false;
     }
 
     std::string project_seed_path_;
@@ -1262,6 +1327,10 @@ struct Options {
     // `--set id=value`, in order, applied before any load. Values are persisted
     // by the host, so a following run sees them.
     std::vector<std::string> set_values;
+    // `--settings FILE`: the explicit user settings document to load and save.
+    // `KRDBG_SETTINGS` is the environment equivalent; an explicit path is used
+    // exactly as given and its failure to write is reported, never redirected.
+    std::string settings_path;
     // Synthetic clicks for interaction screenshots: `--click X,Y`.
     std::vector<std::pair<int, int>> clicks;
     // Instructions to execute before the first render, so a scripted screenshot
@@ -1374,6 +1443,9 @@ void print_usage() {
         "                         (used/reserved byte counts, \"?\" when unknown)\n"
         "  --set ID=VALUE         Apply and persist one setting before loading\n"
         "                         (the active target's section for a VM setting)\n"
+        "  --settings FILE        User settings document to load and save\n"
+        "                         (default: the platform user config path; also\n"
+        "                         KRDBG_SETTINGS; an explicit path is used as given)\n"
         "  --click X,Y            Synthesize a click before the frame renders\n"
         "  --version              Print the version\n"
         "  --help, -h             Print this help\n"
@@ -1474,6 +1546,8 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
             }
         } else if (argument == "--set" && index + 1 < arguments.size()) {
             options.set_values.push_back(std::string(arguments[++index]));
+        } else if (argument == "--settings" && index + 1 < arguments.size()) {
+            options.settings_path = std::string(arguments[++index]);
         } else if (argument == "--click" && index + 1 < arguments.size()) {
             const std::string position(arguments[++index]);
             const std::size_t comma = position.find(',');
@@ -1665,17 +1739,41 @@ int run(std::span<const std::string_view> arguments) {
     }
 
     // The settings host resolves the user document and the project document
-    // before any load. The user file is `%APPDATA%\krdbg\settings.json` (or the
-    // XDG equivalent); the project file is `.krdbg/settings.json` in the nearest
-    // ancestor of the path named on the command line.
+    // before any load. The user file's location comes from `--settings`, then
+    // `KRDBG_SETTINGS`, then the platform user config path, its local fallback
+    // and an explicitly configured workspace (docs/settings.md §Files). The
+    // project file is `.krdbg/settings.json` in the nearest ancestor of the path
+    // named on the command line; it is never written.
     DemoHost host;
     host.set_load_directory(options.source_root);
     // OPEN PROJECT's picker starts at the current project root when one was named
     // on the command line, else at the configured source root.
     host.set_project_directory(
         project.has_value() ? project_location.root : options.source_root);
-    const std::string settings_path = settings_file_path();
-    host.set_settings_path(settings_path);
+    // The workspace is a settings-fallback candidate only when the user
+    // configured it explicitly (--source-root or --project): the default current
+    // directory is not a place to write user state.
+    std::string settings_workspace;
+    if (options.source_root_set) {
+        settings_workspace = options.source_root;
+    } else if (project.has_value()) {
+        settings_workspace = project_location.root;
+    }
+    const krdbg::settings_json::SettingsLocation settings_location =
+        krdbg::settings_json::resolve_settings_location(
+            settings_path_inputs(options.settings_path, settings_workspace));
+    host.set_settings_location(settings_location);
+    if (settings_location.path.empty()) {
+        std::fprintf(stderr,
+                     "krdbg: settings: no user settings location; changes are "
+                     "session-only\n");
+    } else {
+        std::fprintf(
+            stderr, "krdbg: settings: using %s (%s)\n",
+            settings_location.path.c_str(),
+            krdbg::settings_json::settings_path_origin_name(
+                settings_location.origin));
+    }
 
     std::string project_seed;
     if (project.has_value()) {

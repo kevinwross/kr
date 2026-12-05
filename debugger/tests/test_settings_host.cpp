@@ -24,6 +24,7 @@
 #include "build_chain.h"
 #include "fake_debug_info.h"
 #include "fake_target.h"
+#include "project_host.h"
 
 namespace {
 
@@ -1044,6 +1045,224 @@ KRDBG_TEST(settings_target_selection_persists_and_set_rejects_a_stale_value) {
     CHECK_EQ(reloaded.shared.values.count("vm.target"), 0U);
     CHECK_EQ(normalize_target_selection(reloaded).size(), 0U);
     std::filesystem::remove_all(work);
+}
+
+// --- The settings file location ------------------------------------------
+
+namespace {
+
+using SettingsLocation = krdbg::settings_json::SettingsLocation;
+using SettingsPathCandidate = krdbg::settings_json::SettingsPathCandidate;
+using SettingsPathInputs = krdbg::settings_json::SettingsPathInputs;
+using SettingsPathOrigin = krdbg::settings_json::SettingsPathOrigin;
+
+std::string forward_slashes(std::string text) {
+    for (char& ch : text) {
+        if (ch == '\\') {
+            ch = '/';
+        }
+    }
+    return text;
+}
+
+std::string settings_path_root(const char* name) {
+    return (std::filesystem::current_path() / "build" / name).string();
+}
+
+// The platform environment bases a resolver run injects, under a scratch root.
+SettingsPathInputs settings_path_inputs_for(const std::string& root) {
+    SettingsPathInputs inputs;
+#if defined(_WIN32)
+    inputs.app_data = root + "/appdata";
+    inputs.local_app_data = root + "/localappdata";
+#else
+    inputs.app_data = root + "/config";
+    inputs.local_app_data = root + "/state";
+#endif
+    inputs.home = root + "/home";
+    return inputs;
+}
+
+void write_settings_file(const std::string& path) {
+    const std::filesystem::path file(path);
+    if (file.has_parent_path()) {
+        std::filesystem::create_directories(file.parent_path());
+    }
+    std::ofstream output(file);
+    output << "{\"version\":2,\"shared\":{},\"targets\":{}}\n";
+}
+
+} // namespace
+
+KRDBG_TEST(settings_path_override_beats_environment_and_user_paths) {
+    SettingsPathInputs inputs =
+        settings_path_inputs_for(settings_path_root("krdbg-settings-path"));
+    inputs.override_path = inputs.app_data + "/flag/settings.json";
+    inputs.environment_path = inputs.app_data + "/env/settings.json";
+    inputs.workspace_root = inputs.app_data + "/workspace";
+
+    const auto candidates = settings_json::settings_path_candidates(inputs);
+    CHECK_EQ(candidates.size(), 1U);
+    CHECK_EQ(candidates.front().path, inputs.override_path);
+    CHECK(candidates.front().origin == SettingsPathOrigin::ExplicitOverride);
+    CHECK(candidates.front().explicit_path);
+
+    // An explicit path has no write fallback: a failure to write it is the
+    // user's configured path failing, not a reason to write somewhere else.
+    const SettingsLocation location =
+        settings_json::resolve_settings_location(inputs);
+    CHECK_EQ(location.path, inputs.override_path);
+    CHECK(location.explicit_path);
+    CHECK(location.write_fallbacks.empty());
+}
+
+KRDBG_TEST(settings_path_environment_override_beats_the_user_path) {
+    SettingsPathInputs inputs =
+        settings_path_inputs_for(settings_path_root("krdbg-settings-path"));
+    inputs.environment_path = inputs.app_data + "/environment/settings.json";
+    inputs.workspace_root = inputs.app_data + "/workspace";
+
+    const auto candidates = settings_json::settings_path_candidates(inputs);
+    CHECK_EQ(candidates.size(), 1U);
+    CHECK_EQ(candidates.front().path, inputs.environment_path);
+    CHECK(candidates.front().origin == SettingsPathOrigin::ExplicitEnvironment);
+    CHECK(candidates.front().explicit_path);
+    const SettingsLocation location =
+        settings_json::resolve_settings_location(inputs);
+    CHECK_EQ(location.path, inputs.environment_path);
+    CHECK(location.explicit_path);
+    CHECK(location.write_fallbacks.empty());
+}
+
+KRDBG_TEST(settings_path_user_chain_is_primary_local_workspace) {
+    SettingsPathInputs inputs =
+        settings_path_inputs_for(settings_path_root("krdbg-settings-path"));
+    inputs.workspace_root = inputs.home + "/workspace";
+
+    const auto candidates = settings_json::settings_path_candidates(inputs);
+    CHECK_EQ(candidates.size(), 3U);
+    CHECK(candidates[0].origin == SettingsPathOrigin::UserPrimary);
+    CHECK(candidates[1].origin == SettingsPathOrigin::UserFallback);
+    CHECK(candidates[2].origin == SettingsPathOrigin::Workspace);
+    for (const SettingsPathCandidate& candidate : candidates) {
+        CHECK(!candidate.explicit_path);
+    }
+    CHECK(forward_slashes(candidates[0].path).find("/krdbg/settings.json") !=
+          std::string::npos);
+    CHECK(forward_slashes(candidates[1].path).find("/krdbg/settings.json") !=
+          std::string::npos);
+    // The workspace fallback is a user file beside the project document; the
+    // project document itself (.krdbg/settings.json) is never a candidate.
+    CHECK(forward_slashes(candidates[2].path).find(
+              "/.krdbg/user-settings.json") != std::string::npos);
+    CHECK(forward_slashes(candidates[2].path).find("/.krdbg/settings.json") ==
+          std::string::npos);
+
+    // Without an explicitly configured workspace the chain ends at the local
+    // fallback: the debugger never guesses a workspace.
+    inputs.workspace_root.clear();
+    const auto narrowed = settings_json::settings_path_candidates(inputs);
+    CHECK_EQ(narrowed.size(), 2U);
+}
+
+KRDBG_TEST(settings_path_without_any_environment_is_session_only) {
+    const SettingsPathInputs inputs;
+    CHECK(settings_json::settings_path_candidates(inputs).empty());
+    const SettingsLocation location =
+        settings_json::resolve_settings_location(inputs);
+    CHECK(location.path.empty());
+    CHECK(location.write_fallbacks.empty());
+}
+
+KRDBG_TEST(settings_path_reads_the_first_existing_candidate) {
+    const std::string root =
+        settings_path_root("krdbg-settings-path-locate");
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    SettingsPathInputs inputs = settings_path_inputs_for(root);
+    inputs.workspace_root = root + "/workspace";
+    const auto candidates = settings_json::settings_path_candidates(inputs);
+    CHECK_EQ(candidates.size(), 3U);
+
+    // No file exists: the primary path is the one the first save creates, and
+    // the LOCALAPPDATA/workspace paths are its write fallbacks.
+    SettingsLocation location = settings_json::resolve_settings_location(inputs);
+    CHECK(!location.exists);
+    CHECK_EQ(location.path, candidates[0].path);
+    CHECK_EQ(location.write_fallbacks.size(), 2U);
+
+    // A document in the local fallback is read when the primary is absent, and
+    // the file that was read stays the file that is written.
+    write_settings_file(candidates[1].path);
+    location = settings_json::resolve_settings_location(inputs);
+    CHECK(location.exists);
+    CHECK_EQ(location.path, candidates[1].path);
+    CHECK(location.origin == SettingsPathOrigin::UserFallback);
+    CHECK_EQ(location.write_fallbacks.size(), 1U);
+
+    // A primary document outranks the local one whenever it exists.
+    write_settings_file(candidates[0].path);
+    location = settings_json::resolve_settings_location(inputs);
+    CHECK(location.exists);
+    CHECK_EQ(location.path, candidates[0].path);
+    CHECK(location.origin == SettingsPathOrigin::UserPrimary);
+    CHECK_EQ(location.write_fallbacks.size(), 2U);
+
+    // Trailing separators on an environment base do not produce doubled
+    // separators, and the same base supplied twice is offered once.
+    inputs.app_data += "/";
+    inputs.local_app_data = inputs.app_data;
+    const auto deduped = settings_json::settings_path_candidates(inputs);
+    CHECK_EQ(deduped.size(), 2U);
+    CHECK(forward_slashes(deduped[0].path).find("//") == std::string::npos);
+    std::filesystem::remove_all(root);
+}
+
+KRDBG_TEST(settings_explicit_path_never_gains_a_fallback) {
+    SettingsPathInputs inputs =
+        settings_path_inputs_for(settings_path_root("krdbg-settings-path"));
+    inputs.override_path = inputs.app_data + "/blocked/settings.json";
+    inputs.workspace_root = inputs.home + "/workspace";
+    const SettingsLocation location =
+        settings_json::resolve_settings_location(inputs);
+    CHECK(!location.path.empty());
+    CHECK(location.explicit_path);
+    CHECK(location.write_fallbacks.empty());
+}
+
+// The recent-project history is a user-document field: a save through the same
+// document writer the host uses must keep it, and the ProjectHost store/load
+// pair must see the recorded roots on the next run.
+KRDBG_TEST(settings_recent_projects_persist_in_the_user_document) {
+    CompilerSettingsProvider cc;
+    SettingsAggregator aggregator({&cc});
+    const std::string root = settings_path_root("krdbg-settings-recent");
+    std::filesystem::remove_all(root);
+    const std::string alpha = root + "/alpha";
+    const std::string beta = root + "/beta";
+    std::filesystem::create_directories(alpha);
+    std::filesystem::create_directories(beta);
+
+    project::ProjectHost history;
+    CHECK(history.record(alpha));
+    CHECK(history.record(beta));
+    SettingsDocument document;
+    history.store(document);
+    CHECK_EQ(document.recent_project_roots.size(), 2U);
+
+    const std::string file = root + "/user/settings.json";
+    std::string error;
+    CHECK(settings_json::save_document_file(file, aggregator.schema(), document,
+                                            error));
+    SettingsDocument reloaded;
+    CHECK(settings_json::load_document_file(file, aggregator.schema(), reloaded,
+                                            error));
+    project::ProjectHost restored;
+    restored.load(reloaded);
+    CHECK_EQ(restored.recent_roots().size(), 2U);
+    // Most recent first, and the same roots the writer recorded.
+    CHECK(restored.recent_roots() == history.recent_roots());
+    std::filesystem::remove_all(root);
 }
 
 // --- Build options reach the tools ---------------------------------------

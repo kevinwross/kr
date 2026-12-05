@@ -955,4 +955,183 @@ std::string discover_project_file(const std::string& loaded_path) {
     return {};
 }
 
+// --- Settings file location -------------------------------------------------
+
+namespace {
+
+// Drops trailing separators from an environment base so joining a fixed tail
+// never produces a doubled separator. A filesystem root keeps its separator.
+std::string without_trailing_separator(std::string path) {
+    while (path.size() > 1 && (path.back() == '/' || path.back() == '\\')) {
+        if (path.size() == 3 && path[1] == ':') {
+            break;
+        }
+        path.pop_back();
+    }
+    return path;
+}
+
+std::string primary_user_settings_path(const SettingsPathInputs& inputs) {
+#if defined(_WIN32)
+    if (inputs.app_data.empty()) {
+        return {};
+    }
+    return without_trailing_separator(inputs.app_data) +
+           "\\krdbg\\settings.json";
+#else
+    std::string base = inputs.app_data;
+    if (base.empty()) {
+        if (inputs.home.empty()) {
+            return {};
+        }
+        base = without_trailing_separator(inputs.home) + "/.config";
+    }
+    return without_trailing_separator(base) + "/krdbg/settings.json";
+#endif
+}
+
+std::string local_user_settings_path(const SettingsPathInputs& inputs) {
+#if defined(_WIN32)
+    if (inputs.local_app_data.empty()) {
+        return {};
+    }
+    return without_trailing_separator(inputs.local_app_data) +
+           "\\krdbg\\settings.json";
+#else
+    std::string base = inputs.local_app_data;
+    if (base.empty()) {
+        if (inputs.home.empty()) {
+            return {};
+        }
+        base = without_trailing_separator(inputs.home) + "/.local/state";
+    }
+    return without_trailing_separator(base) + "/krdbg/settings.json";
+#endif
+}
+
+// The workspace fallback is a user file beside the project document, never the
+// project document itself. It only exists as a candidate when the caller passed
+// an explicitly configured workspace root.
+std::string workspace_settings_path(const SettingsPathInputs& inputs) {
+    if (inputs.workspace_root.empty()) {
+        return {};
+    }
+    return without_trailing_separator(inputs.workspace_root) +
+           "/.krdbg/user-settings.json";
+}
+
+// Windows paths compare case-insensitively and both separators spell the same
+// directory; comparing the normalised spelling keeps one real file from being
+// offered twice as a fallback.
+std::string settings_path_key(const std::string& path) {
+    std::string key = path;
+    for (char& ch : key) {
+        if (ch == '\\') {
+            ch = '/';
+        }
+#if defined(_WIN32)
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+#endif
+    }
+    while (key.size() > 1 && key.back() == '/') {
+        key.pop_back();
+    }
+    return key;
+}
+
+bool settings_file_exists(const std::string& path) {
+    if (path.empty()) {
+        return false;
+    }
+    std::error_code code;
+    const bool regular =
+        std::filesystem::is_regular_file(std::filesystem::path(path), code);
+    return !code && regular;
+}
+
+} // namespace
+
+const char* settings_path_origin_name(SettingsPathOrigin origin) {
+    switch (origin) {
+    case SettingsPathOrigin::ExplicitOverride: return "override";
+    case SettingsPathOrigin::ExplicitEnvironment: return "environment";
+    case SettingsPathOrigin::UserPrimary: return "user";
+    case SettingsPathOrigin::UserFallback: return "local";
+    case SettingsPathOrigin::Workspace: return "workspace";
+    }
+    return "user";
+}
+
+std::vector<SettingsPathCandidate> settings_path_candidates(
+    const SettingsPathInputs& inputs) {
+    // An explicit path ends the chain: the user named one file, so a failure to
+    // write it must be reported rather than silently redirected elsewhere.
+    if (!inputs.override_path.empty()) {
+        return {SettingsPathCandidate{inputs.override_path,
+                                      SettingsPathOrigin::ExplicitOverride,
+                                      true}};
+    }
+    if (!inputs.environment_path.empty()) {
+        return {SettingsPathCandidate{inputs.environment_path,
+                                      SettingsPathOrigin::ExplicitEnvironment,
+                                      true}};
+    }
+
+    std::vector<SettingsPathCandidate> candidates;
+    std::vector<std::string> seen;
+    const auto add = [&candidates, &seen](std::string path,
+                                          SettingsPathOrigin origin) {
+        if (path.empty()) {
+            return;
+        }
+        const std::string key = settings_path_key(path);
+        for (const std::string& existing : seen) {
+            if (existing == key) {
+                return;
+            }
+        }
+        seen.push_back(key);
+        candidates.push_back(
+            SettingsPathCandidate{std::move(path), origin, false});
+    };
+    add(primary_user_settings_path(inputs), SettingsPathOrigin::UserPrimary);
+    add(local_user_settings_path(inputs), SettingsPathOrigin::UserFallback);
+    add(workspace_settings_path(inputs), SettingsPathOrigin::Workspace);
+    return candidates;
+}
+
+SettingsLocation resolve_settings_location(const SettingsPathInputs& inputs) {
+    SettingsLocation location;
+    const std::vector<SettingsPathCandidate> candidates =
+        settings_path_candidates(inputs);
+    if (candidates.empty()) {
+        return location;
+    }
+
+    // Read the highest-precedence file that exists. With no file anywhere the
+    // primary (highest-precedence) path is the one the first save creates.
+    std::size_t active = 0;
+    for (std::size_t index = 0; index < candidates.size(); ++index) {
+        if (settings_file_exists(candidates[index].path)) {
+            active = index;
+            break;
+        }
+    }
+    location.path = candidates[active].path;
+    location.origin = candidates[active].origin;
+    location.explicit_path = candidates[active].explicit_path;
+    location.exists = settings_file_exists(location.path);
+    if (!location.explicit_path) {
+        // Only paths after the active one are fallbacks: the file that was read
+        // stays the file that is written until its own write fails.
+        for (std::size_t index = active + 1; index < candidates.size();
+             ++index) {
+            location.write_fallbacks.push_back(candidates[index].path);
+        }
+    }
+    return location;
+}
+
 } // namespace krdbg::settings_json
