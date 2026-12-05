@@ -1261,7 +1261,9 @@ user controls; the current table fills them from each target's own repository
 evidence and leaves unreported values at `0`/`false`/empty.
 
 Debugger presentation preferences (`com.scrollback`, `com.input_cap`, video
-pop-out size, video fit) are `Shared` descriptors, never per-target.
+pop-out size, video fit, and the two independent font scales `ui.font_scale` for
+debugger text and `ui.display_font_scale` for the guest DISPLAY terminal) are
+`Shared` descriptors, never per-target.
 
 #### Apply semantics
 
@@ -1461,15 +1463,17 @@ bottom-right, tabbed with the COM port, and to a separate video window.
     the whole grid with the mono font, per-cell colours and a cursor block. It is
     the initial tab whenever the target exposes a text display. The surface diffs
     each frame against its previous snapshot and repaints only changed cells plus
-    the old and new cursor cells; a geometry change is the only full rebuild, and
-    the pop-out is presented only when that diff (or its opening) says the display
-    changed. Key, paste and cell-click input is forwarded to the guest only while
-    the terminal has guest focus (clicking its content), and a `POP OUT` window can
-    show the grid at its natural size. The panel scales the grid to fit; the
-    pop-out opens at the grid's natural size (columns × cell width, rows × cell
-    height, so it follows `ui.font_scale`) as its client area, is aspect-locked
-    thereafter, and snaps resizes to whole-frame multiples so no glyph edge is
-    split by a fractional scale.
+    the old and new cursor cells; a geometry change (including a display font
+    scale change) is the only full rebuild, and the pop-out is presented only
+    when that diff (or its opening) says the display changed. Key, paste and
+    cell-click input is forwarded to the guest only while the terminal has guest
+    focus (clicking its content), and a `POP OUT` window can show the grid at its
+    natural size. The panel scales the grid to fit; the pop-out opens at the
+    grid's natural size (columns × display cell width, rows × display cell
+    height, so it follows `ui.display_font_scale`, independently of the
+    debugger's `ui.font_scale`) as its client area, is aspect-locked thereafter,
+    and snaps resizes to whole-frame multiples so no glyph edge is split by a
+    fractional scale.
   - COM tab title: `IComPort::name()` (for example `COM1`, `UART0`), default
     `COM1`; this is the debug serial byte stream, not the terminal.
   - Video tab title: `VIDEO`. Without a display, the initial tab is `VIDEO` when

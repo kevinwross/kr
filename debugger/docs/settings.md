@@ -235,20 +235,33 @@ These are `shared` UI settings and are live: the debugger surface reads them at
 startup and after `APPLY`, and a change re-renders the current session (layout
 metrics follow the font scale). Defaults: COM scrollback 5000 lines, COM input
 cap 4096 bytes (candidate, low confidence, owner to confirm), video pop-out
-window 640x480, video fit `fit`, and font scale 115% (the base pixel set is the
-canvas's built-in 14/14/15/13 px; both the surface and the canvas clamp the scale
-to 50-200%).
+window 640x480, video fit `fit`, debugger font scale 100% and DISPLAY font scale
+130% (the base pixel set is the canvas's built-in 14/14/15/13 px; both scales
+accept 50-200% in 5% steps and the canvas clamps to the same range).
 
-The DISPLAY pop-out opens at its natural grid size (cols × cell width, rows ×
-cell height) as its client area, is aspect-locked after that, and snaps a
-resize to whole-frame multiples so the glyphs are never fractionally scaled.
-Raising the font scale also enlarges the terminal window instead of fitting it
-back into a fixed 640x480 frame.
+The two font scales are independent presentation settings:
+
+- `ui.font_scale` is the debugger's own text: toolbar, panel rows, status bar,
+  settings dialog, source and disassembly code. It drives the layout metrics, so
+  changing it reflows the debugger window.
+- `ui.display_font_scale` is the guest DISPLAY terminal only: the panel grid, the
+  offscreen display canvas, the natural DISPLAY pop-out size, the image mapping
+  and the display hit-testing all use this scale's cell metrics. Changing it
+  never moves a debugger panel, row, status bar or the settings dialog.
+
+The DISPLAY pop-out opens at its natural grid size (cols × display cell width,
+rows × display cell height) as its client area, is aspect-locked after that, and
+snaps a resize to whole-frame multiples so the glyphs are never fractionally
+scaled. Raising the display font scale also enlarges the terminal window instead
+of fitting it back into a fixed 640x480 frame.
 
 ## Current limits and owner-to-confirm items
 
-- The font scale is a presentation preference, not a per-machine setting: it is
-  `shared` and changes the pixel size of all four canvas faces together.
+- The two font scales are presentation preferences, not per-machine settings:
+  both are `shared`. `ui.font_scale` changes the four debugger canvas faces
+  together; `ui.display_font_scale` changes only the DISPLAY terminal faces.
+- The standalone VM presenters (`<vm> --display`) have no font-scale control of
+  their own; the scales in this document are debugger presentation preferences.
 - `vm.time_slice` is an instruction budget per screen update, not a wall-clock
   interval. krdbg has no wall-clock guard, so a target's slice is an
   approximation, not a time conversion.

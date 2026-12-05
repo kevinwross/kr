@@ -3,6 +3,7 @@
 #include "test_presenter.h"
 #include "test_scene.h"
 
+#include <algorithm>
 #include <vector>
 
 // The pop-out window's key route: the surface creates the VIDEO window itself
@@ -87,4 +88,33 @@ KRDBG_TEST(surface_video_window_f5_reaches_the_debugger) {
     CHECK(!scene.surface->running());
     CHECK(scene.fake_target->display_source().keys().empty());
     CHECK_EQ(scene.surface->com_queued(), 0);
+}
+
+// The DISPLAY pop-out is created at the grid's natural client size at the
+// display font scale (columns x display cell width, rows x display cell
+// height), not at the old fixed 640x480 or the debugger's own cell metrics.
+// The surface owns the window object, so the test presenter records create().
+KRDBG_TEST(surface_display_popout_opens_at_the_display_scale_size) {
+    krdbg::test::clear_video_events();
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    // Render one frame so the panel has measured the grid and its cells; the
+    // pop-out sizes itself from that state.
+    (void)scene.render_hash();
+    const krdbg::Point expected = scene.surface->display_popout_size();
+    CHECK(expected.x > 0);
+    CHECK(expected.y > 0);
+    CHECK(krdbg::Canvas::display_font_scale() >
+          krdbg::Canvas::font_scale());  // 130 > 100 at the shipped defaults
+
+    const krdbg::Rect pop_out = scene.surface->layout().video_pop_out;
+    CHECK(scene.click(center_x(pop_out), center_y(pop_out)));
+    CHECK(scene.surface->display_popped());
+    const krdbg::test::WindowSize created =
+        krdbg::test::last_video_window_size();
+    CHECK_EQ(created.width, expected.x);
+    CHECK_EQ(created.height, expected.y);
+    // The natural size is the display cell grid, not the debugger's row metrics.
+    CHECK_EQ(created.height,
+             std::max(240, krdbg::FakeTextDisplay::kRows *
+                               scene.surface->display_cell_size().y));
 }

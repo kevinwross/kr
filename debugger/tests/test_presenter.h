@@ -15,4 +15,14 @@ void push_video_event(platform::Event event);
 // Drops any undelivered events, so every test starts from an empty window queue.
 void clear_video_events();
 
+// The client size the surface last passed to a pop-out window's create(). The
+// surface owns the window objects, so this is the only observable channel for
+// the natural-size contract. Reset by clear_video_events(); {0,0} means no
+// window has been created since.
+struct WindowSize {
+    int width = 0;
+    int height = 0;
+};
+WindowSize last_video_window_size();
+
 } // namespace krdbg::test

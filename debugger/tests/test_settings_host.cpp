@@ -651,6 +651,38 @@ KRDBG_TEST(settings_presentation_preferences_are_shared) {
     for (const SettingDescriptor& descriptor : schema.settings) {
         CHECK(descriptor.scope == SettingScope::Shared);
     }
+    // Both font scales are in the one Presentation group the dialog shows; they
+    // are separate rows with separate defaults and the same accepted range.
+    const auto descriptor = [&schema](const std::string& id)
+        -> const SettingDescriptor* {
+        for (const SettingDescriptor& candidate : schema.settings) {
+            if (candidate.id == id) {
+                return &candidate;
+            }
+        }
+        return nullptr;
+    };
+    const SettingDescriptor* font = descriptor("ui.font_scale");
+    const SettingDescriptor* display = descriptor("ui.display_font_scale");
+    CHECK(font != nullptr);
+    CHECK(display != nullptr);
+    if (font != nullptr && display != nullptr) {
+        // The aggregator prefixes every provider id with the provider id.
+        CHECK_EQ(font->group, std::string("ui.presentation"));
+        CHECK_EQ(display->group, std::string("ui.presentation"));
+        CHECK(font->type == SettingType::Int);
+        CHECK(display->type == SettingType::Int);
+        CHECK(font->has_range);
+        CHECK(display->has_range);
+        CHECK_EQ(font->min, 50.0);
+        CHECK_EQ(font->max, 200.0);
+        CHECK_EQ(display->min, 50.0);
+        CHECK_EQ(display->max, 200.0);
+        CHECK_EQ(font->default_json, std::string("100"));
+        CHECK_EQ(display->default_json, std::string("130"));
+        CHECK(!font->requires_restart);
+        CHECK(!display->requires_restart);
+    }
     // Every key is synthesised from its canonical default: the current built-in
     // behaviour, not an empty placeholder.
     const SettingsSnapshot& defaults = aggregator.values();
@@ -665,23 +697,81 @@ KRDBG_TEST(settings_presentation_preferences_are_shared) {
              480);
     CHECK_EQ(std::get<std::string>(defaults.values.at("ui.video_fit")),
              std::string("fit"));
-    CHECK_EQ(std::get<std::int64_t>(defaults.values.at("ui.font_scale")), 115);
+    CHECK_EQ(std::get<std::int64_t>(defaults.values.at("ui.font_scale")), 100);
+    CHECK_EQ(std::get<std::int64_t>(defaults.values.at("ui.display_font_scale")),
+             130);
+    CHECK_EQ(presentation.settings().font_scale, 100);
+    CHECK_EQ(presentation.settings().display_font_scale, 130);
 
     SettingsSnapshot next = aggregator.values();
     next.values["ui.com_scrollback"] = std::int64_t{2000};
     next.origins["ui.com_scrollback"] = SettingOrigin::User;
-    next.values["ui.font_scale"] = std::int64_t{130};
+    // The two scales move independently: a UI change must not touch the display
+    // value and a display change must not touch the UI value.
+    next.values["ui.font_scale"] = std::int64_t{120};
     next.origins["ui.font_scale"] = SettingOrigin::User;
+    next.values["ui.display_font_scale"] = std::int64_t{170};
+    next.origins["ui.display_font_scale"] = SettingOrigin::User;
     CHECK(aggregator.apply(next, SettingsLayer::User).ok);
     CHECK_EQ(presentation.settings().com_scrollback, 2000);
-    CHECK_EQ(presentation.settings().font_scale, 130);
+    CHECK_EQ(presentation.settings().font_scale, 120);
+    CHECK_EQ(presentation.settings().display_font_scale, 170);
     CHECK_EQ(aggregator.values().origins.at("ui.com_scrollback"),
              SettingOrigin::User);
 
-    // Out-of-range values are rejected by the descriptor's range.
+    // Each scale is validated by its own row's range: out-of-range or off-step
+    // values are rejected and leave the previous values in place.
     SettingsSnapshot invalid = aggregator.values();
     invalid.values["ui.font_scale"] = std::int64_t{300};
     CHECK(!aggregator.apply(invalid, SettingsLayer::User).ok);
+    invalid = aggregator.values();
+    invalid.values["ui.display_font_scale"] = std::int64_t{10};
+    CHECK(!aggregator.apply(invalid, SettingsLayer::User).ok);
+    invalid = aggregator.values();
+    invalid.values["ui.display_font_scale"] = std::int64_t{133};
+    CHECK(!aggregator.apply(invalid, SettingsLayer::User).ok);
+    CHECK_EQ(presentation.settings().font_scale, 120);
+    CHECK_EQ(presentation.settings().display_font_scale, 170);
+}
+
+// An explicit `ui.font_scale` stored by an older host was 115% because that was
+// the old default. The new default is 100%, but a stored value is a user choice,
+// not a default: it must keep its meaning, and the new display scale appears
+// beside it from its own descriptor default.
+KRDBG_TEST(settings_old_stored_font_scale_keeps_its_value) {
+    PresentationSettingsProvider presentation;
+    SettingsAggregator aggregator({&presentation});
+    SettingsDocument user;
+    user.shared.values["ui.font_scale"] = std::int64_t{115};
+    user.shared.origins["ui.font_scale"] = SettingOrigin::User;
+    CHECK(aggregator.apply_layer_documents(&user, nullptr).ok);
+    CHECK_EQ(std::get<std::int64_t>(
+                 aggregator.values().values.at("ui.font_scale")),
+             115);
+    CHECK_EQ(aggregator.values().origins.at("ui.font_scale"),
+             SettingOrigin::User);
+    CHECK_EQ(presentation.settings().font_scale, 115);
+    // Nothing stored for the new scale: its default is used and reported as a
+    // default, not inherited from the UI scale.
+    CHECK_EQ(std::get<std::int64_t>(
+                 aggregator.values().values.at("ui.display_font_scale")),
+             130);
+    CHECK_EQ(aggregator.values().origins.at("ui.display_font_scale"),
+             SettingOrigin::Default);
+    CHECK_EQ(presentation.settings().display_font_scale, 130);
+
+    // A stored value equal to today's default is still a stored user value: the
+    // sparse-document rule only stops the host from *writing* defaults, it does
+    // not discard an explicit one on load.
+    SettingsDocument explicit_default;
+    explicit_default.shared.values["ui.font_scale"] = std::int64_t{100};
+    explicit_default.shared.origins["ui.font_scale"] = SettingOrigin::User;
+    CHECK(aggregator.apply_layer_documents(&explicit_default, nullptr).ok);
+    CHECK_EQ(aggregator.values().origins.at("ui.font_scale"),
+             SettingOrigin::User);
+    CHECK_EQ(std::get<std::int64_t>(
+                 aggregator.values().values.at("ui.font_scale")),
+             100);
 }
 
 KRDBG_TEST(settings_optimization_choice_includes_o2) {

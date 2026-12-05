@@ -15,6 +15,11 @@ std::deque<Event>& pending_events() {
     return events;
 }
 
+krdbg::test::WindowSize& last_created_size() {
+    static krdbg::test::WindowSize size;
+    return size;
+}
+
 // Mirrors src/platform/null/window.cpp's NullVideoWindow: a create() that takes
 // the title and geometry, a destroy() that invalidates, a present() that keeps
 // no copy, and a poll() whose only events are the ones a test queued.
@@ -22,8 +27,7 @@ class TestVideoWindow final : public IVideoWindow {
 public:
     bool create(std::string_view title, int width, int height) override {
         (void)title;
-        (void)width;
-        (void)height;
+        last_created_size() = krdbg::test::WindowSize{width, height};
         created_ = true;
         return true;
     }
@@ -55,7 +59,12 @@ void push_video_event(platform::Event event) {
     pending_events().push_back(event);
 }
 
-void clear_video_events() { pending_events().clear(); }
+void clear_video_events() {
+    pending_events().clear();
+    last_created_size() = WindowSize{};
+}
+
+WindowSize last_video_window_size() { return last_created_size(); }
 
 } // namespace krdbg::test
 

@@ -31,12 +31,79 @@ bool has_non_background_pixel(const Canvas& canvas) {
 } // namespace
 
 KRDBG_TEST(canvas_font_scale_changes_the_metrics) {
-    const int base = Canvas::text_height(FontRole::Mono);
+    using krdbg::FontScope;
+    Canvas::set_font_scale(100);  // the debugger UI default
+    Canvas::set_display_font_scale(130);  // the guest DISPLAY default
+    CHECK_EQ(Canvas::font_scale(), 100);
+    CHECK_EQ(Canvas::display_font_scale(), 130);
+
+    // The guest DISPLAY default is larger than the debugger default: the two
+    // scopes load independent faces, so their metrics differ at their defaults.
+    const int ui_height = Canvas::text_height(FontRole::Mono);
+    const int display_height = Canvas::text_height(FontRole::Mono, FontScope::Display);
+    CHECK(display_height > ui_height);
+
+    // Raising the debugger scale reloads only the UI faces; the display metrics
+    // are untouched.
     Canvas::set_font_scale(140);
     CHECK_EQ(Canvas::font_scale(), 140);
-    CHECK(Canvas::text_height(FontRole::Mono) > base);
-    Canvas::set_font_scale(115);  // the presentation default the surface applies
-    CHECK_EQ(Canvas::font_scale(), 115);
+    CHECK(Canvas::text_height(FontRole::Mono) > ui_height);
+    CHECK_EQ(Canvas::text_height(FontRole::Mono, FontScope::Display), display_height);
+
+    // Raising the display scale reloads only the display faces; the UI metrics
+    // are untouched.
+    Canvas::set_display_font_scale(180);
+    CHECK_EQ(Canvas::display_font_scale(), 180);
+    CHECK(Canvas::text_height(FontRole::MonoSmall, FontScope::Display) >
+          Canvas::text_height(FontRole::MonoSmall));
+    const int ui_small = Canvas::text_height(FontRole::MonoSmall);
+    Canvas::set_display_font_scale(100);
+    CHECK_EQ(Canvas::text_height(FontRole::MonoSmall), ui_small);
+
+    // Both setters clamp to the documented 50-200% presentation range.
+    Canvas::set_font_scale(10);
+    CHECK_EQ(Canvas::font_scale(), Canvas::kMinFontScale);
+    Canvas::set_font_scale(500);
+    CHECK_EQ(Canvas::font_scale(), Canvas::kMaxFontScale);
+    Canvas::set_display_font_scale(10);
+    CHECK_EQ(Canvas::display_font_scale(), Canvas::kMinFontScale);
+    Canvas::set_display_font_scale(500);
+    CHECK_EQ(Canvas::display_font_scale(), Canvas::kMaxFontScale);
+
+    Canvas::set_font_scale(100);
+    Canvas::set_display_font_scale(130);
+}
+
+KRDBG_TEST(canvas_font_scopes_measure_and_draw_independently) {
+    using krdbg::FontScope;
+    Canvas::set_font_scale(100);
+    Canvas::set_display_font_scale(130);
+    // Explicit scope overloads choose the faces used by a drawing call, not the
+    // order in which the scales were set.
+    const int ui_width = Canvas::text_width("M", FontRole::MonoSmall, 1,
+                                            FontScope::Ui);
+    const int display_width = Canvas::text_width("M", FontRole::MonoSmall, 1,
+                                                 FontScope::Display);
+    CHECK(display_width > ui_width);
+    CHECK_EQ(Canvas::text_width("MMMM", FontRole::MonoSmall, 1, FontScope::Display),
+             4 * display_width);
+
+    Canvas canvas(160, 40);
+    canvas.clear(Color{0, 0, 0, 255});
+    canvas.text(2, 2, "M", kRed, FontRole::MonoSmall, 1, FontScope::Display);
+    // The rendered glyph must occupy the display face's cell, which is taller
+    // than the UI cell at the same origin. (Antialiased coverage means the
+    // check is "any non-background pixel", not an exact colour.)
+    bool painted_below_ui_cell = false;
+    const int ui_cell_bottom =
+        2 + Canvas::text_height(FontRole::MonoSmall, FontScope::Ui);
+    for (int y = ui_cell_bottom; y < canvas.height(); ++y) {
+        for (int x = 0; x < canvas.width(); ++x) {
+            painted_below_ui_cell =
+                painted_below_ui_cell || canvas.pixel_at(x, y) != 0xFF101418U;
+        }
+    }
+    CHECK(painted_below_ui_cell);
 }
 
 KRDBG_TEST(canvas_fill_sets_only_the_requested_rect) {

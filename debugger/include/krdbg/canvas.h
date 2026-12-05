@@ -11,6 +11,14 @@ namespace krdbg {
 // pixel height; the rasterizer and the embedded faces are in src/ui.
 enum class FontRole { Ui, UiBold, Mono, MonoSmall };
 
+// Which presentation font scale a drawing call uses. The debugger surface's
+// `ui.font_scale` drives `Ui` (toolbar, panels, status bar, settings dialog and
+// code text); the guest DISPLAY panel and pop-out use `Display` through
+// `ui.display_font_scale`. Each scope keeps its own cached faces, so reloading
+// one never changes the other's metrics: a display-scale change cannot leak
+// into debugger layout or glyphs.
+enum class FontScope { Ui, Display };
+
 struct Color {
     std::uint8_t r = 0;
     std::uint8_t g = 0;
@@ -57,19 +65,31 @@ public:
     void line(int x0, int y0, int x1, int y1, Color color);
 
     // Draws one line of text. A newline returns the cursor to `x` and advances
-    // by the line height. Unknown bytes render as '?'.
+    // by the line height. Unknown bytes render as '?'. `font_scope` selects
+    // which presentation scale's faces draw and measure the text.
     void text(int x, int y, std::string_view value, Color color,
-              FontRole role = FontRole::Mono, int scale = 1);
+              FontRole role = FontRole::Mono, int scale = 1,
+              FontScope font_scope = FontScope::Ui);
     [[nodiscard]] static int text_width(std::string_view value,
                                         FontRole role = FontRole::Mono,
-                                        int scale = 1);
-    [[nodiscard]] static int text_height(FontRole role = FontRole::Mono);
+                                        int scale = 1,
+                                        FontScope font_scope = FontScope::Ui);
+    [[nodiscard]] static int text_height(
+        FontRole role = FontRole::Mono,
+        FontScope font_scope = FontScope::Ui);
 
-    // The presentation font scale, a percentage of the built-in pixel sizes.
-    // The surface reads `ui.font_scale` and sets this before drawing; the
-    // faces are reloaded lazily when the value changes.
+    // The two presentation font scales, percentages of the built-in pixel
+    // heights. The surface reads `ui.font_scale` and `ui.display_font_scale` at
+    // startup and after APPLY and sets both here; each scope's faces are
+    // reloaded lazily when its own value changes. Values are clamped to
+    // [kMinFontScale, kMaxFontScale] so an out-of-range stored document cannot
+    // ask the rasterizer for an unusable size.
+    static constexpr int kMinFontScale = 50;
+    static constexpr int kMaxFontScale = 200;
     static void set_font_scale(int percent);
     [[nodiscard]] static int font_scale();
+    static void set_display_font_scale(int percent);
+    [[nodiscard]] static int display_font_scale();
 
     [[nodiscard]] int width() const { return width_; }
     [[nodiscard]] int height() const { return height_; }
@@ -86,7 +106,7 @@ public:
 
 private:
     [[nodiscard]] static std::uint32_t pack(Color color);
-    [[nodiscard]] static const FontFace& font(FontRole role);
+    [[nodiscard]] static const FontFace& font(FontRole role, FontScope font_scope);
     void blend_pixel(int x, int y, std::uint32_t packed, std::uint8_t alpha);
 
     int width_ = 0;

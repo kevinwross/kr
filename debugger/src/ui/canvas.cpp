@@ -77,27 +77,44 @@ std::unique_ptr<Canvas::FontFace> load_face(std::span<const std::uint8_t> source
 }
 
 int g_font_scale = 100;
+int g_display_font_scale = 130;
 
-// The base pixel heights today; the scale is applied on top of them.
+// The base pixel heights today; each scale is applied on top of them.
 constexpr int kBasePixelHeight[4] = {14, 14, 15, 13};
 
-int scaled_pixels(int base) {
-    return std::max(6, (base * g_font_scale + 50) / 100);
+int scaled_pixels(int base, int scale) {
+    return std::max(6, (base * scale + 50) / 100);
 }
 
-const std::array<std::unique_ptr<Canvas::FontFace>, 4>& shared_fonts() {
-    static std::array<std::unique_ptr<Canvas::FontFace>, 4> fonts;
-    static int loaded_scale = -1;
-    if (loaded_scale == g_font_scale) {
-        return fonts;
+int clamp_scale(int percent) {
+    return std::clamp(percent, Canvas::kMinFontScale, Canvas::kMaxFontScale);
+}
+
+// One face set per presentation scope. Two independent caches are what make the
+// scales independent: loading the DISPLAY faces cannot evict or resize the
+// debugger UI faces (and vice versa), so debugger layout measured before a
+// display-scale change stays valid.
+struct FaceCache {
+    std::array<std::unique_ptr<Canvas::FontFace>, 4> fonts;
+    int loaded_scale = -1;
+};
+
+FaceCache& face_cache(FontScope scope) {
+    static FaceCache ui_cache;
+    static FaceCache display_cache;
+    FaceCache& cache = scope == FontScope::Display ? display_cache : ui_cache;
+    const int scale =
+        scope == FontScope::Display ? g_display_font_scale : g_font_scale;
+    if (cache.loaded_scale == scale) {
+        return cache;
     }
     const ui::EmbeddedFonts embedded = ui::embedded_fonts();
-    fonts[0] = load_face(embedded.ui_regular, scaled_pixels(kBasePixelHeight[0]));
-    fonts[1] = load_face(embedded.ui_bold, scaled_pixels(kBasePixelHeight[1]));
-    fonts[2] = load_face(embedded.mono_regular, scaled_pixels(kBasePixelHeight[2]));
-    fonts[3] = load_face(embedded.mono_regular, scaled_pixels(kBasePixelHeight[3]));
-    loaded_scale = g_font_scale;
-    return fonts;
+    cache.fonts[0] = load_face(embedded.ui_regular, scaled_pixels(kBasePixelHeight[0], scale));
+    cache.fonts[1] = load_face(embedded.ui_bold, scaled_pixels(kBasePixelHeight[1], scale));
+    cache.fonts[2] = load_face(embedded.mono_regular, scaled_pixels(kBasePixelHeight[2], scale));
+    cache.fonts[3] = load_face(embedded.mono_regular, scaled_pixels(kBasePixelHeight[3], scale));
+    cache.loaded_scale = scale;
+    return cache;
 }
 
 int glyph_index(char ch) {
@@ -112,8 +129,10 @@ Canvas::Canvas(int width, int height)
       pixels_(static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_),
               0xFF101418U) {
     // Load the faces on first use so a broken embedded face is visible before
-    // the first frame rather than as blank text.
-    (void)shared_fonts();
+    // the first frame rather than as blank text. Both scopes are checked, so a
+    // broken DISPLAY face cannot wait for the first terminal frame to surface.
+    (void)face_cache(FontScope::Ui);
+    (void)face_cache(FontScope::Display);
 }
 
 Canvas::~Canvas() = default;
@@ -206,8 +225,8 @@ void Canvas::line(int x0, int y0, int x1, int y1, Color color) {
     }
 }
 
-const Canvas::FontFace& Canvas::font(FontRole role) {
-    const auto& fonts = shared_fonts();
+const Canvas::FontFace& Canvas::font(FontRole role, FontScope font_scope) {
+    const auto& fonts = face_cache(font_scope).fonts;
     const std::size_t index = static_cast<std::size_t>(role);
     if (index < fonts.size() && fonts[index] != nullptr) {
         return *fonts[index];
@@ -216,16 +235,17 @@ const Canvas::FontFace& Canvas::font(FontRole role) {
     return empty;
 }
 
-int Canvas::text_height(FontRole role) {
-    const FontFace& face = font(role);
+int Canvas::text_height(FontRole role, FontScope font_scope) {
+    const FontFace& face = font(role, font_scope);
     return face.line_height > 0 ? face.line_height : 8;
 }
 
-int Canvas::text_width(std::string_view value, FontRole role, int scale) {
+int Canvas::text_width(std::string_view value, FontRole role, int scale,
+                       FontScope font_scope) {
     if (scale < 1) {
         scale = 1;
     }
-    const FontFace& face = font(role);
+    const FontFace& face = font(role, font_scope);
     int width = 0;
     for (char c : value) {
         if (c == '\n') {
@@ -236,18 +256,22 @@ int Canvas::text_width(std::string_view value, FontRole role, int scale) {
     return width;
 }
 
-void Canvas::set_font_scale(int percent) {
-    g_font_scale = std::max(50, std::min(200, percent));
-}
+void Canvas::set_font_scale(int percent) { g_font_scale = clamp_scale(percent); }
 
 int Canvas::font_scale() { return g_font_scale; }
 
+void Canvas::set_display_font_scale(int percent) {
+    g_display_font_scale = clamp_scale(percent);
+}
+
+int Canvas::display_font_scale() { return g_display_font_scale; }
+
 void Canvas::text(int x, int y, std::string_view value, Color color, FontRole role,
-                  int scale) {
+                  int scale, FontScope font_scope) {
     if (scale < 1) {
         scale = 1;
     }
-    const FontFace& face = font(role);
+    const FontFace& face = font(role, font_scope);
     if (face.scale <= 0.0F) {
         return;
     }

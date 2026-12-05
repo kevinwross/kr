@@ -202,12 +202,18 @@ Color unpack_color(std::uint32_t packed) {
                  static_cast<std::uint8_t>(packed & 0xFFU), 255};
 }
 
+// The DISPLAY grid's cell metrics. They follow `ui.display_font_scale`, not the
+// debugger's `ui.font_scale`: the guest terminal is its own presentation surface,
+// so the two scales can be set independently and a debugger-size change never
+// reflows the terminal (or the reverse).
 int display_cell_width() {
-    return std::max(1, Canvas::text_width("M", FontRole::MonoSmall));
+    return std::max(1, Canvas::text_width("M", FontRole::MonoSmall, 1,
+                                          FontScope::Display));
 }
 
 int display_cell_height() {
-    return std::max(1, Canvas::text_height(FontRole::MonoSmall));
+    return std::max(1,
+                    Canvas::text_height(FontRole::MonoSmall, FontScope::Display));
 }
 
 bool display_code_printable(std::uint16_t code) {
@@ -957,6 +963,11 @@ struct DebuggerSurface::Impl {
     // target provides one.
     [[nodiscard]] bool display_available() const;
     [[nodiscard]] bool display_cell_at(int x, int y, int& row, int& col) const;
+    // The DISPLAY grid's cell size in pixels and the client size its next
+    // pop-out opens at. Both are computed from the display font scope only, so
+    // they are the observable contract for `ui.display_font_scale`.
+    [[nodiscard]] Point display_cell_size() const;
+    [[nodiscard]] Point display_popout_size() const;
     [[nodiscard]] bool handle_display_key(const platform::Event& event);
     void forward_display_key(const platform::Event& event);
     void refresh_display_canvas(const TextDisplayView& view);
@@ -1008,6 +1019,10 @@ struct DebuggerSurface::Impl {
     // flag carries that change to the pop-out present, so an idle display does not
     // re-upload a whole frame every UI tick.
     bool display_present_pending = false;
+    // A change to `ui.display_font_scale` invalidates the offscreen canvas even
+    // when the snapshot is unchanged: the cells are the same, the glyph metrics
+    // are not. Painting the pop-out or panel clears it.
+    bool display_canvas_scale_dirty = false;
     std::unique_ptr<Canvas> display_canvas;
     std::vector<std::uint8_t> display_frame_bytes;
     bool menu_open = false;
@@ -6951,20 +6966,13 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                     display_window = platform::create_video_window();
                 }
                 // Open at the grid's natural size, not a fixed 640x480: the
-                // cell metrics follow ui.font_scale, so a fixed window makes
-                // the font-scale setting invisible here by fitting the larger
-                // grid back down. The window is aspect-locked after this.
-                int popout_width = 640;
-                int popout_height = 480;
-                if (display_rows > 0 && display_cols > 0) {
-                    popout_width = std::max(
-                        320, display_cols * display_cell_width());
-                    popout_height = std::max(
-                        240, display_rows * display_cell_height());
-                }
+                // cell metrics follow ui.display_font_scale, so a fixed window
+                // makes the display-scale setting invisible here by fitting the
+                // larger grid back down. The window is aspect-locked after this.
+                const Point popout = display_popout_size();
                 if (display_window &&
-                    display_window->create("krdbg display", popout_width,
-                                           popout_height)) {
+                    display_window->create("krdbg display", popout.x,
+                                           popout.y)) {
                     display_popped = true;
                     // The pop-out opens on the current frame even if the next
                     // tick would find the display unchanged.
@@ -7614,7 +7622,23 @@ void DebuggerSurface::Impl::apply_presentation_settings() {
     video_popout_width = std::max(160, integer("ui.video_popout_width", 640));
     video_popout_height = std::max(120, integer("ui.video_popout_height", 480));
     video_fit = text("ui.video_fit", "fit") != "one-to-one";
-    Canvas::set_font_scale(std::max(50, std::min(200, integer("ui.font_scale", 115))));
+    // Two independent presentation scales: `ui.font_scale` is the debugger's own
+    // text (the surface and its panels), `ui.display_font_scale` is the guest
+    // DISPLAY grid. The Canvas clamps to the same 50-200 range the descriptors
+    // validate, so an out-of-range stored document cannot reach the rasterizer.
+    const int display_scale =
+        std::clamp(integer("ui.display_font_scale", 130), Canvas::kMinFontScale,
+                   Canvas::kMaxFontScale);
+    if (display_scale != Canvas::display_font_scale()) {
+        // The offscreen display canvas is stale even if the cell snapshot is
+        // unchanged: the cells are the same, the glyph metrics are not. Force a
+        // rebuild/full repaint on the next DISPLAY render and re-present any
+        // open pop-out.
+        display_canvas_scale_dirty = true;
+        display_present_pending = true;
+    }
+    Canvas::set_display_font_scale(display_scale);
+    Canvas::set_font_scale(integer("ui.font_scale", 100));
 }
 
 void DebuggerSurface::Impl::apply_settings(bool reload) {
@@ -7920,7 +7944,8 @@ void DebuggerSurface::Impl::refresh_display_canvas(const TextDisplayView& view) 
     const ui::DisplayDiff diff =
         ui::diff_display_snapshot(display_rows, display_cols, display_cells,
                                   display_cursor, view);
-    if (!diff.changed) {
+    const bool rescale = display_canvas_scale_dirty;
+    if (!diff.changed && !rescale) {
         return;
     }
     display_present_pending = true;
@@ -7931,13 +7956,14 @@ void DebuggerSurface::Impl::refresh_display_canvas(const TextDisplayView& view) 
                          view.cells.begin() + static_cast<std::ptrdiff_t>(count));
     display_cursor = view.cursor;
     display_snapshot_valid = true;
+    display_canvas_scale_dirty = false;
 
     const int cell_width = display_cell_width();
     const int cell_height = display_cell_height();
     const int natural_width = view.cols * cell_width;
     const int natural_height = view.rows * cell_height;
     const bool geometry =
-        diff.geometry_changed || !display_canvas ||
+        rescale || diff.geometry_changed || !display_canvas ||
         display_canvas->width() != natural_width ||
         display_canvas->height() != natural_height;
     if (geometry) {
@@ -7949,7 +7975,7 @@ void DebuggerSurface::Impl::refresh_display_canvas(const TextDisplayView& view) 
         if (display_code_printable(code)) {
             display_canvas->text(x, y,
                                  std::string(1, static_cast<char>(code)), color,
-                                 FontRole::MonoSmall);
+                                 FontRole::MonoSmall, 1, FontScope::Display);
         }
     };
     // Normal cell: the background block and the glyph in the foreground colour.
@@ -8742,6 +8768,21 @@ void DebuggerSurface::Impl::forward_video_key(const platform::Event& event) {
     }
 }
 
+Point DebuggerSurface::Impl::display_cell_size() const {
+    return Point{display_cell_width(), display_cell_height()};
+}
+
+// The natural client size of the DISPLAY pop-out: the whole grid at the current
+// display cell metrics, with the same floors the surface has always used before
+// the first frame has been rendered (or with no grid at all).
+Point DebuggerSurface::Impl::display_popout_size() const {
+    if (display_rows > 0 && display_cols > 0) {
+        return Point{std::max(320, display_cols * display_cell_width()),
+                     std::max(240, display_rows * display_cell_height())};
+    }
+    return Point{640, 480};
+}
+
 bool DebuggerSurface::Impl::display_cell_at(int x, int y, int& row,
                                             int& col) const {
     ITextDisplay* source = session->text_display();
@@ -9302,6 +9343,14 @@ bool DebuggerSurface::display_guest_focus() const {
 
 bool DebuggerSurface::display_popped() const {
     return impl_->display_popped;
+}
+
+Point DebuggerSurface::display_cell_size() const {
+    return impl_->display_cell_size();
+}
+
+Point DebuggerSurface::display_popout_size() const {
+    return impl_->display_popout_size();
 }
 
 std::uint64_t DebuggerSurface::memory_base() const {

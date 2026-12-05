@@ -187,3 +187,58 @@ if(defines_persisted EQUAL -1)
     message(FATAL_ERROR "cc.defines was not persisted: ${content}")
 endif()
 message(STATUS "settings persistence: define lists are stored for the build chain")
+
+# 7. The two presentation font scales are independent shared settings: an
+#    explicit ui.font_scale=115 written by an older host (115 was the old
+#    default) keeps its value under the new 100% default, and
+#    ui.display_font_scale persists in the same shared section. Both are live
+#    (no restart flag), so a --set that loads them back reports no restart.
+file(REMOVE "${settings_file}")
+run_demo("" --set ui.font_scale=115)
+file(READ "${settings_file}" content)
+string(FIND "${content}" "\"ui.font_scale\":115" old_font_scale)
+if(old_font_scale EQUAL -1)
+    message(FATAL_ERROR
+        "an explicit ui.font_scale=115 was not preserved: ${content}")
+endif()
+run_demo("" --set ui.display_font_scale=150)
+file(READ "${settings_file}" content)
+string(FIND "${content}" "\"ui.display_font_scale\":150" display_scale)
+if(display_scale EQUAL -1)
+    message(FATAL_ERROR
+        "ui.display_font_scale was not persisted: ${content}")
+endif()
+string(FIND "${content}" "\"ui.font_scale\":115" ui_scale_kept)
+if(ui_scale_kept EQUAL -1)
+    message(FATAL_ERROR
+        "the display-scale edit dropped the stored UI scale: ${content}")
+endif()
+# Both descriptors live in the shared section (one presentation home, like the
+# video pop-out size), not in a per-target section.
+string(FIND "${content}" "\"targets\"" targets_section)
+if(targets_section EQUAL -1)
+    message(FATAL_ERROR "the settings document lost its targets section: ${content}")
+endif()
+# The values re-validate on load: an out-of-range or off-step scale is refused
+# with the descriptor's range, and the stored value is left alone.
+execute_process(
+    COMMAND "${EXE}" --headless --set ui.display_font_scale=300
+    RESULT_VARIABLE bad_scale_result
+    OUTPUT_VARIABLE bad_scale_output
+    ERROR_VARIABLE bad_scale_error)
+if(bad_scale_result EQUAL 0)
+    message(FATAL_ERROR "an out-of-range display font scale was accepted")
+endif()
+string(FIND "${bad_scale_error}" "outside the allowed range" bad_scale_message)
+if(bad_scale_message EQUAL -1)
+    message(FATAL_ERROR
+        "the display font scale rejection does not name the range: ${bad_scale_error}")
+endif()
+file(READ "${settings_file}" content)
+string(FIND "${content}" "\"ui.display_font_scale\":150" display_scale_kept)
+if(display_scale_kept EQUAL -1)
+    message(FATAL_ERROR
+        "a rejected display font scale changed the file: ${content}")
+endif()
+message(STATUS
+    "settings presentation: independent font scales persist and validate")

@@ -125,9 +125,12 @@ private:
 
 // Debugger presentation preferences. They are app-level, so every descriptor is
 // Shared: the same COM scrollback and video pop-out size follow the user from VM
-// to VM. The values record today's built-in behaviour; the surface still uses
-// those constants until a follow-up reads the keys, so editing one changes the
-// stored preference without changing the current render yet.
+// to VM. There are two independent font scales: `font_scale` is the debugger's
+// own UI/code text (toolbar, panels, status bar, settings dialog) and
+// `display_font_scale` is the guest DISPLAY terminal's panel/pop-out text. They
+// were one setting before; keeping them separate lets the terminal stay
+// readable when the debugger text is at 100%, and a change to one never reflows
+// the other.
 // The surface reads these at startup and after APPLY; the values are live, not a
 // record of built-in behaviour.
 struct PresentationSettings {
@@ -136,7 +139,8 @@ struct PresentationSettings {
     std::int64_t video_popout_width = 640;   // popped-out video window, pixels
     std::int64_t video_popout_height = 480;
     std::string video_fit = "fit";           // "fit" or "one-to-one"
-    std::int64_t font_scale = 115;           // percent of the base pixel sizes
+    std::int64_t font_scale = 100;           // debugger UI/code text, percent
+    std::int64_t display_font_scale = 130;   // guest DISPLAY text, percent
 };
 
 class PresentationSettingsProvider final : public ISettingsProvider {

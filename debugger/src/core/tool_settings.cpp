@@ -461,9 +461,18 @@ SettingsSchema PresentationSettingsProvider::schema() const {
                      "Scale the popped-out video to fit, or show it 1:1.");
     fit.scope = SettingScope::Shared;
     SettingDescriptor font =
-        int_setting("font_scale", "presentation", "Font scale", 115, 100, 160,
-                    5, "%", "UI and code text size, as a percentage of the base size.");
+        int_setting("font_scale", "presentation", "Font scale", 100, 50, 200, 5,
+                    "%",
+                    "Debugger UI and code text size, as a percentage of the base "
+                    "size. Does not change the guest DISPLAY terminal.");
     font.scope = SettingScope::Shared;
+    SettingDescriptor display_font =
+        int_setting("display_font_scale", "presentation", "Display font scale",
+                    130, 50, 200, 5, "%",
+                    "Guest DISPLAY terminal text size in the panel and pop-out, "
+                    "as a percentage of the base size. Independent of the "
+                    "debugger font scale.");
+    display_font.scope = SettingScope::Shared;
     schema.settings = {
         scrollback,
         input_cap,
@@ -471,6 +480,7 @@ SettingsSchema PresentationSettingsProvider::schema() const {
         height,
         fit,
         font,
+        display_font,
     };
     return schema;
 }
@@ -483,6 +493,7 @@ SettingsSnapshot PresentationSettingsProvider::values() const {
         {"video_popout_height", settings_.video_popout_height},
         {"video_fit", settings_.video_fit},
         {"font_scale", settings_.font_scale},
+        {"display_font_scale", settings_.display_font_scale},
     });
 }
 
@@ -493,7 +504,8 @@ SettingsApplyResult PresentationSettingsProvider::apply(
     for (const auto& [id, value] : values.values) {
         if (id != "com_scrollback" && id != "com_input_cap" &&
             id != "video_popout_width" && id != "video_popout_height" &&
-            id != "video_fit" && id != "font_scale") {
+            id != "video_fit" && id != "font_scale" &&
+            id != "display_font_scale") {
             continue;
         }
         std::optional<SettingDescriptor> descriptor;
@@ -519,6 +531,8 @@ SettingsApplyResult PresentationSettingsProvider::apply(
             next.video_popout_height = std::get<std::int64_t>(value);
         } else if (id == "font_scale") {
             next.font_scale = std::get<std::int64_t>(value);
+        } else if (id == "display_font_scale") {
+            next.display_font_scale = std::get<std::int64_t>(value);
         } else {
             next.video_fit = std::get<std::string>(value);
         }

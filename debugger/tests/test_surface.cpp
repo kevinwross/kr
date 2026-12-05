@@ -16,6 +16,7 @@
 
 #include "krdbg/project.h"
 #include "project_host.h"
+#include "video_fit.h"
 
 using krdbg::DebuggerSurface;
 using krdbg::platform::Event;
@@ -1613,6 +1614,232 @@ KRDBG_TEST(surface_display_pop_out_opens_and_closes) {
     CHECK(scene.click(center_x(pop_out), center_y(pop_out)));
     CHECK(!scene.surface->display_popped());
 }
+
+// ---- independent presentation font scales --------------------------------------
+
+namespace {
+
+bool same_rect(const krdbg::Rect& left, const krdbg::Rect& right) {
+    return left.x == right.x && left.y == right.y &&
+           left.width == right.width && left.height == right.height;
+}
+
+// The two font scales exactly as PresentationSettingsProvider publishes them: one
+// Presentation group, `ui.font_scale` first and `ui.display_font_scale` second,
+// both int rows in the 50-200% range with 5% steps.
+krdbg::SettingsSchema presentation_font_schema() {
+    krdbg::SettingsSchema schema;
+    schema.groups = {
+        krdbg::SettingsGroup{"presentation", "Presentation", "", 60}};
+    const auto scaled = [](const char* id, const char* label, int default_value) {
+        krdbg::SettingDescriptor setting;
+        setting.id = id;
+        setting.group = "presentation";
+        setting.label = label;
+        setting.type = krdbg::SettingType::Int;
+        setting.default_json = std::to_string(default_value);
+        setting.has_range = true;
+        setting.min = 50;
+        setting.max = 200;
+        setting.step = 5;
+        setting.unit = "%";
+        return setting;
+    };
+    schema.settings.push_back(scaled("ui.font_scale", "Font scale", 100));
+    schema.settings.push_back(
+        scaled("ui.display_font_scale", "Display font scale", 130));
+    return schema;
+}
+
+void install_presentation_fonts(krdbg::test::TestScene& scene, int font_scale,
+                                int display_scale) {
+    scene.host.schema = presentation_font_schema();
+    scene.host.values.values["ui.font_scale"] =
+        static_cast<std::int64_t>(font_scale);
+    scene.host.values.values["ui.display_font_scale"] =
+        static_cast<std::int64_t>(display_scale);
+    scene.host.values.origins["ui.font_scale"] = krdbg::SettingOrigin::Default;
+    scene.host.values.origins["ui.display_font_scale"] =
+        krdbg::SettingOrigin::Default;
+}
+
+void replace_settings_int(krdbg::test::TestScene& scene, int row, int value) {
+    click_settings_row(scene, row);
+    for (int index = 0; index < 8; ++index) {
+        CHECK(scene.send_key(krdbg::platform::key::Backspace));
+    }
+    type_settings_text(scene, std::to_string(value));
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+}
+
+// Opens the settings dialog and applies both presentation scales in one visit
+// (both rows are edited before APPLY, so the dialog's own metrics do not move
+// between the two edits).
+void apply_presentation_fonts(krdbg::test::TestScene& scene, int font_scale,
+                              int display_scale) {
+    open_settings(scene);
+    CHECK(scene.surface->settings_open());
+    click_settings_group(scene, 0);
+    replace_settings_int(scene, 0, font_scale);
+    replace_settings_int(scene, 1, display_scale);
+    click_settings_button(scene, scene.surface->layout().settings_apply);
+    CHECK(!scene.surface->settings_open());
+}
+
+} // namespace
+
+// The shipped defaults are independent: the debugger text is 100% and the guest
+// DISPLAY grid is 130%. Before the first rendered frame the pop-out still has
+// the old 640x480 fallback; after it, both cell metrics and the natural pop-out
+// size are the display scale's.
+KRDBG_TEST(surface_presentation_font_scales_default_to_100_and_130) {
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    CHECK_EQ(krdbg::Canvas::font_scale(), 100);
+    CHECK_EQ(krdbg::Canvas::display_font_scale(), 130);
+    // No frame rendered yet: the pop-out has no grid to size against.
+    CHECK_EQ(scene.surface->display_popout_size().x, 640);
+    CHECK_EQ(scene.surface->display_popout_size().y, 480);
+
+    (void)scene.render_hash();
+    const krdbg::Point cell = scene.surface->display_cell_size();
+    CHECK_EQ(cell.x,
+             krdbg::Canvas::text_width("M", krdbg::FontRole::MonoSmall, 1,
+                                       krdbg::FontScope::Display));
+    CHECK_EQ(cell.y,
+             krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall,
+                                        krdbg::FontScope::Display));
+    // The display default is larger than the debugger default, and the two
+    // scopes' metrics really are separate faces.
+    CHECK(cell.y >
+          krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall));
+    const krdbg::Point popout = scene.surface->display_popout_size();
+    CHECK_EQ(popout.x,
+             std::max(320, krdbg::FakeTextDisplay::kCols * cell.x));
+    CHECK_EQ(popout.y,
+             std::max(240, krdbg::FakeTextDisplay::kRows * cell.y));
+}
+
+// A display-scale change is live: APPLY reloads the display faces and rebuilds
+// the offscreen canvas (the snapshot did not change, only the glyph metrics),
+// and the natural pop-out follows. The debugger's own UI scale, row heights and
+// panel rectangles must not move.
+KRDBG_TEST(surface_display_font_scale_applies_live_without_moving_the_ui) {
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    install_presentation_fonts(scene, 100, 130);
+    (void)scene.render_hash();
+    const krdbg::Point base_cell = scene.surface->display_cell_size();
+    const krdbg::Point base_popout = scene.surface->display_popout_size();
+    const int base_ui_height =
+        krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall);
+    const krdbg::Rect base_toolbar = scene.surface->layout().toolbar;
+    const krdbg::Rect base_status = scene.surface->layout().status;
+    const krdbg::Rect base_source = scene.surface->layout().source;
+    const krdbg::Rect base_state = scene.surface->layout().state;
+
+    apply_presentation_fonts(scene, 100, 100);
+    CHECK_EQ(scene.host.apply_calls, 1);
+    CHECK_EQ(krdbg::Canvas::font_scale(), 100);
+    CHECK_EQ(krdbg::Canvas::display_font_scale(), 100);
+    // The UI did not move: same faces, same row metric, same panel rectangles.
+    CHECK_EQ(krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall),
+             base_ui_height);
+    CHECK(same_rect(scene.surface->layout().toolbar, base_toolbar));
+    CHECK(same_rect(scene.surface->layout().status, base_status));
+    CHECK(same_rect(scene.surface->layout().source, base_source));
+    CHECK(same_rect(scene.surface->layout().state, base_state));
+
+    // The re-render uses the new display faces: the grid shrank and the pop-out
+    // followed, both computed from the display scope only.
+    (void)scene.render_hash();
+    const krdbg::Point cell = scene.surface->display_cell_size();
+    CHECK(cell.x < base_cell.x);
+    CHECK(cell.y < base_cell.y);
+    const krdbg::Point popout = scene.surface->display_popout_size();
+    CHECK(popout.x < base_popout.x);
+    CHECK(popout.y < base_popout.y);
+    CHECK_EQ(popout.x,
+             std::max(320, krdbg::FakeTextDisplay::kCols * cell.x));
+    CHECK_EQ(popout.y,
+             std::max(240, krdbg::FakeTextDisplay::kRows * cell.y));
+
+    // Hide the terminal (COM tab): a display-scale change must leave the rest of
+    // the debugger pixel-identical to a session that never changed it.
+    krdbg::test::TestScene untouched(true, false, false, true, true, true);
+    const auto show_com = [](krdbg::test::TestScene& target) {
+        const krdbg::Rect com_tab = target.surface->layout().video_tab_com;
+        CHECK(target.click(center_x(com_tab), center_y(com_tab)));
+        CHECK(!target.surface->display_tab_active());
+    };
+    show_com(scene);
+    show_com(untouched);
+    CHECK_EQ(scene.render_hash(), untouched.render_hash());
+}
+
+// The other direction: a debugger UI-scale change is live and moves the UI
+// layout (row heights, status bar and panel geometry follow the text metrics),
+// while the DISPLAY grid and its pop-out size stay exactly where the display
+// scale put them.
+KRDBG_TEST(surface_ui_font_scale_changes_layout_but_not_the_display_metrics) {
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    install_presentation_fonts(scene, 100, 130);
+    (void)scene.render_hash();
+    const krdbg::Point base_cell = scene.surface->display_cell_size();
+    const krdbg::Point base_popout = scene.surface->display_popout_size();
+    const int base_ui_height =
+        krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall);
+    const krdbg::Rect base_status = scene.surface->layout().status;
+
+    apply_presentation_fonts(scene, 130, 130);
+    CHECK_EQ(scene.host.apply_calls, 1);
+    CHECK_EQ(krdbg::Canvas::font_scale(), 130);
+    CHECK_EQ(krdbg::Canvas::display_font_scale(), 130);
+    CHECK(krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall) >
+          base_ui_height);
+    // The status bar height is metric-driven, so the layout recomputation is
+    // observable without reading pixels.
+    CHECK(!same_rect(scene.surface->layout().status, base_status));
+
+    (void)scene.render_hash();
+    const krdbg::Point cell = scene.surface->display_cell_size();
+    CHECK_EQ(cell.x, base_cell.x);
+    CHECK_EQ(cell.y, base_cell.y);
+    const krdbg::Point popout = scene.surface->display_popout_size();
+    CHECK_EQ(popout.x, base_popout.x);
+    CHECK_EQ(popout.y, base_popout.y);
+}
+
+// Display hit testing uses the display cell metrics, not the debugger row
+// metrics: a click at the centre of a far cell resolves to exactly that cell.
+KRDBG_TEST(surface_display_click_hit_test_uses_the_display_metrics) {
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    (void)scene.render_hash();
+    const krdbg::Point cell = scene.surface->display_cell_size();
+    const krdbg::Rect content = scene.surface->layout().display_preview;
+    const krdbg::Rect fit = krdbg::ui::fit_rect(
+        krdbg::FakeTextDisplay::kCols * cell.x,
+        krdbg::FakeTextDisplay::kRows * cell.y,
+        std::max(1, content.width - 2), std::max(1, content.height - 2));
+    const krdbg::Rect target{content.x + 1 + fit.x, content.y + 1 + fit.y,
+                             fit.width, fit.height};
+    CHECK(!target.empty());
+    // Off-centre on purpose: a UI-metric hit test would be several cells off at
+    // this column.
+    const int row = 20;
+    const int col = 37;
+    const int x = target.x + (2 * col + 1) * target.width /
+                                 (2 * krdbg::FakeTextDisplay::kCols);
+    const int y = target.y + (2 * row + 1) * target.height /
+                                 (2 * krdbg::FakeTextDisplay::kRows);
+    krdbg::FakeTextDisplay& display = display_of(scene);
+    display.clear_input();
+    CHECK(scene.click(x, y));
+    CHECK_EQ(display.clicks().size(), 1U);
+    if (!display.clicks().empty()) {
+        CHECK_EQ(display.clicks()[0].row, row);
+        CHECK_EQ(display.clicks()[0].col, col);
+    }
+}
+
 
 // Memory-usage phase 1: the State panel closes with a compact MEMORY group. In
 // the idle case no adapter has measured anything, so the group shows the shared

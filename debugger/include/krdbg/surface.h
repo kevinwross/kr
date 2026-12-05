@@ -556,6 +556,13 @@ public:
     [[nodiscard]] bool display_tab_active() const;
     [[nodiscard]] bool display_guest_focus() const;
     [[nodiscard]] bool display_popped() const;
+    // The DISPLAY grid's cell size in pixels at the current
+    // `ui.display_font_scale`, and the client size the next pop-out opens at
+    // (the whole grid at those cell metrics; 640x480 before the first rendered
+    // frame). Both are read-only observability for the scale's tests: they are
+    // independent of `ui.font_scale`.
+    [[nodiscard]] Point display_cell_size() const;
+    [[nodiscard]] Point display_popout_size() const;
     [[nodiscard]] std::uint64_t memory_base() const;
     [[nodiscard]] std::string com_text() const;
     [[nodiscard]] int com_queued() const;

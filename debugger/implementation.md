@@ -1667,7 +1667,7 @@ Recorded 2026-11-20T22:14:07-08:00.
 
 ### 2026-12-02 UI batch evidence
 
-- **Settings presentation and font size (G-213/G-214).** `ui.font_scale` defaults to 115% and the surface reads every `ui.*` preference at startup and after APPLY; rows, the status bar, the settings dialog and its footer are metric-driven. Evidence: `settings_presentation_preferences_are_shared` covers the new descriptor, `canvas_font_scale_changes_the_metrics` covers the canvas reload, and all 23 krdbg rows plus the six gate configurations pass with regenerated goldens.
+- **Settings presentation and font size (G-213/G-214).** `ui.font_scale` then defaulted to 115% (it is 100% since the 2026-12-04 scale split, below) and the surface reads every `ui.*` preference at startup and after APPLY; rows, the status bar, the settings dialog and its footer are metric-driven. Evidence: `settings_presentation_preferences_are_shared` covers the new descriptor, `canvas_font_scale_changes_the_metrics` covers the canvas reload, and all 23 krdbg rows plus the six gate configurations pass with regenerated goldens.
 - **Gutter context menus.** A right-click on a source line or disassembly row opens the same dynamic menu in the source, disassembly and breakpoints panels: toggle existence, enable/disable, and run to the line/address. Evidence: `surface_context_menu_opens_and_closes`, `surface_context_menu_can_disable_a_breakpoint`, `surface_breakpoints_panel_toggles_and_opens_menu`, plus the context-menu golden. The handlers return breakpoint views by value; the old reference into a temporary `session->breakpoints()` vector was undefined behaviour.
 - **State panel.** The kr32 adapter exposes tile T0 as its real 4x4 `f32` matrix (16 floats), and FLAGS render as one horizontal strip of independently clickable cells. Evidence: `kr32_adapter_exposes_the_tile_as_a_4x4_matrix`, the regenerated key-lab goldens, and all six gates.
 - **Variables to memory.** A left click on a pointer/struct/class variable resolves its storage or pointee address and points the memory panel there; an address-like register click does the same. `session_char_pointer_shows_the_ascii_string` covers the 8-bit pointer string display (`i8`/`u8`/`char` share the width; KDBG carries no char-vs-signed-char distinctness). Evidence: `surface_variable_click_targets_the_memory_panel`, the session test, and all six gates.
@@ -1675,11 +1675,84 @@ Recorded 2026-11-20T22:14:07-08:00.
 - **Memory panel.** The `^`/`v`/PTR controls and the PTR-follow mode are retired; an editable hex start address sits to the right of MEMORY, and byte hit-testing uses the rendered glyph metrics (`memory_byte_prefix_width`/`memory_byte_cell_width`) instead of the old fixed 18 px. Evidence: `surface_memory_address_editing_commits_a_new_base`, `surface_memory_scrolls_by_wheel_track_and_drag`, `surface_video_pixel_jumps_to_memory`, and the regenerated memory-panel goldens.
 - **Source band.** Stepping keeps the current line between the top 20% and bottom 80% of the source pane and recentres it near 50% when it leaves, rather than only scrolling when the line is off-screen. Evidence: the source-panel goldens and the compiled `run 100000`-to-line-32 capture.
 - **KR32 disassembly lengths.** The kr32 adapter now advertises `variable_instruction_length` with a 4-byte alignment, so the disassembly list advances by the decoded 4/8-byte instruction length instead of stepping every 4 bytes. Before the fix, the extension word of `MOV Rn,#imm`/`JCC`/`JMP` was listed as its own instruction (`MOV R0,R0`/`MOV R0,R1`), which made correct generated code look like emission errors. Evidence: `kr32_adapter_reports_extended_instruction_lengths` (decodes an injected `MOV R1,#0x00000400` at length 8), the layout assertion, and the regenerated kr32 screenshot goldens on both hosts.
-- **DISPLAY pop-out size.** The pop-out was created at a fixed 640x480 even though the text grid is `cols × cell width` by `rows × cell height`; at any font scale above the default the presenter fitted the larger grid back down, so the Font scale setting had no visible effect on the terminal. It now opens at the natural grid size and stays aspect-locked. Verified by opening `krdbg display` on the balanced-tree session: 720×570 at 115% (720 = 80 × 9, 570 = 30 × 19), with the terminal text at the 19 px cell height; resizing the window scales it further.
+- **DISPLAY pop-out size.** The pop-out was created at a fixed 640x480 even though the text grid is `cols × cell width` by `rows × cell height`; at any font scale above the default the presenter fitted the larger grid back down, so the Font scale setting had no visible effect on the terminal. It now opens at the natural grid size and stays aspect-locked. Verified at the then-shared 115% scale: 720×570 on the balanced-tree session (720 = 80 × 9, 570 = 30 × 19), with the terminal text at the 19 px cell height; resizing the window scales it further. The 2026-12-04 split below gives the DISPLAY its own scale, so the same natural-size rule now follows `ui.display_font_scale`.
 - **Pop-out client size.** `IVideoWindow::create` names a client area; the Win32 implementation passed that number straight to `CreateWindowExW`, which interprets it as the outer size, so the client was a border smaller and the natural display grid was fitted down. Win32 now calls `AdjustWindowRectEx` and creates the frame around the requested client. Verified at 150% font scale: the display pop-out is 978x827 outer / 960x780 client, with the full 80x30 grid and 12x26 px cells. Resizing is aspect-locked and snaps to whole-frame multiples (960x780, 1920x1560, ...), so GDI never performs a fractional scale and glyph edges stay on pixel boundaries; `pop_out_resize_snaps_to_whole_frames` covers the snap.
 - **kr232 source-load full runtime.** A kr232 source that uses malloc/printf/stdio now builds through the debugger chain: the chain still links the small startup/package set first, and on a kr232 link failure it retries with the staged `debug-runtime/libc_full.c` + `fileio_full.s` (and `eh.s`), compiling the program and the large runtime with `--far-calls`. The sources are installed in `sysroot/kr232/lib/debug-runtime` by `krc/CMakeLists.txt`, so an installed prefix carries the fallback. Evidence: `host_build_chain_falls_back_to_the_full_kr232_runtime` (fixture `host_build_malloc.c`) builds and loads; `kr232 dbg --load vm/kr232/examples/balanced-tree.cpp` loads to main and the built image runs to `halted status 0` in 238,575 steps.
 - **KR232 variable-byte strip.** The byte strip used `max(4, instruction.length)`, so a kr232 2- or 3-byte instruction printed the following instruction's bytes and the next row appeared to start mid-word. It now prints exactly the decoded length, pads the column to the listing's widest width, and keeps the 32-bit grouping only for instructions longer than four bytes. The 0x80F row is a genuine six-byte `sub r6, #0x94` (`F9 B6 94 00 00 00`, next row 0x815), not four bytes plus another instruction; the independent `kr232 dis` output agrees. CLI goldens kr232-breakpoint/variables were re-recorded on both hosts; the 23 krdbg rows pass.
 - **Disassembly byte strip.** The byte renderer clipped every row to a fixed 82 px, so a four-byte instruction lost its last byte and an eight-byte extended instruction showed only three; it now reserves columns for the widest instruction in the listing, prints all bytes, and groups an extended instruction as two 32-bit words (`781E0000 78563412`) so the mnemonic still fits a narrow pane. Evidence: `build/ui-byte-test` rendered an `MOV R0,#0x12345678` row with all eight bytes, and the kr32/kr232 screenshot goldens were re-recorded on both hosts.
+
+### 2026-12-04 Independent debugger and DISPLAY font scales
+
+- **Two scales, one Canvas.** `ui.font_scale` is the debugger's own text
+  (toolbar, panel rows, status bar, settings dialog, source/disassembly code) and
+  stays live; it now defaults to **100%** (was 115%). A new shared
+  `ui.display_font_scale` defaults to **130%** and is the guest DISPLAY
+  terminal's scale. Both rows are in the Presentation group, accept 50-200% in
+  5% steps, and need no restart. `Canvas` gained an explicit
+  `FontScope{Ui, Display}`: `text`, `text_width` and `text_height` take a scope
+  (default `Ui`), and each scope has its own cached face set, so changing one
+  scale never reloads or measures through the other. No display-scale state
+  leaks into debugger rendering.
+- **What the display scale drives.** `display_cell_width()`/`height()`, the
+  offscreen display canvas glyphs, the natural pop-out client size, the panel
+  image mapping and the display cell hit-test all use `FontScope::Display`. A
+  live APPLY that changes the display scale marks the offscreen canvas stale
+  (the cell snapshot is unchanged, the cell metrics are not) and forces a
+  rebuild/full repaint plus a pop-out re-present.
+- **Defaults, migration and validation.** The 115→100 move changes only the
+  code default: settings documents are sparse, and an explicitly stored
+  `ui.font_scale` (115 or any other accepted value) keeps its value, while the
+  new display scale is synthesised from its own 130% default. Both descriptors
+  validate the same 50-200% range the Canvas clamps to, so a stored or edited
+  value cannot reach the rasterizer out of range. Tests:
+  `settings_presentation_preferences_are_shared` (defaults 100/130, independent
+  apply, both ranges),
+  `settings_old_stored_font_scale_keeps_its_value` (old explicit 115 survives
+  the new default; a stored 100 is still a user value),
+  `surface_presentation_font_scales_default_to_100_and_130`,
+  `surface_display_font_scale_applies_live_without_moving_the_ui`,
+  `surface_ui_font_scale_changes_layout_but_not_the_display_metrics`
+  (display-scale change leaves the UI pixel-identical on the COM tab, UI-scale
+  change leaves display metrics untouched),
+  `surface_display_click_hit_test_uses_the_display_metrics`,
+  `canvas_font_scale_changes_the_metrics`,
+  `canvas_font_scopes_measure_and_draw_independently`, and the CTest
+  `krdbg_settings_persist` section for `--set ui.font_scale=115` /
+  `ui.display_font_scale=150` and the out-of-range refusal. The pop-out window
+  size is asserted end-to-end through the test presenter's recorded `create()`
+  size (`surface_display_popout_opens_at_the_display_scale_size`).
+- **Measured metrics.** At the new defaults (UI 100 / display 130) a MonoSmall
+  display cell is **10x22 px**, so an 80x30 terminal opens at **800x660**; the
+  old shared 115% gave 9x19 / 720x570, and display 100% gives 7x17 / 560x510.
+  UI 100 MonoSmall/Mono line heights are **17/19 px** (115% was 19/22).
+- **Verification.** Windows Debug from `build/team-font-scale`: `krdbg_tests`
+  **338/0** (six new rows), `krdbg_video_input_tests` **3/0** (new pop-out size
+  row), and the focused CTest run
+  `ctest -C Debug -R krdbg -E fixtures_match_source` **30/30**. WSL Debug from
+  the `~/mirrors/kr` ext4 mirror (node scripts/kr-mirror.sh + linux-gcc-debug):
+  `krdbg_unit`, `krdbg_video_input`, `krdbg_settings_persist` and the three
+  kr232 demo-golden rows **6/6**, with the Linux `.hash` files generated by
+  `KRDBG_UPDATE_GOLDENS=1` and copied back.
+- **Goldens (deliberate re-record, 30 test-driven render hashes + 3 CMake demo
+  hashes).** The UI default move changes every rendered frame, and the DISPLAY
+  rows also move to the 130% display scale. Key values:
+  `display.hash` = `74056E5E0467FEFD` (`display-linux.hash` the same) — the
+  DISPLAY rendering golden; `settings.hash` = `857A987D82426EA4` and
+  `tool-settings.hash` = `0480B7DCF6CAED1E` on both hosts;
+  `kr232-settings.hash` = `5D6316EA22C2AF79` on both; `kr232-breakpoint.hash`
+  Windows `DE8B0B2A7176ED96` / Linux `96296C7723E7994B`;
+  `kr232-variables.hash` Windows `EE255F2F5757798B` / Linux
+  `5B02456C48177E1A`; `empty`/`loaded`/`running`/`variables`/`kr32-loaded` are
+  Windows=Linux (`B2732F5EE4A13973`, `15F02CDB39F14841`, `EEC68C0901C496DA`,
+  `7F171D5FE6AE6B1E`, `875552CE2BF46843`). Windows and Linux agree everywhere a
+  recorded source path does not make them differ (wizard-project,
+  kr232-breakpoint, kr232-variables). The dormant
+  `krdbg_kr232_startrekng_golden` hash in `CMakeLists.txt` is **not**
+  re-recorded: its compiler-built image is absent from this checkout, so the
+  row is not registered; re-record it when that image is next built.
+- **Limits.** The standalone VM presenters (`<vm> --display`) have no
+  font-scale control; these are debugger presentation preferences. The
+  `<vm> dbg` in-process path is covered because it runs this same surface.
 
 ## 10. Blocked or external prerequisites
 
