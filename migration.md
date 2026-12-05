@@ -554,6 +554,8 @@ closes in P2.3. The gate found one real Linux-only failure: the kr232 executable
 the link order is now `app_entry` then `kr232_app` (MSVC had hidden it).
 
 The gate prints the table and fails on a mismatch, as `family-worker.ps1` does today.
+[arm64] and [sanitize-arm64] sections carry the two-row difference for the
+x64-only path/font goldens; scripts/assert-rows.sh selects them on aarch64.
 
 ### 7.3 The parity oracle
 
@@ -844,8 +846,11 @@ clang test targets, as the compiler's own suite already did.
 **P5 exit is met (2026-12-02).** One command, one summary and one exit code per
 platform; the row-count table is asserted on every gate; the sanitizer and clang
 rows are green. ARM64 was exercised natively on BitWhiz at `94e72d2` (1210/1211,
-then the one harness failure fixed); the post-fix current-tip run is pending because
-the owner disabled ARM64 testing while away from the host.
+then the one harness failure fixed) and re-run at `9d43ed2`/`05cb983`:
+`linux-gcc-debug` **1266/1266**, `linux-clang-debug` **1266/1266**,
+`linux-sanitize` **1264/1264**. The ARM64 table omits only the two x64-only
+path/font goldens; `krdbg_unit` still runs the functional checks. G-208 is
+closed; routine ARM64 runs remain subject to the owner's suspension policy.
 
 **P6 progress (2026-12-02):** the Release install carries all five executables
 (`kr32`, `kr216`, `kr232`, `krc`, `krld`), the `krcm`/`krc` CMake packages, headers,

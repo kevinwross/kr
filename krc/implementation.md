@@ -495,6 +495,24 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-05T01:00:00-08:00 — native ARM64 gate (BitWhiz, authorized run)
+Revision: 05cb983
+
+linux-gcc-debug       PASS 1266/1266
+linux-clang-debug     PASS 1266/1266
+linux-sanitize         PASS 1264/1264
+
+not verified: windows-msvc-debug, windows-msvc-release, linux-gcc-release, native x86_64
+
+The native BitWhiz checkout at `9d43ed2` ran the three routine ARM64 presets; the only
+follow-up was `05cb983`, which selects the `[arm64]` row section instead of
+`[default-arm64]`. The ARM64 suite omits the two x64-only path/font goldens
+(`krdbg_kr232_breakpoint_golden`, `krdbg_kr232_variables_golden`), so its default total is
+1266 and its sanitize total is 1264; `krdbg_unit` still runs the functional checks with
+goldens excluded. `linux-gcc-debug` and `linux-clang-debug` build and test on the Pi with
+the in-tree VMs; sanitize is 1461 s of test time. G-208 is closed; routine ARM64 runs stay
+subject to the owner's suspension policy, but the tree no longer needs a code port.
+
 2026-12-04T23:40:00-08:00 — project/display/editor batch (Windows + WSL, four configurations)
 Revision: cf63efe
 
