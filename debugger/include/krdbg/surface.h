@@ -93,6 +93,9 @@ struct SurfaceLayout {
     Rect toolbar_reset;
     Rect toolbar_load;
     Rect toolbar_build;
+    // ERROR reopens the retained single-source BUILD ERROR popup. Empty until a
+    // failed build leaves text to show.
+    Rect toolbar_error;
     Rect toolbar_project;
     Rect toolbar_kernel;
     Rect toolbar_clr;
@@ -216,6 +219,14 @@ struct SurfaceLayout {
     Rect project_editor_log_close;
     Rect project_editor_log_content;
     Rect project_editor_log_button;
+
+    // Read-only BUILD ERROR popup for a failed single-source build or rebuild:
+    // the complete host error plus compiler/linker output, its COPY and CLOSE
+    // actions, and the scrollable text area. Empty while the popup is closed.
+    Rect build_error_panel;
+    Rect build_error_content;
+    Rect build_error_copy;
+    Rect build_error_close;
 };
 
 // The host owns everything VM- or platform-specific. krdbg calls only this
@@ -500,6 +511,16 @@ public:
     [[nodiscard]] bool project_editor_external_trusted() const;
     // True while the external command's TRUST & RUN / CANCEL card is up.
     [[nodiscard]] bool project_editor_external_confirm_visible() const;
+
+    // The single-source BUILD ERROR popup: whether it is open, the complete
+    // failed build text it retains (the host error followed by the compiler and
+    // linker output), the notice left by the last COPY attempt, and the index of
+    // the first wrapped line it draws. The text survives CLOSE so the toolbar's
+    // ERROR button can reopen it; a successful rebuild clears it.
+    [[nodiscard]] bool build_error_visible() const;
+    [[nodiscard]] std::string build_error_text() const;
+    [[nodiscard]] std::string build_error_notice() const;
+    [[nodiscard]] int build_error_scroll() const;
 
     // The status bar's left-hand text: the stop reason when one is known, the PC
     // while paused, or the error. Read-only; hosts and headless scenario tests

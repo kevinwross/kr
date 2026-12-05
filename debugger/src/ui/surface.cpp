@@ -550,6 +550,116 @@ std::vector<std::string> wrap_log_lines(std::string_view text, int pixel_width,
     return lines;
 }
 
+// Word-wrap compiler diagnostics for the BUILD ERROR popup. Unlike the project
+// build log's wrap, a hard line's leading spaces survive so the source excerpt
+// and its caret stay column-aligned; continuation lines start at the content
+// edge. Every character is either drawn or carried to the next line.
+std::vector<std::string> wrap_error_lines(std::string_view text, int pixel_width,
+                                          FontRole role) {
+    std::vector<std::string> lines;
+    std::string current;
+    std::size_t position = 0;
+    while (position <= text.size()) {
+        const std::size_t newline = text.find('\n', position);
+        std::string_view paragraph = text.substr(
+            position,
+            newline == std::string_view::npos ? text.size() - position
+                                              : newline - position);
+        if (!paragraph.empty() && paragraph.back() == '\r') {
+            paragraph.remove_suffix(1);
+        }
+        std::size_t indent = 0;
+        while (indent < paragraph.size() && paragraph[indent] == ' ') {
+            ++indent;
+        }
+        current.assign(paragraph.substr(0, indent));
+        std::size_t word_start = indent;
+        const auto flush = [&]() {
+            lines.push_back(current);
+            current.clear();
+        };
+        while (word_start <= paragraph.size()) {
+            const std::size_t space = paragraph.find(' ', word_start);
+            const std::size_t word_end =
+                space == std::string_view::npos ? paragraph.size() : space;
+            std::string word(paragraph.substr(word_start, word_end - word_start));
+            if (current.find_first_not_of(' ') != std::string::npos) {
+                const std::string candidate = current + " " + word;
+                if (Canvas::text_width(candidate, role) <= pixel_width) {
+                    current = candidate;
+                    word.clear();
+                } else {
+                    flush();
+                }
+            }
+            while (!word.empty()) {
+                std::size_t take = word.size();
+                while (take > 1 &&
+                       Canvas::text_width(current + word.substr(0, take), role) >
+                           pixel_width) {
+                    --take;
+                }
+                current += word.substr(0, take);
+                word.erase(0, take);
+                if (!word.empty()) {
+                    flush();
+                }
+            }
+            if (space == std::string_view::npos) {
+                break;
+            }
+            word_start = space + 1;
+        }
+        if (newline == std::string_view::npos) {
+            break;
+        }
+        flush();
+        position = newline + 1;
+    }
+    if (!current.empty()) {
+        lines.push_back(current);
+    }
+    return lines;
+}
+
+// A failed source build returns the host's one-line error followed by the
+// compiler/linker output on later lines. A plain image-load failure has one
+// line and no diagnostics, so it stays a status-bar message; a failure that
+// carries tool output or a diagnostic line gets the copyable BUILD ERROR popup.
+bool has_build_diagnostics(std::string_view text) {
+    if (text.find('\n') != std::string_view::npos) {
+        return true;
+    }
+    return text.find("error:") != std::string_view::npos ||
+           text.find("warning:") != std::string_view::npos ||
+           text.find("unresolved") != std::string_view::npos ||
+           text.find("undefined symbol") != std::string_view::npos ||
+           text.find("relocation") != std::string_view::npos;
+}
+
+// The status bar keeps one line; the popup keeps the complete text. The first
+// non-empty line names the tool that failed ("krc failed", "krld failed").
+std::string first_error_line(std::string_view text) {
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t end = text.find('\n', start);
+        std::string_view line = text.substr(
+            start, end == std::string_view::npos ? text.size() - start
+                                                 : end - start);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (!line.empty()) {
+            return std::string(line);
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return "failed; see ERROR";
+}
+
 } // namespace
 
 struct DebuggerSurface::Impl {
@@ -612,6 +722,7 @@ struct DebuggerSurface::Impl {
         Reset,
         Load,
         Build,
+        ShowError,
         Project,
         Kernel,
         StepOver,
@@ -841,6 +952,20 @@ struct DebuggerSurface::Impl {
     bool project_editor_save();
     bool project_editor_save_as();
     void project_editor_run_build(bool clean, bool all_targets);
+    // --- Single-source BUILD ERROR popup ------------------------------------
+    // A failed single-source build (or a source LOAD/RESET rebuild that returned
+    // compiler/linker diagnostics) retains its complete text here, keeps the
+    // status bar to one line, and opens the read-only popup. A successful action
+    // clears the text and hides the toolbar ERROR entry.
+    void show_action_error(const std::string& error, bool auto_open);
+    void clear_build_error();
+    void copy_build_error();
+    void close_build_error();
+    bool build_error_key(const platform::Event& event);
+    void build_error_click(const platform::Event& event);
+    void draw_build_error(Canvas& canvas);
+    [[nodiscard]] int build_error_line_count() const;
+    [[nodiscard]] std::vector<std::string> build_error_lines() const;
     [[nodiscard]] std::vector<const SettingDescriptor*> visible_settings() const;
     // The group list only names groups the current advanced/search filter can
     // put at least one row in; an empty group (a retired setting's group) or a
@@ -1116,6 +1241,13 @@ struct DebuggerSurface::Impl {
     // a source dropped from view keeps its scroll-independent text (M7.16).
     std::map<std::uint32_t, std::vector<std::string>> source_cache;
     std::string error_text;
+    // The retained single-source build failure: the complete host error plus
+    // compiler/linker output. `build_error_text` survives CLOSE so the toolbar's
+    // ERROR button can reopen it; `build_error_notice` reports the last COPY.
+    std::string build_error_text;
+    std::string build_error_notice;
+    int build_error_scroll = 0;
+    bool build_error_open = false;
     mutable std::array<ScrollState, kPanelCount> scrolls{};
 };
 
@@ -1195,6 +1327,13 @@ void DebuggerSurface::Impl::recompute_layout() {
     place(layout.toolbar_reset, "RESET");
     place(layout.toolbar_load, "LOAD");
     place(layout.toolbar_build, "BUILD");
+    // ERROR appears only while a failed build's text is retained, so a healthy
+    // session's toolbar keeps the committed layout.
+    if (!build_error_text.empty()) {
+        place(layout.toolbar_error, "ERROR");
+    } else {
+        layout.toolbar_error = Rect{};
+    }
     // PROJECT is the manager's entry on a loaded project. Without an open
     // project the button is absent and BUILD keeps its single-source meaning.
     if (project_editor_available()) {
@@ -1632,6 +1771,33 @@ void DebuggerSurface::Impl::recompute_layout() {
         layout.project_editor_log_content = Rect{};
         layout.project_editor_log_copy = Rect{};
         layout.project_editor_log_close = Rect{};
+    }
+    // The BUILD ERROR popup is the single-source analogue of the editor's log
+    // overlay: the same card metrics keep the two read-only diagnostic views
+    // consistent, and the text area is where the word-wrapped output scrolls.
+    if (build_error_open) {
+        const int error_width = std::min(1000, w - 40);
+        const int error_height = std::min(680, h - 40);
+        layout.build_error_panel =
+            Rect{(w - error_width) / 2, (h - error_height) / 2, error_width,
+                 error_height};
+        layout.build_error_content =
+            Rect{layout.build_error_panel.x + 18,
+                 layout.build_error_panel.y + 42, error_width - 36,
+                 error_height - 100};
+        const int error_footer =
+            layout.build_error_panel.y + error_height - 38;
+        editor_button(layout.build_error_close,
+                      layout.build_error_panel.x + error_width - 18 - 84,
+                      error_footer, "CLOSE");
+        editor_button(layout.build_error_copy,
+                      layout.build_error_close.x - 8 - 84, error_footer,
+                      "COPY");
+    } else {
+        layout.build_error_panel = Rect{};
+        layout.build_error_content = Rect{};
+        layout.build_error_copy = Rect{};
+        layout.build_error_close = Rect{};
     }
     const int editor_footer_y =
         layout.project_editor_panel.y + editor_height - 44;
@@ -2696,6 +2862,11 @@ void DebuggerSurface::Impl::draw_toolbar(Canvas& canvas) {
                 ui::theme::kBorder);
     draw_button(canvas, layout.toolbar_build, "BUILD", ui::theme::kText,
                 ui::theme::kBorder);
+    if (!layout.toolbar_error.empty()) {
+        // A retained build failure is still reachable after CLOSE.
+        draw_button(canvas, layout.toolbar_error, "ERROR", ui::theme::kBad,
+                    ui::theme::kBad);
+    }
     if (!layout.toolbar_project.empty()) {
         draw_button(canvas, layout.toolbar_project, "PROJECT", ui::theme::kText,
                     ui::theme::kBorder);
@@ -2927,9 +3098,10 @@ void DebuggerSurface::Impl::chooser_open() {
     chooser_message.clear();
     chooser_message_error = false;
     std::string error;
-    if (!host->choose_and_load(error) && !error.empty()) {
-        error_text = error;
-        host->show_error(error);
+    if (host->choose_and_load(error)) {
+        clear_build_error();
+    } else if (!error.empty()) {
+        show_action_error(error, false);
     }
 }
 
@@ -3057,8 +3229,7 @@ void DebuggerSurface::Impl::chooser_load_recent(int index) {
     chooser_message_error = false;
     std::string error;
     if (!host->load_path(path, error) && !error.empty()) {
-        error_text = error;
-        host->show_error(error);
+        show_action_error(error, false);
     }
 }
 
@@ -3777,6 +3948,9 @@ void DebuggerSurface::Impl::open_project_editor(int tab) {
     if (open == nullptr) {
         return;
     }
+    // A project session supersedes single-source build diagnostics; the popup
+    // would otherwise stay retained behind a modal that owns the input.
+    clear_build_error();
     editor = ProjectEditorState{};
     editor.open = true;
     editor.tab = std::clamp(tab, 0, 4);
@@ -6427,6 +6601,8 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
     draw_inspector(canvas);
     draw_tooltip(canvas);
     draw_settings(canvas);
+    // The BUILD ERROR popup is the topmost single-source overlay.
+    draw_build_error(canvas);
 }
 
 DebuggerSurface::Impl::ToolbarAction DebuggerSurface::Impl::toolbar_at(int x,
@@ -6435,6 +6611,10 @@ DebuggerSurface::Impl::ToolbarAction DebuggerSurface::Impl::toolbar_at(int x,
     if (layout.toolbar_reset.contains(x, y)) return ToolbarAction::Reset;
     if (layout.toolbar_load.contains(x, y)) return ToolbarAction::Load;
     if (layout.toolbar_build.contains(x, y)) return ToolbarAction::Build;
+    if (!layout.toolbar_error.empty() &&
+        layout.toolbar_error.contains(x, y)) {
+        return ToolbarAction::ShowError;
+    }
     if (!layout.toolbar_project.empty() &&
         layout.toolbar_project.contains(x, y)) {
         return ToolbarAction::Project;
@@ -6483,18 +6663,25 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
                 }
             }
         }
-        if (!session->restart(error) && !error.empty()) {
-            error_text = error;
-            host->show_error(error);
+        if (session->restart(error)) {
+            clear_build_error();
+        } else if (!error.empty()) {
+            // A source RESET rebuilds through the session's reload handler; when
+            // it returns compiler/linker diagnostics the complete output is
+            // retained in the popup instead of the status bar.
+            show_action_error(error, false);
         }
         return;
     case ToolbarAction::Load:
         running = false;
         session->pause();
         error_text.clear();
-        if (!host->choose_and_load(error) && !error.empty()) {
-            error_text = error;
-            host->show_error(error);
+        if (host->choose_and_load(error)) {
+            clear_build_error();
+        } else if (!error.empty()) {
+            // LOAD builds a source before loading it, so a failure can carry the
+            // same build diagnostics as BUILD.
+            show_action_error(error, false);
         }
         return;
     case ToolbarAction::Build:
@@ -6510,9 +6697,19 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         running = false;
         session->pause();
         error_text.clear();
-        if (!host->reload(error) && !error.empty()) {
-            error_text = error;
-            host->show_error(error);
+        if (host->reload(error)) {
+            clear_build_error();
+        } else if (!error.empty()) {
+            // A single-source build failure always opens the copyable popup.
+            show_action_error(error, true);
+        }
+        return;
+    case ToolbarAction::ShowError:
+        if (!build_error_text.empty()) {
+            build_error_open = true;
+            build_error_scroll = 0;
+            build_error_notice.clear();
+            recompute_layout();
         }
         return;
     case ToolbarAction::Project:
@@ -6550,9 +6747,10 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         running = false;
         session->pause();
         error_text.clear();
-        if (!host->load_kernel(error) && !error.empty()) {
-            error_text = error;
-            host->show_error(error);
+        if (host->load_kernel(error)) {
+            clear_build_error();
+        } else if (!error.empty()) {
+            show_action_error(error, false);
         }
         return;
     case ToolbarAction::Clr:
@@ -6576,6 +6774,197 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         open_settings();
         return;
     }
+}
+
+void DebuggerSurface::Impl::show_action_error(const std::string& error,
+                                              bool auto_open) {
+    if (error.empty()) {
+        return;
+    }
+    // The host still gets the complete text for its own logging.
+    host->show_error(error);
+    const bool diagnostics = has_build_diagnostics(error);
+    if (!auto_open && !diagnostics) {
+        // An ordinary one-line load/reset refusal stays a status-bar message.
+        error_text = error;
+        return;
+    }
+    // The status bar keeps the failing tool's line; the popup holds everything.
+    error_text = first_error_line(error);
+    build_error_text = error;
+    build_error_open = true;
+    build_error_scroll = 0;
+    build_error_notice.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::clear_build_error() {
+    if (build_error_text.empty() && !build_error_open) {
+        return;
+    }
+    build_error_text.clear();
+    build_error_notice.clear();
+    build_error_scroll = 0;
+    build_error_open = false;
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::copy_build_error() {
+    if (build_error_text.empty()) {
+        return;
+    }
+    // The whole retained text goes to the clipboard; a host without a clipboard
+    // says so without dropping the text from the popup.
+    if (host->set_clipboard_text(build_error_text)) {
+        build_error_notice = "copied the complete build error to the clipboard";
+    } else {
+        build_error_notice =
+            "clipboard unavailable; the complete build error is still shown";
+    }
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::close_build_error() {
+    // The text is kept so the toolbar's ERROR button can reopen it.
+    build_error_open = false;
+    recompute_layout();
+}
+
+std::vector<std::string> DebuggerSurface::Impl::build_error_lines() const {
+    if (build_error_text.empty()) {
+        return {};
+    }
+    const int pixel_width =
+        std::max(40, layout.build_error_content.width - 16);
+    return wrap_error_lines(build_error_text, pixel_width, FontRole::MonoSmall);
+}
+
+int DebuggerSurface::Impl::build_error_line_count() const {
+    return static_cast<int>(build_error_lines().size());
+}
+
+bool DebuggerSurface::Impl::build_error_key(const platform::Event& event) {
+    if (event.key == platform::key::Escape) {
+        close_build_error();
+        return true;
+    }
+    if (event.control &&
+        (event.character == 'c' || event.character == 'C' ||
+         event.key == 'C')) {
+        copy_build_error();
+        return true;
+    }
+    const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+    const int visible_lines =
+        std::max(1, layout.build_error_content.height / line_step);
+    const int max_scroll =
+        std::max(0, build_error_line_count() - visible_lines);
+    if (event.key == platform::key::PageUp) {
+        build_error_scroll = std::max(0, build_error_scroll - visible_lines);
+        return true;
+    }
+    if (event.key == platform::key::PageDown) {
+        build_error_scroll =
+            std::min(max_scroll, build_error_scroll + visible_lines);
+        return true;
+    }
+    if (event.key == platform::key::Up) {
+        build_error_scroll = std::max(0, build_error_scroll - 1);
+        return true;
+    }
+    if (event.key == platform::key::Down) {
+        build_error_scroll = std::min(max_scroll, build_error_scroll + 1);
+        return true;
+    }
+    if (event.key == platform::key::Home) {
+        build_error_scroll = 0;
+        return true;
+    }
+    if (event.key == platform::key::End) {
+        build_error_scroll = max_scroll;
+        return true;
+    }
+    // Read-only modal: every key is consumed so an unhandled one never quits.
+    return true;
+}
+
+void DebuggerSurface::Impl::build_error_click(const platform::Event& event) {
+    if (event.button != 0) {
+        return;
+    }
+    if (layout.build_error_copy.contains(event.x, event.y)) {
+        copy_build_error();
+        return;
+    }
+    if (layout.build_error_close.contains(event.x, event.y)) {
+        close_build_error();
+        return;
+    }
+    // A click outside the card leaves the read-only popup open, like the project
+    // editor's build-log overlay.
+}
+
+void DebuggerSurface::Impl::draw_build_error(Canvas& canvas) {
+    if (!build_error_open) {
+        return;
+    }
+    const Rect card = layout.build_error_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kBad);
+    const int left = card.x + 20;
+    canvas.text(left, card.y + 14, "BUILD ERROR", ui::theme::kText,
+                FontRole::UiBold);
+    canvas.text(left + Canvas::text_width("BUILD ERROR", FontRole::UiBold) + 16,
+                card.y + 17, "read-only; Ctrl+C copies all", ui::theme::kDim,
+                FontRole::MonoSmall);
+
+    const Rect content = layout.build_error_content;
+    canvas.fill(content, ui::theme::kBackground);
+    canvas.frame(content, ui::theme::kBorder);
+    const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+    const int visible_lines = std::max(1, content.height / line_step);
+    const std::vector<std::string> lines = build_error_lines();
+    const int max_scroll = std::max(
+        0, static_cast<int>(lines.size()) - visible_lines);
+    build_error_scroll = std::clamp(build_error_scroll, 0, max_scroll);
+    const int first = build_error_scroll;
+    const int last =
+        std::min(static_cast<int>(lines.size()), first + visible_lines);
+    for (int index = first; index < last; ++index) {
+        const int y = content.y + 6 + (index - first) * line_step;
+        canvas.text(content.x + 8, y,
+                    lines[static_cast<std::size_t>(index)], ui::theme::kText,
+                    FontRole::MonoSmall);
+    }
+    if (max_scroll > 0) {
+        const int track_x = content.x + content.width - 8;
+        const int track_height = content.height - 8;
+        const int thumb_height = std::max(
+            18, track_height * visible_lines /
+                    static_cast<int>(lines.size()));
+        const int thumb_y =
+            content.y + 4 +
+            (track_height - thumb_height) * first / std::max(1, max_scroll);
+        canvas.fill(Rect{track_x, content.y + 4, 3, track_height},
+                    ui::theme::kBorder);
+        canvas.fill(Rect{track_x, thumb_y, 3, thumb_height},
+                    ui::theme::kAccent);
+    }
+    const int hint_y = card.y + card.height - 62;
+    if (!build_error_notice.empty()) {
+        canvas.text(left, hint_y,
+                    clip(build_error_notice, card.width - 40,
+                         FontRole::MonoSmall),
+                    ui::theme::kAccent, FontRole::MonoSmall);
+    } else {
+        canvas.text(left, hint_y,
+                    "PageUp/PageDown or Up/Down scrolls. COPY puts the complete "
+                    "error on the clipboard.",
+                    ui::theme::kDim, FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.build_error_close, "CLOSE", false);
+    draw_chooser_button(canvas, layout.build_error_copy, "COPY", false);
 }
 
 void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
@@ -6623,6 +7012,10 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
             activate_context_menu_item(index);
         }
         menu_open = false;
+        return;
+    }
+    if (build_error_open) {
+        build_error_click(event);
         return;
     }
     if (popup) {
@@ -7323,6 +7716,18 @@ void DebuggerSurface::Impl::wheel(const platform::Event& event) {
         return;
     }
     if (chooser_shown()) {
+        return;
+    }
+    if (build_error_open) {
+        // The popup is modal: the wheel scrolls its own text, never the panels
+        // that happen to sit behind the card.
+        const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+        const int visible_lines =
+            std::max(1, layout.build_error_content.height / line_step);
+        const int max_scroll =
+            std::max(0, build_error_line_count() - visible_lines);
+        build_error_scroll = std::clamp(
+            build_error_scroll - event.wheel * 3, 0, max_scroll);
         return;
     }
     const SurfacePanel panel = panel_at(event.x, event.y);
@@ -8424,6 +8829,9 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
     if (settings_open) {
         return settings_key(event);
     }
+    if (build_error_open) {
+        return build_error_key(event);
+    }
     if (memory_edit_byte != static_cast<std::uint64_t>(-1) &&
         focus == SurfacePanel::Memory) {
         if (event.key == platform::key::Escape) {
@@ -9136,6 +9544,22 @@ bool DebuggerSurface::project_editor_external_trusted() const {
 
 bool DebuggerSurface::project_editor_external_confirm_visible() const {
     return impl_->editor.external_confirm;
+}
+
+bool DebuggerSurface::build_error_visible() const {
+    return impl_->build_error_open;
+}
+
+std::string DebuggerSurface::build_error_text() const {
+    return impl_->build_error_text;
+}
+
+std::string DebuggerSurface::build_error_notice() const {
+    return impl_->build_error_notice;
+}
+
+int DebuggerSurface::build_error_scroll() const {
+    return impl_->build_error_scroll;
 }
 
 std::string DebuggerSurface::status_text() const {

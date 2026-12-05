@@ -109,3 +109,25 @@ Linux uses the same filter order through `zenity` (with a `kdialog` fallback).
 
 The external settings contract is `krdbg_settings --describe-settings` and
 `krdbg_settings --settings <file.json>`.
+
+## Build failure output
+
+`BuildChain::BuildResult` keeps the tool output of every command it ran in
+`log` (`error` names the failing step). Loading a source builds it first, so the
+host returns `error` followed by `log` for both a failed BUILD and a failed
+source LOAD; the surface receives that complete string and retains it.
+
+- A failed single-source BUILD opens a read-only BUILD ERROR popup with the
+  complete text, word-wrapped and scrollable with PageUp/PageDown, Up/Down and
+  Home/End. COPY or Ctrl+C writes the exact retained string through
+  `IHostServices::set_clipboard_text`; a host without a clipboard reports the
+  failure in the popup and keeps the text. The wrapped view preserves leading
+  spaces so a compiler's source excerpt and its caret stay column-aligned.
+- The status bar shows only the failing tool's first line. CLOSE hides the
+  popup; the toolbar's ERROR button (visible while text is retained) reopens it.
+- A source LOAD or RESET whose host action returns compiler/linker diagnostics
+  opens the same popup. A plain one-line refusal (for example a missing
+  toolchain) stays in the status bar.
+- A successful BUILD, LOAD or RESET clears the retained text and hides ERROR.
+- The settings dialog's Apply & Reload reports a failed rebuild inside the
+  dialog (`settings_error`), not through this popup.

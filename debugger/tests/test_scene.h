@@ -26,13 +26,15 @@ public:
 
     bool choose_and_load(std::string& error) override {
         ++load_calls;
-        error = "LOAD is not available in the M0 shell";
+        error = load_error.empty() ? "LOAD is not available in the M0 shell"
+                                   : load_error;
         last_error = error;
         return false;
     }
     bool load_path(const std::string& path, std::string& error) override {
         (void)path;
-        error = "LOAD is not available in the M0 shell";
+        error = load_error.empty() ? "LOAD is not available in the M0 shell"
+                                   : load_error;
         last_error = error;
         return false;
     }
@@ -47,7 +49,8 @@ public:
     bool reload(std::string& error) override {
         ++reload_calls;
         if (!reload_ok) {
-            error = "RESET is not available in the M0 shell";
+            error = reload_error.empty() ? "RESET is not available in the M0 shell"
+                                         : reload_error;
             last_error = error;
             return false;
         }
@@ -338,6 +341,10 @@ public:
     int apply_calls = 0;
     SettingsLayer last_layer = SettingsLayer::User;
     bool reload_ok = true;
+    // The complete text a failed LOAD/BUILD returns. A multi-line value models
+    // the host combining its error with the compiler/linker output.
+    std::string load_error;
+    std::string reload_error;
 
     bool project_open_ok = true;
     std::string project_open_error;

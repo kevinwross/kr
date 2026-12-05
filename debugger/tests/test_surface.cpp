@@ -3212,3 +3212,203 @@ KRDBG_TEST(surface_project_editor_selects_a_target_for_overrides) {
         CHECK_EQ(kr232.output, std::string("out/kr232.img"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// Single-source BUILD ERROR popup. A failed BUILD/rebuild returns the host error
+// followed by the compiler/linker output; the status bar keeps one line and the
+// complete text lives in a read-only, word-wrapped, copyable popup.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view kBuildErrorText =
+    "krc failed\n"
+    "krc: main.cpp:3:5: error: unknown identifier 'value'\n"
+    "    value = 1;\n"
+    "    ^\n"
+    "note: declare 'value' before use\n"
+    "krld: unresolved symbol _start\n";
+
+std::string many_line_build_error() {
+    std::string text = "krc failed\n";
+    for (int line = 1; line <= 60; ++line) {
+        text += "krc: source.cpp:" + std::to_string(line) +
+                ":1: error: diagnostic line " + std::to_string(line) + "\n";
+    }
+    return text;
+}
+
+} // namespace
+
+KRDBG_TEST(surface_build_failure_opens_the_complete_error_popup) {
+    krdbg::test::TestScene scene(true);
+    scene.host.reload_ok = false;
+    scene.host.reload_error = std::string(kBuildErrorText);
+
+    click_rect(scene, scene.surface->layout().toolbar_build);
+    CHECK_EQ(scene.host.reload_calls, 1);
+
+    // The popup opens on the failed build and holds the complete text: the host
+    // error plus every compiler/linker line, with nothing clipped away.
+    CHECK(scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_text(), std::string(kBuildErrorText));
+    CHECK(scene.surface->build_error_text().find("unknown identifier") !=
+          std::string::npos);
+    CHECK(scene.surface->build_error_text().find("unresolved symbol _start") !=
+          std::string::npos);
+    const krdbg::Rect panel = scene.surface->layout().build_error_panel;
+    CHECK(panel.width > 400);
+    CHECK(scene.surface->layout().build_error_content.height > 100);
+    CHECK(scene.render_hash() != 0U);
+
+    // The status bar is short: the first line only, never the whole diagnostic.
+    CHECK_EQ(scene.surface->status_text(), std::string("krc failed"));
+    CHECK(scene.surface->status_text().find('\n') == std::string::npos);
+
+    // COPY puts the exact complete text on the platform clipboard.
+    click_rect(scene, scene.surface->layout().build_error_copy);
+    CHECK_EQ(scene.host.clipboard_writes, 1);
+    CHECK_EQ(scene.host.clipboard,
+             std::string(kBuildErrorText));
+    CHECK(scene.surface->build_error_notice().find("copied") !=
+          std::string::npos);
+    CHECK(scene.surface->build_error_visible());
+
+    // CLOSE hides the popup but keeps the text so ERROR can reopen it.
+    click_rect(scene, scene.surface->layout().build_error_close);
+    CHECK(!scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_text(), std::string(kBuildErrorText));
+    const krdbg::Rect error_button = scene.surface->layout().toolbar_error;
+    CHECK(!error_button.empty());
+    click_rect(scene, error_button);
+    CHECK(scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_scroll(), 0);
+    // Escape closes it again.
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->build_error_visible());
+}
+
+KRDBG_TEST(surface_build_error_popup_scrolls_without_losing_text) {
+    krdbg::test::TestScene scene(true);
+    const std::string text = many_line_build_error();
+    scene.host.reload_ok = false;
+    scene.host.reload_error = text;
+    click_rect(scene, scene.surface->layout().toolbar_build);
+    CHECK(scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_text(), text);
+
+    // One line per Up/Down, a page per PageUp/PageDown, Home/End at the ends.
+    CHECK_EQ(scene.surface->build_error_scroll(), 0);
+    CHECK(scene.send_key(krdbg::platform::key::Down));
+    CHECK_EQ(scene.surface->build_error_scroll(), 1);
+    CHECK(scene.send_key(krdbg::platform::key::Up));
+    CHECK_EQ(scene.surface->build_error_scroll(), 0);
+    CHECK(scene.send_key(krdbg::platform::key::PageDown));
+    const int after_page = scene.surface->build_error_scroll();
+    CHECK(after_page > 1);
+    CHECK(scene.send_key(krdbg::platform::key::PageUp));
+    CHECK_EQ(scene.surface->build_error_scroll(), 0);
+    CHECK(scene.send_key(krdbg::platform::key::End));
+    const int at_end = scene.surface->build_error_scroll();
+    CHECK(at_end > after_page);
+    CHECK(scene.send_key(krdbg::platform::key::Down));
+    CHECK_EQ(scene.surface->build_error_scroll(), at_end);
+    CHECK(scene.send_key(krdbg::platform::key::Up));
+    CHECK_EQ(scene.surface->build_error_scroll(), at_end - 1);
+    CHECK(scene.send_key(krdbg::platform::key::Home));
+    CHECK_EQ(scene.surface->build_error_scroll(), 0);
+
+    // The wheel scrolls the modal's own text instead of the panel behind it.
+    const krdbg::Rect content = scene.surface->layout().build_error_content;
+    CHECK(scene.wheel(content.x + content.width / 2,
+                      content.y + content.height / 2, -1));
+    CHECK_EQ(scene.surface->build_error_scroll(), 3);
+    CHECK(scene.wheel(content.x + content.width / 2,
+                      content.y + content.height / 2, 1));
+    CHECK_EQ(scene.surface->build_error_scroll(), 0);
+
+    // Scrolling never changes the retained text.
+    CHECK_EQ(scene.surface->build_error_text(), text);
+}
+
+KRDBG_TEST(surface_build_error_ctrl_c_copies_and_clipboard_failure_keeps_text) {
+    krdbg::test::TestScene scene(true);
+    scene.host.reload_ok = false;
+    scene.host.reload_error = std::string(kBuildErrorText);
+    click_rect(scene, scene.surface->layout().toolbar_build);
+    CHECK(scene.surface->build_error_visible());
+
+    // Ctrl+C is the shortcut form of COPY.
+    CHECK(scene.send_key('C', 0, true));
+    CHECK_EQ(scene.host.clipboard_writes, 1);
+    CHECK_EQ(scene.host.clipboard, std::string(kBuildErrorText));
+
+    // A host without a clipboard reports the failure and keeps the text.
+    scene.host.clipboard_write_ok = false;
+    click_rect(scene, scene.surface->layout().build_error_copy);
+    CHECK_EQ(scene.host.clipboard_writes, 2);
+    CHECK(scene.surface->build_error_notice().find("clipboard unavailable") !=
+          std::string::npos);
+    CHECK(scene.surface->build_error_visible());
+    CHECK_EQ(scene.surface->build_error_text(), std::string(kBuildErrorText));
+}
+
+KRDBG_TEST(surface_successful_build_never_opens_the_error_popup) {
+    krdbg::test::TestScene scene(true);
+    CHECK(scene.host.reload_ok);
+    click_rect(scene, scene.surface->layout().toolbar_build);
+    CHECK_EQ(scene.host.reload_calls, 1);
+    CHECK(!scene.surface->build_error_visible());
+    CHECK(scene.surface->build_error_text().empty());
+    CHECK(scene.surface->layout().toolbar_error.empty());
+
+    // A later successful rebuild clears the failure a previous build retained.
+    scene.host.reload_ok = false;
+    scene.host.reload_error = std::string(kBuildErrorText);
+    click_rect(scene, scene.surface->layout().toolbar_build);
+    CHECK(scene.surface->build_error_visible());
+    CHECK(!scene.surface->layout().toolbar_error.empty());
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->build_error_visible());
+    scene.host.reload_ok = true;
+    click_rect(scene, scene.surface->layout().toolbar_build);
+    CHECK(!scene.surface->build_error_visible());
+    CHECK(scene.surface->build_error_text().empty());
+    CHECK(scene.surface->layout().toolbar_error.empty());
+    CHECK(scene.surface->status_text().find("build") == std::string::npos);
+}
+
+KRDBG_TEST(surface_load_and_reset_open_the_popup_only_with_diagnostics) {
+    // A plain one-line LOAD refusal stays in the status bar.
+    krdbg::test::TestScene load_plain(true);
+    click_rect(load_plain, load_plain.surface->layout().toolbar_load);
+    CHECK(!load_plain.surface->build_error_visible());
+    CHECK_EQ(load_plain.surface->status_text(),
+             std::string("LOAD is not available in the M0 shell"));
+
+    // A source LOAD that returned compiler diagnostics opens the popup.
+    krdbg::test::TestScene load_diagnostics(true);
+    load_diagnostics.host.load_error =
+        "krc failed\nkrc: main.cpp:1:1: error: expected declaration\n";
+    click_rect(load_diagnostics, load_diagnostics.surface->layout().toolbar_load);
+    CHECK(load_diagnostics.surface->build_error_visible());
+    CHECK(load_diagnostics.surface->build_error_text().find(
+              "expected declaration") != std::string::npos);
+
+    // RESET rebuilds a source-origin program through the session's reload hook.
+    // Its diagnostics open the popup too; a plain refusal does not.
+    krdbg::test::TestScene reset_plain(true);
+    click_rect(reset_plain, reset_plain.surface->layout().toolbar_reset);
+    CHECK(!reset_plain.surface->build_error_visible());
+
+    krdbg::test::TestScene reset_diagnostics(true);
+    reset_diagnostics.session->set_reload(
+        [](krdbg::IDebugTarget&, std::string& error) {
+            error = "krc failed\nkrc: main.cpp:7:2: error: unknown type name 'x'\n";
+            return false;
+        });
+    click_rect(reset_diagnostics, reset_diagnostics.surface->layout().toolbar_reset);
+    CHECK(reset_diagnostics.surface->build_error_visible());
+    CHECK(reset_diagnostics.surface->build_error_text().find("unknown type name") !=
+          std::string::npos);
+}

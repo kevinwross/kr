@@ -554,6 +554,25 @@ KRDBG_TEST(golden_project_editor_build_log_matches_the_committed_hash) {
     expect_golden("project-editor-log.hash", scene.render_hash());
 }
 
+// The single-source BUILD ERROR popup: the complete compiler/linker output of a
+// failed BUILD is word-wrapped in a read-only card. The fake host returns a fixed
+// multi-line text, so the hash does not depend on an installed toolchain.
+KRDBG_TEST(golden_build_error_popup_matches_the_committed_hash) {
+    krdbg::test::TestScene scene(true);
+    scene.host.reload_ok = false;
+    scene.host.reload_error =
+        "krc failed\n"
+        "krc: main.cpp:3:5: error: unknown identifier 'value'\n"
+        "    value = 1;\n"
+        "    ^\n"
+        "note: declare 'value' before use\n"
+        "krld: unresolved symbol _start\n";
+    const krdbg::Rect build = scene.surface->layout().toolbar_build;
+    CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
+    CHECK(scene.surface->build_error_visible());
+    expect_golden("build-error.hash", scene.render_hash());
+}
+
 KRDBG_TEST(golden_project_editor_dirty_confirm_matches_the_committed_hash) {
     const std::filesystem::path root = golden_editor_folder();
     krdbg::test::TestScene scene(true);
