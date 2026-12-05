@@ -245,6 +245,11 @@ void Win32Window::present(const Canvas& canvas) {
     pixels_ = canvas.pixels();
     if (hwnd_ != nullptr) {
         InvalidateRect(hwnd_, nullptr, FALSE);
+        // A project build runs on the UI thread and asks the surface to repaint
+        // from inside the build callback. InvalidateRect alone queues WM_PAINT,
+        // which cannot be delivered until the build returns, so the button and
+        // progress line would only flash at the end. Paint the retained frame now.
+        UpdateWindow(hwnd_);
     }
 }
 
