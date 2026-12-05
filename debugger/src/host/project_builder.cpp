@@ -1228,6 +1228,9 @@ bool execute_compiles(const ProjectBuildPlan& plan,
         if (cached) {
             continue;
         }
+        if (progress) {
+            progress("compiling " + command.unit + "\n");
+        }
         std::string failure;
         if (!run_command(command.argv, root, executed, log, failure, progress)) {
             error = "krc failed to compile \"" + command.unit + "\"";
@@ -1253,6 +1256,7 @@ bool execute_link(const ProjectBuildPlan& plan,
         // it succeeds, so a transient undefined-symbol probe does not flash a
         // failure in the BUILD LOG before the successful retry replaces it.
         if (progress) {
+            progress("linking " + plan.image.filename().generic_string() + "\n");
             progress("> " + display_command(command.argv) + "\n");
         }
         const std::size_t log_start = log.size();
@@ -1314,6 +1318,9 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
                            profile_it->second.defines, settings.include_paths,
                            far_calls);
         append_compile_arguments(argv, source, object);
+        if (options.progress) {
+            options.progress("compiling " + unit + "\n");
+        }
         std::string failure;
         if (!run_command(argv, fs::path(location.root), executed, log,
                          failure, options.progress)) {
@@ -1381,6 +1388,9 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
                            profile_it->second.defines, settings.include_paths,
                            true);
         append_compile_arguments(argv, source, object);
+        if (options.progress) {
+            options.progress("compiling " + unit + "\n");
+        }
         std::string failure;
         if (!run_command(argv, fs::path(location.root), executed, log,
                          failure, options.progress)) {
@@ -1412,6 +1422,10 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     }
     if (!plan.source_root.empty()) {
         link.push_back("--source-root=" + plan.source_root);
+    }
+    if (options.progress) {
+        options.progress("linking " + plan.image.filename().generic_string() +
+                         "\n");
     }
     std::string failure;
     if (!run_command(link, fs::path(location.root), executed, log, failure,

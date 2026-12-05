@@ -3136,12 +3136,14 @@ KRDBG_TEST(surface_project_editor_build_reports_live_progress_and_highlight) {
     open_editor_from_toolbar(scene);
     click_editor_tab(scene, 4);
     scene.host.next_build_progress = {
+        "compiling main.c\n",
         "> krc -c --target=kr32 main.c\n",
         "compiled main.c\n",
     };
     int repaints = 0;
     bool saw_running = false;
     bool saw_command = false;
+    bool saw_unit_status = false;
     scene.surface->set_repaint_callback([&]() {
         ++repaints;
         if (scene.surface->project_editor_build_running()) {
@@ -3151,12 +3153,17 @@ KRDBG_TEST(surface_project_editor_build_reports_live_progress_and_highlight) {
                 "> krc -c --target=kr32 main.c") != std::string::npos) {
             saw_command = true;
         }
+        if (scene.surface->project_editor_build_status().find(
+                "compiling main.c") != std::string::npos) {
+            saw_unit_status = true;
+        }
     });
 
     click_rect(scene, scene.surface->layout().project_editor_build);
     CHECK(repaints > 0);
     CHECK(saw_running);
     CHECK(saw_command);
+    CHECK(saw_unit_status);
     CHECK(!scene.surface->project_editor_build_running());
     CHECK(scene.surface->project_editor_build_status().find("building:") ==
           std::string::npos);

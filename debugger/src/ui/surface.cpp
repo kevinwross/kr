@@ -1215,6 +1215,10 @@ struct DebuggerSurface::Impl {
     void project_editor_run_build(bool clean, bool all_targets);
     // Repaint through the windowed host's installed callback, if any.
     void repaint_now();
+    // Append one build-progress chunk and update the one-line status. A full
+    // command line is kept in the log but does not replace the readable unit
+    // label (`compiling game.cpp`, `linking image.kr32`) in the status line.
+    void project_editor_apply_progress(std::string_view progress);
     // --- BUILD/SETTINGS ERROR popup -----------------------------------------
     // A failed single-source build (or a source LOAD/RESET rebuild that returned
     // compiler/linker diagnostics) retains its complete text here, keeps the
@@ -5494,6 +5498,40 @@ void DebuggerSurface::Impl::repaint_now() {
     }
 }
 
+void DebuggerSurface::Impl::project_editor_apply_progress(
+    std::string_view progress) {
+    if (progress.empty()) {
+        return;
+    }
+    editor.build_log.append(progress);
+    if (editor.build_log.back() != '\n') {
+        editor.build_log.push_back('\n');
+    }
+    std::string_view tail = progress;
+    while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
+        tail.remove_suffix(1);
+    }
+    const std::size_t line_start = tail.find_last_of("\r\n");
+    const std::string_view last =
+        line_start == std::string_view::npos ? tail : tail.substr(line_start + 1);
+    if (last.empty()) {
+        return;
+    }
+    // Command lines are complete in the log; the status line keeps the
+    // preceding `compiling <unit>` / `linking <image>` label readable.
+    if (last.rfind("> ", 0) == 0) {
+        recompute_layout();
+        repaint_now();
+        return;
+    }
+    const bool external =
+        editor.build_action == ProjectEditorState::BuildAction::External;
+    editor.build_status =
+        (external ? "external: " : "building: ") + std::string(last);
+    recompute_layout();
+    repaint_now();
+}
+
 void DebuggerSurface::Impl::project_editor_run_build(bool clean,
                                                      bool all_targets) {
     if (editor.editing) {
@@ -5540,30 +5578,10 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
     recompute_layout();
     repaint_now();
 
-    host->set_project_build_progress([this](std::string_view progress) {
-        if (progress.empty()) {
-            return;
-        }
-        editor.build_log.append(progress);
-        if (editor.build_log.back() != '\n') {
-            editor.build_log.push_back('\n');
-        }
-        // The status line names what just happened, using the last non-empty
-        // line of the progress chunk (a command or its final output line).
-        std::string_view tail = progress;
-        while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
-            tail.remove_suffix(1);
-        }
-        const std::size_t line_start = tail.find_last_of("\r\n");
-        const std::string_view last =
-            line_start == std::string_view::npos ? tail
-                                                 : tail.substr(line_start + 1);
-        if (!last.empty()) {
-            editor.build_status = "building: " + std::string(last);
-        }
-        recompute_layout();
-        repaint_now();
-    });
+    host->set_project_build_progress(
+        [this](std::string_view progress) {
+            project_editor_apply_progress(progress);
+        });
 
     std::vector<ProjectBuildStatus> results;
     std::string error;
@@ -5965,28 +5983,10 @@ void DebuggerSurface::Impl::project_editor_run_external_build() {
     editor.build_status = "external: building " + target + "...";
     recompute_layout();
     repaint_now();
-    host->set_project_build_progress([this](std::string_view progress) {
-        if (progress.empty()) {
-            return;
-        }
-        editor.build_log.append(progress);
-        if (editor.build_log.back() != '\n') {
-            editor.build_log.push_back('\n');
-        }
-        std::string_view tail = progress;
-        while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
-            tail.remove_suffix(1);
-        }
-        const std::size_t line_start = tail.find_last_of("\r\n");
-        const std::string_view last =
-            line_start == std::string_view::npos ? tail
-                                                 : tail.substr(line_start + 1);
-        if (!last.empty()) {
-            editor.build_status = "external: " + std::string(last);
-        }
-        recompute_layout();
-        repaint_now();
-    });
+    host->set_project_build_progress(
+        [this](std::string_view progress) {
+            project_editor_apply_progress(progress);
+        });
     std::vector<ProjectBuildStatus> results;
     std::string error;
     const bool ok = host->build_project_external(editor.draft, editor.location,
