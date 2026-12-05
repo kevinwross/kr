@@ -226,7 +226,7 @@ private:
         options.source_root = debugger_.source_root.empty()
                                   ? krdbg::embed::project_root()
                                   : debugger_.source_root;
-        options.source_root_set = true;
+        options.source_root_set = debugger_.source_root_set;
         options.image = image_path_;
         options.load = debugger_.load;
         options.break_line = debugger_.break_line;

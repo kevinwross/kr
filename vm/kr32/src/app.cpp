@@ -254,7 +254,7 @@ private:
         options.source_root = debugger_.source_root.empty()
                                   ? krdbg::embed::project_root()
                                   : debugger_.source_root;
-        options.source_root_set = true;
+        options.source_root_set = debugger_.source_root_set;
         options.embedded_os = image_path_ == "os";
         options.image = image_path_ == "os" ? std::string{} : image_path_;
         options.load = debugger_.load;
