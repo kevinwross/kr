@@ -887,6 +887,10 @@ KRDBG_TEST(project_builder_kr232_full_runtime_retry_recompiles_crt0_wide) {
     CHECK(!code);
     CHECK(fs::file_size(built.image, code) > 0U);
     CHECK(!code);
+    // The package-runtime probe is an internal fallback. A successful
+    // full-runtime link must not leave its undefined-symbol failure in the
+    // log the Build tab presents as the result.
+    CHECK(built.log.find("undefined symbol") == std::string::npos);
 }
 
 KRDBG_TEST(project_builder_runs_a_confirmed_external_command_with_placeholders) {

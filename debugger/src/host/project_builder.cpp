@@ -1556,8 +1556,14 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
     if (!check_link_inputs(result.plan, result.error)) {
         return result;
     }
+    const std::size_t link_log_start = result.log.size();
     if (!execute_link(result.plan, result.commands, result.log, result.error)) {
         const std::string original_error = result.error;
+        // The minimal kr232 package runtime may lack a libc symbol the program
+        // needs (strcpy is the common case). The full-runtime retry below is an
+        // internal fallback; its successful link is the build's result, so do
+        // not leave the failed probe in the user-visible BUILD log.
+        const std::size_t failed_probe_log_end = result.log.size();
         result.artifacts = result.plan.artifacts;
         // The kr232 retry recompiles the planned units with wide calls, so the
         // objects no longer match a manifest's narrow-call keys. Discard it before
@@ -1576,6 +1582,9 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
                 result.error += "\nfull-runtime retry failed: " + retry_error;
             }
             return result;
+        }
+        if (failed_probe_log_end >= link_log_start) {
+            result.log.erase(link_log_start, failed_probe_log_end - link_log_start);
         }
         // The retry wrote the image; the first link's failure is history.
         result.error.clear();
