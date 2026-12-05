@@ -1,6 +1,7 @@
 #include <kr232/machine.h>
 
 #include <krcm/display/display_service.h>
+#include <krcm/memory/bulk.h>
 
 #include "host_fs.h"
 
@@ -689,6 +690,70 @@ StepResult Machine::execute(const Decoded& d) {
                                 }
                             }
                             regs_[2] = static_cast<std::uint32_t>(status);
+                            return retired;
+                        }
+                        case 6: {  // memory: the family SYS 6 hypercall (krcm/docs/memory-abi.md)
+                            // The block is six 32-bit words and the call carries its exact
+                            // byte length; another shape is rejected rather than half-read.
+                            // Every check runs before the host helper, so a malformed
+                            // request leaves guest memory untouched.
+                            constexpr std::uint32_t kMemoryBlockBytes = 24;
+                            constexpr std::uint32_t kMemoryWords = 6;
+                            const std::uint32_t block = regs_[2];
+                            const std::uint32_t length = regs_[3];
+                            if (length != kMemoryBlockBytes ||
+                                !memory_.contains(block, kMemoryBlockBytes)) {
+                                regs_[2] = kRefused;
+                                return retired;
+                            }
+                            std::uint32_t words[kMemoryWords] = {};
+                            for (std::uint32_t word_index = 0; word_index < kMemoryWords;
+                                 ++word_index) {
+                                if (memory_.read32(block + word_index * 4u,
+                                                   words[word_index]) != Access::Ok) {
+                                    regs_[2] = kRefused;
+                                    return retired;
+                                }
+                            }
+                            const auto operation =
+                                static_cast<krcm::memory::Operation>(words[0]);
+                            const std::uint32_t destination = words[1];
+                            const std::uint32_t source = words[2];
+                            const std::uint32_t count = words[3];
+                            const std::uint32_t value = words[4];
+                            const std::uint32_t element_size = words[5];
+                            const bool fill = operation == krcm::memory::Operation::Fill;
+                            // Copy and move ignore the fill unit; a fill's unit must be
+                            // one the host can repeat.
+                            if (!krcm::memory::valid_operation(operation) ||
+                                (fill && !krcm::memory::valid_element_size(element_size))) {
+                                regs_[2] = kRefused;
+                                return retired;
+                            }
+                            // A zero count touches nothing, so an arbitrary address is
+                            // acceptable then, matching the guest kernel's range rule.
+                            const auto range_ok = [this](std::uint32_t base,
+                                                         std::uint32_t bytes) {
+                                return bytes == 0 || memory_.contains(base, bytes);
+                            };
+                            if (!range_ok(destination, count) ||
+                                (!fill && !range_ok(source, count))) {
+                                regs_[2] = kRefused;
+                                return retired;
+                            }
+                            // Both ranges are inside RAM; the aperture, device window and
+                            // unbacked rows were refused above, so the flat buffer is safe.
+                            if (count != 0) {
+                                auto* destination_bytes = memory_.host_bytes(destination);
+                                if (fill) {
+                                    krcm::memory::fill_bytes(destination_bytes, value, count,
+                                                             element_size);
+                                } else {
+                                    krcm::memory::copy_bytes(
+                                        destination_bytes, memory_.host_bytes(source), count);
+                                }
+                            }
+                            regs_[2] = count;
                             return retired;
                         }
                         case 35:  // open(path R2, flags R3)

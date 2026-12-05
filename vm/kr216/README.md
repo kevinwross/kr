@@ -72,9 +72,10 @@ cmake --build --preset linux-gcc-debug
 ctest --preset linux-gcc-debug
 ```
 
-With the guest rows enabled the suite is **85 tests**: the instruction/encoding/frame/trap/FP/fuzz
-suites, the `krvm surface 1` CLI rows, guest programs compiled by `krc` and run on the
-emulator, the exception and container programs, and the display rows.
+With the guest rows enabled the tree's gate registers **94** `kr216_` rows: the
+instruction/encoding/frame/trap/FP/fuzz suites, the `krvm surface 1` CLI rows, guest
+programs compiled by `krc` and run on the emulator (including the SYS 6 memory
+hypercall), the exception and container programs, and the display rows.
 
 ## Build and run a C++ program
 

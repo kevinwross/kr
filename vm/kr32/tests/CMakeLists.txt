@@ -92,6 +92,7 @@ kr32_add_test_image(strings_c ${PROJECT_SOURCE_DIR}/examples/strings.c FALSE)
 kr32_add_test_image(binarytree_c ${PROJECT_SOURCE_DIR}/examples/binarytree.c FALSE)
 kr32_add_test_image(fileio_c ${PROJECT_SOURCE_DIR}/examples/fileio.c FALSE)
 kr32_add_test_image(bulk_memory_c ${PROJECT_SOURCE_DIR}/tests/fixtures/bulk_memory.c FALSE)
+kr32_add_test_image(memory_shape ${PROJECT_SOURCE_DIR}/tests/fixtures/memory_shape.c FALSE)
 kr32_add_test_image(display_guest ${PROJECT_SOURCE_DIR}/tests/fixtures/display_guest.c FALSE)
 kr32_add_test_image(display_input ${PROJECT_SOURCE_DIR}/tests/fixtures/display_input.c FALSE)
 kr32_add_test_image(display_keys ${PROJECT_SOURCE_DIR}/tests/fixtures/display_keys.c FALSE)
@@ -331,6 +332,19 @@ add_test(NAME kr32_run_c_bulk_memory
             --display null --max-steps 300000)
 set_tests_properties(kr32_run_c_bulk_memory PROPERTIES
     PASS_REGULAR_EXPRESSION "bulk: ok")
+
+# The family memory shape (SYS 61, krcm/docs/memory-abi.md): memcpy, memmove and
+# memset make one host hypercall at every size, including sizes below the
+# retired inline threshold. The frame calls and the repeated small calls would
+# need more than half a million guest instructions as byte loops, so the
+# 400,000-step cap fails a runtime that loops in the guest.
+add_test(NAME kr32_run_c_memory_shape
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/memory_shape.kr32|--display|null|--max-steps|400000"
+        -DEXPECT_EXIT=0
+        "-DSTDOUT_CONTAINS=memory: ok"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 add_test(NAME kr32_host_smoke
     COMMAND ${CMAKE_COMMAND}

@@ -48,8 +48,9 @@ int main(void) {
         return 1;
     }
 
-    /* memcpy/memset are above the runtime's inline threshold, so these are the
-       host mem_copy/mem_fill calls and cost the guest almost nothing. */
+    /* memcpy and memset are the family memory shape (SYS 61): one host
+       hypercall at every size, so these cost the guest almost nothing. The
+       direct sys_mem_* calls below exercise the deprecated raw 77/78 services. */
     memset(source, 0xA5, FRAME_BYTES);
     memcpy(destination, source, FRAME_BYTES);
     if (!frame_is_constant(destination, 0xA5)) {
@@ -78,7 +79,7 @@ int main(void) {
     }
     puts("bulk: memmove ok");
 
-    /* A 4-byte pattern fill is one host call too. */
+    /* The deprecated raw fill service still repeats a 4-byte pattern. */
     memset(source, 0, 64);
     if (sys_mem_fill(source, 0x11223344U, 64, 4) != 64) {
         puts("bulk: FAILED word fill");

@@ -400,7 +400,8 @@ void Session::install_syscall_handler() {
         if (vector == file_dialog::Vector) {
             return host_.handle(current, vector);
         }
-        if (vector == vm::syscall::MemCopy || vector == vm::syscall::MemFill) {
+        if (vector == vm::syscall::Memory || vector == vm::syscall::MemCopy ||
+            vector == vm::syscall::MemFill) {
             return host_.handle(current, vector);
         }
         if (vector == 42) {

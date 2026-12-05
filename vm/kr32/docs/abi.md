@@ -638,12 +638,14 @@ address-ordered free-list allocator over `__heap_start..__heap_end`, with
 best-fit allocation and bidirectional coalescing; the libc and its allocator are
 krc's, documented in KRCompiler `docs/krc-user-manual.md`.
 
-Sizes of 64 bytes or more in `memcpy`, `memmove`, and `memset` use the host
-bulk-memory services (`SYSCALL` vectors 77/78, [host.md](host.md)): the host
-validates the caller's whole virtual range through the emulated MMU before it
-moves a byte, so a rejected range changes nothing, and copy keeps `memmove`
-semantics. Smaller sizes stay an inline byte loop. `sys_mem_copy` and
-`sys_mem_fill` are the direct wrappers when a caller needs the error result.
+`memcpy`, `memmove` and `memset` are the family memory hypercall shape
+(`../../krcm/docs/memory-abi.md`): each builds the same six-word request block
+and makes one SYS 61 host call, at every size, so the guest never loops over the
+range. The host validates the block and the caller's whole virtual range through
+the emulated MMU before it moves a byte, so a rejected range changes nothing, and
+copy and move keep `memmove` semantics. `sys_mem_copy` and `sys_mem_fill` remain
+the deprecated raw wrappers over vectors 77/78 for a caller that needs the error
+result ([host.md](host.md)).
 
 The C++ runtime adds `operator new`/`delete`, constructor/destructor array
 helpers, `__cxa_atexit`, `__cxa_guard_acquire`/`__cxa_guard_release`,

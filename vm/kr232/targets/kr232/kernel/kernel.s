@@ -1,11 +1,12 @@
 ; kr232 kernel: install the vectors, enter the user program, and serve its calls.
 ;
 ; The table is the one kr232-devices.md ?14 records: 0 exit, 1 write, 2 read,
-; 16 fill_rect, 17 flip, 18 copy_rect, 19 draw_line, 20 draw_text, 21 upload,
-; 25 blit_copy, 26 blit_fill. Calls that need more than four arguments take a
-; pointer to a word block in user memory -- one command block through SYSCALL,
-; as ?11.1 says; the two blitter calls take their arguments directly because
-; they are three and four words.
+; 6 memory, 16 fill_rect, 17 flip, 18 copy_rect, 19 draw_line, 20 draw_text,
+; 21 upload, 25 blit_copy, 26 blit_fill. Calls that need more than four arguments
+; take a pointer to a word block in user memory -- one command block through
+; SYSCALL, as ?11.1 says; blit_copy and blit_fill take their arguments directly
+; because they are three and four words, and SYS 6 passes a six-word request
+; block with its exact byte length.
 ;
 ; Standard input and output are the host text display (kr232-devices.md ?7): write
 ; stores characters on the terminal page and read asks the emulator for display
@@ -37,6 +38,9 @@ syscall_handler:
   ld r8, #2
   cmp r7, r8
   beq read_call
+  ld r8, #6
+  cmp r7, r8
+  beq memory_call
   ld r8, #16
   cmp r7, r8
   beq fill_call
@@ -182,6 +186,61 @@ read_call:
   mov r3, r2             ; validated user buffer
   ld r2, #0              ; descriptor 0, the display input
   ld r7, #2
+  sys
+  iret
+
+memory_call:
+  ; SYS 6, the family memory hypercall (krcm/docs/memory-abi.md): R2 points at
+  ; the six-word request block and R3 is its byte length. The host performs the
+  ; operation, but it acts with kernel privilege, so every user pointer is
+  ; validated here first: the block and both ranges must be user RAM, and a fill
+  ; unit must be 1, 2 or 4 bytes. A refused call answers -1 and moves nothing.
+  ld r8, #24
+  cmp r3, r8
+  bne bad_argument
+  ld r8, #user_low
+  ld r8, [r8]
+  cmp r2, r8
+  bcc bad_argument
+  mov r8, r2
+  add r8, #24
+  cmp r8, r2             ; a wrapped sum lands below the block
+  bcc bad_argument
+  ld r10, #user_high
+  ld r10, [r10]
+  cmp r8, r10
+  bhi bad_argument
+  ; The block is readable user memory; the operation decides which ranges matter.
+  ld r8, [r2]            ; operation: 0 copy, 1 move, 2 fill
+  ld r9, #3
+  cmp r8, r9
+  bcs bad_argument
+  ld r6, [r2+12]         ; count
+  ld r8, [r2+4]          ; destination
+  call user_range_valid
+  cmp r9, #0
+  beq bad_argument
+  ld r8, [r2]            ; operation again: copy/move also check the source
+  cmp r8, #2
+  beq memory_element_size
+  ld r8, [r2+8]          ; source
+  call user_range_valid
+  cmp r9, #0
+  beq bad_argument
+  jmp memory_forward
+memory_element_size:
+  ld r8, [r2+20]         ; fill unit: 1, 2 or 4 bytes
+  ld r9, #1
+  cmp r8, r9
+  beq memory_forward
+  ld r9, #2
+  cmp r8, r9
+  beq memory_forward
+  ld r9, #4
+  cmp r8, r9
+  bne bad_argument
+memory_forward:
+  ; The host validates the request again in its own address model.
   sys
   iret
 
@@ -419,6 +478,32 @@ submit:
   st [r8+36], r9
   ld r2, [r8+40]         ; STATUS
   iret
+
+user_range_valid:
+  ; R8 = base address, R6 = byte count; answers R9 = 1 when the whole range is
+  ; user RAM and 0 when it is not. A zero count touches nothing, so it is always
+  ; in range and the base may be an arbitrary address. Clobbers R5, R9 and R10;
+  ; the caller's base and count survive.
+  ld r9, #0
+  cmp r6, #0
+  beq user_range_ok
+  mov r5, r8
+  add r5, r6
+  cmp r5, r8             ; a wrapped sum lands below the base
+  bcc user_range_done
+  ld r10, #user_low
+  ld r10, [r10]
+  cmp r8, r10
+  bcc user_range_done
+  ld r10, #user_high
+  ld r10, [r10]
+  cmp r5, r10
+  bhi user_range_done
+user_range_ok:
+  ld r9, #1
+user_range_done:
+  ret
+
 .data
 user_low:
   .word 0x08000000

@@ -1,22 +1,33 @@
-/* Exercises the kernel-mode runtime's blitter-backed memcpy/memset/memmove.
+/* Exercises the blitter page as a graphics device from a kernel-mode image.
  *
- * A kernel-mode image runs without the kr232 kernel, so it cannot SYSCALL: the
- * runtime programs the kernel-only blitter page directly. The row that runs this
- * image keeps a low --max-steps budget, and a frame-sized byte loop would blow
- * it, so passing is evidence the host blitter moved the frame. The exit status
- * is a failure bitmask so a failure names the case that lied.
+ * A kernel-mode image runs without the kr232 kernel, so it cannot SYSCALL; it
+ * programs page 11 directly. The blitter is the graphics byte mover and no longer
+ * backs the C library's memory functions (those are the family SYS 6 hypercall,
+ * covered by kernel-memory.c). The row that runs this image keeps a low
+ * --max-steps budget and moves a frame, so passing is evidence the host blitter
+ * performed the move. The exit status is a failure bitmask so a failure names the
+ * case that lied.
  */
-void* memcpy(void* destination, const void* source, unsigned count);
-void* memmove(void* destination, const void* source, unsigned count);
-void* memset(void* destination, int value, unsigned count);
+#define BLIT_SRC (*(volatile unsigned int*)0xFFF0B000u)
+#define BLIT_DST (*(volatile unsigned int*)0xFFF0B004u)
+#define BLIT_LEN (*(volatile unsigned int*)0xFFF0B008u)
+#define BLIT_VALUE (*(volatile unsigned int*)0xFFF0B00Cu)
+#define BLIT_CONTROL (*(volatile unsigned int*)0xFFF0B010u)
+#define BLIT_STATUS (*(volatile unsigned int*)0xFFF0B014u)
+
+#define BLIT_DONE 1u
+#define BLIT_ERROR 2u
 
 /* Kernel RAM above the image and below the kernel stack: 0x00000100-0x07FFFFFF. */
 #define SCRATCH_A ((unsigned char*)0x04000000u)
 #define SCRATCH_B ((unsigned char*)0x05000000u)
 #define FRAME_BYTES (800u * 600u * 4u)   /* one 800x600 surface */
+#define WORD_BYTES 16u
 
 static unsigned char small[32];
 static int failures;
+
+static const unsigned char word_bytes[4] = {0x44, 0x33, 0x22, 0x11};
 
 static void expect(int condition, int bit) {
     if (!condition) {
@@ -32,40 +43,51 @@ static void write_byte(unsigned address, unsigned value) {
     *((volatile unsigned char*)address) = (unsigned char)value;
 }
 
-int main(void) {
-    /* memset above the threshold fills the whole frame and nothing past it. */
-    write_byte((unsigned)(SCRATCH_A + FRAME_BYTES), 0x77);
-    expect(memset(SCRATCH_A, 0x3C, FRAME_BYTES) == SCRATCH_A, 0);
-    expect(read_byte((unsigned)SCRATCH_A) == 0x3C, 0);
-    expect(read_byte((unsigned)(SCRATCH_A + FRAME_BYTES - 1)) == 0x3C, 0);
-    expect(read_byte((unsigned)(SCRATCH_A + FRAME_BYTES / 2)) == 0x3C, 0);
-    expect(read_byte((unsigned)(SCRATCH_A + FRAME_BYTES)) == 0x77, 0);
+static unsigned blit_copy(unsigned destination, unsigned source, unsigned length) {
+    BLIT_SRC = source;
+    BLIT_DST = destination;
+    BLIT_LEN = length;
+    BLIT_CONTROL = 1u;  /* start, copy, 1-byte units */
+    return BLIT_STATUS;
+}
 
-    /* memcpy above the threshold moves the frame and stops at its end. */
+static unsigned blit_fill(unsigned destination, unsigned value, unsigned length,
+                          unsigned unit) {
+    BLIT_DST = destination;
+    BLIT_LEN = length;
+    BLIT_VALUE = value;
+    BLIT_CONTROL = 1u | 2u | ((unit == 4u) ? 8u : (unit == 2u) ? 4u : 0u);
+    return BLIT_STATUS;
+}
+
+int main(void) {
+    /* A frame fill and copy: sentinels around both stay, the middle is moved. */
     write_byte((unsigned)(SCRATCH_B - 1), 0x98);
     write_byte((unsigned)(SCRATCH_B + FRAME_BYTES), 0x99);
-    expect(memcpy(SCRATCH_B, SCRATCH_A, FRAME_BYTES) == SCRATCH_B, 1);
-    expect(read_byte((unsigned)SCRATCH_B) == 0x3C, 1);
-    expect(read_byte((unsigned)(SCRATCH_B + FRAME_BYTES - 1)) == 0x3C, 1);
-    expect(read_byte((unsigned)(SCRATCH_B + 12345)) == 0x3C, 1);
-    expect(read_byte((unsigned)(SCRATCH_B - 1)) == 0x98, 1);
-    expect(read_byte((unsigned)(SCRATCH_B + FRAME_BYTES)) == 0x99, 1);
+    expect((blit_fill((unsigned)SCRATCH_A, 0x3C, FRAME_BYTES, 1) & BLIT_DONE) != 0, 0);
+    expect((blit_copy((unsigned)SCRATCH_B, (unsigned)SCRATCH_A, FRAME_BYTES) &
+            BLIT_DONE) != 0, 0);
+    expect(read_byte((unsigned)SCRATCH_B) == 0x3C, 0);
+    expect(read_byte((unsigned)(SCRATCH_B + FRAME_BYTES - 1)) == 0x3C, 0);
+    expect(read_byte((unsigned)(SCRATCH_B + FRAME_BYTES / 2)) == 0x3C, 0);
+    expect(read_byte((unsigned)(SCRATCH_B + 12345)) == 0x3C, 0);
+    expect(read_byte((unsigned)(SCRATCH_B - 1)) == 0x98, 0);
+    expect(read_byte((unsigned)(SCRATCH_B + FRAME_BYTES)) == 0x99, 0);
 
-    /* memmove above the threshold shifts an overlapping frame upwards. */
-    write_byte((unsigned)SCRATCH_B, 0x01);
-    write_byte((unsigned)(SCRATCH_B + FRAME_BYTES - 1), 0x02);
-    expect(memmove(SCRATCH_B + 1, SCRATCH_B, FRAME_BYTES - 1) == SCRATCH_B + 1, 2);
-    expect(read_byte((unsigned)SCRATCH_B) == 0x01, 2);
-    expect(read_byte((unsigned)(SCRATCH_B + 1)) == 0x01, 2);
-    expect(read_byte((unsigned)(SCRATCH_B + FRAME_BYTES - 1)) == 0x3C, 2);
+    /* A 4-byte fill repeats the pattern little-endian. */
+    expect((blit_fill((unsigned)small, 0x11223344, WORD_BYTES, 4) & BLIT_DONE) != 0, 1);
+    for (unsigned i = 0; i < WORD_BYTES; ++i) {
+        expect(small[i] == word_bytes[i & 3u], 1);
+    }
 
-    /* Below the threshold the inline loops still run. */
-    expect(memset(small, 0x66, 8) == small, 3);
-    expect(small[0] == 0x66 && small[7] == 0x66 && small[8] == 0, 3);
-    expect(memcpy(small + 8, small, 8) == small + 8, 3);
-    expect(small[8] == 0x66 && small[15] == 0x66, 3);
-    expect(memmove(small + 1, small, 8) == small + 1, 3);
-    expect(small[0] == 0x66 && small[1] == 0x66, 3);
+    /* A descriptor outside backed RAM sets ERROR and moves nothing. */
+    write_byte((unsigned)small, 0x77);
+    expect((blit_copy((unsigned)small, 0x0u, 16) & BLIT_ERROR) != 0, 2);
+    expect(read_byte((unsigned)small) == 0x77, 2);
+
+    /* A zero-length move is a successful no-op. */
+    expect((blit_copy((unsigned)small, (unsigned)small, 0) & BLIT_DONE) != 0, 3);
+    expect(read_byte((unsigned)small) == 0x77, 3);
 
     return failures;
 }

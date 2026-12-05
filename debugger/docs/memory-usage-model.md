@@ -113,7 +113,7 @@ Loaded values from the committed fixtures (hex, `used/reserved`):
 
 | Span | `m3.kr32` | `session.kr216` | `session.kr232` |
 |---|---|---|---|
-| code | 26C/26C | 25E/35F | 523/61F |
+| code | 26C/26C | 268/369 | 523/61F |
 | rodata | — | 4/4 | — |
 | data | 2C/2C | 2/2 | 4/4 |
 | bss | — | 4/4 | — |

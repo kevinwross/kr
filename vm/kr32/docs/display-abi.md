@@ -14,14 +14,16 @@ owns the grid, the cursor, the line editor and the input queues.
 
 ## 1. Why SYS 60
 
-KR32 `SYSCALL #vec` accepts `vec` 32–255. The host-service layout (`host.md`) is: 32–43
-(exit, console, files, time, arguments), 44–50 (thread/futex services, `vm::ClusterHost`),
-51 (file dialog) and 52–59 (filesystem and descriptor calls); 77–78 are bulk memory. The
-kr32OS kernel owns 64–79 for its own system calls (64–76 kernel calls, 77–78 the host
-bulk-memory services, 79 the kernel-mediated display entry described in §4). Vectors
-60–63 are unassigned host-service slots, and 60 is reserved for the whole display family
-so no kernel vector or future thread service collides with it. It is one vector for every
-command; no command has a vector of its own.
+KR32 `SYSCALL #vec` accepts `vec` 32–255, except that an installed host handler
+may claim a lower vector (SYS 61 is the family memory hypercall). The host-service
+layout (`host.md`) is: 32–43 (exit, console, files, time, arguments), 44–50
+(thread/futex services, `vm::ClusterHost`), 51 (file dialog) and 52–59 (filesystem
+and descriptor calls); 77–78 are the raw bulk memory services. The kr32OS kernel
+owns 64–79 for its own system calls (64–76 kernel calls, 77–78 the host
+bulk-memory services, 79 the kernel-mediated display entry described in §4).
+Vectors 60–63 are unassigned host-service slots, and 60 is reserved for the whole
+display family so no kernel vector or future thread service collides with it. It
+is one vector for every command; no command has a vector of its own.
 
 The family number is per VM: kr216 and kr232 use SYS 5, kr32 uses SYS 60 because its
 ISA and host-service layout differ. The command numbers inside the family do not change

@@ -204,6 +204,19 @@ public:
                                    std::uint32_t element_size,
                                    std::uint32_t count);
 
+    // The host bytes behind [address, address + count) when every page of the
+    // range identity-maps into RAM in the current address space, or nullptr
+    // otherwise. The caller must already have validated the range for the
+    // access it intends (valid_virtual_range); this method only proves the
+    // range can be reached through the RAM image instead of page by page. A
+    // caller that stores through the pointer calls note_host_write() so the
+    // reservation and write generation match a guest store.
+    [[nodiscard]] std::uint8_t* identity_ram_bytes(std::uint32_t address,
+                                                   std::uint32_t count);
+    // Completes a write performed through identity_ram_bytes(): drops any
+    // reservation and advances the write generation.
+    void note_host_write();
+
     // True when every byte of [address, address + count) is mapped for a load
     // (write == false) or a store, without touching memory. A host device that
     // receives a guest pointer uses this before it acts on the range, so a bad

@@ -17,3 +17,21 @@ __kr232_syscall:
   pop r9
   pop r8
   ret
+
+; SYS 6, the family memory hypercall (krcm/docs/memory-abi.md): R2 = request
+; block, R3 = block byte length, R2 = byte count or a negative status on return.
+; The C library's memcpy/memmove/memset build the block; the kernel validates the
+; block and both guest ranges against user RAM before it forwards the call, and
+; the host validates it again before it changes anything. The kernel uses r8-r10,
+; which this ABI treats as callee-saved, so the stub saves them.
+.globl __krc_memory_request
+__krc_memory_request:
+  push r8
+  push r9
+  push r10
+  ld r7, #6              ; the memory hypercall
+  syscall
+  pop r10
+  pop r9
+  pop r8
+  ret

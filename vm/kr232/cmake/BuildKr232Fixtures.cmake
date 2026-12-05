@@ -102,23 +102,35 @@ compile("${OUT}/user-calls.o" "${fixtures}/user-calls.c")
 link("user-calls.kr232" --base=0x08000000 --entry=_start
      "${OUT}/user-calls.o" "${OUT}/crt0_user.o" "${OUT}/syscall6.o")
 
-# The bulk-memory calls (25/26) and the user-mode runtime above them. libc_user.c
-# reaches the blitter through those calls, so it links the three- and five-argument
-# stubs; the startup is the same user one.
-compile("${OUT}/syscall.o" "${runtime}/syscall.s")
-compile("${OUT}/libc_user.o" "${runtime}/libc_user.c")
+# The blitter device calls (25/26) from user mode: the kernel validates both
+# ranges before it programs page 11. This is a graphics move, not the C library's
+# memory path.
 compile("${OUT}/user-blit.o" "${fixtures}/user-blit.c")
 link("user-blit.kr232" --base=0x08000000 --entry=_start
-     "${OUT}/user-blit.o" "${OUT}/crt0_user.o" "${OUT}/syscall.o"
-     "${OUT}/syscall6.o" "${OUT}/libc_user.o")
+     "${OUT}/user-blit.o" "${OUT}/crt0_user.o" "${OUT}/syscall6.o")
 
-# A kernel-mode image has no kernel to SYSCALL, so libc.c programs the blitter
-# page directly; this checks that path without the user/kernel boundary.
-compile("${OUT}/blit_crt0.o" "${runtime}/crt0.s")
-compile("${OUT}/blit_libc.o" "${runtime}/libc.c")
+# The family memory hypercall (SYS 6) from user mode: libc_user.c's
+# memcpy/memmove/memset over the trampoline in syscall.s, plus the raw request's
+# refused cases. The kernel validates the block and both ranges against user RAM
+# before it forwards the call to the host.
+compile("${OUT}/syscall.o" "${runtime}/syscall.s")
+compile("${OUT}/libc_user.o" "${runtime}/libc_user.c")
+compile("${OUT}/user-memory.o" "${fixtures}/user-memory.c")
+link("user-memory.kr232" --base=0x08000000 --entry=_start
+     "${OUT}/user-memory.o" "${OUT}/crt0_user.o" "${OUT}/syscall.o"
+     "${OUT}/libc_user.o")
+
+# A kernel-mode image has no kernel to SYSCALL. The blitter row programs page 11
+# directly (a graphics device test); the memory row reaches SYS 6 through the
+# kernel-mode runtime's trampoline, with the machine validating the request.
+compile("${OUT}/kernel_crt0.o" "${runtime}/crt0.s")
+compile("${OUT}/kernel_libc.o" "${runtime}/libc.c")
 compile("${OUT}/kernel_blit.o" "${fixtures}/kernel-blit.c")
 link("kernel-blit.kr232" --entry=_start
-     "${OUT}/kernel_blit.o" "${OUT}/blit_crt0.o" "${OUT}/blit_libc.o")
+     "${OUT}/kernel_blit.o" "${OUT}/kernel_crt0.o")
+compile("${OUT}/kernel_memory.o" "${fixtures}/kernel-memory.c")
+link("kernel-memory.kr232" --entry=_start
+     "${OUT}/kernel_memory.o" "${OUT}/kernel_crt0.o" "${OUT}/kernel_libc.o")
 
 # The kernel is a fixture like the rest.
 compile("${OUT}/kernel.o" "targets/kr232/kernel/kernel.s")

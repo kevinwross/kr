@@ -73,6 +73,17 @@ public:
         return static_cast<std::uint32_t>(ram_.size());
     }
 
+    // The host byte at `address`. The caller must have accepted the whole range
+    // with contains(): the buffer holds 0x00000000..ram_bytes() contiguously, so
+    // an address contains() refuses is not represented here. The host memory
+    // hypercall (SYS 6) uses this to hand a validated range to the host libc.
+    [[nodiscard]] std::uint8_t* host_bytes(std::uint32_t address) noexcept {
+        return ram_.data() + address;
+    }
+    [[nodiscard]] const std::uint8_t* host_bytes(std::uint32_t address) const noexcept {
+        return ram_.data() + address;
+    }
+
     // A loader write: the host may fill the null page, which only a guest access
     // traps on (ISA §2.3). False when the range leaves RAM.
     [[nodiscard]] bool load(std::uint32_t address, std::span<const std::uint8_t> bytes) noexcept;

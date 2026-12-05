@@ -10,42 +10,42 @@
 krc_	1017
 krld_	1
 krcm_	11
-kr216_	93
-kr232_	37
-kr32_	56
+kr216_	94
+kr232_	39
+kr32_	57
 krdbg_	36
 other	3
-total	1254
+total	1258
 
 [sanitize]
 krc_	1017
 krld_	1
 krcm_	11
-kr216_	93
-kr232_	35
-kr32_	56
+kr216_	94
+kr232_	37
+kr32_	57
 krdbg_	36
 other	3
-total	1252
+total	1256
 
 [arm64]
 krc_	1017
 krld_	1
 krcm_	11
-kr216_	93
-kr232_	37
-kr32_	56
+kr216_	94
+kr232_	39
+kr32_	57
 krdbg_	34
 other	3
-total	1252
+total	1256
 
 [sanitize-arm64]
 krc_	1017
 krld_	1
 krcm_	11
-kr216_	93
-kr232_	35
-kr32_	56
+kr216_	94
+kr232_	37
+kr32_	57
 krdbg_	34
 other	3
-total	1250
+total	1254

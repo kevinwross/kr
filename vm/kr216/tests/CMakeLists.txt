@@ -328,6 +328,12 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
         "${PROJECT_SOURCE_DIR}/src216/long_literal.c" 42 "long ok")
     add_guest_program_test(kr216_guest_runtime
         "${PROJECT_SOURCE_DIR}/src216/runtime.c" 42 "aa")
+
+    # SYS 6, the family memory hypercall (krcm/docs/memory-abi.md): the runtime's
+    # memcpy/memmove/memset over small, large, zero-length and overlapping ranges, plus
+    # the raw trampoline's malformed-request statuses and no-partial-write rule.
+    add_guest_program_test(kr216_guest_memory
+        "${PROJECT_SOURCE_DIR}/src216/memory.c" 42 "memory ok")
     add_guest_program_test(kr216_guest_printf
         "${PROJECT_SOURCE_DIR}/src216/printf.c" 42 "42 ok A ff")
     add_guest_program_test(kr216_guest_long_args

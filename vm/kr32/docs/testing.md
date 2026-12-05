@@ -38,7 +38,7 @@ unit rows carry CTest's `unit` label, so `ctest -L unit` runs every one of them.
 | `kr32_unit_test_fp`, `kr32_unit_test_matrix` | Scalar FP and the tile unit |
 | `kr32_unit_test_container` | `.kr32` write/read round-trip, CRC, and rejection of malformed images |
 | `kr32_unit_test_terminal`, `kr32_unit_test_graphics` | Terminal grid/scroll/palette and the graphics-command device |
-| `kr32_unit_test_bulk_memory` | The host-serviced bulk memory calls and their range validation (G-218) |
+| `kr32_unit_test_bulk_memory` | The family memory hypercall (SYS 61) and the deprecated raw bulk services (77/78): block validation, copy/move/fill, rejected ranges, zero counts, paged fallback, user permissions, and the adapter path (G-218) |
 | `kr32_unit_test_text_display`, `kr32_unit_test_adapter_display` | The common display device (SYS 60) through the machine, and through the `kr32 dbg` adapter: DISPLAY view, output, bad block/range/unknown statuses, and line/key input |
 | `kr32_unit_test_guest_headers` | The guest headers under `include/kr32/` compile against the krc sysroot |
 | `kr32_unit_test_embedded_os` | The embedded BIOS and kernel pair |
@@ -48,6 +48,7 @@ unit rows carry CTest's `unit` label, so `ctest -L unit` runs every one of them.
 | `kr32_keyboard_input`, `kr32_keyboard_input_file` | The two `--keyboard-input*` spellings reach the engine |
 | `kr32_version`, `kr32_help`, `kr32_help_command`, `kr32_dump_schema` | The version string, the command list, per-command help, and the surface-2 schema dump |
 | `kr32_run_c_*`, `kr32_build_c_*`, `kr32_run_cxx_*` | The krc-built example images run to their expected output |
+| `kr32_run_c_memory_shape` | `memcpy`/`memmove`/`memset` at small, large, zero and overlapping sizes under a step cap far below a guest byte loop |
 | `kr32_run_c_hello_zero_budget` | A zero step budget halts the hello image |
 | `kr32_display_device`, `kr32_display_line_editor`, `kr32_display_input_keys` | The common display ABI (G-023) under `kr32 vm`: commands and statuses, scripted line editor, and raw keys, read back with `--dump display` |
 | `kr32_trap_*` | Fault reports: the access shape, the labelled instruction, the caller chain, and the frameless scan |

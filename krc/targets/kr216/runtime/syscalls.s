@@ -29,6 +29,19 @@ __krc_display:
     pop fp
     ret
 
+; SYS 6, the family memory hypercall (krcm/docs/memory-abi.md): R2 = request block,
+; R3 = block byte length, R2 = byte count or a negative status on return. The block
+; is six 16-bit words on kr216; the target side only marshals the call, the host
+; validates it and performs the copy, move or fill.
+.global __krc_memory_request
+__krc_memory_request:
+    push fp
+    mov fp, sp
+    ld r7, #6
+    sys
+    pop fp
+    ret
+
 ; File host services (gaps.md G-021): kr32's host-service numbers so a guest
 ; runtime source reads the same. R2..R5 are the C argument registers and R2 the
 ; return register, so the trampolines need no shuffling.

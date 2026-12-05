@@ -25,8 +25,15 @@ namespace kr32::vm {
 //   42 argc()                      43 arg(index, buffer, size)
 //   60 display(command, block, length) -> status or result
 //   51 file_dialog(mode, flags, path, capacity) -> length or error
-//   77 mem_copy(destination, source, count) -> count or -errno
+//   79 memory(block, length) -> count or -errno
+//   77 mem_copy(destination, source, count) -> count or -errno   (deprecated)
 //   78 mem_fill(destination, pattern, count, element_size) -> count or -errno
+//
+// SYS 61 is kr32's binding of the family memory hypercall
+// (krcm/docs/memory-abi.md): the guest names a six-word request block and its
+// exact byte length, and the host validates the block and both ranges before it
+// moves a byte. The C library's memcpy/memmove/memset use it; vectors 77 and 78
+// remain as raw services for a caller that wants the direct copy/fill form.
 //
 // SYS 60 is the kr32 binding of the common display family (docs/display-abi.md):
 // one reserved vector for every command, R0 = command then result, R1 = the
@@ -48,6 +55,10 @@ inline constexpr std::uint32_t Argc = 42;
 inline constexpr std::uint32_t Arg = 43;
 inline constexpr std::uint32_t Display = 60;
 inline constexpr std::uint32_t FileDialog = file_dialog::Vector;
+// The family memory hypercall (krcm/docs/memory-abi.md): R0 = the six-word
+// request block address, R1 = its exact byte length; the result is the byte
+// count or a negative status. The block names copy, move or fill.
+inline constexpr std::uint32_t Memory = 61;
 inline constexpr std::uint32_t Unlink = 52;
 inline constexpr std::uint32_t Rename = 53;
 inline constexpr std::uint32_t Stat = 54;
@@ -56,11 +67,13 @@ inline constexpr std::uint32_t GetCwd = 56;
 inline constexpr std::uint32_t Chdir = 57;
 inline constexpr std::uint32_t Dup = 58;
 inline constexpr std::uint32_t Dup2 = 59;
-// Bulk guest memory, serviced by the host with the emulated MMU's translation.
-// The whole destination and source ranges are validated before any byte moves;
-// copy has memmove semantics and fill repeats the low `element_size` bytes of
-// `pattern`. Success returns the byte count; a rejected range returns -EFAULT
-// and a bad element size or overflowing range returns -EINVAL.
+// Raw bulk guest memory, kept for a caller that wants the direct form. The C
+// library uses SYS 61 instead. Serviced by the host with the emulated MMU's
+// translation; the whole destination and source ranges are validated before any
+// byte moves, copy has memmove semantics and fill repeats the low
+// `element_size` bytes of `pattern`. Success returns the byte count; a rejected
+// range returns -EFAULT and a bad element size or overflowing range returns
+// -EINVAL.
 inline constexpr std::uint32_t MemCopy = 77;
 inline constexpr std::uint32_t MemFill = 78;
 } // namespace syscall

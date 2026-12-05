@@ -22,6 +22,7 @@
 #include "kr32/dis/disassembler.h"
 #include "kr32/os/bootinfo.h"
 #include "kr32/vm/display_bridge.h"
+#include "kr32/vm/memory_bridge.h"
 
 #include <krcm/display/text_display.h>
 
@@ -1094,9 +1095,18 @@ private:
                     (void)kr32::vm::dispatch_display(current, display_);
                     return true;
                 }
-                // Bulk guest memory (77/78): the host performs the move through
-                // the emulated MMU, so a debug session sees the same validated
-                // memmove/memset behaviour as `kr32 vm`.
+                // The family memory hypercall (SYS 61): the shared bridge
+                // validates the request block and both ranges through the
+                // current translation and does the move with the host
+                // implementation, so a debug session sees the same behaviour
+                // as `kr32 vm`.
+                if (vector == 61) {
+                    current.set_reg(
+                        0, static_cast<std::uint32_t>(kr32::vm::dispatch_memory(current)));
+                    return true;
+                }
+                // Bulk guest memory (77/78): the raw services. The C library
+                // uses SYS 61; these stay for callers that want the direct form.
                 if (vector == 77 || vector == 78) {
                     constexpr std::uint32_t kFault = 0xFFFF'FFF2U;  // -EFAULT
                     constexpr std::uint32_t kValue = 0xFFFF'FFEAU;  // -EINVAL

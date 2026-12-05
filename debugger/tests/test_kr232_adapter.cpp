@@ -1216,7 +1216,7 @@ const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
 // Memory-usage phase 2: the container's allocated section records become
 // code/data spans with the bytes the loader placed, and the machine's stack and
 // device windows follow them. loaded.kr232 has .reset at 0x00000100 (4 bytes)
-// and .text at 0x00000200 (22 bytes), so code spans 0x0100-0x0216.
+// and .text at 0x00000200 (26 bytes), so code spans 0x0100-0x021A.
 KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
     krdbg::kr232adapter::LoadedProgram loaded;
     std::string error;
@@ -1232,8 +1232,8 @@ KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
     if (code != nullptr) {
         CHECK(code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(code->base, 0x0000'0100U);
-        CHECK_EQ(code->reserved, 0x0116U);
-        CHECK_EQ(code->used, 0x001AU);
+        CHECK_EQ(code->reserved, 0x011AU);
+        CHECK_EQ(code->used, 0x001EU);
         CHECK(code->used_known);
     }
 
@@ -1344,14 +1344,14 @@ KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
     if (kernel_code != nullptr) {
         CHECK(kernel_code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(kernel_code->base, 0x0000'0100U);
-        CHECK_EQ(kernel_code->reserved, 0x04ADU);
-        CHECK_EQ(kernel_code->used, 0x03B1U);
+        CHECK_EQ(kernel_code->reserved, 0x0553U);
+        CHECK_EQ(kernel_code->used, 0x0457U);
         CHECK(kernel_code->used_known);
     }
     const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
     CHECK(kernel_data != nullptr);
     if (kernel_data != nullptr) {
-        CHECK_EQ(kernel_data->base, 0x0000'05B0U);
+        CHECK_EQ(kernel_data->base, 0x0000'0654U);
         CHECK_EQ(kernel_data->reserved, 0x1CU);
         CHECK_EQ(kernel_data->used, 0x1CU);
         CHECK(kernel_data->used_known);

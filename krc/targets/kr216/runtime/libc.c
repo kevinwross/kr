@@ -10,6 +10,11 @@
 
 #include <krc/display.h>
 
+/* The family libc memory shape (krcm/docs/memory-abi.md): memcpy, memmove and memset
+ * build one six-word request and call the SYS 6 trampoline in syscalls.s, so the strict
+ * functions are defined once for every target. */
+#include "../../common/runtime/memory.inc"
+
 int __krc_write(int fd, const char *buffer, int count);
 void __krc_exit(int status);
 
@@ -159,46 +164,6 @@ char *strcpy(char *destination, const char *source) {
         index++;
     }
     destination[index] = 0;
-    return destination;
-}
-
-void *memcpy(void *destination, const void *source, unsigned int count) {
-    char *to = (char *)destination;
-    const char *from = (const char *)source;
-    unsigned int index = 0;
-    while (index < count) {
-        to[index] = from[index];
-        index++;
-    }
-    return destination;
-}
-
-void *memmove(void *destination, const void *source, unsigned int count) {
-    char *to = (char *)destination;
-    const char *from = (const char *)source;
-    if (to < from) {
-        unsigned int index = 0;
-        while (index < count) {
-            to[index] = from[index];
-            index++;
-        }
-    } else {
-        unsigned int index = count;
-        while (index > 0) {
-            index--;
-            to[index] = from[index];
-        }
-    }
-    return destination;
-}
-
-void *memset(void *destination, int value, unsigned int count) {
-    char *to = (char *)destination;
-    unsigned int index = 0;
-    while (index < count) {
-        to[index] = (char)value;
-        index++;
-    }
     return destination;
 }
 

@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "krcm/display/display_service.h"
+#include "krcm/memory/bulk.h"
 
 namespace kr216 {
 namespace {
@@ -26,6 +27,10 @@ constexpr std::uint16_t kSystemHalt = 0xFF20;
 constexpr std::uint16_t kSystemReset = 0xFF22;
 constexpr std::uint16_t kSystemCycleLow = 0xFF24;
 constexpr std::uint16_t kSystemCycleHigh = 0xFF26;
+
+// SYS 6 answers this when the request block, its operation, its element size or one of
+// its guest ranges is malformed. A rejected request never touches guest memory.
+constexpr std::int32_t kMemoryStatusBadRequest = -1;
 
 std::uint16_t sign_extend8(std::uint8_t value) noexcept {
     return static_cast<std::uint16_t>(static_cast<std::int8_t>(value));
@@ -590,6 +595,56 @@ bool Machine::do_sys() {
     case 5:  // display hypercall (kr216-display.md)
         do_display_sys();
         return true;
+    case 6: {  // family memory hypercall (krcm/docs/memory-abi.md)
+        // The block is six 16-bit words and the call carries its exact byte length, so a
+        // caller using the 32-bit shape is rejected rather than half-read. Every check runs
+        // before the host helper, so a malformed request leaves guest memory untouched.
+        constexpr std::uint16_t kBlockBytes = 12;
+        const auto finish = [this](std::int32_t result) {
+            reg_write(2, static_cast<std::uint16_t>(result));
+        };
+        const std::uint16_t block = reg_read(2);
+        const std::uint16_t length = reg_read(3);
+        if (length != kBlockBytes || !guest_range_valid(block, kBlockBytes)) {
+            finish(kMemoryStatusBadRequest);
+            return true;
+        }
+        const auto word = [this, block](std::uint16_t offset) {
+            return read_memory_word(static_cast<std::uint16_t>(block + offset));
+        };
+        const auto operation = static_cast<krcm::memory::Operation>(word(0));
+        const std::uint16_t destination = word(2);
+        const std::uint16_t source = word(4);
+        const std::uint16_t count = word(6);
+        const std::uint16_t value = word(8);
+        const std::uint16_t element_size = word(10);
+        if (!krcm::memory::valid_operation(operation)) {
+            finish(kMemoryStatusBadRequest);
+            return true;
+        }
+        const bool fill = operation == krcm::memory::Operation::Fill;
+        if (fill && !krcm::memory::valid_element_size(element_size)) {
+            finish(kMemoryStatusBadRequest);
+            return true;
+        }
+        // A zero count touches nothing, so an arbitrary address is acceptable then, as in
+        // guest_range_valid's own contract.
+        if (!guest_range_valid(destination, count) ||
+            (!fill && !guest_range_valid(source, count))) {
+            finish(kMemoryStatusBadRequest);
+            return true;
+        }
+        // Both ranges are now inside 0x0100-0xFEFF: no null page, no MMIO and no reserved
+        // window, so the flat 64 KiB array is safe to hand to the host helpers.
+        void* const destination_bytes = memory_ + destination;
+        if (fill) {
+            krcm::memory::fill_bytes(destination_bytes, value, count, element_size);
+        } else {
+            krcm::memory::copy_bytes(destination_bytes, memory_ + source, count);
+        }
+        finish(static_cast<std::int32_t>(count));
+        return true;
+    }
     default:
         if (syscall_handler_ && syscall_handler_(*this, call)) {
             return true;

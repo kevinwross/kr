@@ -427,10 +427,11 @@ bytes). The kernel checks the whole user range before it writes `CONTROL`: a ref
 semantics above; fill's unit is the `SIZE` field, so a byte, halfword or word pattern repeats and a
 trailing partial unit takes the low bytes.
 
-A kernel-mode image runs without the kr232 kernel, so it has no `SYSCALL` to make; the kernel-mode
-runtime programs page 11 directly, and may also name the aperture. Both runtimes keep small moves
-inline: at 32 bytes or fewer the loop costs less than a trap (user mode) or a descriptor (kernel
-mode).
+A kernel-mode image runs without the kr232 kernel, so it has no `SYSCALL` to make; it programs page 11
+directly, and may also name the aperture. The blitter is a graphics device: the C library's
+`memcpy`, `memmove` and `memset` are the family memory hypercall (SYS 6, §14 and
+`krcm/docs/memory-abi.md`) in both modes, so a program that copies a frame through the library does
+not touch page 11.
 
 ### 10.1 Reserved pages
 
@@ -455,7 +456,8 @@ That splits the implementation of each package, not its API:
 | `fb_back()` / `fb_front()` | real VRAM pointers | not available |
 | VRAM allocation | the package's bump allocator | the kernel's allocator, offset returned |
 | Drawing | one command to page 9 | one command block through `SYSCALL` |
-| Bulk copy or fill | one blitter command on page 11 | one `SYSCALL` per block (25/26) |
+| Bulk graphics copy or fill | one blitter command on page 11 | one `SYSCALL` per block (25/26) |
+| `memcpy`/`memmove`/`memset` | SYS 6 with the kernel-mode trampoline | SYS 6, routed by the kernel |
 
 Nothing above the package sees the difference: `gfx_fill_rect` is one call in both modes, and the
 arguments are the same. The plan ships the kernel-mode column in M3 and the user-mode column with
@@ -582,9 +584,14 @@ display call becomes a `SYSCALL`. The shape:
   error return, not a trap in the kernel.
 - `gfx_create` becomes an allocation call: the kernel owns the VRAM bump allocator and returns an
   offset the program cannot dereference, only pass back.
-- A bulk copy or fill is a `SYSCALL` (25/26, §14) that submits a blitter command; the kernel
-  validates both ranges before it starts, so a bad pointer is an error return, not a partial move.
-  The call answers the blitter `STATUS`.
+- A bulk graphics copy or fill is a `SYSCALL` (25/26, §14) that submits a blitter command; the
+  kernel validates both ranges before it starts, so a bad pointer is an error return, not a partial
+  move. The call answers the blitter `STATUS`.
+- `memcpy`, `memmove` and `memset` are the family memory hypercall (SYS 6, §14 and
+  `krcm/docs/memory-abi.md`): the library passes a six-word request block and its byte length, the
+  kernel validates the block and both ranges against user RAM and forwards the call, and the host
+  validates the same request in its own address model before it changes memory. A refused request
+  answers -1 and moves nothing.
 - There is no `fb_back()` in user mode. A program that wants pixels back asks for a
   kernel-mediated read, which v0.1 does not provide.
 
@@ -625,7 +632,7 @@ untouched pages; the architectural result is the same.
 | System control | halt/shutdown syscalls | page 10 registers plus `SYS exit` | kr232 already had MMIO halt/reset |
 | Palette | defined in the kernel palette table | device contract, 16 VGA colours | screenshots are comparable across hosts |
 | Text drawing | `DRAW_TEXT` reads a VRAM staging buffer | `DRAW_TEXT` reads guest RAM, range-checked; user text is copied by the kernel | the kernel, not the device, owns the user-memory read |
-| Bulk copy and fill | kernel `memcpy` loops; the block device does storage DMA | blitter page 11 with host `memmove` and `memset` | the guest never loops over bytes |
+| Bulk copy and fill | kernel `memcpy` loops; the block device does storage DMA | blitter page 11 with host `memmove` and `memset`; the C library's `mem*` are SYS 6 with host moves | the guest never loops over bytes |
 | Privilege | every program builds page tables and sets `MCTL` | one `K` bit; devices are kernel-only | two range checks instead of paging |
 
 The parts kept identical on purpose: pixel format and byte order, the `FLIP` bundle and its
@@ -640,6 +647,7 @@ bound by the console's palette.
 
 | Call | Number | Arguments (`R2`-`R6`) |
 |---|---|---|
+| `memory` | 6 | request block address, block byte length (24) -> byte count or a negative status |
 | `gfx_fill_rect` | 16 | x, y, w, h, colour |
 | `gfx_flip` | 17 | -- |
 | `gfx_copy_rect` | 18 | source offset, x, y, w, h |
@@ -652,9 +660,11 @@ bound by the console's palette.
 | `blit_copy` | 25 | destination address, source address, length |
 | `blit_fill` | 26 | destination address, value, length, unit (1, 2 or 4 bytes) |
 
-Numbers 0-2 keep their shared meaning (ISA §15.49) and 3-15 stay reserved. Errors are the ISA
-§18 values: -1 for a refused argument, -2 for an unknown call. A range outside user RAM, a length
-whose sum with the address wraps, or a fill unit other than 1, 2 or 4 answers -1 and moves nothing.
+Numbers 0-2 keep their shared meaning (ISA §15.49); 5 is the common display call
+(`krcm/docs/display-abi.md`) and 6 is the family memory hypercall
+(`krcm/docs/memory-abi.md`). 3-4 and 7-15 stay reserved. Errors are the ISA §18 values: -1 for a
+refused argument, -2 for an unknown call. A range outside user RAM, a length whose sum with the
+address wraps, or a fill unit other than 1, 2 or 4 answers -1 and moves nothing.
 The device's own verdict on a submitted command is reported in `R2` as its `STATUS` word rather
 than as a trap: for `blit_copy`/`blit_fill` that is `DONE` (bit 0) or `ERROR` (bit 1), and for the
 graphics calls the page's own `STATUS`.

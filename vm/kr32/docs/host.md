@@ -1,15 +1,24 @@
 # Host services and sandbox
 
-The guest reaches the host through `SYSCALL` vectors 32..60 and the bulk-memory
-vectors 77/78. Vectors 32..43 and 51..59 are host services; 44..50 are the thread
+The guest reaches the host through `SYSCALL` vectors 6 and 32..60 and the
+bulk-memory vectors 77/78. Vectors 32..43 and 51..59 are host services; 44..50 are the thread
 and futex services, provided by `vm::ClusterHost` rather than by `vm::Host`;
-vector 60 is the common display family (`docs/display-abi.md`).
-Arguments are in `R0..R3`; the result is in `R0`. Errors are small negative
-values (`0xFFFFFFFF` for an unsupported or failed operation, `0xFFFFFFFC` for a
-bad argument or buffer).
+vector 60 is the common display family (`docs/display-abi.md`); vector 6 is the
+family memory hypercall. Arguments are in `R0..R3`; the result is in `R0`. Errors
+are small negative values (`0xFFFFFFFF` for an unsupported or failed operation,
+`0xFFFFFFFC` for a bad argument or buffer).
+
+The ISA gives `SYSCALL #vec` the range 32..255, so the host hypercall handler is
+consulted before that floor is applied: the emulator binds host services to
+syscall vectors, and a handler that claims an 8-bit vector below 32 serves it. A
+machine without a host handler, or one that declines the vector, still raises
+`#GP` for a low vector as the ISA specifies. This is how the family memory
+hypercall is SYS 61 on kr32 even though its immediate is below 32. `INT` is not a
+host hypercall and keeps the ISA rule unchanged.
 
 | Vector | Name | Arguments | Result |
 | --- | --- | --- | --- |
+| 6 | memory | block address, block length | count or `-errno` |
 | 32 | exit | code | halts the machine |
 | 33 | putchar | character | 0 |
 | 34 | getchar | — | character or `-1` |
@@ -69,15 +78,63 @@ stack pointer, FPR save pointer, current exception, TLS block) followed by a
 Open flags: bits 0..1 select read/write (`0` read, `1` write, `2` both),
 bit 2 creates, bit 3 truncates, bit 4 appends.
 
-## Bulk guest memory
+## Family memory hypercall (SYS 61)
 
-Vectors 77 and 78 move guest memory in the host, so a frame-sized copy or fill
-costs one `SYSCALL` instead of a guest byte loop. `vm::Host` services them for
-`vm`, `run` and `os`, and the debugger session's handler does the same, so a
-program built against the krc runtime reaches them under every runner. KR32OS
-user programs use the same vectors: the host services them through the emulated
-MMU before the kernel vector table is consulted, which is why
-`kr32os/kernel/syscall.c` does not dispatch them.
+Vector 6 is the kr32 binding of the family memory hypercall
+(`../../krcm/docs/memory-abi.md`). The guest passes a six-word request block and
+its exact byte length; the host validates the shape and both guest ranges and
+performs the whole move with its own optimized C library. The guest C library's
+`memcpy`, `memmove` and `memset` use it at every size, so no memory function
+loops in the guest.
+
+```text
+R0  block         guest address of the six-word request block
+R1  length        24 (the exact block byte length)
+
+block word 0  operation     0 copy, 1 move, 2 fill
+block word 1  destination   guest address
+block word 2  source        guest address; unused by fill
+block word 3  count         bytes
+block word 4  value         fill pattern; unused by copy/move
+block word 5  element_size  fill unit: 1, 2 or 4
+
+returns  count      on success
+         -14 EFAULT a guest range is not accessible to the caller
+         -22 EINVAL the block length, operation or element size is invalid, or
+                    a range overflows 2^32
+```
+
+- The block and both ranges are read and validated through the emulated MMU for
+  the mode the `SYSCALL` was issued in, so user mode cannot write a read-only
+  page or reach another process's memory, and a kernel-mode call validates
+  kernel memory.
+- Validation completes before the first byte moves, so a rejected request
+  changes nothing.
+- Copy and move are the same operation on the host: the move keeps `memmove`
+  semantics, so overlapping ranges produce the source's original bytes.
+- Fill repeats the low `element_size` bytes of the pattern; a trailing partial
+  element writes its low bytes, so a 2-byte `0xABCD` pattern over five bytes
+  writes `CD AB CD AB CD`.
+- A count of zero succeeds without touching memory, and returns zero.
+- Identity-mapped RAM is moved by one host `memmove`/`memset` through the shared
+  `krcm::memory` helpers. A paged range that is not physically contiguous falls
+  back to the machine's validated per-byte access; the behaviour and statuses
+  are the same.
+
+The `kr32 dbg` adapter serves vector 6 through the same
+`kr32::vm::dispatch_memory` bridge, so a debug session and `kr32 vm` answer
+identical requests.
+
+## Bulk guest memory (deprecated raw services)
+
+Vectors 77 and 78 are the raw bulk-memory services, kept for a caller that wants
+the direct destination/source form and the error result. The C library uses
+SYS 61 above instead. `vm::Host` services them for `vm`, `run` and `os`, and the
+debugger session's handler does the same, so a program built against the krc
+runtime reaches them under every runner. KR32OS user programs can use the same
+vectors: the host services them through the emulated MMU before the kernel
+vector table is consulted, which is why `kr32os/kernel/syscall.c` does not
+dispatch them.
 
 ```text
 R0  destination   guest virtual address in the caller's address space
@@ -110,14 +167,16 @@ The krc sysroot and KR32 runtime supply the C wrappers over these vectors —
 them. This repository ships only the guest device and syscall headers under
 `include/kr32/`; [libc.md](libc.md) lists them.
 
-The krc runtime's `memcpy`, `memmove`, and `memset` route sizes of 64 bytes or
-more through `mem_copy`/`mem_fill`; smaller sizes stay an inline byte loop. The
-guest headers declare the vector 77/78 wrappers as `sys_mem_copy` and
-`sys_mem_fill` for callers that need the error result.
+The krc runtime's `memcpy`, `memmove`, and `memset` build the SYS 61 request
+block and make one host call, at every size; the guest never runs a byte loop.
+The guest headers still declare the vector 77/78 wrappers as `sys_mem_copy` and
+`sys_mem_fill`, the deprecated raw services, for callers that need the error
+result.
 
 The standalone debugger `Session` installs its own handler for vectors 32..43,
-46, 50, and 51, and delegates 35..41 and 51 to a `vm::Host` rooted at the current
-directory, so a file selected through the dialog can be opened by the guest.
+46, 50, and 51, and delegates 6, 35..41, 51, 60, 77 and 78 to a `vm::Host`
+rooted at the current directory, so a file selected through the dialog can be
+opened by the guest.
 Vectors 44, 45, 47..49, and 52..59 are not served there: a guest that needs
 threads, futexes, or the extra file calls runs under `kr32 vm`.
 

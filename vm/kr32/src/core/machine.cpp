@@ -715,6 +715,19 @@ bool Machine::valid_virtual_range(std::uint32_t address,
     return const_cast<Machine*>(this)->validate_virtual_range(address, count, write);
 }
 
+std::uint8_t* Machine::identity_ram_bytes(std::uint32_t address,
+                                          std::uint32_t count) {
+    if (count == 0 || !range_is_identity_ram(address, count)) {
+        return nullptr;
+    }
+    return ram_->data() + (address - kRamBase);
+}
+
+void Machine::note_host_write() {
+    invalidate_reservation();
+    ++write_generation_;
+}
+
 bool Machine::copy_memory(std::uint32_t destination,
                           std::uint32_t source,
                           std::uint32_t count) {

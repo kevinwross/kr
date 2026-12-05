@@ -3,6 +3,11 @@
 #include <time.h>
 #include <locale.h>
 
+/* The family libc memory shape (krcm/docs/memory-abi.md): memcpy, memmove and
+   memset build one six-word request and call the SYS 6 trampoline in
+   fileio_full.s. The strict functions are defined once for every target. */
+#include "../../common/runtime/memory.inc"
+
 int krc_errno = 0;
 
 int *__krc_errno_location(void) {
@@ -1529,30 +1534,6 @@ void *memccpy(void *destination, const void *source, int character,
     return 0;
 }
 
-void *memcpy(void *destination, const void *source, unsigned int count) {
-    unsigned char *to = (unsigned char *)destination;
-    const unsigned char *from = (const unsigned char *)source;
-    for (unsigned int index = 0; index < count; index++) {
-        to[index] = from[index];
-    }
-    return destination;
-}
-
-void *memmove(void *destination, const void *source, unsigned int count) {
-    unsigned char *to = (unsigned char *)destination;
-    const unsigned char *from = (const unsigned char *)source;
-    if (to < from) {
-        for (unsigned int index = 0; index < count; index++) {
-            to[index] = from[index];
-        }
-    } else if (to > from) {
-        for (unsigned int index = count; index > 0; index--) {
-            to[index - 1] = from[index - 1];
-        }
-    }
-    return destination;
-}
-
 void *memchr(const void *memory, int character, unsigned int count) {
     const unsigned char *bytes = (const unsigned char *)memory;
     const unsigned char target = (unsigned char)character;
@@ -1570,14 +1551,6 @@ unsigned int strnlen(const char *text, unsigned int limit) {
         length++;
     }
     return length;
-}
-
-void *memset(void *destination, int value, unsigned int count) {
-    unsigned char *to = (unsigned char *)destination;
-    for (unsigned int index = 0; index < count; index++) {
-        to[index] = (unsigned char)value;
-    }
-    return destination;
 }
 
 int memcmp(const void *left, const void *right, unsigned int count) {

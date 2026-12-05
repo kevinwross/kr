@@ -42,7 +42,8 @@ the 11 host tests only. The build commands are in `../README.md`; the gate recor
 `../kr216-impl.md` §9.
 
 `display.c` exercises the display wrappers, `stdio.c` exercises stdio over the display (printf,
-getchar, getc, EOF and the debug serial split), and `guest_tictactoe` builds
-`../../krcompiler/examples/tictactoe.cpp` with no shims. A row that asserts text names the
-expected screen text with `EXPECT_DISPLAY`; scripted line-editor input uses `DISPLAY_INPUT`,
+getchar, getc, EOF and the debug serial split), `memory.c` exercises the SYS 6 family memory
+hypercall (memcpy/memmove/memset plus the malformed-request statuses), and `guest_tictactoe`
+builds `../../krcompiler/examples/tictactoe.cpp` with no shims. A row that asserts text names
+the expected screen text with `EXPECT_DISPLAY`; scripted line-editor input uses `DISPLAY_INPUT`,
 one line per `|`.

@@ -400,9 +400,11 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DFRAME_HASH=f6b786175f12b425
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
-        # G-219: the bulk copy/fill calls and the user runtime above them. The
-        # fixture moves a frame through the blitter; the row's 200000-step budget
-        # would be exhausted by a byte loop, so passing is evidence of the host move.
+        # G-219: the bulk copy/fill device calls through the kernel. The fixture
+        # moves a frame through the blitter; the row's 200000-step budget would be
+        # exhausted by a byte loop, so passing is evidence of the host move. The
+        # blitter is a graphics device; the C library's memory functions are the
+        # SYS 6 hypercall and the row below.
         add_test(NAME kr232_kernel_blit
             COMMAND ${CMAKE_COMMAND}
                     -DVM=$<TARGET_FILE:kr232>
@@ -410,14 +412,43 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DPROGRAM=${KR232_FIXTURE_DIR}/user-blit.kr232
                     -DEXPECT_EXIT=0
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
-        # The kernel-mode runtime's direct blitter path: a kernel-mode image has no
-        # kernel to SYSCALL, so libc.c writes page 11 itself.
+        # SYS 6, the family memory hypercall (krcm/docs/memory-abi.md) from user
+        # mode: libc_user.c's memcpy/memmove/memset over small, large, zero-length
+        # and overlapping ranges, plus the kernel's refused block and range cases.
+        # The kernel validates the block and both ranges before it forwards the
+        # call; the host performs the operation. The budget is larger than the
+        # other kernel rows because the fixture verifies a 4096-byte copy and fill
+        # with guest loops (263855 steps measured); the frame fill that would need
+        # millions of steps if it were a byte loop still proves the host move.
+        add_test(NAME kr232_kernel_memory
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-memory.kr232
+                    -DEXPECT_EXIT=0
+                    -DEXPECT_TRANSCRIPT=memory ok
+                    -DMAX_STEPS=500000
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # The kernel-mode blitter: an image without the kernel programs page 11
+        # directly, so this checks the graphics byte mover without the
+        # user/kernel boundary.
         add_test(NAME kr232_blit_kernel
             COMMAND ${CMAKE_COMMAND}
                     -DVM=$<TARGET_FILE:kr232>
                     "-DARGS=vm|${KR232_FIXTURE_DIR}/kernel-blit.kr232|--display|null|--max-steps|200000"
                     -DEXPECT_EXIT=0
                     "-DSTDOUT_CONTAINS=halted status 0"
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+        # The kernel-mode runtime's memory path: libc.c's memcpy/memmove/memset
+        # issue SYS directly, and the machine validates the request block, the
+        # operation, the fill unit and both guest ranges before the host moves or
+        # fills anything.
+        add_test(NAME kr232_memory_kernel
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    "-DARGS=vm|${KR232_FIXTURE_DIR}/kernel-memory.kr232|--display|null|--max-steps|200000|--dump|display"
+                    -DEXPECT_EXIT=0
+                    "-DSTDOUT_CONTAINS=memory ok"
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
         # G-019: the one builder is also the one drift check. Every fixture, the
         # kernel included, is rebuilt from source through krc image and compared.
@@ -639,7 +670,9 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-text.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-calls.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-blit.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-memory.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-blit.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-memory.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/blank-flip.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-gate.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/halt.s"

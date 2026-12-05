@@ -1,6 +1,7 @@
 #include "kr32/vm/host.h"
 
 #include "kr32/vm/display_bridge.h"
+#include "kr32/vm/memory_bridge.h"
 
 #include <krcm/display/display_service.h>
 
@@ -712,6 +713,13 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
         machine.set_reg(0, 0);
         return true;
     }
+    case syscall::Memory:
+        // The family memory hypercall (SYS 61, krcm/docs/memory-abi.md). The
+        // shared bridge decodes and validates the six-word block and performs
+        // the move through the host implementation, so `kr32 vm` and the
+        // debugger adapter answer the same requests.
+        machine.set_reg(0, static_cast<std::uint32_t>(dispatch_memory(machine)));
+        return true;
     case syscall::MemCopy: {
         const std::uint32_t destination = machine.reg(0);
         const std::uint32_t source = machine.reg(1);

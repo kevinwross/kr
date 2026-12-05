@@ -9,6 +9,17 @@
 ; Register use matches the SYS convention: R2, R3, R4 carry the arguments and R2
 ; brings the answer back, which is the same order the C side passes them in.
 
+; SYS 6, the family memory hypercall (krcm/docs/memory-abi.md): R2 = request
+; block, R3 = block byte length, R2 = byte count or a negative status. The full
+; C runtime's memcpy/memmove/memset build the six-word block and call here; a
+; kernel-mode image issues SYS directly, so the host validates the request and
+; performs the operation.
+.globl __krc_memory_request
+__krc_memory_request:
+  ld r7, #6
+  sys
+  ret
+
 .globl krc_sys_write
 krc_sys_write:
   ld r5, #1

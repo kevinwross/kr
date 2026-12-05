@@ -87,11 +87,25 @@ krc_sys_dup2:
         SYSCALL #59
         RET
 
-; Bulk guest memory (host vectors 77/78). See <kr32/sys.h> for the contract:
-; the host validates the entire range through the emulated MMU before moving
-; any byte, copy has memmove semantics, and fill repeats the low element_size
-; bytes of the pattern. Success returns the byte count; a rejected range
-; returns -EFAULT and a bad element size returns -EINVAL.
+; The family memory hypercall (SYS 61 on kr32, krcm/docs/memory-abi.md): R0 is the
+; address of a six-word request block and R1 its exact byte length. The host
+; validates the block, its operation and element size, and both guest ranges
+; before it moves a byte; copy has memmove semantics and fill repeats the low
+; element_size bytes of the pattern. The result is the byte count, or a
+; negative status. This is the only entry the shared libc memory shape
+; (../common/runtime/memory.inc) uses.
+        .global __krc_memory_request
+__krc_memory_request:
+        SYSCALL #61
+        RET
+
+; Bulk guest memory (host vectors 77/78). These are the raw services, kept for
+; callers that need the error result; the C memory functions use SYS 61.
+; See <kr32/sys.h> for the contract: the host validates the entire range
+; through the emulated MMU before moving any byte, copy has memmove semantics,
+; and fill repeats the low element_size bytes of the pattern. Success returns
+; the byte count; a rejected range returns -EFAULT and a bad element size
+; returns -EINVAL.
         .global sys_mem_copy
 sys_mem_copy:
         SYSCALL #77

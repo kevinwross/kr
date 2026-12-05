@@ -1,5 +1,5 @@
 MEMORY
-code  523/61F
+code  527/623
 data  4/4
 stack  0/7FFFF00 peak ?
 framebuffer  ?/2000000

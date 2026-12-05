@@ -657,12 +657,175 @@ TEST_CASE(sys_debug_write_and_a_reserved_number) {
     (void)bad.machine.step();
     CHECK(bad.machine.reg(2) == 0xFFFFFFFFu);
 
-    // 5 is the display hypercall; 6 and above are reserved: vector 3, not a silent no-op.
+    // 5 is the display hypercall and 6 the memory hypercall; 7 and above are
+    // reserved: vector 3, not a silent no-op.
     Program reserved{0x73};
-    reserved.machine.set_reg(7, 6);
+    reserved.machine.set_reg(7, 7);
     const kr232::StepResult result = reserved.machine.step();
     CHECK(result.stop == Stop::Trapped);
     CHECK(result.vector == 3u);
+}
+
+namespace {
+
+// The guest-visible request block of the family memory hypercall
+// (krcm/docs/memory-abi.md): six 32-bit words. It is deliberately not the
+// runtime's private struct, so a layout drift is a test failure.
+constexpr std::uint32_t kMemoryBlock = 0x2000;
+
+void write_bytes(kr232::Machine& machine, std::uint32_t address,
+                 std::initializer_list<std::uint8_t> bytes) {
+    std::uint32_t at = address;
+    for (const std::uint8_t byte : bytes) {
+        (void)machine.memory().write8(at++, byte);
+    }
+}
+
+std::uint8_t read_byte(const kr232::Machine& machine, std::uint32_t address) {
+    std::uint8_t byte = 0;
+    (void)machine.memory().read8(address, byte);
+    return byte;
+}
+
+// Runs one SYS 6 call and returns what the machine left in R2.
+std::uint32_t sys_memory(kr232::Machine& machine, std::uint32_t operation,
+                         std::uint32_t destination, std::uint32_t source,
+                         std::uint32_t count, std::uint32_t value,
+                         std::uint32_t element_size, std::uint32_t length = 24) {
+    (void)machine.memory().write32(kMemoryBlock + 0, operation);
+    (void)machine.memory().write32(kMemoryBlock + 4, destination);
+    (void)machine.memory().write32(kMemoryBlock + 8, source);
+    (void)machine.memory().write32(kMemoryBlock + 12, count);
+    (void)machine.memory().write32(kMemoryBlock + 16, value);
+    (void)machine.memory().write32(kMemoryBlock + 20, element_size);
+    machine.set_pc(0x1000);  // the Program's `sys`
+    machine.set_reg(7, 6);
+    machine.set_reg(2, kMemoryBlock);
+    machine.set_reg(3, length);
+    (void)machine.step();
+    return machine.reg(2);
+}
+
+}  // namespace
+
+TEST_CASE(sys_memory_copies_moves_and_fills_from_the_shared_block) {
+    Program program{0x73};
+
+    // Copy: destination above the source, eight bytes, the byte count returned.
+    write_bytes(program.machine, 0x2200,
+                {'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'});
+    CHECK(sys_memory(program.machine, 0, 0x2400, 0x2200, 8, 0, 1) == 8u);
+    for (std::uint32_t index = 0; index < 8; ++index) {
+        CHECK(read_byte(program.machine, 0x2400 + index) == 'a' + index);
+    }
+
+    // Move picks the direction: a destination above the source reads before it
+    // writes, the below case copies backwards. Both are the host memmove.
+    write_bytes(program.machine, 0x2200,
+                {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'});
+    CHECK(sys_memory(program.machine, 1, 0x2202, 0x2200, 8, 0, 1) == 8u);
+    write_bytes(program.machine, 0x2600,
+                {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'});
+    CHECK(sys_memory(program.machine, 1, 0x2600, 0x2602, 8, 0, 1) == 8u);
+    const char upward[10] = {'0', '1', '0', '1', '2', '3', '4', '5', '6', '7'};
+    const char downward[10] = {'2', '3', '4', '5', '6', '7', '8', '9', '8', '9'};
+    for (std::uint32_t index = 0; index < 10; ++index) {
+        CHECK(read_byte(program.machine, 0x2200 + index) ==
+              static_cast<std::uint8_t>(upward[index]));
+        CHECK(read_byte(program.machine, 0x2600 + index) ==
+              static_cast<std::uint8_t>(downward[index]));
+    }
+
+    // Fill: the unit repeats little-endian, a trailing partial unit takes the low
+    // bytes of the pattern, and the source word is ignored.
+    CHECK(sys_memory(program.machine, 2, 0x2400, 0xFFFFFFFFu, 16, 0xAB, 1) == 16u);
+    for (std::uint32_t index = 0; index < 16; ++index) {
+        CHECK(read_byte(program.machine, 0x2400 + index) == 0xAB);
+    }
+    CHECK(sys_memory(program.machine, 2, 0x2400, 0, 6, 0xBEEF, 2) == 6u);
+    CHECK(read_byte(program.machine, 0x2400) == 0xEF);
+    CHECK(read_byte(program.machine, 0x2401) == 0xBE);
+    CHECK(read_byte(program.machine, 0x2404) == 0xEF);
+    CHECK(sys_memory(program.machine, 2, 0x2400, 0, 10, 0x11223344, 4) == 10u);
+    const std::uint8_t words[4] = {0x44, 0x33, 0x22, 0x11};
+    for (std::uint32_t index = 0; index < 10; ++index) {
+        CHECK(read_byte(program.machine, 0x2400 + index) == words[index & 3u]);
+    }
+}
+
+TEST_CASE(sys_memory_moves_a_large_range_and_accepts_a_zero_count) {
+    // 196 KiB: the block at 0x2000, then two 64 KiB windows and a sentinel byte.
+    Program program({0x73}, 0x31000);
+    constexpr std::uint32_t kSource = 0x10000;
+    constexpr std::uint32_t kDestination = 0x20000;
+    constexpr std::uint32_t kLarge = 0x10000;  // 64 KiB
+    for (std::uint32_t index = 0; index < kLarge; ++index) {
+        (void)program.machine.memory().write8(
+            kSource + index, static_cast<std::uint8_t>((index * 7u) & 0xFFu));
+    }
+    (void)program.machine.memory().write8(kDestination + kLarge, 0x5A);
+    CHECK(sys_memory(program.machine, 0, kDestination, kSource, kLarge, 0, 1) ==
+          kLarge);
+    for (std::uint32_t index = 0; index < kLarge; index += 4097) {
+        CHECK(read_byte(program.machine, kDestination + index) ==
+              static_cast<std::uint8_t>((index * 7u) & 0xFFu));
+    }
+    CHECK(read_byte(program.machine, kDestination + kLarge) == 0x5A);
+
+    // A zero count touches nothing, so an arbitrary address is in range: the call
+    // answers the zero byte count instead of a status.
+    CHECK(sys_memory(program.machine, 0, 0, 0, 0, 0, 1) == 0u);
+    CHECK(sys_memory(program.machine, 1, 0, 0x10000000u, 0, 0, 1) == 0u);
+    CHECK(sys_memory(program.machine, 2, 0x10000000u, 0, 0, 0, 1) == 0u);
+}
+
+TEST_CASE(sys_memory_rejects_a_bad_request_and_changes_nothing) {
+    Program program{0x73};
+    write_bytes(program.machine, 0x2400,
+                {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11});
+    write_bytes(program.machine, 0x2200,
+                {'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'});
+
+    // The call carries the exact block length: the 24-byte shape is the only one
+    // this machine reads.
+    CHECK(sys_memory(program.machine, 0, 0x2400, 0x2200, 4, 0, 1, 23) == 0xFFFFFFFFu);
+    CHECK(sys_memory(program.machine, 0, 0x2400, 0x2200, 4, 0, 1, 25) == 0xFFFFFFFFu);
+
+    // The block itself must be backed RAM: the null page and the unbacked gap are
+    // refused before any field is trusted.
+    Program null_block{0x73};
+    null_block.machine.set_reg(7, 6);
+    null_block.machine.set_reg(2, 0x0080);
+    null_block.machine.set_reg(3, 24);
+    (void)null_block.machine.step();
+    CHECK(null_block.machine.reg(2) == 0xFFFFFFFFu);
+    program.machine.set_reg(2, 0x10000000u);  // unbacked gap
+    program.machine.set_reg(3, 24);
+    program.machine.set_pc(0x1000);
+    (void)program.machine.step();
+    CHECK(program.machine.reg(2) == 0xFFFFFFFFu);
+
+    // An operation outside copy/move/fill is a status, not a trap.
+    CHECK(sys_memory(program.machine, 3, 0x2400, 0x2200, 4, 0, 1) == 0xFFFFFFFFu);
+
+    // A fill unit outside 1/2/4 is refused; copy and move ignore the unit.
+    CHECK(sys_memory(program.machine, 2, 0x2400, 0, 4, 0, 3) == 0xFFFFFFFFu);
+    CHECK(sys_memory(program.machine, 2, 0x2400, 0, 4, 0, 0) == 0xFFFFFFFFu);
+    CHECK(sys_memory(program.machine, 0, 0x2500, 0x2200, 4, 0, 3) == 4u);
+
+    // A source in the null page or a destination that runs past RAM is refused,
+    // and the destination keeps every byte it had.
+    CHECK(sys_memory(program.machine, 0, 0x2408, 0, 4, 0, 1) == 0xFFFFFFFFu);
+    program.machine.set_pc(0x1000);
+    CHECK(sys_memory(program.machine, 0, 0xFFFC, 0x2200, 8, 0, 1) == 0xFFFFFFFFu);
+    CHECK(sys_memory(program.machine, 0, 0x2200, 0xFFFFFFF0u, 0xFFFFFFF0u, 0, 1) ==
+          0xFFFFFFFFu);
+    CHECK(sys_memory(program.machine, 2, 0x10000000u, 0, 4, 0, 1) == 0xFFFFFFFFu);
+    CHECK(sys_memory(program.machine, 1, 0x2400, 0x10000000u, 4, 0, 1) ==
+          0xFFFFFFFFu);
+    for (std::uint32_t index = 0; index < 8; ++index) {
+        CHECK(read_byte(program.machine, 0x2400 + index) == 0x11);
+    }
 }
 
 TEST_CASE(the_default_test_machine_cannot_address_user_ram) {

@@ -370,7 +370,7 @@ The assembler provides `JZ`, `JNZ`, `JCS`, `JNC`, `JMI`, `JPL`, `JVS`, `JVC`,
 | Op | Form | Effect |
 | --- | --- | --- |
 | `INT` | `#vec` | software interrupt; `vec` 32..255, else `#GP`; saves the next PC |
-| `SYSCALL` | `#vec` | software call; `vec` 32..255, else `#GP`; ABI-defined |
+| `SYSCALL` | `#vec` | software call; `vec` 32..255, else `#GP`; ABI-defined. Host services use vectors above the floor; the kr32 memory hypercall is SYS 61 |
 | `IRET` | | kernel only; pop the interrupt frame |
 | `HALT` | | kernel only; stop the core |
 | `BRK` | | raise `#BRK`; saves the next PC |
@@ -561,6 +561,11 @@ The full contract is in `KR32-plan.md` §5.12. The vector map is:
 | 8..15 | reserved |
 | 16..31 | hardware interrupt lines 0..15 |
 | 32..255 | software `INT`/`SYSCALL` |
+
+A host hypercall handler is consulted before a `SYSCALL` vector is delivered and
+may claim any 8-bit vector, including 0..31; `host.md` owns that host-services
+layer. `INT` is unaffected. The map above is what a bare machine and an unclaimed
+vector do.
 
 Delivery pushes `error code`, saved `SP`, `FLAGS`, and `PC`; user→kernel
 switches to `KSP`; `IRET` reverses the frame. `#PF` carries

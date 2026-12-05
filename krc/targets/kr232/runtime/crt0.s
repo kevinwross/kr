@@ -14,3 +14,14 @@ _start:
 krc_cycles:
   rdcycle
   ret
+
+; SYS 6, the family memory hypercall (krcm/docs/memory-abi.md), for a kernel-mode
+; image whose libc.c includes the shared memory.inc. This is the fallback
+; definition: fileio_full.s carries the full runtime's copy, and the linker
+; prefers the strong one, so a link that has both uses one entry point. R2 = the
+; request block, R3 = its byte length, R2 = byte count or a negative status.
+.weak __krc_memory_request
+__krc_memory_request:
+  ld r7, #6
+  sys
+  ret

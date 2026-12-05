@@ -6,13 +6,16 @@
 # of this one.
 #
 # Required: VM, KERNEL, PROGRAM, EXPECT_EXIT
-# Optional: FRAME_HASH, BLANK_IMAGE, INPUT, EXPECT_TRANSCRIPT, EXPECT_CONSOLE
+# Optional: FRAME_HASH, BLANK_IMAGE, INPUT, EXPECT_TRANSCRIPT, EXPECT_CONSOLE,
+#           MAX_STEPS
 #           FRAME_HASH        -- the frame the program must commit
 #           BLANK_IMAGE       -- a program that commits without drawing; the
 #                                golden may not equal its frame
 #           INPUT             -- text queued on the display before the run
 #           EXPECT_TRANSCRIPT -- text the display grid must contain
 #           EXPECT_CONSOLE    -- text the debug serial stream must contain
+#           MAX_STEPS         -- instruction budget, default 200000 (a row whose
+#                                guest verification loops need more names it)
 
 if(NOT DEFINED VM OR NOT DEFINED KERNEL OR NOT DEFINED PROGRAM OR NOT DEFINED EXPECT_EXIT)
     message(FATAL_ERROR "VM, KERNEL, PROGRAM and EXPECT_EXIT are required")
@@ -33,8 +36,13 @@ if(DEFINED INPUT AND NOT INPUT STREQUAL "")
     list(APPEND optional_args --display-input "${INPUT}")
 endif()
 
+set(step_limit 200000)
+if(DEFINED MAX_STEPS AND NOT MAX_STEPS STREQUAL "")
+    set(step_limit "${MAX_STEPS}")
+endif()
+
 execute_process(COMMAND "${VM}" vm "${image}" --user "${PROGRAM}"
-                        --max-steps 200000 --display null --dump display
+                        --max-steps ${step_limit} --display null --dump display
                         ${optional_args}
                 OUTPUT_VARIABLE output ERROR_VARIABLE error
                 RESULT_VARIABLE result)

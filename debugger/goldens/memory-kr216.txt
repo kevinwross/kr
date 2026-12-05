@@ -1,5 +1,5 @@
 MEMORY
-code  25E/35F
+code  268/369
 rodata  4/4
 data  2/2
 bss  4/4

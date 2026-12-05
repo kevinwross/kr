@@ -4,7 +4,12 @@
 #include "kr32/isa/encoding.h"
 #include "kr32/vm/host.h"
 
+#include "kr32_adapter.h"
+
+#include "krdbg/target.h"
+
 #include <cstdint>
+#include <string>
 
 using kr32::core::Machine;
 using kr32::isa::Encoded;
@@ -21,6 +26,11 @@ constexpr std::uint32_t kDestinationPage = 0x0002'1000;
 constexpr std::uint32_t kReadOnlyPage = 0x0002'2000;
 constexpr std::uint32_t kDirectory = 0x0004'0000;
 constexpr std::uint32_t kLeaf = 0x0004'1000;
+
+// The SYS 61 request block lives beside the data the cases move; the SYSCALL
+// instruction itself is written at kSourcePage by run_syscall().
+constexpr std::uint32_t kBlockAddress = kSourcePage + 0x40;
+constexpr std::uint32_t kBlockBytes = 24;
 
 // The syscall handler's error results, from host.h's guest ABI.
 constexpr std::uint32_t kErrorFault = 0xFFFF'FFF2U; // -14 EFAULT
@@ -86,6 +96,45 @@ void check_constant(Machine& machine, std::uint32_t address, std::uint32_t count
     }
 }
 
+// Writes the six-word SYS 61 request block.
+void write_memory_block(Machine& machine, std::uint32_t operation,
+                        std::uint32_t destination, std::uint32_t source,
+                        std::uint32_t count, std::uint32_t value,
+                        std::uint32_t element_size) {
+    const std::uint32_t words[6] = {operation, destination, source, count,
+                                    value, element_size};
+    for (std::uint32_t index = 0; index < 6; ++index) {
+        REQUIRE(machine.write32(kBlockAddress + index * 4U, words[index]));
+    }
+}
+
+// Writes the request block and executes one SYS 61 call.
+void run_memory_syscall(Machine& machine, std::uint32_t operation,
+                        std::uint32_t destination, std::uint32_t source,
+                        std::uint32_t count, std::uint32_t value,
+                        std::uint32_t element_size) {
+    write_memory_block(machine, operation, destination, source, count, value,
+                       element_size);
+    run_syscall(machine, 61, kBlockAddress, kBlockBytes, 0, 0);
+}
+
+std::string image_path(const char* name) {
+    return std::string(KR32_TEST_IMAGE_DIR) + "/" + name + ".kr32";
+}
+
+std::string console_text(krdbg::IDebugTarget& target) {
+    std::string text;
+    krdbg::IComPort* port = target.com_port();
+    if (port == nullptr) {
+        return text;
+    }
+    std::uint8_t byte = 0;
+    while (port->read_output(byte)) {
+        text.push_back(static_cast<char>(byte));
+    }
+    return text;
+}
+
 // Same shape as test_privilege.cpp: one 4 KiB page directory with one leaf
 // table, each mapped page identity-mapped with the requested PTE flags.
 class PagedMachine {
@@ -97,13 +146,20 @@ public:
     Machine& machine() { return machine_; }
 
     void map(std::uint32_t virtual_address, std::uint32_t flags) {
+        map_to(virtual_address, virtual_address, flags);
+    }
+
+    // Maps a virtual page onto a different physical frame, so the range is
+    // valid but not identity-mapped and cannot be reached through the RAM image.
+    void map_to(std::uint32_t virtual_address, std::uint32_t physical_address,
+                std::uint32_t flags) {
         const std::uint32_t vpn = virtual_address >> 12;
         REQUIRE(vpn < 1024);
         REQUIRE(machine_.write_physical32(
             kDirectory, kLeaf | kr32::core::kPteValid | kr32::core::kPteUser));
         REQUIRE(machine_.write_physical32(
             kLeaf + (vpn & 0x3FFU) * 4U,
-            (virtual_address & kr32::core::kPageFrameMask) | flags));
+            (physical_address & kr32::core::kPageFrameMask) | flags));
     }
 
     void enable() {
@@ -303,4 +359,184 @@ TEST_CASE("a frame-sized buffer moves through one bulk syscall") {
         REQUIRE(machine.read8(destination + offset, value));
         REQUIRE(value == 0x5AU);
     }
+}
+
+TEST_CASE("host memory hypercall copies, moves and fills and returns the count") {
+    Machine machine = make_machine();
+    machine.reset(kSourcePage);
+    const std::uint32_t source = kSourcePage + 0x100U;
+    const std::uint32_t destination = kSourcePage + 0x300U;
+    fill_bytes(machine, source, 200, 21);
+
+    kr32::vm::Host host(kr32::vm::HostOptions{});
+    host.install(machine);
+
+    run_memory_syscall(machine, 0, destination, source, 200, 0, 1);
+    CHECK(machine.reg(0) == 200U);
+    check_bytes(machine, destination, 200, 21);
+
+    // Move with the destination above the source: one host memmove keeps the
+    // original source bytes.
+    fill_bytes(machine, source, 64, 0);
+    run_memory_syscall(machine, 1, source + 16U, source, 32, 0, 1);
+    CHECK(machine.reg(0) == 32U);
+    check_bytes(machine, source, 16, 0);
+    check_bytes(machine, source + 16U, 32, 0);
+
+    // Fill repeats the low element_size bytes, including a trailing partial
+    // element.
+    run_memory_syscall(machine, 2, destination, 0, 10, 0x12345678U, 4);
+    CHECK(machine.reg(0) == 10U);
+    for (std::uint32_t index = 0; index < 10U; ++index) {
+        std::uint8_t value = 0;
+        REQUIRE(machine.read8(destination + index, value));
+        REQUIRE(value == static_cast<std::uint8_t>(
+                              (0x12345678U >> (8U * (index % 4U))) & 0xFFU));
+    }
+}
+
+TEST_CASE("host memory hypercall validates the block length, operation and element size") {
+    Machine machine = make_machine();
+    machine.reset(kSourcePage);
+    const std::uint32_t source = kSourcePage + 0x100U;
+    const std::uint32_t destination = kSourcePage + 0x300U;
+    fill_bytes(machine, source, 32, 5);
+
+    kr32::vm::Host host(kr32::vm::HostOptions{});
+    host.install(machine);
+
+    // Only the exact six-word request block is accepted.
+    write_memory_block(machine, 0, destination, source, 32, 0, 1);
+    run_syscall(machine, 61, kBlockAddress, 20, 0, 0);
+    CHECK(machine.reg(0) == kErrorValue);
+    write_memory_block(machine, 0, destination, source, 32, 0, 1);
+    run_syscall(machine, 61, kBlockAddress, 28, 0, 0);
+    CHECK(machine.reg(0) == kErrorValue);
+
+    // An unknown operation is a bad argument, not a copy.
+    write_memory_block(machine, 3, destination, source, 32, 0, 1);
+    run_syscall(machine, 61, kBlockAddress, kBlockBytes, 0, 0);
+    CHECK(machine.reg(0) == kErrorValue);
+
+    // Fill accepts only a 1, 2 or 4 byte element.
+    write_memory_block(machine, 2, destination, 0, 32, 0xAB, 3);
+    run_syscall(machine, 61, kBlockAddress, kBlockBytes, 0, 0);
+    CHECK(machine.reg(0) == kErrorValue);
+
+    // A block outside mapped memory, and one crossing the end of RAM.
+    run_syscall(machine, 61, 0x0000'1000U, kBlockBytes, 0, 0);
+    CHECK(machine.reg(0) == kErrorFault);
+    run_syscall(machine, 61, kRamEnd - 8U, kBlockBytes, 0, 0);
+    CHECK(machine.reg(0) == kErrorFault);
+
+    check_bytes(machine, source, 32, 5);
+    check_constant(machine, destination, 16, 0);
+}
+
+TEST_CASE("host memory hypercall rejects a bad range without moving a byte") {
+    Machine machine = make_machine();
+    machine.reset(kSourcePage);
+    const std::uint32_t source = kSourcePage + 0x100U;
+    const std::uint32_t destination = kSourcePage + 0x300U;
+    fill_bytes(machine, source, 64, 7);
+    fill_bytes(machine, destination, 64, 40);
+
+    kr32::vm::Host host(kr32::vm::HostOptions{});
+    host.install(machine);
+
+    // The destination crosses the end of RAM.
+    run_memory_syscall(machine, 0, kRamEnd - 8U, source, 32, 0, 1);
+    CHECK(machine.reg(0) == kErrorFault);
+    check_bytes(machine, source, 64, 7);
+
+    // The source crosses the end of RAM.
+    run_memory_syscall(machine, 0, destination, kRamEnd - 8U, 32, 0, 1);
+    CHECK(machine.reg(0) == kErrorFault);
+    check_bytes(machine, destination, 64, 40);
+
+    // A range that overflows the 32-bit address space is a bad argument.
+    run_memory_syscall(machine, 0, 0xFFFF'FFF0U, source, 0x100U, 0, 1);
+    CHECK(machine.reg(0) == kErrorValue);
+
+    // Fill validates the destination only.
+    run_memory_syscall(machine, 2, kRamEnd - 8U, 0, 32, 0xAB, 1);
+    CHECK(machine.reg(0) == kErrorFault);
+    check_constant(machine, kRamEnd - 8U, 8, 0);
+}
+
+TEST_CASE("host memory hypercall with a zero count succeeds and touches nothing") {
+    Machine machine = make_machine();
+    machine.reset(kSourcePage);
+    fill_bytes(machine, kSourcePage + 0x100U, 16, 9);
+
+    kr32::vm::Host host(kr32::vm::HostOptions{});
+    host.install(machine);
+
+    // A zero count succeeds even for an address that could not be travelled;
+    // the host validates the shape, not a range it will not touch.
+    run_memory_syscall(machine, 0, 0x0000'1000U, 0x0000'1000U, 0, 0, 1);
+    CHECK(machine.reg(0) == 0U);
+    run_memory_syscall(machine, 2, 0x0000'1000U, 0, 0, 0xAB, 1);
+    CHECK(machine.reg(0) == 0U);
+    check_bytes(machine, kSourcePage + 0x100U, 16, 9);
+}
+
+TEST_CASE("host memory hypercall falls back to paged access and honors user permissions") {
+    PagedMachine paged;
+    Machine& machine = paged.machine();
+    paged.map(kSourcePage, kr32::core::kPteValid | kr32::core::kPteWritable |
+                               kr32::core::kPteExecutable | kr32::core::kPteUser);
+    paged.map(kReadOnlyPage, kr32::core::kPteValid | kr32::core::kPteWritable |
+                                 kr32::core::kPteExecutable | kr32::core::kPteUser);
+    // The destination page maps onto a different physical frame, so it is valid
+    // but not identity RAM: the request must use the per-byte paged fallback.
+    paged.map_to(kDestinationPage, 0x0003'0000U,
+                 kr32::core::kPteValid | kr32::core::kPteWritable |
+                     kr32::core::kPteExecutable | kr32::core::kPteUser);
+    paged.enable();
+    const std::uint32_t source = kSourcePage + 0x100U;
+    fill_bytes(machine, source, 16, 11);
+    fill_bytes(machine, kReadOnlyPage, 16, 40);
+    // Drop write permission after the setup fill so a user store is rejected.
+    paged.map(kReadOnlyPage, kr32::core::kPteValid | kr32::core::kPteExecutable |
+                                 kr32::core::kPteUser);
+    kr32::vm::Host host(kr32::vm::HostOptions{});
+    host.install(machine);
+    machine.set_flags(0); // user mode
+
+    run_memory_syscall(machine, 0, kDestinationPage, source, 16, 0, 1);
+    CHECK(machine.reg(0) == 16U);
+    check_bytes(machine, kDestinationPage, 16, 11);
+
+    run_memory_syscall(machine, 2, kDestinationPage, 0, 8, 0xABCDU, 2);
+    CHECK(machine.reg(0) == 8U);
+    for (std::uint32_t index = 0; index < 8U; ++index) {
+        std::uint8_t value = 0;
+        REQUIRE(machine.read8(kDestinationPage + index, value));
+        REQUIRE(value == ((index % 2U) == 0U ? 0xCDU : 0xABU));
+    }
+
+    run_memory_syscall(machine, 0, kReadOnlyPage, source, 16, 0, 1);
+    CHECK(machine.reg(0) == kErrorFault);
+    check_bytes(machine, kReadOnlyPage, 16, 40);
+    run_memory_syscall(machine, 2, kReadOnlyPage, 0, 16, 0xABU, 1);
+    CHECK(machine.reg(0) == kErrorFault);
+    check_bytes(machine, kReadOnlyPage, 16, 40);
+}
+
+TEST_CASE("kr32 dbg: the adapter serves the family memory hypercall for a loaded guest") {
+    krdbg::kr32adapter::LoadedProgram program;
+    krdbg::kr32adapter::Options options;
+    std::string error;
+    REQUIRE_MESSAGE(krdbg::kr32adapter::load_standalone(
+                        image_path("memory_shape"), options, program, error),
+                    "the memory_shape image must load in the debugger: " << error);
+    REQUIRE(program.target != nullptr);
+
+    const krdbg::StopResult stop = program.target->run(5'000'000);
+    CHECK(program.target->halted());
+    CHECK(stop.kind != krdbg::StopKind::Fault);
+    const std::string text = console_text(*program.target);
+    CHECK_MESSAGE(text.find("memory: ok") != std::string::npos,
+                  "adapter console:\n" << text);
 }

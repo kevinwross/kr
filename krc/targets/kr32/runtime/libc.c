@@ -206,21 +206,6 @@ extern int krc_sys_chdir(const char *path);
 extern int krc_sys_dup(int descriptor);
 extern int krc_sys_dup2(int source, int target);
 
-/*
- * Bulk guest-memory host services (vm/kr32/docs/host.md, vectors 77/78). The
- * host validates every page of the range through the emulated MMU before it
- * moves a byte, so a bad range changes nothing. Copy has memmove semantics;
- * fill repeats the low `element_size` bytes of the pattern. Both return the
- * byte count, or a negative errno (-EFAULT for a bad range, -EINVAL for a bad
- * element size).
- */
-extern int sys_mem_copy(void *destination, const void *source, unsigned int count);
-extern int sys_mem_fill(void *destination, unsigned int pattern,
-                        unsigned int count, unsigned int element_size);
-
-/* Below this many bytes the syscall costs more than the guest byte loop. */
-#define KRC_BULK_INLINE_MAX 64U
-
 int putchar(int character);
 void exit(int status);
 
@@ -1538,41 +1523,14 @@ void *memccpy(void *destination, const void *source, int character,
     return 0;
 }
 
-void *memcpy(void *destination, const void *source, unsigned int count) {
-    if (count >= KRC_BULK_INLINE_MAX) {
-        /* The host does the whole move in one SYSCALL; on a rejected range it
-           moves nothing and memcpy has no result to report, so the destination
-           is returned unchanged. */
-        (void)sys_mem_copy(destination, source, count);
-        return destination;
-    }
-    unsigned char *to = (unsigned char *)destination;
-    const unsigned char *from = (const unsigned char *)source;
-    for (unsigned int index = 0; index < count; index++) {
-        to[index] = from[index];
-    }
-    return destination;
-}
-
-void *memmove(void *destination, const void *source, unsigned int count) {
-    if (count >= KRC_BULK_INLINE_MAX) {
-        /* Host copy_memory is memmove-safe, so no direction split is needed. */
-        (void)sys_mem_copy(destination, source, count);
-        return destination;
-    }
-    unsigned char *to = (unsigned char *)destination;
-    const unsigned char *from = (const unsigned char *)source;
-    if (to < from) {
-        for (unsigned int index = 0; index < count; index++) {
-            to[index] = from[index];
-        }
-    } else if (to > from) {
-        for (unsigned int index = count; index > 0; index--) {
-            to[index - 1] = from[index - 1];
-        }
-    }
-    return destination;
-}
+/*
+ * memcpy, memmove and memset: the family memory hypercall shape shared with
+ * kr216 and kr232 (krcm/docs/memory-abi.md). Each function builds the same
+ * six-word request and makes one SYS 61 host call, so the host does the move
+ * with its own optimized libc at every size. The trampoline that names the
+ * vector is in fileio.s.
+ */
+#include "../../common/runtime/memory.inc"
 
 void *memchr(const void *memory, int character, unsigned int count) {
     const unsigned char *bytes = (const unsigned char *)memory;
@@ -1591,19 +1549,6 @@ unsigned int strnlen(const char *text, unsigned int limit) {
         length++;
     }
     return length;
-}
-
-void *memset(void *destination, int value, unsigned int count) {
-    if (count >= KRC_BULK_INLINE_MAX) {
-        (void)sys_mem_fill(destination, (unsigned int)(unsigned char)value, count,
-                           1U);
-        return destination;
-    }
-    unsigned char *to = (unsigned char *)destination;
-    for (unsigned int index = 0; index < count; index++) {
-        to[index] = (unsigned char)value;
-    }
-    return destination;
 }
 
 int memcmp(const void *left, const void *right, unsigned int count) {

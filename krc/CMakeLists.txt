@@ -244,6 +244,19 @@ if(KRC_BUILD_TOOLS)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/sysroot/kr232/include"
                 "${KRC_STAGE_SYSROOT}/kr232/include"
+        # The common guest libc memory shape (SYS 6): each target's libc includes
+        # it by the same relative path. The kr232 debug runtime sits one level
+        # deeper, so it gets its own copy too.
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KRC_STAGE_SYSROOT}/common/runtime"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/runtime/memory.inc"
+                "${KRC_STAGE_SYSROOT}/common/runtime/memory.inc"
+        COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${KRC_STAGE_SYSROOT}/kr232/common/runtime"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/runtime/memory.inc"
+                "${KRC_STAGE_SYSROOT}/kr232/common/runtime/memory.inc"
         COMMAND $<TARGET_FILE:krc_gen_sysroot_bits> --out "${KRC_STAGE_SYSROOT}"
         COMMENT "Staging target sysroot headers and generated bits"
         VERBATIM)

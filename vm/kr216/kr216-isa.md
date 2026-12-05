@@ -720,6 +720,7 @@ use the vector table, does not push an exception frame, and does not change flag
 | `read` | 2 | R2 = fd, R3 = address, R4 = length | R2 = bytes read, or a negative error; 0 is end of input |
 | `time` | 3 | — | R2:R3 = 32-bit seconds since the epoch (low word, high word) |
 | `debug_write` | 4 | R2 = address, R3 = length | R2 = 0 |
+| `memory` | 6 | R2 = request block, R3 = block byte length | R2 = byte count, or a negative status |
 
 Call numbers 5 and above that are not listed below are reserved and raise an
 illegal-operand trap (vector 3). A failed call returns a negative value in R2; the
@@ -755,6 +756,42 @@ never writes outside or past the limit.
 `fwrite`/`fclose`, file-backed `printf`) is deferred: the 64 KiB address space is the
 fit risk G-021 records. The file API above is the shipped surface; the trampolines are
 `__krc_file_open`/`_close`/`_read`/`_write`/`_seek` in the runtime.
+
+### 13.2 Family memory hypercall (SYS 6)
+
+`memcpy`, `memmove` and `memset` are one host call on every KR machine
+(`krcm/docs/memory-abi.md`): the guest builds a six-word request, the emulator validates
+it, and the host performs the operation with its own optimized library. No guest loop
+runs. SYS 6 claims a number §15.13 leaves reserved; like the SYS 5 display binding it is
+an implemented extension, and adopting it into the frozen register takes the ISA revision
+§15.13's change policy describes.
+
+The request block is six 16-bit words, one to a guest `unsigned int` (kr216's word
+width). Byte offsets are the word index times two, little-endian:
+
+| Word | Bytes | Field | Meaning |
+|---:|---:|---|---|
+| 0 | 0-1 | `operation` | 0 copy, 1 move, 2 fill |
+| 1 | 2-3 | `destination` | guest address |
+| 2 | 4-5 | `source` | guest address; unused by fill |
+| 3 | 6-7 | `count` | byte count |
+| 4 | 8-9 | `value` | fill pattern; unused by copy/move |
+| 5 | 10-11 | `element_size` | fill unit: 1, 2 or 4; ignored by copy/move |
+
+R2 carries the block address and R3 its byte length, which is 12; a call that passes a
+different length is rejected. The emulator validates the block length and range, the
+operation, the fill element size, the destination range and, for copy and move, the
+source range before changing any memory. Each range must stay inside the data window
+`0x0100`-`0xFEFF`; a zero count touches nothing and is valid at any address. A rejected
+request answers `-1` in R2 and writes nothing; a successful one answers the byte count.
+
+Copy and move both use the host's overlap-safe move, so a copy whose ranges overlap does
+not corrupt the data. Fill repeats the pattern's low byte for an element size of 2 or 4.
+The guest trampoline is `__krc_memory_request` in `syscalls.s`; the three wrappers are
+defined once for the family by `krc/targets/common/runtime/memory.inc`, which the runtime
+includes exactly once. `vm/kr216/src216/memory.c` (`kr216_guest_memory`) exercises the
+wrappers over small, large, zero-length and overlapping ranges and the malformed-request
+statuses.
 
 ## 14. Memory-mapped I/O
 
@@ -823,7 +860,9 @@ revision; changing one is an ISA change and takes the plan's change policy.
   stdio layer is the 64 KiB fit risk.
 - **Bit operations** (`BTST`/`BSET`/`BCLR`) — the plan's Q7. They would claim Normal-class
   opcodes 29–31 or `F0` bytes.
-- **Block move/fill** — Q8. Post-increment loops are the v1 mechanism.
+- **Block move/fill** — Q8 is served by the SYS 6 family memory hypercall (section 13.2)
+  rather than by an instruction: `memcpy`, `memmove` and `memset` make one host call and
+  the host performs the operation.
 - **Indexed addressing** `[Rb+Ri]` — mode 7 is reserved.
 - **32- and 64-bit integer operations** — the `F2` escape.
 - **A more than 64 KiB memory** — banking through the escape class.
