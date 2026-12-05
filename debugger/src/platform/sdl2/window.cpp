@@ -460,6 +460,8 @@ public:
         }
     }
 
+    void set_aspect_locked(bool locked) override { aspect_locked_ = locked; }
+
 private:
     // Keeps the pop-out client at the presented frame's aspect. The window size
     // includes no border in SDL, so the client size is the window size.
@@ -472,7 +474,9 @@ private:
         SDL_GetWindowSize(window_, &width, &height);
         const double aspect = static_cast<double>(frame_width_) /
                               static_cast<double>(frame_height_);
-        const ClientSize locked = lock_client_aspect(width, height, aspect);
+        const ClientSize locked =
+            aspect_locked_ ? lock_client_aspect(width, height, aspect)
+                           : ClientSize{width, height};
         const ClientSize snapped =
             resize_unit_width_ > 0 && resize_unit_height_ > 0
                 ? snap_client_to_cells(locked, resize_unit_width_,
@@ -522,6 +526,7 @@ private:
     int frame_height_ = 0;
     int resize_unit_width_ = 0;
     int resize_unit_height_ = 0;
+    bool aspect_locked_ = true;
     bool fit_ = true;
     bool resizing_ = false;
     std::uint64_t last_frame_number_ = 0;

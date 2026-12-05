@@ -1471,12 +1471,13 @@ bottom-right, tabbed with the COM port, and to a separate video window.
     natural size. The panel scales the grid to fit; the pop-out opens at the
     grid's natural size (columns × display cell width, rows × display cell
     height, so it follows `ui.display_font_scale`, independently of the
-    debugger's `ui.font_scale`) as its client area, is aspect-locked thereafter,
-    tracks a later guest grid change by resizing to the new natural size, and
-    snaps a manual resize to whole display cells. An unlocked display grid
-    follows the window; a guest-locked grid owns its geometry, disables window
-    resizing and snaps a drag back to the locked natural size. The VIDEO pop-out
-    keeps whole-frame snapping so no glyph edge is split by a fractional scale.
+    debugger's `ui.font_scale`) as its client area, then tracks later guest grid
+    changes by resizing to the new natural size. An unlocked display pop-out is
+    not aspect-locked: the right edge changes columns and the bottom edge rows in
+    whole cells, and the host grid follows; a guest-locked grid owns its
+    geometry, disables window resizing and snaps a drag back to the locked
+    natural size. The VIDEO pop-out is aspect-locked and keeps whole-frame
+    snapping so no glyph edge is split by a fractional scale.
   - COM tab title: `IComPort::name()` (for example `COM1`, `UART0`), default
     `COM1`; this is the debug serial byte stream, not the terminal.
   - Video tab title: `VIDEO`. Without a display, the initial tab is `VIDEO` when

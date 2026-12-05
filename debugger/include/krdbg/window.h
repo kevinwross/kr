@@ -99,6 +99,10 @@ public:
     // Locks or unlocks the window's user-resize affordance. A guest-locked
     // DISPLAY grid disables it.
     virtual void set_resizable(bool /*resizable*/) {}
+    // Keeps a user resize aspect-locked. The unlocked DISPLAY pop-out turns
+    // this off so the right and bottom edges can change columns and rows
+    // independently; video pop-outs keep it on.
+    virtual void set_aspect_locked(bool /*locked*/) {}
     virtual void set_title(std::string_view title) = 0;
 };
 

@@ -529,6 +529,8 @@ public:
                          SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 
+    void set_aspect_locked(bool locked) override { aspect_locked_ = locked; }
+
     void set_title(std::string_view title) override {
         if (hwnd_ != nullptr) {
             const std::wstring wide(title.begin(), title.end());
@@ -634,7 +636,9 @@ private:
         const int client_height =
             static_cast<int>(std::max(1L, height - border_y_));
         const ClientSize locked =
-            lock_client_aspect(client_width, client_height, aspect_);
+            aspect_locked_
+                ? lock_client_aspect(client_width, client_height, aspect_)
+                : ClientSize{client_width, client_height};
         const ClientSize snapped =
             resize_unit_width_ > 0 && resize_unit_height_ > 0
                 ? snap_client_to_cells(locked, resize_unit_width_,
@@ -755,6 +759,7 @@ private:
     int stride_ = 0;
     bool fit_ = true;
     double aspect_ = kDefaultPopoutAspect;
+    bool aspect_locked_ = true;
     int resize_unit_width_ = 0;
     int resize_unit_height_ = 0;
     int border_x_ = 0;

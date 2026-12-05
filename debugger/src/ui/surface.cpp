@@ -7369,8 +7369,10 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                     display_window->set_resize_unit(display_cell_width(),
                                                     display_cell_height());
                     const ITextDisplay* display = session->text_display();
-                    display_window->set_resizable(
-                        display == nullptr || !display->grid_locked());
+                    const bool locked =
+                        display != nullptr && display->grid_locked();
+                    display_window->set_resizable(!locked);
+                    display_window->set_aspect_locked(locked);
                     display_popped = true;
                     // The pop-out opens on the current frame even if the next
                     // tick would find the display unchanged.
@@ -8386,8 +8388,10 @@ void DebuggerSurface::Impl::refresh_display_canvas(const TextDisplayView& view) 
         if (display_popped && display_window && display_window->valid()) {
             display_window->set_resize_unit(cell_width, cell_height);
             const ITextDisplay* display = session->text_display();
-            display_window->set_resizable(
-                display == nullptr || !display->grid_locked());
+            const bool locked =
+                display != nullptr && display->grid_locked();
+            display_window->set_resizable(!locked);
+            display_window->set_aspect_locked(locked);
             display_window->resize_client(natural_width, natural_height);
         }
     }

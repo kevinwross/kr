@@ -250,14 +250,15 @@ The two font scales are independent presentation settings:
   never moves a debugger panel, row, status bar or the settings dialog.
 
 The DISPLAY pop-out opens at its natural grid size (cols × display cell width,
-rows × display cell height) as its client area, tracks later guest grid changes
-by resizing to the new natural size, and is aspect-locked after opening. A
-manual resize steps by whole display cells and updates the host grid, so a guest
-polling `display_get_grid()` sees the new geometry. When the guest locks the
-grid, the window is not user-resizable and a drag is snapped back to the locked
-natural size. The VIDEO pop-out keeps whole-frame snapping instead. Raising the
-display font scale also enlarges the terminal window instead of fitting it back
-into a fixed 640x480 frame.
+rows × display cell height) as its client area, then tracks later guest grid
+changes by resizing to the new natural size. An unlocked display pop-out is not
+aspect-locked: dragging the right edge changes columns and dragging the bottom
+edge changes rows in whole cells, and the host grid follows, so a guest polling
+`display_get_grid()` sees the new geometry. When the guest locks the grid, the
+window is not user-resizable and a drag is snapped back to the locked natural
+size. The VIDEO pop-out remains aspect-locked and keeps whole-frame snapping.
+Raising the display font scale also enlarges the terminal window instead of
+fitting it back into a fixed 640x480 frame.
 
 ## Current limits and owner-to-confirm items
 
