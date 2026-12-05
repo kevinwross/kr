@@ -399,6 +399,161 @@ std::vector<std::string> enabled_target_ids(const project::Project& model) {
     return ids;
 }
 
+bool list_contains_normalized(const std::vector<std::string>& list,
+                              std::string_view normalized) {
+    if (normalized.empty()) {
+        return false;
+    }
+    for (const std::string& raw : list) {
+        if (project::normalize_relative_path(raw) == normalized) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// One row of the TARGETS tab's per-target source-override section. The model
+// already validates and persists `TargetProfile::sources`; this struct only
+// decides how an existing draft reads. A draft can be invalid because another
+// tab made it so (e.g. the SOURCES tab added a unit that is also a target
+// addition), so the conflict flags are shown rather than silently hidden.
+struct TargetSourceRow {
+    enum class Kind { Add, Exclude, Effective };
+    Kind kind = Kind::Effective;
+    std::string path;          // the document's spelling, so Save round-trips it
+    bool from_shared = false;  // Effective: supplied by the shared sources list
+    bool conflicts_shared = false;    // Add: an equal shared source exists
+    bool conflicts_excluded = false;  // Add: an equal exclusion exists
+    bool conflicts_added = false;     // Exclude: an equal addition exists
+    bool duplicate = false;           // duplicated inside its own list
+    bool stale = false;               // Exclude: no equal shared source
+};
+
+// The selected target's source overrides and the resulting effective unit set,
+// in draw order: additions, exclusions, then the units the project build would
+// compile. Effective resolution mirrors host::ProjectBuilder: shared sources in
+// document order minus this target's exclusions, then the target's additions in
+// document order, each normalized path appearing once.
+std::vector<TargetSourceRow> target_source_rows(
+    const project::Project& model, const project::TargetProfile& profile) {
+    const auto normalized = [](const std::string& path) {
+        return project::normalize_relative_path(path);
+    };
+    std::vector<TargetSourceRow> rows;
+    for (std::size_t index = 0; index < profile.sources.add.size(); ++index) {
+        const std::string& raw = profile.sources.add[index];
+        const std::string path = normalized(raw);
+        if (path.empty()) {
+            continue;
+        }
+        TargetSourceRow row;
+        row.kind = TargetSourceRow::Kind::Add;
+        row.path = raw;
+        row.conflicts_shared = list_contains_normalized(model.sources, path);
+        row.conflicts_excluded =
+            list_contains_normalized(profile.sources.exclude, path);
+        for (std::size_t earlier = 0; earlier < index; ++earlier) {
+            if (normalized(profile.sources.add[earlier]) == path) {
+                row.duplicate = true;
+                break;
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+    for (std::size_t index = 0; index < profile.sources.exclude.size();
+         ++index) {
+        const std::string& raw = profile.sources.exclude[index];
+        const std::string path = normalized(raw);
+        if (path.empty()) {
+            continue;
+        }
+        TargetSourceRow row;
+        row.kind = TargetSourceRow::Kind::Exclude;
+        row.path = raw;
+        row.stale = !list_contains_normalized(model.sources, path);
+        row.conflicts_added =
+            list_contains_normalized(profile.sources.add, path);
+        for (std::size_t earlier = 0; earlier < index; ++earlier) {
+            if (normalized(profile.sources.exclude[earlier]) == path) {
+                row.duplicate = true;
+                break;
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+    std::vector<std::string> units;
+    const auto append_effective = [&rows, &units](const std::string& raw,
+                                                  const std::string& path,
+                                                  bool from_shared) {
+        if (units.end() != std::find(units.begin(), units.end(), path)) {
+            return;
+        }
+        units.push_back(path);
+        TargetSourceRow row;
+        row.kind = TargetSourceRow::Kind::Effective;
+        row.path = raw;
+        row.from_shared = from_shared;
+        rows.push_back(std::move(row));
+    };
+    for (const std::string& raw : model.sources) {
+        const std::string path = normalized(raw);
+        if (path.empty() ||
+            list_contains_normalized(profile.sources.exclude, path)) {
+            continue;
+        }
+        append_effective(raw, path, true);
+    }
+    for (const std::string& raw : profile.sources.add) {
+        const std::string path = normalized(raw);
+        if (path.empty()) {
+            continue;
+        }
+        append_effective(raw, path, false);
+    }
+    return rows;
+}
+
+// A target-source row exactly as the TARGETS tab draws it. The prefix is the
+// only marker of its group ("+ add", "- exclude", "= effective"); a note names
+// a conflict the shared model would reject or a stale exclusion it ignores.
+std::string target_source_row_text(const TargetSourceRow& row) {
+    std::string text;
+    switch (row.kind) {
+    case TargetSourceRow::Kind::Add: text = "+ "; break;
+    case TargetSourceRow::Kind::Exclude: text = "- "; break;
+    case TargetSourceRow::Kind::Effective: text = "= "; break;
+    }
+    text += row.path;
+    const auto note = [&text](std::string_view value) {
+        text += "   ";
+        text += value;
+    };
+    if (row.kind == TargetSourceRow::Kind::Add) {
+        if (row.conflicts_shared) {
+            note("conflict: also a shared source");
+        }
+        if (row.conflicts_excluded) {
+            note("conflict: also excluded by this target");
+        }
+        if (row.duplicate) {
+            note("duplicate addition");
+        }
+    } else if (row.kind == TargetSourceRow::Kind::Exclude) {
+        if (row.conflicts_added) {
+            note("conflict: also added by this target");
+        }
+        if (row.stale) {
+            note("not a shared source; ignored by the build");
+        }
+        if (row.duplicate) {
+            note("duplicate exclusion");
+        }
+    } else if (!row.from_shared) {
+        note("(target addition)");
+    }
+    return text;
+}
+
 // The editor's field diagnostics are the shared model's, plus the one rule the
 // model deliberately leaves to the naming side: `name` is not a stored path, but
 // it names the default artifact (`<build_root>/<target>/debug/<name>.<target>`),
@@ -877,6 +1032,12 @@ struct DebuggerSurface::Impl {
         int source_selected = -1;
         int target_cursor = 0;  // index into enabled_target_ids(draft)
         int target_row = 0;     // 0..2 enable, 3+ = TargetField override row
+        // The TARGETS tab's per-target source overrides: one selection over the
+        // combined additions/exclusions/effective rows, plus the first row drawn
+        // when the list needs its own scroll window. Kept separate from the
+        // SOURCES tab's `source_selected`, which edits the shared list.
+        int target_source_selected = -1;
+        int target_source_scroll = 0;
         // Libraries tab keyboard cursor: a LibraryRow index.
         int library_row = 1;
         // One text edit in progress. `edit_field` is the tab-specific field index
@@ -924,6 +1085,21 @@ struct DebuggerSurface::Impl {
     void project_editor_add_folder();
     void project_editor_remove_source();
     void project_editor_move_source(int delta);
+    // The TARGETS tab's source-override section acts on the selected target's
+    // `TargetProfile::sources` only; the shared `draft.sources` list is never
+    // modified here.
+    [[nodiscard]] std::vector<TargetSourceRow>
+    editor_target_source_entries() const;
+    [[nodiscard]] std::vector<std::string> editor_target_source_rows() const;
+    [[nodiscard]] int target_source_max_rows() const;
+    [[nodiscard]] int target_source_visible_rows() const;
+    void clamp_target_source_state();
+    void project_editor_target_add_sources();
+    void project_editor_target_add_folder();
+    void project_editor_target_remove_source();
+    void project_editor_target_move_source(int delta);
+    void project_editor_target_exclude_source();
+    void project_editor_target_include_source();
     void project_editor_toggle_library_mode(int row);
     void project_editor_next_library_target();
     void project_editor_refresh_external();
@@ -1652,19 +1828,47 @@ void DebuggerSurface::Impl::recompute_layout() {
     default:
         break;
     }
+    if (editor.tab == 2) {
+        // The source-override selection and scroll window follow the draft, so
+        // clamp them before the rows are read (another tab or a target toggle
+        // can have changed the lists since the last layout).
+        clamp_target_source_state();
+    }
     const std::vector<std::string> editor_content_rows = editor_rows();
+    // The TARGETS tab owns the larger rectangle array (its fixed bands plus the
+    // source-override window); every other tab keeps the historical row window.
+    const std::size_t editor_row_slots = editor.tab == 2 ? 24U : 16U;
     layout.project_editor_row_count = std::min<int>(
         static_cast<int>(editor_content_rows.size()),
-        static_cast<int>(layout.project_editor_rows.size()));
-    layout.project_editor_row_count =
-        std::min(layout.project_editor_row_count,
-                 std::max(0, (layout.project_editor_panel.y + editor_height -
-                              50 - editor_row_y) /
-                                 editor_row_step));
-    for (int index = 0; index < layout.project_editor_row_count; ++index) {
-        layout.project_editor_rows[static_cast<std::size_t>(index)] =
-            Rect{editor_left, editor_row_y + index * editor_row_step,
-                 editor_inner, editor_row_step - 2};
+        static_cast<int>(std::min(editor_row_slots,
+                                  layout.project_editor_rows.size())));
+    if (editor.tab == 2) {
+        // The TARGETS tab has three fixed bands: target check rows, override
+        // rows, then the source-override strip and its rows. `editor_rows()`
+        // already limits the source rows to the window that fits, so the only
+        // cap here is the rectangle array's size.
+        const int override_y = layout.project_editor_panel.y + 218;
+        const int source_y = layout.project_editor_panel.y + 422;
+        for (int index = 0; index < layout.project_editor_row_count; ++index) {
+            const int y = index < 3
+                              ? layout.project_editor_panel.y + 114 + index * 28
+                              : (index < 10
+                                     ? override_y + (index - 3) * 22
+                                     : source_y + (index - 10) * 22);
+            layout.project_editor_rows[static_cast<std::size_t>(index)] =
+                Rect{editor_left, y, editor_inner, index < 3 ? 24 : 20};
+        }
+    } else {
+        layout.project_editor_row_count =
+            std::min(layout.project_editor_row_count,
+                     std::max(0, (layout.project_editor_panel.y + editor_height -
+                                  50 - editor_row_y) /
+                                     editor_row_step));
+        for (int index = 0; index < layout.project_editor_row_count; ++index) {
+            layout.project_editor_rows[static_cast<std::size_t>(index)] =
+                Rect{editor_left, editor_row_y + index * editor_row_step,
+                     editor_inner, editor_row_step - 2};
+        }
     }
     if (editor.tab == 2) {
         // The enable checkbox is the small left-hand zone of each target row;
@@ -1715,6 +1919,40 @@ void DebuggerSurface::Impl::recompute_layout() {
         layout.project_editor_remove = Rect{};
         layout.project_editor_move_up = Rect{};
         layout.project_editor_move_down = Rect{};
+    }
+    if (editor.tab == 2 && editor_profile() != nullptr) {
+        // The source-override actions edit only the selected target's profile;
+        // the strip sits above its rows and is absent without an enabled target.
+        const int y = layout.project_editor_panel.y + 394;
+        int source_x = editor_left;
+        source_x += editor_button(layout.project_editor_target_add_file,
+                                  source_x, y, "ADD FILE") +
+                    8;
+        source_x += editor_button(layout.project_editor_target_add_folder,
+                                  source_x, y, "ADD FOLDER") +
+                    8;
+        source_x += editor_button(layout.project_editor_target_remove, source_x,
+                                  y, "REMOVE") +
+                    8;
+        source_x += editor_button(layout.project_editor_target_move_up,
+                                  source_x, y, "MOVE UP") +
+                    8;
+        source_x += editor_button(layout.project_editor_target_move_down,
+                                  source_x, y, "MOVE DOWN") +
+                    8;
+        source_x += editor_button(layout.project_editor_target_exclude,
+                                  source_x, y, "EXCLUDE") +
+                    8;
+        editor_button(layout.project_editor_target_include, source_x, y,
+                      "INCLUDE");
+    } else {
+        layout.project_editor_target_add_file = Rect{};
+        layout.project_editor_target_add_folder = Rect{};
+        layout.project_editor_target_remove = Rect{};
+        layout.project_editor_target_move_up = Rect{};
+        layout.project_editor_target_move_down = Rect{};
+        layout.project_editor_target_exclude = Rect{};
+        layout.project_editor_target_include = Rect{};
     }
     if (editor.tab == 4) {
         editor_x += editor_button(layout.project_editor_build, editor_x,
@@ -4288,6 +4526,11 @@ void DebuggerSurface::Impl::project_editor_next_library_target() {
         (std::clamp(editor.target_cursor, 0, static_cast<int>(ids.size()) - 1) +
          1) %
         static_cast<int>(ids.size());
+    // The Targets tab's source-override selection refers to the profile that was
+    // selected before this switch, so start it over rather than reinterpreting
+    // the index against a different target.
+    editor.target_source_selected = -1;
+    editor.target_source_scroll = 0;
     recompute_layout();
 }
 
@@ -4338,6 +4581,15 @@ std::vector<std::string> DebuggerSurface::Impl::editor_rows() const {
         std::vector<std::string> rows = editor_target_rows();
         const std::vector<std::string> overrides = editor_override_rows();
         rows.insert(rows.end(), overrides.begin(), overrides.end());
+        // The source-override section follows the profile rows for the selected
+        // target. It exists for every enabled target, even when both lists are
+        // empty, so the draw path can always label it; the rows themselves are
+        // the additions, exclusions and effective set in draw order.
+        if (editor_profile() != nullptr) {
+            const std::vector<std::string> sources =
+                editor_target_source_rows();
+            rows.insert(rows.end(), sources.begin(), sources.end());
+        }
         return rows;
     }
     case 3:
@@ -4369,6 +4621,10 @@ void DebuggerSurface::Impl::project_editor_toggle_target(int index) {
             static_cast<std::size_t>(TargetField::Defines) + 1) {
         editor.target_row = 0;
     }
+    // Enabling/disabling a target changes which profile the source-override
+    // section edits, so its selection starts over.
+    editor.target_source_selected = -1;
+    editor.target_source_scroll = 0;
     project_editor_validate();
     recompute_layout();
 }
@@ -4474,6 +4730,360 @@ void DebuggerSurface::Impl::project_editor_move_source(int delta) {
               editor.draft.sources[static_cast<std::size_t>(destination)]);
     editor.source_selected = destination;
     editor.source_cursor = destination;
+    recompute_layout();
+}
+
+// --- TARGETS tab: per-target source overrides ------------------------------
+//
+// This section edits the selected target's `TargetProfile::sources` only. The
+// shared list stays the SOURCES tab's job: an addition that duplicates a shared
+// unit is a model `Conflict`, so it is refused here with a diagnostic instead of
+// silently changing the shared list. The rows show the effective set the build
+// engine derives, including markers for a conflict another tab produced (a
+// global source added after a target addition) and for stale exclusions the
+// model accepts but the build ignores.
+
+std::vector<TargetSourceRow>
+DebuggerSurface::Impl::editor_target_source_entries() const {
+    if (editor_target_id().empty()) {
+        return {};
+    }
+    const project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return {};
+    }
+    return target_source_rows(editor.draft, *profile);
+}
+
+int DebuggerSurface::Impl::target_source_max_rows() const {
+    // The TARGETS tab's fixed bands, mirroring recompute_layout: three target
+    // check rows, seven override rows, then the source-override strip and its
+    // rows at a fixed origin. The last source row must clear the footer hint
+    // line drawn 24 px above the footer.
+    const int editor_height = std::min(720, height - 40);
+    const int panel_y = (height - editor_height) / 2;
+    const int first_row_y = panel_y + 422;
+    const int limit_y = panel_y + editor_height - 68;
+    // A row is 22 px apart and 20 px tall.
+    const int available = limit_y - first_row_y - 20;
+    if (available < 0) {
+        return 0;
+    }
+    return available / 22 + 1;
+}
+
+int DebuggerSurface::Impl::target_source_visible_rows() const {
+    return std::min(static_cast<int>(editor_target_source_entries().size()),
+                    target_source_max_rows());
+}
+
+void DebuggerSurface::Impl::clamp_target_source_state() {
+    const int count = static_cast<int>(editor_target_source_entries().size());
+    const int visible = std::min(count, target_source_max_rows());
+    if (count == 0) {
+        editor.target_source_selected = -1;
+        editor.target_source_scroll = 0;
+        return;
+    }
+    editor.target_source_selected =
+        std::clamp(editor.target_source_selected, -1, count - 1);
+    int scroll = std::max(0, editor.target_source_scroll);
+    if (editor.target_source_selected >= 0) {
+        if (editor.target_source_selected < scroll) {
+            scroll = editor.target_source_selected;
+        }
+        if (visible > 0 && editor.target_source_selected >= scroll + visible) {
+            scroll = editor.target_source_selected - visible + 1;
+        }
+    }
+    editor.target_source_scroll =
+        std::clamp(scroll, 0, std::max(0, count - visible));
+}
+
+std::vector<std::string>
+DebuggerSurface::Impl::editor_target_source_rows() const {
+    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
+    const int count = static_cast<int>(entries.size());
+    const int visible = std::min(count, target_source_max_rows());
+    if (visible <= 0) {
+        return {};
+    }
+    const int first =
+        std::clamp(editor.target_source_scroll, 0, std::max(0, count - visible));
+    std::vector<std::string> rows;
+    for (int index = first; index < std::min(count, first + visible); ++index) {
+        rows.push_back(
+            target_source_row_text(entries[static_cast<std::size_t>(index)]));
+    }
+    return rows;
+}
+
+void DebuggerSurface::Impl::project_editor_target_add_sources() {
+    project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return;
+    }
+    const std::string id = editor_target_id();
+    std::string file;
+    std::string error;
+    if (!host->choose_source_file_dialog(file, error)) {
+        if (!error.empty()) {
+            editor.error = error;
+        }
+        return;
+    }
+    const std::string relative = relative_to_root(editor.location.root, file);
+    if (relative.empty()) {
+        editor.error = "\"" + host_path(file) +
+                       "\" is outside the project root; external sources need "
+                       "an explicit external entry";
+        return;
+    }
+    const std::string normalized = project::normalize_relative_path(relative);
+    if (list_contains_normalized(profile->sources.exclude, normalized)) {
+        editor.error = "target sources: \"" + relative + "\" is excluded for " +
+                       id + "; select the exclusion row and use INCLUDE";
+        return;
+    }
+    if (list_contains_normalized(editor.draft.sources, normalized)) {
+        editor.error = "target sources: \"" + relative +
+                       "\" is already a shared source; remove it from the "
+                       "SOURCES tab first";
+        return;
+    }
+    if (list_contains_normalized(profile->sources.add, normalized)) {
+        editor.error =
+            "target sources: \"" + relative + "\" is already added for " + id;
+        return;
+    }
+    profile->sources.add.push_back(relative);
+    int additions = 0;
+    for (const std::string& entry : profile->sources.add) {
+        if (!project::normalize_relative_path(entry).empty()) {
+            ++additions;
+        }
+    }
+    editor.target_source_selected = additions - 1;
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_target_add_folder() {
+    project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return;
+    }
+    const std::string id = editor_target_id();
+    std::string folder;
+    std::string error;
+    if (!host->choose_folder_dialog(folder, error)) {
+        if (!error.empty()) {
+            editor.error = error;
+        }
+        return;
+    }
+    int added = 0;
+    int outside = 0;
+    int known = 0;
+    int excluded = 0;
+    for (const std::string& unit : scan_project_sources(folder)) {
+        const std::string absolute =
+            project::resolve_relative_path(folder, unit);
+        const std::string relative =
+            relative_to_root(editor.location.root, absolute);
+        if (relative.empty()) {
+            ++outside;
+            continue;
+        }
+        const std::string normalized =
+            project::normalize_relative_path(relative);
+        if (normalized.empty()) {
+            continue;
+        }
+        if (list_contains_normalized(profile->sources.exclude, normalized)) {
+            ++excluded;
+            continue;
+        }
+        if (list_contains_normalized(editor.draft.sources, normalized) ||
+            list_contains_normalized(profile->sources.add, normalized)) {
+            ++known;
+            continue;
+        }
+        profile->sources.add.push_back(relative);
+        ++added;
+    }
+    if (added == 0) {
+        if (outside > 0) {
+            editor.error =
+                "the selected folder is outside the project root; external "
+                "sources need an explicit external entry";
+        } else if (excluded > 0) {
+            editor.error = "the selected folder's sources are excluded for " +
+                           id + "; select an exclusion row and use INCLUDE";
+        } else if (known > 0) {
+            editor.error =
+                "the selected folder holds only sources already in the shared "
+                "list or added for " +
+                id;
+        } else {
+            editor.error = "the selected folder holds no new supported sources";
+        }
+        return;
+    }
+    int additions = 0;
+    for (const std::string& entry : profile->sources.add) {
+        if (!project::normalize_relative_path(entry).empty()) {
+            ++additions;
+        }
+    }
+    editor.target_source_selected = additions - 1;
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_target_remove_source() {
+    project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return;
+    }
+    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
+    const int selected = editor.target_source_selected;
+    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
+        entries[static_cast<std::size_t>(selected)].kind !=
+            TargetSourceRow::Kind::Add) {
+        editor.error = "target sources: select a target addition to remove";
+        recompute_layout();
+        return;
+    }
+    const std::string path =
+        project::normalize_relative_path(entries[static_cast<std::size_t>(
+            selected)].path);
+    for (auto it = profile->sources.add.begin();
+         it != profile->sources.add.end(); ++it) {
+        if (project::normalize_relative_path(*it) == path) {
+            profile->sources.add.erase(it);
+            break;
+        }
+    }
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_target_move_source(int delta) {
+    project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return;
+    }
+    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
+    const int selected = editor.target_source_selected;
+    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
+        entries[static_cast<std::size_t>(selected)].kind !=
+            TargetSourceRow::Kind::Add) {
+        editor.error = "target sources: select a target addition to reorder";
+        recompute_layout();
+        return;
+    }
+    const std::string path =
+        project::normalize_relative_path(entries[static_cast<std::size_t>(
+            selected)].path);
+    int index = -1;
+    for (std::size_t candidate = 0; candidate < profile->sources.add.size();
+         ++candidate) {
+        if (project::normalize_relative_path(profile->sources.add[candidate]) ==
+            path) {
+            index = static_cast<int>(candidate);
+            break;
+        }
+    }
+    if (index < 0) {
+        return;
+    }
+    const int destination = index + delta;
+    if (destination < 0 ||
+        destination >= static_cast<int>(profile->sources.add.size())) {
+        return;
+    }
+    std::swap(profile->sources.add[static_cast<std::size_t>(index)],
+              profile->sources.add[static_cast<std::size_t>(destination)]);
+    int addition_row = 0;
+    for (int earlier = 0; earlier < destination; ++earlier) {
+        if (!project::normalize_relative_path(
+                 profile->sources.add[static_cast<std::size_t>(earlier)])
+                 .empty()) {
+            ++addition_row;
+        }
+    }
+    editor.target_source_selected = addition_row;
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_target_exclude_source() {
+    project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return;
+    }
+    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
+    const int selected = editor.target_source_selected;
+    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
+        entries[static_cast<std::size_t>(selected)].kind !=
+            TargetSourceRow::Kind::Effective ||
+        !entries[static_cast<std::size_t>(selected)].from_shared) {
+        editor.error =
+            "target sources: select an effective shared source to exclude";
+        recompute_layout();
+        return;
+    }
+    const TargetSourceRow& row = entries[static_cast<std::size_t>(selected)];
+    const std::string path = project::normalize_relative_path(row.path);
+    if (path.empty() ||
+        list_contains_normalized(profile->sources.exclude, path)) {
+        recompute_layout();
+        return;
+    }
+    profile->sources.exclude.push_back(row.path);
+    int additions = 0;
+    for (const std::string& entry : profile->sources.add) {
+        if (!project::normalize_relative_path(entry).empty()) {
+            ++additions;
+        }
+    }
+    int exclusions = 0;
+    for (const std::string& entry : profile->sources.exclude) {
+        if (!project::normalize_relative_path(entry).empty()) {
+            ++exclusions;
+        }
+    }
+    editor.target_source_selected = additions + exclusions - 1;
+    project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_target_include_source() {
+    project::TargetProfile* profile = editor_profile();
+    if (profile == nullptr) {
+        return;
+    }
+    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
+    const int selected = editor.target_source_selected;
+    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
+        entries[static_cast<std::size_t>(selected)].kind !=
+            TargetSourceRow::Kind::Exclude) {
+        editor.error =
+            "target sources: select an excluded shared source to include";
+        recompute_layout();
+        return;
+    }
+    const std::string path =
+        project::normalize_relative_path(entries[static_cast<std::size_t>(
+            selected)].path);
+    for (auto it = profile->sources.exclude.begin();
+         it != profile->sources.exclude.end(); ++it) {
+        if (project::normalize_relative_path(*it) == path) {
+            profile->sources.exclude.erase(it);
+            break;
+        }
+    }
+    project_editor_validate();
     recompute_layout();
 }
 
@@ -4982,6 +5592,10 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
                 }
                 editor.target_cursor = enabled_index;
             }
+            // Switching the selected target switches the profile the source
+            // overrides edit, so the section's selection starts over.
+            editor.target_source_selected = -1;
+            editor.target_source_scroll = 0;
             recompute_layout();
             return;
         }
@@ -5007,6 +5621,49 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
             } else {
                 project_editor_begin_edit(field);
             }
+            return;
+        }
+        // The source-override strip sits above its rows; a click runs the action
+        // on the section's current selection.
+        if (layout.project_editor_target_add_file.contains(event.x, event.y)) {
+            project_editor_target_add_sources();
+            return;
+        }
+        if (layout.project_editor_target_add_folder.contains(event.x, event.y)) {
+            project_editor_target_add_folder();
+            return;
+        }
+        if (layout.project_editor_target_remove.contains(event.x, event.y)) {
+            project_editor_target_remove_source();
+            return;
+        }
+        if (layout.project_editor_target_move_up.contains(event.x, event.y)) {
+            project_editor_target_move_source(-1);
+            return;
+        }
+        if (layout.project_editor_target_move_down.contains(event.x, event.y)) {
+            project_editor_target_move_source(1);
+            return;
+        }
+        if (layout.project_editor_target_exclude.contains(event.x, event.y)) {
+            project_editor_target_exclude_source();
+            return;
+        }
+        if (layout.project_editor_target_include.contains(event.x, event.y)) {
+            project_editor_target_include_source();
+            return;
+        }
+        // A source-override row maps through the section's scroll window to its
+        // combined additions / exclusions / effective entry.
+        for (int index = 10; index < layout.project_editor_row_count; ++index) {
+            if (!layout.project_editor_rows[static_cast<std::size_t>(index)]
+                     .contains(event.x, event.y)) {
+                continue;
+            }
+            editor.target_source_selected =
+                editor.target_source_scroll + (index - 10);
+            editor.target_row = index;
+            recompute_layout();
             return;
         }
         return;
@@ -5257,19 +5914,85 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
     }
     if (editor.tab == 2) {
         const bool has_profile = editor_profile() != nullptr;
-        const int rows = has_profile
-                             ? 3 + static_cast<int>(TargetField::Defines) + 1
-                             : 3;
+        const int source_count =
+            has_profile
+                ? static_cast<int>(editor_target_source_entries().size())
+                : 0;
+        // Rows 0..2 are the target checks, 3..9 the profile rows, and 10+ the
+        // source-override rows. The latter are a scroll window over a combined
+        // additions/exclusions/effective list, so the highlight row is derived
+        // from the selected entry rather than stored separately.
+        const auto sync_target_source_row = [this]() {
+            if (editor.target_source_selected >= 0) {
+                editor.target_row = 10 + (editor.target_source_selected -
+                                          editor.target_source_scroll);
+            }
+        };
+        if (editor.target_source_selected < 0 && editor.target_row > 9) {
+            editor.target_row = 9;
+        }
         if (event.key == platform::key::Up) {
-            editor.target_row = std::max(0, editor.target_row - 1);
+            if (editor.target_row <= 10) {
+                editor.target_row = std::max(0, editor.target_row - 1);
+                if (editor.target_row < 10) {
+                    editor.target_source_selected = -1;
+                }
+            } else if (editor.target_source_selected > 0) {
+                --editor.target_source_selected;
+                clamp_target_source_state();
+                sync_target_source_row();
+            }
             return true;
         }
         if (event.key == platform::key::Down) {
-            editor.target_row = std::min(rows - 1, editor.target_row + 1);
+            if (editor.target_row < 9) {
+                ++editor.target_row;
+                return true;
+            }
+            if (editor.target_row == 9) {
+                if (source_count == 0) {
+                    return true;
+                }
+                if (editor.target_source_selected < 0) {
+                    editor.target_source_selected =
+                        editor.target_source_scroll;
+                }
+                clamp_target_source_state();
+                sync_target_source_row();
+                return true;
+            }
+            if (editor.target_source_selected < source_count - 1) {
+                ++editor.target_source_selected;
+            }
+            clamp_target_source_state();
+            sync_target_source_row();
             return true;
         }
+        const auto activate_target_source = [&]() {
+            if (editor.target_source_selected < 0) {
+                return;
+            }
+            const std::vector<TargetSourceRow> entries =
+                editor_target_source_entries();
+            if (editor.target_source_selected >=
+                static_cast<int>(entries.size())) {
+                return;
+            }
+            const TargetSourceRow& entry =
+                entries[static_cast<std::size_t>(
+                    editor.target_source_selected)];
+            if (entry.kind == TargetSourceRow::Kind::Exclude) {
+                project_editor_target_include_source();
+            } else if (entry.kind == TargetSourceRow::Kind::Effective &&
+                       entry.from_shared) {
+                project_editor_target_exclude_source();
+            }
+            clamp_target_source_state();
+            sync_target_source_row();
+        };
         if (event.key == platform::key::Enter) {
-            if (editor.target_row >= 3 && has_profile) {
+            if (editor.target_row >= 3 && editor.target_row < 10 &&
+                has_profile) {
                 const int field = editor.target_row - 3;
                 if (field == static_cast<int>(TargetField::FarCalls)) {
                     project::TargetProfile* profile = editor_profile();
@@ -5283,21 +6006,25 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
                 }
             } else if (editor.target_row < 3) {
                 project_editor_toggle_target(editor.target_row);
+            } else {
+                activate_target_source();
             }
             return true;
         }
         if (event_character(event) == ' ') {
             if (editor.target_row < 3) {
                 project_editor_toggle_target(editor.target_row);
-            } else if (has_profile && editor.target_row - 3 ==
-                                          static_cast<int>(
-                                              TargetField::FarCalls)) {
+            } else if (editor.target_row < 10 && has_profile &&
+                       editor.target_row - 3 ==
+                           static_cast<int>(TargetField::FarCalls)) {
                 project::TargetProfile* profile = editor_profile();
                 if (profile != nullptr) {
                     profile->far_calls = !profile->far_calls;
                 }
                 project_editor_validate();
                 recompute_layout();
+            } else if (editor.target_row >= 10) {
+                activate_target_source();
             }
             return true;
         }
@@ -5433,6 +6160,54 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                         "OVERRIDES  " + selected +
                             "   (click a target row to switch)",
                         ui::theme::kAccent, FontRole::MonoSmall);
+            // The per-target source-override section. Its rows follow the
+            // profile rows and are limited to the window that fits; the label
+            // carries the group counts and the visible range so a long list is
+            // still navigable.
+            const std::vector<TargetSourceRow> entries =
+                editor_target_source_entries();
+            int additions = 0;
+            int exclusions = 0;
+            for (const TargetSourceRow& entry : entries) {
+                if (entry.kind == TargetSourceRow::Kind::Add) {
+                    ++additions;
+                } else if (entry.kind == TargetSourceRow::Kind::Exclude) {
+                    ++exclusions;
+                }
+            }
+            const int total = static_cast<int>(entries.size());
+            const int effective = total - additions - exclusions;
+            const int visible = target_source_visible_rows();
+            const int first = std::clamp(
+                editor.target_source_scroll, 0, std::max(0, total - visible));
+            std::string label = "TARGET SOURCES  " + selected +
+                                "   additions: " + std::to_string(additions) +
+                                "   excluded: " + std::to_string(exclusions) +
+                                "   effective: " + std::to_string(effective);
+            if (visible < total) {
+                label += "   showing " + std::to_string(first + 1) + "-" +
+                         std::to_string(first + visible) + " of " +
+                         std::to_string(total);
+            }
+            canvas.text(left, card.y + 376,
+                        clip(label, inner, FontRole::MonoSmall),
+                        ui::theme::kAccent, FontRole::MonoSmall);
+            draw_chooser_button(canvas,
+                                layout.project_editor_target_add_file,
+                                "ADD FILE", false);
+            draw_chooser_button(canvas,
+                                layout.project_editor_target_add_folder,
+                                "ADD FOLDER", false);
+            draw_chooser_button(canvas, layout.project_editor_target_remove,
+                                "REMOVE", false);
+            draw_chooser_button(canvas, layout.project_editor_target_move_up,
+                                "MOVE UP", false);
+            draw_chooser_button(canvas, layout.project_editor_target_move_down,
+                                "MOVE DOWN", false);
+            draw_chooser_button(canvas, layout.project_editor_target_exclude,
+                                "EXCLUDE", false);
+            draw_chooser_button(canvas, layout.project_editor_target_include,
+                                "INCLUDE", false);
         } else {
             canvas.text(left, card.y + 196,
                         "OVERRIDES  (enable a target to edit its profile)",
@@ -5525,10 +6300,20 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
         }
         const std::string& text = rows[static_cast<std::size_t>(index)];
         const bool primary = editor.tab != 2 || index < 3;
+        Color color = primary ? ui::theme::kText : ui::theme::kStats;
+        if (editor.tab == 2 && index >= 10) {
+            // The source-override rows carry their own notes; a conflict the
+            // shared model would reject is red, a stale exclusion the build
+            // ignores is dim.
+            if (text.find("conflict:") != std::string::npos) {
+                color = ui::theme::kBad;
+            } else if (text.find("not a shared source") != std::string::npos) {
+                color = ui::theme::kDim;
+            }
+        }
         canvas.text(row.x + 6, row.y + 3, clip(text, row.width - 12,
                                                FontRole::MonoSmall),
-                    primary ? ui::theme::kText : ui::theme::kStats,
-                    FontRole::MonoSmall);
+                    color, FontRole::MonoSmall);
     }
 
     if (!editor.error.empty()) {
@@ -9543,6 +10328,11 @@ std::vector<std::string> DebuggerSurface::project_editor_target_rows() const {
 
 std::vector<std::string> DebuggerSurface::project_editor_override_rows() const {
     return impl_->editor_override_rows();
+}
+
+std::vector<std::string>
+DebuggerSurface::project_editor_target_source_rows() const {
+    return impl_->editor_target_source_rows();
 }
 
 std::vector<std::string> DebuggerSurface::project_editor_library_rows() const {

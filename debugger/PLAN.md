@@ -2074,6 +2074,13 @@ estimate is 6–7 weeks. Tasks and the gate checklist are in `implementation.md`
   its resulting image loaded; `KERNEL` is hidden when unsupported and
   loads the embedded pair when supported; there are no top-level step,
   breakpoint or Build actions.
+- **Project editor tests:** the modal manager edits a draft (shared source
+  add/folder/remove/reorder, per-target overrides, Save and Save As, dirty-close
+  prompt, build/clean status) and validates through the shared project model.
+  The Targets tab's TARGET SOURCES section adds files/folders to and excludes
+  shared units from the selected target's source overrides, reorders and removes
+  additions, shows the effective set with conflict/stale markers, persists both
+  lists through Save, and never edits the shared SOURCES list.
 - **Settings tests:** schema JSON round-trips; every field type renders and
   edits correctly; min/max/step and enum validation reject bad input; a
   `string_map` edits environment pairs; Apply is transactional; a

@@ -139,6 +139,34 @@ build root: .krdbg/build
   target's override rows cover output, optimization, entry, base, far_calls,
   include paths and defines; far_calls toggles on click, the list fields are
   comma-separated, and an empty output/entry/base shows its resolved default.
+  Below them, **TARGET SOURCES** edits the same target's per-target source
+  overrides (`targets.<id>.sources` in `project.krproj`). It is a three-group
+  list in draw order: additions (`+ path`, in document order), exclusions
+  (`- path`) and the effective source set the build engine derives (`= path`:
+  shared sources in document order minus the exclusions, then the additions).
+  An effective row that comes from an addition is marked `(target addition)`.
+  ADD FILE asks the host file picker and adds a root-relative unit; ADD FOLDER
+  scans a picked folder with the wizard's recursive source scan and adds every
+  new in-root unit; REMOVE deletes the selected addition; MOVE UP / MOVE DOWN
+  reorder the addition list; EXCLUDE adds the selected effective shared unit to
+  the exclusion list; INCLUDE drops the selected exclusion. The section never
+  modifies the shared SOURCES list: an addition that equals a shared unit is a
+  model conflict, so it is refused with `field: message` instead of being
+  written. A draft can still become conflicting through the other tab (add a
+  unit globally that is already a target addition); the addition row then shows
+  `conflict: also a shared source` in red and removing the addition resolves
+  it. An exclusion whose unit is no longer shared is shown dim as
+  `not a shared source; ignored by the build` - the model accepts and persists
+  it, and INCLUDE removes it. The label shows the three counts and, when the
+  list is longer than the window, `showing a-b of n`; Up/Down scrolls the
+  selection through the combined list (rows 0-2 are targets, 3-9 the profile
+  rows, 10+ the source overrides), and Enter/Space on an effective shared row
+  excludes it while on an exclusion row it includes it. Like the Sources tab,
+  the file/folder pickers refuse a path outside the project root (the
+  document's explicit `external` list is still edited outside the UI), and the
+  whole section is validated by the shared model on every change, Save and
+  Build. Both lists are part of the editor's draft, so SAVE writes them into the
+  existing document and SAVE AS writes them under the new root.
 - **Libraries** (Phase 4A) - one enabled target at a time; the `target:` row
   cycles the enabled targets. `runtime:` and `libraries:` toggle between
   automatic (the standard runtime/packages, the default) and manual; the two
@@ -224,6 +252,11 @@ Interaction rows in [`tests/test_surface.cpp`](../tests/test_surface.cpp):
 - `surface_project_editor_opens_from_chooser_open_project`
 - `surface_project_editor_edits_sources_and_saves_ordered_list`
 - `surface_project_editor_target_overrides_persist`
+- `surface_project_editor_target_sources_add_exclude_and_persist`
+- `surface_project_editor_target_sources_refuse_conflicting_additions`
+- `surface_project_editor_target_source_conflict_is_shown_and_resolved`
+- `surface_project_editor_target_source_stale_exclusion_is_marked`
+- `surface_project_editor_target_sources_keyboard_operates_the_section`
 - `surface_project_editor_selects_a_target_for_overrides`
 - `surface_project_editor_validation_blocks_save_and_build`
 - `surface_project_editor_dirty_close_prompts`
@@ -239,9 +272,11 @@ Golden rows in [`tests/test_golden.cpp`](../tests/test_golden.cpp):
 `chooser.hash`, `chooser-projects.hash`, `wizard-project.hash`,
 `wizard-sources.hash`, `wizard-targets.hash`, `wizard-validation.hash`,
 `project-editor-general.hash`, `project-editor-sources.hash`,
-`project-editor-targets.hash`, `project-editor-libraries.hash`,
-`project-editor-build.hash`, `project-editor-confirm.hash`,
-`project-editor-external.hash` (plus the per-platform `-linux` variants). The
-wizard and editor goldens use a fixed folder under the test build tree and show
-a folder by its last two path components, so no absolute checkout path enters a
-hash.
+`project-editor-targets.hash`, `project-editor-target-sources.hash`,
+`project-editor-libraries.hash`, `project-editor-build.hash`,
+`project-editor-confirm.hash`, `project-editor-external.hash` (plus the
+per-platform `-linux` variants). The `project-editor-target-sources.hash` frame
+is the Targets tab with one addition, one exclusion and the derived effective
+set. The wizard and editor goldens use a fixed folder under the test build tree
+and show a folder by its last two path components, so no absolute checkout path
+enters a hash.

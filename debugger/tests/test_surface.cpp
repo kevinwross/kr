@@ -3255,6 +3255,351 @@ KRDBG_TEST(surface_project_editor_selects_a_target_for_overrides) {
     }
 }
 
+// The TARGETS tab's per-target source-override section edits the selected
+// target's additions/exclusions only: the shared SOURCES list keeps its units
+// and order, and both lists round-trip through Save.
+KRDBG_TEST(surface_project_editor_target_sources_add_exclude_and_persist) {
+    EditorScene fixture;
+    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
+    fixture.directory.write("tools/helper.c",
+                            "int helper(void) { return 0; }\n");
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 2);
+    // With no overrides the section is just the effective shared set.
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>({"= main.cpp", "= lib/util.c"}));
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+    CHECK(!scene.surface->layout().project_editor_target_add_file.empty());
+    CHECK(!scene.surface->layout().project_editor_target_include.empty());
+
+    // ADD FILE stores a root-relative addition on the target profile only.
+    scene.host.choose_source_file_ok = true;
+    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+    CHECK_EQ(scene.host.choose_source_file_calls, 1);
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ extra.cpp", "= main.cpp", "= lib/util.c",
+               "= extra.cpp   (target addition)"}));
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+    CHECK(scene.surface->project_editor_error().empty());
+
+    // A second addition appends in order; MOVE UP / MOVE DOWN reorder the
+    // addition list (never the shared list).
+    scene.host.chosen_source_file = fixture.directory.child("tools/helper.c");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(0),
+             std::string("+ extra.cpp"));
+    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(1),
+             std::string("+ tools/helper.c"));
+    click_rect(scene, scene.surface->layout().project_editor_target_move_up);
+    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(0),
+             std::string("+ tools/helper.c"));
+    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(1),
+             std::string("+ extra.cpp"));
+    click_rect(scene, scene.surface->layout().project_editor_target_move_down);
+    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(0),
+             std::string("+ extra.cpp"));
+
+    // Select the first addition row and remove it.
+    click_editor_row(scene, 10);
+    click_rect(scene, scene.surface->layout().project_editor_target_remove);
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ tools/helper.c", "= main.cpp", "= lib/util.c",
+               "= tools/helper.c   (target addition)"}));
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+
+    // Excluding a shared unit removes it from the effective set while the
+    // SOURCES tab keeps it.
+    click_editor_row(scene, 12);  // "= lib/util.c"
+    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ tools/helper.c", "- lib/util.c", "= main.cpp",
+               "= tools/helper.c   (target addition)"}));
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+
+    // The new exclusion is selected, so INCLUDE returns the unit to the
+    // effective set and drops the exclusion.
+    click_rect(scene, scene.surface->layout().project_editor_target_include);
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ tools/helper.c", "= main.cpp", "= lib/util.c",
+               "= tools/helper.c   (target addition)"}));
+
+    // Re-exclude it and persist both lists through Save.
+    click_editor_row(scene, 12);
+    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
+    CHECK(scene.surface->project_editor_dirty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, 1);
+    CHECK(!scene.surface->project_editor_dirty());
+    CHECK(scene.surface->project_editor_error().empty());
+
+    const krdbg::project::LoadResult reloaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(reloaded.ok);
+    if (reloaded.ok) {
+        // The shared list is untouched and keeps its order.
+        CHECK(reloaded.project.sources ==
+              std::vector<std::string>({"main.cpp", "lib/util.c"}));
+        const krdbg::project::TargetProfile& kr32 =
+            reloaded.project.targets.at("kr32");
+        CHECK(kr32.sources.add == std::vector<std::string>({"tools/helper.c"}));
+        CHECK(kr32.sources.exclude ==
+              std::vector<std::string>({"lib/util.c"}));
+        // The other enabled target was never edited.
+        CHECK(reloaded.project.targets.at("kr232").sources.add.empty());
+        CHECK(reloaded.project.targets.at("kr232").sources.exclude.empty());
+    }
+
+    // SAVE AS writes the same overrides (and the untouched shared list) under a
+    // new root and adopts it.
+    SurfaceTempDir moved;
+    scene.host.choose_folder_ok = true;
+    scene.host.chosen_folder = moved.text();
+    click_rect(scene, scene.surface->layout().project_editor_save_as);
+    CHECK_EQ(scene.host.save_project_as_calls, 1);
+    CHECK_EQ(scene.host.save_as_writes, 1);
+    CHECK(!scene.surface->project_editor_dirty());
+    CHECK_EQ(scene.surface->project_editor_root(),
+             krdbg::project::canonical_project_root(moved.text()));
+    const krdbg::project::LoadResult moved_project =
+        krdbg::project::load_project(moved.text());
+    CHECK(moved_project.ok);
+    if (moved_project.ok) {
+        CHECK(moved_project.project.sources ==
+              std::vector<std::string>({"main.cpp", "lib/util.c"}));
+        CHECK(moved_project.project.targets.at("kr32").sources.add ==
+              std::vector<std::string>({"tools/helper.c"}));
+        CHECK(moved_project.project.targets.at("kr32").sources.exclude ==
+              std::vector<std::string>({"lib/util.c"}));
+    }
+}
+
+// Additions that would repeat a shared unit, repeat an addition, or return an
+// excluded unit are refused with a diagnostic; the shared list is never touched
+// and external paths stay the explicit `external` list's business.
+KRDBG_TEST(surface_project_editor_target_sources_refuse_conflicting_additions) {
+    EditorScene fixture;
+    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
+    fixture.directory.write("more/a.c", "int a(void) { return 0; }\n");
+    fixture.directory.write("more/b.c", "int b(void) { return 0; }\n");
+    SurfaceTempDir outside;
+    outside.write("outside.c", "int outside(void) { return 0; }\n");
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 2);
+    const std::vector<std::string> no_overrides = {
+        "= main.cpp", "= lib/util.c"};
+    scene.host.choose_source_file_ok = true;
+
+    // Outside the project root: refused, because the editor does not edit the
+    // document's `external` list.
+    scene.host.chosen_source_file = outside.child("outside.c");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+    CHECK(scene.surface->project_editor_error().find(
+              "outside the project root") != std::string::npos);
+    CHECK(scene.surface->project_editor_target_source_rows() == no_overrides);
+
+    // A unit that is already shared cannot become a target addition.
+    scene.host.chosen_source_file = fixture.directory.child("main.cpp");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+    CHECK(scene.surface->project_editor_error().find(
+              "already a shared source") != std::string::npos);
+    CHECK(scene.surface->project_editor_target_source_rows() == no_overrides);
+
+    // The same addition twice is refused and listed once.
+    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+    CHECK(scene.surface->project_editor_error().find(
+              "already added for kr32") != std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_target_source_rows().size(), 4U);
+
+    // Re-adding an excluded shared unit is refused; INCLUDE is the way back.
+    click_editor_row(scene, 12);  // "= lib/util.c"
+    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
+    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(1),
+             std::string("- lib/util.c"));
+    scene.host.chosen_source_file = fixture.directory.child("lib/util.c");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+    CHECK(scene.surface->project_editor_error().find(
+              "is excluded for kr32") != std::string::npos);
+
+    // ADD FOLDER adds each new in-root unit once, in scan order.
+    scene.host.choose_folder_ok = true;
+    scene.host.chosen_folder = fixture.directory.child("more");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_folder);
+    CHECK_EQ(scene.host.choose_folder_calls, 1);
+    const std::vector<std::string> added_folder_rows =
+        scene.surface->project_editor_target_source_rows();
+    CHECK_EQ(added_folder_rows.at(0), std::string("+ extra.cpp"));
+    CHECK_EQ(added_folder_rows.at(1), std::string("+ more/a.c"));
+    CHECK_EQ(added_folder_rows.at(2), std::string("+ more/b.c"));
+    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
+
+    // A second scan of the same folder adds nothing.
+    click_rect(scene, scene.surface->layout().project_editor_target_add_folder);
+    CHECK(scene.surface->project_editor_error().find(
+              "only sources already in the shared list or added") !=
+          std::string::npos);
+
+    // A folder outside the root is refused with the external-path rule.
+    scene.host.chosen_folder = outside.text();
+    click_rect(scene, scene.surface->layout().project_editor_target_add_folder);
+    CHECK(scene.surface->project_editor_error().find(
+              "outside the project root") != std::string::npos);
+}
+
+// A conflict can be made from the SOURCES tab (add a unit globally that is also
+// a target addition): the TARGETS section shows it, and removing the addition
+// resolves the draft so Save works again.
+KRDBG_TEST(surface_project_editor_target_source_conflict_is_shown_and_resolved) {
+    EditorScene fixture;
+    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 2);
+    scene.host.choose_source_file_ok = true;
+    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+
+    // The SOURCES tab does not know about target additions; adding the same
+    // unit globally makes the draft invalid (the shared model's Conflict).
+    click_editor_tab(scene, 1);
+    click_rect(scene, scene.surface->layout().project_editor_add_files);
+    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
+    CHECK(scene.surface->project_editor_error().find(
+              "targets.kr32.sources.add") != std::string::npos);
+
+    // The TARGETS section names the conflict instead of hiding the unit.
+    click_editor_tab(scene, 2);
+    const std::vector<std::string> conflicting =
+        scene.surface->project_editor_target_source_rows();
+    CHECK_EQ(conflicting.at(0),
+             std::string("+ extra.cpp   conflict: also a shared source"));
+
+    // Removing the addition resolves the conflict; the unit now comes from the
+    // shared list, so the effective set still contains it.
+    click_editor_row(scene, 10);
+    click_rect(scene, scene.surface->layout().project_editor_target_remove);
+    CHECK(scene.surface->project_editor_error().empty());
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"= main.cpp", "= lib/util.c", "= extra.cpp"}));
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, 1);
+    CHECK(!scene.surface->project_editor_dirty());
+}
+
+// Exclusions the model accepts but the build ignores (a shared unit removed from
+// the SOURCES tab after being excluded) are marked, saved, and removable.
+KRDBG_TEST(surface_project_editor_target_source_stale_exclusion_is_marked) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 2);
+    // Exclude lib/util.c: source rows are "= main.cpp", "= lib/util.c".
+    click_editor_row(scene, 11);
+    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>({"- lib/util.c", "= main.cpp"}));
+
+    // Drop the unit from the shared list; the exclusion becomes stale but the
+    // model still accepts (and persists) it, so Save is not blocked.
+    click_editor_tab(scene, 1);
+    click_editor_row(scene, 1);
+    click_rect(scene, scene.surface->layout().project_editor_remove);
+    CHECK_EQ(scene.surface->project_editor_source_count(), 1);
+    click_editor_tab(scene, 2);
+    const std::vector<std::string> stale =
+        scene.surface->project_editor_target_source_rows();
+    CHECK_EQ(stale.at(0),
+             std::string("- lib/util.c   not a shared source; ignored by the "
+                         "build"));
+    CHECK(scene.surface->project_editor_error().empty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, 1);
+    CHECK(!scene.surface->project_editor_dirty());
+
+    // INCLUDE drops the stale exclusion even though nothing re-enters the set.
+    click_rect(scene, scene.surface->layout().project_editor_target_include);
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>({"= main.cpp"}));
+}
+
+// The section is usable from the keyboard: Up/Down move through the target,
+// profile and source-override rows, and Enter on an effective shared row
+// excludes it while Enter on an exclusion includes it again.
+KRDBG_TEST(surface_project_editor_target_sources_keyboard_operates_the_section) {
+    EditorScene fixture;
+    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 2);
+    scene.host.choose_source_file_ok = true;
+    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
+    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
+
+    // Down from the target rows reaches the source-override band: the addition
+    // row is selected first, then the effective rows.
+    for (int step = 0; step < 9; ++step) {
+        CHECK(scene.send_key(krdbg::platform::key::Down));
+    }
+    CHECK(scene.send_key(krdbg::platform::key::Down));  // row 10: "+ extra.cpp"
+    CHECK(scene.send_key(krdbg::platform::key::Down));  // row 11: "= main.cpp"
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ extra.cpp", "- main.cpp", "= lib/util.c",
+               "= extra.cpp   (target addition)"}));
+    CHECK(scene.surface->project_editor_error().empty());
+    // The exclusion is selected; Enter includes it again.
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ extra.cpp", "= main.cpp", "= lib/util.c",
+               "= extra.cpp   (target addition)"}));
+
+    // Space acts like Enter on the source-override rows: move down to the
+    // effective shared row and exclude it.
+    CHECK(scene.send_key(krdbg::platform::key::Down));  // row 12: "= lib/util.c"
+    CHECK(scene.send_key(0, ' '));
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ extra.cpp", "- lib/util.c", "= main.cpp",
+               "= extra.cpp   (target addition)"}));
+    CHECK(scene.surface->project_editor_error().empty());
+}
+
 // ---------------------------------------------------------------------------
 // Single-source BUILD ERROR popup. A failed BUILD/rebuild returns the host error
 // followed by the compiler/linker output; the status bar keeps one line and the

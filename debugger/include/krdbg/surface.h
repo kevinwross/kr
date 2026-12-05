@@ -185,7 +185,7 @@ struct SurfaceLayout {
     Rect project_editor_panel;
     std::array<Rect, 5> project_editor_tabs{};
     Rect project_editor_content;
-    std::array<Rect, 16> project_editor_rows{};
+    std::array<Rect, 24> project_editor_rows{};
     int project_editor_row_count = 0;
     Rect project_editor_add_files;
     Rect project_editor_add_folder;
@@ -193,6 +193,16 @@ struct SurfaceLayout {
     Rect project_editor_move_up;
     Rect project_editor_move_down;
     std::array<Rect, 3> project_editor_target_checks{};
+    // TARGETS tab, per-target source overrides: edit the selected target's
+    // additions and exclusions without touching the shared source list. The
+    // whole strip is empty while the tab has no enabled target to edit.
+    Rect project_editor_target_add_file;
+    Rect project_editor_target_add_folder;
+    Rect project_editor_target_remove;
+    Rect project_editor_target_move_up;
+    Rect project_editor_target_move_down;
+    Rect project_editor_target_exclude;
+    Rect project_editor_target_include;
     Rect project_editor_build;
     Rect project_editor_build_all;
     Rect project_editor_clean;
@@ -496,6 +506,12 @@ public:
     // override rows ("output  ..."). Both are exactly as drawn.
     [[nodiscard]] std::vector<std::string> project_editor_target_rows() const;
     [[nodiscard]] std::vector<std::string> project_editor_override_rows() const;
+    // The TARGETS tab's per-target source overrides, exactly as drawn: the
+    // selected target's additions ("+ path"), exclusions ("- path") and the
+    // effective source set the build would use ("= path"). Empty when no target
+    // is enabled. The shared SOURCES tab list is never modified by this section.
+    [[nodiscard]] std::vector<std::string>
+    project_editor_target_source_rows() const;
     // The LIBRARIES tab: the selected target's automatic or manual runtime and
     // library selection, and the manual object lists in link order (Phase 4A).
     [[nodiscard]] std::vector<std::string> project_editor_library_rows() const;

@@ -781,10 +781,20 @@ KRDBG_TEST(project_builder_compiles_and_links_multiple_units) {
     CHECK(loaded.info.has_value());
     if (loaded.info.has_value()) {
         bool saw_main = false;
+        bool saw_util = false;
         for (const krdbg::SourceFile& source : loaded.info->sources) {
+            // Project-relative debug paths must resolve to real files under the
+            // project root, not merely keep their relative spelling.
+            if (source.path.find("main.c") != std::string::npos ||
+                source.path.find("util.c") != std::string::npos) {
+                CHECK(fs::path(source.path).is_absolute());
+                CHECK(fs::exists(source.path));
+            }
             saw_main = saw_main || source.path.find("main.c") != std::string::npos;
+            saw_util = saw_util || source.path.find("util.c") != std::string::npos;
         }
         CHECK(saw_main);
+        CHECK(saw_util);
     }
 #endif
 }

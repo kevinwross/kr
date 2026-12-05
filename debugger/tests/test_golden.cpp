@@ -458,6 +458,32 @@ std::filesystem::path golden_external_folder() {
     return root;
 }
 
+// A project whose kr32 profile carries both kinds of source override, so the
+// TARGETS tab's source-override section draws additions, an exclusion and the
+// derived effective set in one frame.
+constexpr std::string_view kGoldenTargetSourcesProject = R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "target-sources-project",
+  "sources": ["main.cpp", "lib/util.c"],
+  "targets": {
+    "kr32": {
+      "sources": {"add": ["extra.cpp"], "exclude": ["lib/util.c"]}
+    },
+    "kr232": {}
+  }
+})json";
+
+std::filesystem::path golden_target_sources_folder() {
+    const std::filesystem::path root =
+        golden_project_dir("krdbg-target-sources-golden");
+    golden_write(root, "project.krproj", kGoldenTargetSourcesProject);
+    golden_write(root, "main.cpp", "int main() { return 0; }\n");
+    golden_write(root, "lib/util.c", "int util(void) { return 0; }\n");
+    golden_write(root, "extra.cpp", "int extra(void) { return 0; }\n");
+    return root;
+}
+
 // Attaches the folder's project to the fake host and opens the editor through the
 // loaded surface's PROJECT toolbar entry.
 void open_golden_editor(krdbg::test::TestScene& scene,
@@ -514,6 +540,22 @@ KRDBG_TEST(golden_project_editor_targets_matches_the_committed_hash) {
     click_golden_editor_tab(scene, 2);
     CHECK_EQ(scene.surface->project_editor_tab(), 2);
     expect_golden("project-editor-targets.hash", scene.render_hash());
+}
+
+// The TARGETS tab's per-target source-override section: an addition, an
+// exclusion and the effective set the project build derives. The section is
+// part of the TARGETS frame, so the hash above also covers its chrome.
+KRDBG_TEST(golden_project_editor_target_sources_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_target_sources_folder();
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, root);
+    click_golden_editor_tab(scene, 2);
+    CHECK_EQ(scene.surface->project_editor_tab(), 2);
+    CHECK(scene.surface->project_editor_target_source_rows() ==
+          std::vector<std::string>(
+              {"+ extra.cpp", "- lib/util.c", "= main.cpp",
+               "= extra.cpp   (target addition)"}));
+    expect_golden("project-editor-target-sources.hash", scene.render_hash());
 }
 
 KRDBG_TEST(golden_project_editor_libraries_matches_the_committed_hash) {

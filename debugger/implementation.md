@@ -1099,9 +1099,18 @@ is still short of KR32, and prove the interaction suite on both platforms.
 
 - [x] **M8.1** Matrix audit: every §5 row marked yes only where a test or a gate
       run proves it; the P3-target rows are the only ones left as future work.
-- [x] **M8.2** Settings persistence: the demo host saves the merged settings to
-      the platform config path and loads them at start; `--set ID=VALUE` is the
-      headless route. CTest `krdbg_settings_persist`.
+- [x] **M8.2** Settings persistence: the demo host saves the merged settings and
+      loads them at start. The user document location resolves as `--settings
+      FILE`, then `KRDBG_SETTINGS`, then the platform config path, with a
+      deterministic LOCALAPPDATA/XDG-state write fallback and an opt-in
+      `<workspace>/.krdbg/user-settings.json` fallback; an explicit path is never
+      silently redirected, and the project document is never written. Startup,
+      load, save and failure diagnostics name the active path and the reason.
+      `--set ID=VALUE` is the headless route. CTest `krdbg_settings_persist`
+      covers override precedence, the local fallback, an unwritable primary, a
+      malformed document and recent-project persistence; the
+      `settings_path_*`/`settings_recent_projects_persist_*` unit rows cover the
+      resolver itself.
 - [x] **M8.3** Toolbar step/over/out and breakpoint buttons, matching KR32's
       toolbar; layout rects and all UI goldens updated.
 - [x] **M8.4** A Build action: the toolbar BUILDs a source program and reloads
@@ -1810,3 +1819,5 @@ There is no GitHub Actions runner.
 - **2026-12-04T21:15:00-08:00** — **Independent DISPLAY edge resizing.** The unlocked display pop-out no longer aspect-locks its resize: dragging the right edge changes columns and dragging the bottom edge changes rows in whole display cells, with the host grid and guest `display_get_grid()` following. Guest-locked grids still disable resizing and snap back to the locked natural size; video pop-outs remain aspect-locked. Added the window aspect-lock control and platform plumbing; Windows/Linux Debug gates pass at 1246/1246.
 - **2026-12-04T21:35:00-08:00** — **Project image auto-load and source roots.** A project-build image loaded from an interactively opened project now adds the project root to the adapter source roots, so relative KDBG paths resolve instead of showing unresolved source names. A successful build auto-loads the preferred active target, falling back to another successful requested target when the active target failed. Updated the project docs; Windows/Linux Debug gates pass at 1246/1246.
 - **2026-12-04T21:45:00-08:00** — **LOAD accepts a project document.** The LOAD/OPEN IMAGE path now recognizes `.krproj`, opens the project, chooses the active enabled target (falling back through the other enabled targets for native builds), builds it, and loads the image through the normal adapter path with the project root as the source root. File pickers expose a Project files filter. The loaded project is recorded like any other open. Windows/Linux Debug gates pass at 1246/1246.
+- **2026-12-04T22:20:00-08:00** — **Robust settings-file location and persistence.** The user settings document location is now resolved deterministically from `--settings FILE`, `KRDBG_SETTINGS`, the platform user path, a LOCALAPPDATA/XDG-state write fallback and an opt-in `<workspace>/.krdbg/user-settings.json` (never a project document). An explicit path is used exactly as given and is never silently redirected; a user-path write that cannot be created falls through the chain, and the file that accepted the write becomes active, with a warning naming the failed path, the reason and the file now in use. Startup, load, save and failure diagnostics name the active path. A malformed user document is reported by name and startup continues (the project layer and recent-project history still load). Added resolver unit rows and extended `krdbg_settings_persist` with override precedence, fallback, unwritable-primary, no-writable-location, workspace opt-in and malformed-document cases plus recent-history persistence.
+- **2026-12-04T22:45:00-08:00** — **Project editor per-target source overrides.** The Targets tab gains a TARGET SOURCES section for the selected target: additions (ADD FILE / ADD FOLDER / REMOVE / MOVE UP / MOVE DOWN), exclusions (EXCLUDE / INCLUDE), and the effective source set the project build derives, in draw order, with conflict and stale-exclusion markers, a `showing a-b of n` scroll window and keyboard navigation/activation. The section edits only `targets.<id>.sources.add`/`.exclude`; the shared SOURCES list is never touched, conflicting additions are refused with a `field: message` diagnostic, and outside-root picker results keep the external-path rule. Save/Save As persist both lists through the existing writer and round-trip; the draft is validated by the shared model on every change. Added five interaction tests and a `project-editor-target-sources` golden (B98CFD63CB083FDF identical on Windows MSVC and Linux GCC), refreshed the Targets golden; focused Windows and Linux `krdbg_tests` suites pass at 360/360.
