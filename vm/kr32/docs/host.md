@@ -1,8 +1,9 @@
 # Host services and sandbox
 
-The guest reaches the host through `SYSCALL` vectors 32..59 and the bulk-memory
+The guest reaches the host through `SYSCALL` vectors 32..60 and the bulk-memory
 vectors 77/78. Vectors 32..43 and 51..59 are host services; 44..50 are the thread
-and futex services, provided by `vm::ClusterHost` rather than by `vm::Host`.
+and futex services, provided by `vm::ClusterHost` rather than by `vm::Host`;
+vector 60 is the common display family (`docs/display-abi.md`).
 Arguments are in `R0..R3`; the result is in `R0`. Errors are small negative
 values (`0xFFFFFFFF` for an unsupported or failed operation, `0xFFFFFFFC` for a
 bad argument or buffer).
@@ -37,6 +38,7 @@ bad argument or buffer).
 | 57 | chdir | path | 0 or error |
 | 58 | dup | descriptor | new descriptor or error |
 | 59 | dup2 | source, target | target or error |
+| 60 | display | command, block address, block length | status or result |
 | 77 | mem_copy | destination, source, count | count or `-errno` |
 | 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 

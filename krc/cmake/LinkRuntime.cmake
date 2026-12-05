@@ -80,6 +80,16 @@ get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 if(EXISTS "${root}/targets/kr32/runtime/eh.s")
     list(APPEND extra_objects "${root}/targets/kr32/runtime/eh.s")
 endif()
+# The common display device (docs/display-abi.md): a guest that calls display_*
+# links the staged display object and its SYS 60 trampoline, the same way it links
+# the C runtime. Older staged runtimes carry neither file, so the check keeps an
+# install from a previous release linkable.
+get_filename_component(runtime_dir "${RUNTIME}" DIRECTORY)
+foreach(display_file IN ITEMS display.kro display_call.s)
+    if(EXISTS "${runtime_dir}/${display_file}")
+        list(APPEND extra_objects "${runtime_dir}/${display_file}")
+    endif()
+endforeach()
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 execute_process(COMMAND "${KRLD}" ${program_objects} ${extra_objects} "${RUNTIME}"
                         "--source-root=${root}" ${remap_args} -o "${OUTPUT}"

@@ -292,6 +292,19 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated")
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/eh.s"
                     "${KRC_STAGE_RUNTIME}/eh.s"
+            # The common display device (<krc/display.h>, docs/display-abi.md).
+            # display.c is compiled and staged as a separate object, and
+            # display_call.s is the SYS 60 trampoline a link assembles, so a
+            # guest program links display_* the same way it links the runtime.
+            COMMAND $<TARGET_FILE:krc> --target=kr32 -c ${KRC_BUILD_PATH_REMAP_ARGS}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/display.c"
+                    -o "${KRC_STAGE_RUNTIME}/display.kro.new"
+            COMMAND ${CMAKE_COMMAND} -E rename
+                    "${KRC_STAGE_RUNTIME}/display.kro.new"
+                    "${KRC_STAGE_RUNTIME}/display.kro"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr32/runtime/display_call.s"
+                    "${KRC_STAGE_RUNTIME}/display_call.s"
             COMMENT "Building the staged KR32 runtime"
             VERBATIM)
         add_dependencies(krc_target_runtime_kr32 krc krc_stage_sysroot)
@@ -423,6 +436,7 @@ if(KRC_BUILD_TOOLS)
         targets/kr32/runtime/crt0.s
         targets/kr32/runtime/fileio.s
         targets/kr32/runtime/eh.s
+        targets/kr32/runtime/display_call.s
         DESTINATION "${KRC_INSTALL_SYSROOT_REL}/kr32/lib")
 else()
     message(STATUS

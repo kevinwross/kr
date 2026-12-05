@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Proposed, version 3** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216` |
+| Status | **Proposed, version 3** — implemented in KRCompiler's `krcm::display` package and bound to a hypercall by `kr216`, `kr232` and `kr32` |
 | Date | 2026-11-27T21:56:53-08:00 |
 | Authority | The six user decisions of 2026-11-27 fix the device shape: 80x30 default, 16-bit cell codes with 8-bit guest strings, polled input, XRGB8888 with no alpha, left/right/middle mouse buttons, and the command set below. Version 2 adds the end-of-input status so a host can close stdin. Version 3 adds the grid request/lock, cell erase, cursor query and prefilled line-editor commands. |
 | Applies to | KRCompiler's `krcm::display` host library and `<krc/display.h>` guest header, each VM that binds the display family to a hypercall, and the debugger surfaces that render it |
@@ -45,6 +45,13 @@ command numbers.
 
 `kr216` is the reference binding: SYS 5, R2 = command then result, R3 = block address,
 R4 = block length, 16-bit little-endian words (`../kr216/kr216-display.md`).
+
+`kr232` binds the family to SYS 5 with the canonical 32-bit block in R2/R3/R4
+(`../kr232/kr232-devices.md` §7.5). `kr32` binds it to SYS 60 (its `SYSCALL` immediate
+must be 32–255 and 32–43 are its other host services): R0 = command then status/result,
+R1 = block address, R2 = block byte length, 32-bit little-endian words; the guest
+runtime is `targets/kr32/runtime/display.c` with the trampoline in `display_call.s`
+(`../vm/kr32/docs/display-abi.md`).
 
 ## 3. Canonical argument block
 
@@ -342,8 +349,11 @@ int display_get_click(int *row, int *col, int *buttons);
 The header lives in the common sysroot (`sysroot/include/krc/display.h`) and is staged and
 installed with the rest of the sysroot. The wrappers are per VM: `kr216`'s live in
 `targets/kr216/runtime/display.c` and call the `__krc_display` trampoline in
-`targets/kr216/runtime/syscalls.s`. A VM with a display adds its own wrapper file with the same
-names and statuses.
+`targets/kr216/runtime/syscalls.s`; `kr232`'s live in `targets/kr232/runtime/display.c`
+over `display_call.s`; `kr32`'s live in `targets/kr32/runtime/display.c` over the SYS 60
+trampoline in `display_call.s`, and the staged `kr32/lib` carries `display.kro` beside
+`libkrcrt.kro` so a guest links `display_*` with the runtime. A VM with a display adds
+its own wrapper file with the same names and statuses.
 
 ## 9. Capability and compatibility
 
@@ -366,3 +376,4 @@ Version 3 is additive for every VM that adopts it:
 | 0.1 | 2026-11-27 | First draft: common command set, canonical block, 16-bit marshalling, host and guest library, capability rule. |
 | 1.0 | 2026-11-27 | Version 1 frozen with the kr216 reference binding: SYS 5, statuses `0/-1/-2/-3`, polled `READ_LINE`/`GET_KEY`. |
 | 2.0 | 2026-11-27 | Adds `DISPLAY_END_OF_INPUT (-4)` and the input-closed rule (§6.11) so a host can close stdin; `INFO` reports version 2. |
+| 3.0 | 2026-12-02 | Adds `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`, `GET_CURSOR` and `READ_LINE_PREFILL`, and `DISPLAY_GRID_FIXED (-5)`; `INFO` reports version 3 (ADR 0078). |

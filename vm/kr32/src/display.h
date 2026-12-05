@@ -13,9 +13,21 @@
 // steps, forwards window input to the keyboard device, and writes a screenshot on
 // request.
 //
+// The common display device (SYS 60, docs/display-abi.md) is host state owned by
+// the vm::Host. `--display-source auto` presents the framebuffer once the guest
+// has committed a frame and the common display's text grid before that, so a
+// program that only writes text through display_* is visible without a FLIP; the
+// grid is rendered with the presenter's font. Window keys and clicks are
+// forwarded to the common display's line editor / key / click queues as well as
+// to the MMIO keyboard device.
+//
 // The presenter is optional at configure time (`KR32_WITH_PRESENTER`, default ON).
 // A build without it throws from the constructor and names the option, so the CLI
 // can report one sentence instead of failing to link.
+namespace krcm::display {
+class TextDisplay;
+}
+
 namespace kr32 {
 
 enum class DisplayBackend : std::uint8_t {
@@ -32,11 +44,15 @@ enum class DisplayBackend : std::uint8_t {
 };
 
 enum class DisplaySource : std::uint8_t {
-    // kr32 presents the committed framebuffer. Before the first FLIP there is no
-    // committed surface, so nothing is presented; the text grid is not a separate
-    // presenter source on this machine (the terminal paints the framebuffer).
+    // The committed framebuffer once the guest has flipped, the common display's
+    // text grid before that. A program that never flips but writes through
+    // display_* shows its text; kr32OS flips, so it keeps presenting pixels.
     Auto = 0,
+    // Only the committed framebuffer; nothing is presented before the first FLIP.
     Framebuffer,
+    // Only the common display's text grid. Auto selects this before a frame is
+    // committed; the CLI does not expose it as a separate value.
+    Text,
 };
 
 struct DisplayOptions {
@@ -46,15 +62,18 @@ struct DisplayOptions {
     std::string screenshot;
 };
 
-// One presenter's life. The referenced DeviceBus must outlive the host; the host
-// is pumped between machine steps by `tick` and closed once by `finish`.
+// One presenter's life. The referenced DeviceBus and the common display device
+// must outlive the host; the host is pumped between machine steps by `tick` and
+// closed once by `finish`. `text` may be null in a build that only ever presents
+// the framebuffer; a run that resolves to the text grid then keeps presenting the
+// frame.
 class DisplayHost {
 public:
     // Opens the window. `title` is the window title. Throws std::runtime_error /
     // std::invalid_argument when the requested backend is unavailable or the
     // window cannot be created, and names the problem for the caller's diagnostic.
     DisplayHost(const DisplayOptions& options, const core::DeviceBus& devices,
-                std::string title);
+                std::string title, krcm::display::TextDisplay* text = nullptr);
     ~DisplayHost();
 
     DisplayHost(const DisplayHost&) = delete;

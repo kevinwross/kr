@@ -18,6 +18,7 @@ set(KR32_TEST_SOURCES
     unit/test_graphics.cpp
     unit/test_bulk_memory.cpp
     unit/test_guest_headers.cpp
+    unit/test_text_display.cpp
     unit/test_embedded_os.cpp
     unit/test_fault_report.cpp)
 
@@ -81,6 +82,9 @@ kr32_add_test_image(strings_c ${PROJECT_SOURCE_DIR}/examples/strings.c FALSE)
 kr32_add_test_image(binarytree_c ${PROJECT_SOURCE_DIR}/examples/binarytree.c FALSE)
 kr32_add_test_image(fileio_c ${PROJECT_SOURCE_DIR}/examples/fileio.c FALSE)
 kr32_add_test_image(bulk_memory_c ${PROJECT_SOURCE_DIR}/tests/fixtures/bulk_memory.c FALSE)
+kr32_add_test_image(display_guest ${PROJECT_SOURCE_DIR}/tests/fixtures/display_guest.c FALSE)
+kr32_add_test_image(display_input ${PROJECT_SOURCE_DIR}/tests/fixtures/display_input.c FALSE)
+kr32_add_test_image(display_keys ${PROJECT_SOURCE_DIR}/tests/fixtures/display_keys.c FALSE)
 kr32_add_test_image(trap_null ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_null.c FALSE)
 kr32_add_mixed_test_image(trap_frameless ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.c
     ${PROJECT_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
@@ -154,6 +158,36 @@ add_test(NAME kr32_keyboard_input_file
         -DVM=$<TARGET_FILE:kr32>
         "-DARGS=os|--display|null|--max-steps|5000|--keyboard-inputfile|${CMAKE_CURRENT_SOURCE_DIR}/../docs/isa-v1.md"
         -DEXPECT_EXIT=124
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+
+# The common display device (SYS 60, docs/display-abi.md). The guest program
+# checks every command's answer and writes a known screen; --dump display reads
+# that screen as host state, and the exit status is the guest's failure count.
+add_test(NAME kr32_display_device
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/display_guest.kr32|--display|null|--max-steps|5000000|--dump|display"
+        -DEXPECT_EXIT=0
+        "-DSTDOUT_CONTAINS=kr32 display ok"
+        "-DSTDOUT_REGEX=colors 00112233 00445566"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+add_test(NAME kr32_display_line_editor
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/display_input.kr32|--display|null|--max-steps|5000000|--display-inputfile|${CMAKE_CURRENT_SOURCE_DIR}/fixtures/display-input.txt|--dump|display"
+        -DEXPECT_EXIT=0
+        "-DSTDOUT_CONTAINS=line1=abcd"
+        "-DSTDOUT_REGEX=line2=hello"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
+# The same script through --display-input prints as a series of Enter-completed
+# lines on the display: GET_KEY is the raw-key path and must see end of input
+# once the script is exhausted, which is what makes the guest decide to stop.
+add_test(NAME kr32_display_input_keys
+    COMMAND ${CMAKE_COMMAND}
+        -DVM=$<TARGET_FILE:kr32>
+        "-DARGS=vm|${KR32_TEST_IMAGE_DIR}/display_keys.kr32|--display|null|--max-steps|5000000|--display-input|AB|--dump|display"
+        -DEXPECT_EXIT=0
+        "-DSTDOUT_CONTAINS=keys ok"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake)
 
 set(KR32_CHECK_CLI "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CheckKr32Cli.cmake")

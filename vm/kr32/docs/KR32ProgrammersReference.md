@@ -755,6 +755,7 @@ values.
 | 44..50 | thread create/join/yield/exit, futex wait/wake, self | see host.md | handle, code, or 0 |
 | 51 | file dialog | mode, flags, path, capacity | path length or error |
 | 52..59 | unlink, rename, stat, truncate, getcwd, chdir, dup, dup2 | see host.md | 0 or error |
+| 60 | display (common ABI) | command, block address, block length | status or result |
 | 77 | mem_copy | destination, source, count | count or `-errno` |
 | 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 

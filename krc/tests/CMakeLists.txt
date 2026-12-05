@@ -9632,3 +9632,28 @@ if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
                 -DEXPECT_EXIT=42
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 endif()
+
+# The common display device on kr32 (docs/display-abi.md, SYS 60): the guest API
+# links against the staged runtime (LinkRuntime adds display.kro and
+# display_call.s), runs every command wrapper, and the executed row reads its
+# console line. The guest's exit status is its failed-check count.
+add_test(NAME krc_link_kr32_display
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/guest_display_kr32.c
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/guest_display_kr32_linked.kr32
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    add_test(NAME krc_run_kr32_display
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/guest_display_kr32_linked.kr32
+                -DEXPECT_EXIT=0
+                -DEXPECT_OUTPUT=kr32 display ok
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_kr32_display PROPERTIES
+        DEPENDS krc_link_kr32_display)
+endif()

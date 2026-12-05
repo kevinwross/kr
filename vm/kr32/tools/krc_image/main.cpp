@@ -122,7 +122,17 @@ int main(int argc, char** argv) {
         return 1;
     }
     objects.push_back({"libkrcrt", std::move(libc_bytes)});
-    for (const char* file : {"/fileio.s", "/eh.s", "/crt0.s"}) {
+    // The common display device (<krc/display.h>, docs/display-abi.md). It ships
+    // with the staged runtime so a guest program that calls display_* links the
+    // same way a console program links libkrcrt.
+    std::vector<std::uint8_t> display_bytes;
+    if (!read_bytes(std::string(KRC_KR32_RUNTIME_DIR) + "/display.kro",
+                    display_bytes)) {
+        std::fprintf(stderr, "kr32_krc_image: cannot read display.kro\n");
+        return 1;
+    }
+    objects.push_back({"display", std::move(display_bytes)});
+    for (const char* file : {"/fileio.s", "/display_call.s", "/eh.s", "/crt0.s"}) {
         std::vector<std::uint8_t> bytes;
         if (!read_bytes(std::string(KRC_KR32_RUNTIME_DIR) + file, bytes)) {
             std::fprintf(stderr, "kr32_krc_image: cannot read %s\n", file);

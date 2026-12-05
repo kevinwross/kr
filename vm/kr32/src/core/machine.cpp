@@ -707,6 +707,14 @@ bool Machine::range_is_identity_ram(std::uint32_t address, std::uint32_t count) 
     return true;
 }
 
+bool Machine::valid_virtual_range(std::uint32_t address,
+                                  std::uint32_t count,
+                                  bool write) const {
+    // Translation is logically a query, but the private validator follows the
+    // fault-producing path; the constness is restored here as read8 does.
+    return const_cast<Machine*>(this)->validate_virtual_range(address, count, write);
+}
+
 bool Machine::copy_memory(std::uint32_t destination,
                           std::uint32_t source,
                           std::uint32_t count) {

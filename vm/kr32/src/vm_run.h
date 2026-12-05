@@ -54,10 +54,12 @@ struct InputOptions {
     std::string console_input;
     std::string serial_input;
     std::string keyboard_input;
-    // --display-input/--display-inputfile: text typed into the display, delivered
-    // as keyboard events on kr32 (the terminal paints the framebuffer; there is no
-    // separate line editor).
+    // --display-input/--display-inputfile: text for the common display device's
+    // line editor and key queue (SYS 60). It still becomes MMIO keyboard events
+    // for kr32OS, which has always consumed these options that way, so the same
+    // script reaches either device a guest uses.
     std::string display_input;
+    bool display_input_given = false;
 };
 
 struct ObservationOptions {

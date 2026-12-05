@@ -127,9 +127,14 @@ matching objects on the link line or `krld` reports the symbol as undefined. The
 
 | Target | Startup | C library | Host services | Exception runtime |
 |---|---|---|---|---|
-| KR32 | `targets/kr32/runtime/crt0.s` | `stage/sysroot/kr32/lib/libkrcrt.kro` | `targets/kr32/runtime/fileio.s` | `targets/kr32/runtime/eh.s` |
+| KR32 | `targets/kr32/runtime/crt0.s` | `stage/sysroot/kr32/lib/libkrcrt.kro` | `targets/kr32/runtime/fileio.s`; `display.kro` and `display_call.s` (the SYS 60 common display) in `stage/sysroot/kr32/lib` | `targets/kr32/runtime/eh.s` |
 | KR232 | `targets/kr232/runtime/crt0.s` | built from `targets/kr232/runtime/libc.c` or `libc_full.c` | `targets/kr232/runtime/fileio_full.s` for the full library | `targets/kr232/runtime/eh.s` |
 | KR216 | `targets/kr216/runtime/crt0.s` | built from `targets/kr216/runtime/libc.c` | `targets/kr216/runtime/syscalls.s` and `targets/kr216/runtime/display.c` (the SYS 5 text display) | `targets/kr216/runtime/eh.s` |
+
+On KR32, `display.kro` is compiled from `targets/kr32/runtime/display.c` and
+`display_call.s` is its trampoline; `cmake/LinkRuntime.cmake` adds both to every
+runtime link, so a program that calls the `<krc/display.h>` API links against the
+staged runtime. The binding is `../vm/kr32/docs/display-abi.md`.
 
 On KR232 the exception runtime is linked only by a program that throws.
 `fileio_full.s` defines `_Unwind_Resume` and `__krc_current_exception` weakly, so

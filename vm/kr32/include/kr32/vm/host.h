@@ -12,6 +12,8 @@
 #include "kr32/core/machine.h"
 #include "kr32/file_dialog.h"
 
+#include <krcm/display/text_display.h>
+
 namespace kr32::vm {
 
 // Guest-visible SYSCALL ABI. All calls use R0..R3 and return in R0.
@@ -21,9 +23,16 @@ namespace kr32::vm {
 //   38 write(fd, buffer, count)   39 seek(fd, offset, whence)
 //   40 time() -> seconds           41 random() -> uint32
 //   42 argc()                      43 arg(index, buffer, size)
+//   60 display(command, block, length) -> status or result
 //   51 file_dialog(mode, flags, path, capacity) -> length or error
 //   77 mem_copy(destination, source, count) -> count or -errno
 //   78 mem_fill(destination, pattern, count, element_size) -> count or -errno
+//
+// SYS 60 is the kr32 binding of the common display family (docs/display-abi.md):
+// one reserved vector for every command, R0 = command then result, R1 = the
+// canonical 32-bit argument block, R2 = its byte length. The command numbers,
+// argument-block layout and statuses are the shared ones in
+// <krcm/display/display_abi.h>; the host owns the screen and the input queues.
 namespace syscall {
 inline constexpr std::uint32_t Exit = 32;
 inline constexpr std::uint32_t PutChar = 33;
@@ -37,6 +46,7 @@ inline constexpr std::uint32_t Time = 40;
 inline constexpr std::uint32_t Random = 41;
 inline constexpr std::uint32_t Argc = 42;
 inline constexpr std::uint32_t Arg = 43;
+inline constexpr std::uint32_t Display = 60;
 inline constexpr std::uint32_t FileDialog = file_dialog::Vector;
 inline constexpr std::uint32_t Unlink = 52;
 inline constexpr std::uint32_t Rename = 53;
@@ -70,6 +80,13 @@ struct HostOptions {
     std::uint64_t quota = 1024U * 1024U;
     std::vector<std::string> args;
     std::string input;
+    // Text for the common display device (SYS 60): queued on the line editor /
+    // key queue one line at a time, when the guest polls. `display_input_given`
+    // distinguishes an explicit empty script, which closes the source, from no
+    // script at all. The source is closed after the script once no window can
+    // supply more input (set_display_interactive).
+    std::string display_input;
+    bool display_input_given = false;
     std::string dialog_filter = "*.kr32;*.c;*.cpp;*.cc;*.cxx";
     FileDialogCallback file_dialog;
     bool echo_console = true;
@@ -94,6 +111,22 @@ public:
     void clear_console() { console_.clear(); }
     void set_input(std::string input) { input_ = std::move(input); }
     [[nodiscard]] const std::string& last_error() const { return last_error_; }
+
+    // The common display device (SYS 60). The machine's boot path owns the
+    // screen: the host marshals the command block, keeps the grid, cursor, line
+    // editor and input queues, and the front end renders the cells and forwards
+    // window input. A display command is a host service, so this device is not
+    // part of the MMIO DeviceBus.
+    [[nodiscard]] krcm::display::TextDisplay& display() noexcept { return display_; }
+    [[nodiscard]] const krcm::display::TextDisplay& display() const noexcept {
+        return display_;
+    }
+    // True once a platform window can supply input: the scripted source is then
+    // left open after `display_input` runs out. False (the default) closes it, so
+    // a headless run reports DISPLAY_END_OF_INPUT instead of waiting forever.
+    void set_display_interactive(bool interactive) noexcept {
+        display_interactive_ = interactive;
+    }
 
 private:
     struct File {
@@ -123,6 +156,16 @@ private:
     [[nodiscard]] std::uint32_t random_value();
     [[nodiscard]] std::uint32_t argument_count() const;
 
+    // Executes one SYS 60 command: validates and marshals the canonical 32-bit
+    // block, feeds display input when the command polls for it, runs the shared
+    // DisplayService, and copies output words back.
+    void handle_display(core::Machine& machine);
+    // Queues the next line of the scripted display input. Called before a
+    // READ_LINE/GET_KEY command runs: a line command waits until its poll armed
+    // the editor; once the script is exhausted (and no window is open) the source
+    // is closed so the guest observes DISPLAY_END_OF_INPUT.
+    void refill_display_input(bool line_command);
+
     HostOptions options_;
     std::string root_;
     std::string cwd_;
@@ -134,6 +177,11 @@ private:
     std::string last_error_;
     std::uint32_t random_state_ = 0x4B523332U;
     std::uint64_t bytes_written_ = 0;
+    krcm::display::TextDisplay display_;
+    std::string display_input_;
+    std::size_t display_position_ = 0;
+    bool display_input_given_ = false;
+    bool display_interactive_ = false;
 };
 
 } // namespace kr32::vm

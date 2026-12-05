@@ -37,8 +37,18 @@ results are host error codes.
 | `chdir` | 57 | path | `0` or `-1` |
 | `dup` | 58 | descriptor | descriptor or `-1` |
 | `dup2` | 59 | source, target | target or `-1` |
+| `__krc_display` | 60 | command, block address, block length | status or result |
 
 `putchar` (vector 33) and `exit` (vector 32) remain in `crt0.s`.
+
+Vector 60 is the kr32 binding of the common display family
+(`docs/display-abi.md`): one reserved vector for every command, R0 = command then
+the status or result, R1 = the canonical 32-bit argument block and R2 = its byte
+length. `targets/kr32/runtime/display.c` holds the `<krc/display.h>` wrappers and
+`targets/kr32/runtime/display_call.s` the trampoline; both are staged in
+`kr32/lib` with the runtime. The host owns the screen and the input queues, and a
+guest buffer the host cannot address is `DISPLAY_BAD_ARGUMENT`, never a fault.
+The binding is documented in `../../vm/kr32/docs/display-abi.md`.
 
 ### Open flags
 

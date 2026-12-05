@@ -202,6 +202,7 @@ private:
         const auto display_input = reader.text("--display-input");
         if (display_input.set) {
             options_.input.display_input = std::string(display_input.value);
+            options_.input.display_input_given = true;
         }
         const auto display_input_file = reader.text("--display-inputfile");
         if (display_input_file.set) {
@@ -210,6 +211,7 @@ private:
                                  options_.input.display_input, error)) {
                 return {false, error};
             }
+            options_.input.display_input_given = true;
         }
 
         options_.observation.stats = reader.flag("--stats");

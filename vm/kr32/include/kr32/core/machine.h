@@ -204,6 +204,15 @@ public:
                                    std::uint32_t element_size,
                                    std::uint32_t count);
 
+    // True when every byte of [address, address + count) is mapped for a load
+    // (write == false) or a store, without touching memory. A host device that
+    // receives a guest pointer uses this before it acts on the range, so a bad
+    // address becomes a status instead of a fault. A range that overflows the
+    // 32-bit address space is false.
+    [[nodiscard]] bool valid_virtual_range(std::uint32_t address,
+                                           std::uint32_t count,
+                                           bool write) const;
+
     // Physical accesses bypass translation; used for page-table setup/debug.
     [[nodiscard]] bool read_physical8(std::uint32_t address, std::uint8_t& value) const;
     [[nodiscard]] bool write_physical8(std::uint32_t address, std::uint8_t value);

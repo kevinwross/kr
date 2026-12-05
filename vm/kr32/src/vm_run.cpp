@@ -246,15 +246,21 @@ krcm::app::Stop run_machine(core::Machine& machine,
                                                            : DisplayBackend::Headless;
         }
         try {
-            display = std::make_unique<DisplayHost>(resolved, *devices, window_title);
+            display = std::make_unique<DisplayHost>(resolved, *devices, window_title,
+                                                    &host.display());
         } catch (const std::exception& error) {
             std::fprintf(stderr, "kr32: display: %s\n", error.what());
             stats_out.steps = 0;
             return {krcm::app::StopKind::HostError, 0};
         }
+        // With a window open the common display keeps its input source open after
+        // the scripted text runs out: the window's keys can still arrive. A
+        // headless run closes it, so a poll reports DISPLAY_END_OF_INPUT instead of
+        // waiting for input that cannot come.
+        host.set_display_interactive(display->interactive());
     }
 
-    const auto print_transcript = [&devices]() {
+    const auto print_transcript = [&devices, &host]() {
         if (devices == nullptr) {
             return;
         }
@@ -266,6 +272,24 @@ krcm::app::Stop run_machine(core::Machine& machine,
             for (int x = 0; x < terminal.columns(); ++x) {
                 const char code = terminal.cell(x, y);
                 row.push_back(code >= 0x20 && code <= 0x7E ? code : ' ');
+            }
+            while (!row.empty() && row.back() == ' ') {
+                row.pop_back();
+            }
+            std::printf("%s\n", row.c_str());
+        }
+        // The common display device (SYS 60) is separate host state from the MMIO
+        // terminal: this section is where a display_* program's screen is read.
+        const krcm::display::TextDisplay& text = host.display();
+        std::printf("display:\n");
+        for (std::uint16_t y = 0; y < text.rows(); ++y) {
+            std::string row;
+            row.reserve(text.cols());
+            for (std::uint16_t x = 0; x < text.cols(); ++x) {
+                const std::uint16_t code = text.cell(y, x).code;
+                row.push_back(code >= 0x20 && code <= 0x7E
+                                  ? static_cast<char>(code)
+                                  : ' ');
             }
             while (!row.empty() && row.back() == ' ') {
                 row.pop_back();
@@ -586,6 +610,8 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
     host_options.quota = options.fs.quota;
     host_options.console = options.input.console;
     host_options.input = options.input.console_input;
+    host_options.display_input = options.input.display_input;
+    host_options.display_input_given = options.input.display_input_given;
 
     if (options.load.os) {
         // The image is the kernel when given; without one the embedded images boot.
