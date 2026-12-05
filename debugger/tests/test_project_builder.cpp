@@ -841,6 +841,42 @@ KRDBG_TEST(project_builder_keeps_target_artifacts_isolated) {
     }
 }
 
+// A kr232 program that needs the staged full runtime still links when the
+// profile leaves far_calls at its default: the retry must recompile crt0 (and
+// the units) with wide calls, not just reuse the narrow startup object.
+KRDBG_TEST(project_builder_kr232_full_runtime_retry_recompiles_crt0_wide) {
+    const auto toolchain = installed_toolchain();
+    if (!toolchain.has_value()) {
+        return;
+    }
+    TempDir temp;
+    temp.write("main.c",
+               "extern char *strcpy(char *destination, const char *source);\n"
+               "static char buffer[32];\n"
+               "int main(void) { strcpy(buffer, \"startrek\"); return buffer[0]; }\n");
+    write_project_document(
+        temp, R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "runtime-retry",
+  "sources": ["main.c"],
+  "targets": { "kr232": { "runtime": "auto", "libraries": "auto" } }
+})json");
+    const host::ProjectBuilder builder(*toolchain);
+    const host::ProjectBuildResult built =
+        builder.build(temp.text(), build_options_for("kr232", temp.text()));
+    CHECK(built.ok);
+    if (!built.ok) {
+        CHECK_EQ(built.error, std::string{});
+        return;
+    }
+    std::error_code code;
+    CHECK(fs::exists(built.image, code));
+    CHECK(!code);
+    CHECK(fs::file_size(built.image, code) > 0U);
+    CHECK(!code);
+}
+
 KRDBG_TEST(project_builder_runs_a_confirmed_external_command_with_placeholders) {
     const auto toolchain = installed_toolchain();
     if (!toolchain.has_value()) {

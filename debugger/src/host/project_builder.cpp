@@ -1250,7 +1250,8 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
                               const ProjectBuildPlan& plan,
                               std::vector<std::vector<std::string>>& executed,
                               std::vector<ProjectArtifact>& artifacts,
-                              std::string& log) {
+                              std::string& log, std::string& retry_error) {
+    retry_error.clear();
     if (plan.target != "kr232") {
         return false;
     }
@@ -1264,11 +1265,14 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     const fs::path runtime_directory = plan.build_directory / "runtime";
     const fs::path full_runtime = paths.sysroot / "kr232" / "lib" / "debug-runtime";
     if (!fs::exists(full_runtime)) {
+        retry_error = "the staged full runtime is missing at " +
+                      full_runtime.generic_string();
         return false;
     }
     std::error_code code;
     fs::create_directories(runtime_directory, code);
     if (code) {
+        retry_error = "cannot create " + runtime_directory.generic_string();
         return false;
     }
 
@@ -1283,6 +1287,8 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         std::string failure;
         if (!run_command(argv, fs::path(location.root), executed, log,
                          failure)) {
+            retry_error = "runtime compile " + source.generic_string() + ": " +
+                          failure;
             return fs::path{};
         }
         add_artifact(artifacts, "object", object, "runtime/" + unit);
@@ -1293,6 +1299,8 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
              {"libc_full.c", true}, {"fileio_full.s", true}, {"eh.s", false}}) {
         const fs::path source = full_runtime / name;
         if (!fs::exists(source)) {
+            retry_error = "the staged full runtime is missing " +
+                          source.generic_string();
             return false;
         }
         const std::string unit = fs::path(name).stem().generic_string();
@@ -1301,6 +1309,22 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
             return false;
         }
         full_objects.push_back(object.generic_string());
+    }
+    // The initial plan compiled crt0 with the profile's far-calls setting. The
+    // full-runtime image is larger, so recompile crt0 wide as well instead of
+    // reusing the narrow startup object.
+    std::vector<std::string> retry_runtime = plan.runtime_inputs;
+    const fs::path crt0_source = full_runtime.parent_path() / "crt0.s";
+    if (fs::exists(crt0_source)) {
+        const fs::path crt0_object = compile(crt0_source, true, "crt0");
+        if (crt0_object.empty()) {
+            return false;
+        }
+        for (std::string& input : retry_runtime) {
+            if (fs::path(input).filename() == "runtime-crt0.kro") {
+                input = crt0_object.generic_string();
+            }
+        }
     }
     // Recompile the program units with wide calls: the full runtime makes the
     // image exceed a short call range, as the single-source chain found.
@@ -1330,6 +1354,8 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         std::string failure;
         if (!run_command(argv, fs::path(location.root), executed, log,
                          failure)) {
+            retry_error = "wide compile " + source.generic_string() + ": " +
+                          failure;
             return false;
         }
         wide_units.push_back(object.generic_string());
@@ -1338,8 +1364,7 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     std::vector<std::string> link;
     link.push_back(paths.krld.generic_string());
     link.push_back("--target=" + plan.target);
-    link.insert(link.end(), plan.runtime_inputs.begin(),
-                plan.runtime_inputs.end());
+    link.insert(link.end(), retry_runtime.begin(), retry_runtime.end());
     link.insert(link.end(), full_objects.begin(), full_objects.end());
     link.insert(link.end(), wide_units.begin(), wide_units.end());
     link.insert(link.end(), plan.library_inputs.begin(),
@@ -1360,6 +1385,7 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     }
     std::string failure;
     if (!run_command(link, fs::path(location.root), executed, log, failure)) {
+        retry_error = "retry link: " + failure;
         return false;
     }
     return fs::exists(plan.image, code) && !code;
@@ -1533,10 +1559,15 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
         result.cache.manifest_found = false;
         result.cache.manifest_valid = false;
         result.cache.manifest_discarded = true;
+        std::string retry_error;
         if (!retry_kr232_full_runtime(paths_, project, location, options,
                                       result.plan, result.commands,
-                                      result.artifacts, result.log)) {
+                                      result.artifacts, result.log,
+                                      retry_error)) {
             result.error = original_error;
+            if (!retry_error.empty()) {
+                result.error += "\nfull-runtime retry failed: " + retry_error;
+            }
             return result;
         }
         // The retry wrote the image; the first link's failure is history.
