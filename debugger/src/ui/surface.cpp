@@ -1273,7 +1273,13 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] ScrollState& scroll_state(SurfacePanel panel);
     [[nodiscard]] const ScrollState& scroll_state(SurfacePanel panel) const;
     [[nodiscard]] int panel_rows(SurfacePanel panel) const;
+    // Recomputes the panel's row count from the session and then refreshes its
+    // scroll geometry.
     void update_scroll(SurfacePanel panel) const;
+    // Refreshes the scroll geometry from a row count the caller already computed.
+    // A panel that has just built its rows passes the size here so the frame does
+    // not rebuild the same content a second time.
+    void update_scroll(SurfacePanel panel, int content) const;
     void clamp_scrolls() const;
     void scroll_click(SurfacePanel panel, int x, int y);
     void scroll_drag(SurfacePanel panel, int y) const;
@@ -1423,7 +1429,24 @@ struct DebuggerSurface::Impl {
         bool valid = false;
     };
     std::vector<DisasmEntry> disasm_entries;
+    // The decoded window is a pure function of the loaded program, the PC, the
+    // decode geometry and the code bytes at the window. The cached digest folds
+    // those bytes in, so a self-modified instruction or a remapped page still
+    // re-decodes while an idle frame (the common case) does no decode work.
+    struct DisasmCacheKey {
+        bool valid = false;
+        bool loaded = false;
+        std::uint64_t pc = 0;
+        std::uint64_t anchor = 0;
+        std::uint64_t end = 0;
+        std::uint64_t digest = 0;
+        unsigned alignment = 1;
+        bool variable = false;
+    };
+    DisasmCacheKey disasm_cache;
     void refresh_disassembly();
+    [[nodiscard]] std::uint64_t disassembly_code_digest(std::uint64_t begin,
+                                                        std::uint64_t end) const;
     [[nodiscard]] std::uint64_t disasm_address_at(int viewport_row) const;
     int selected_frame = 0;
     struct StateEdit {
@@ -2259,13 +2282,60 @@ int DebuggerSurface::Impl::panel_rows(SurfacePanel panel) const {
         return disasm_entries.empty() ? 32
                                       : static_cast<int>(disasm_entries.size());
     }
+    if (panel == SurfacePanel::Source) {
+        // The SOURCE pane already owns its text; count it rather than returning
+        // (and copying) the whole file just to read a size.
+        return static_cast<int>(source_state.text.size());
+    }
+    if (panel == SurfacePanel::Com) {
+        // Mirrors lines_for(): the tail tab placeholders are one row, and the
+        // console body is the scrollback plus a non-empty pending line (or the
+        // always-present empty line when the scrollback is empty).
+        if (display_tab || video_tab) {
+            return 1;
+        }
+        return static_cast<int>(
+            com_lines.size() +
+            ((!com_current.empty() || com_lines.empty()) ? 1U : 0U));
+    }
     return static_cast<int>(lines_for(panel).size());
 }
 
+// A stable 64-bit digest of the code window, used only as a cache key. The
+// readable/unreadable flag of each chunk is folded in so a page that becomes
+// mapped (or disappears) changes the key even when the bytes read as zero.
+std::uint64_t DebuggerSurface::Impl::disassembly_code_digest(
+    std::uint64_t begin, std::uint64_t end) const {
+    std::uint64_t digest = 0xcbf29ce484222325ULL;
+    constexpr std::uint64_t kChunk = 256;
+    std::array<std::uint8_t, static_cast<std::size_t>(kChunk)> buffer{};
+    std::uint64_t address = begin;
+    const auto fold = [&digest](std::uint8_t byte) {
+        digest ^= byte;
+        digest *= 0x100000001b3ULL;
+    };
+    while (address < end) {
+        const std::size_t count = static_cast<std::size_t>(
+            std::min<std::uint64_t>(kChunk, end - address));
+        buffer.fill(0);
+        const bool readable = session->read_memory(
+            address, std::span<std::uint8_t>(buffer.data(), count));
+        fold(readable ? std::uint8_t{0x01} : std::uint8_t{0x00});
+        for (std::size_t index = 0; index < count; ++index) {
+            fold(buffer[index]);
+        }
+        address += count;
+    }
+    return digest;
+}
+
 void DebuggerSurface::Impl::refresh_disassembly() {
-    disasm_entries.clear();
-    disasm_rows.clear();
     if (!program.loaded) {
+        if (disasm_cache.valid || !disasm_entries.empty()) {
+            disasm_entries.clear();
+            disasm_rows.clear();
+            disasm_cache = DisasmCacheKey{};
+        }
         disasm_base = 0;
         return;
     }
@@ -2288,9 +2358,32 @@ void DebuggerSurface::Impl::refresh_disassembly() {
     } else if (const FunctionInfo* function = session->function_at(pc)) {
         anchor = function->begin;
     }
+    const std::uint64_t target_end = variable
+                                         ? pc + kDisasmWindowBytes
+                                         : anchor + kDisasmWindowBytes;
+
+    // Idle frames ask for the same window over and over. Re-decoding it (and
+    // rebuilding every instruction's comment strings) is the frame's single
+    // largest avoidable cost, so a window is decoded again only when the PC, the
+    // decode geometry, the program, or the code bytes actually change. The
+    // digest extends a few bytes past the window so the bytes an instruction at
+    // the window's edge reads are part of the key too.
+    constexpr std::uint64_t kInstructionGuard = 8;
+    const std::uint64_t digest =
+        disassembly_code_digest(anchor, target_end + kInstructionGuard);
+    if (disasm_cache.valid && disasm_cache.loaded == program.loaded &&
+        disasm_cache.pc == pc && disasm_cache.anchor == anchor &&
+        disasm_cache.end == target_end &&
+        disasm_cache.alignment == alignment &&
+        disasm_cache.variable == variable && disasm_cache.digest == digest) {
+        return;
+    }
+    disasm_cache = DisasmCacheKey{true, program.loaded, pc, anchor, target_end,
+                                  digest, static_cast<unsigned>(alignment),
+                                  variable};
     disasm_base = anchor;
-    std::uint64_t target_end = variable ? pc + kDisasmWindowBytes
-                                       : anchor + kDisasmWindowBytes;
+    disasm_entries.clear();
+    disasm_rows.clear();
     std::uint64_t address = anchor;
     std::uint64_t bytes = 0;
     int safety = 0;
@@ -2336,12 +2429,19 @@ void DebuggerSurface::Impl::update_scroll(SurfacePanel panel) const {
     if (panel == SurfacePanel::None) {
         return;
     }
+    update_scroll(panel, panel_rows(panel));
+}
+
+void DebuggerSurface::Impl::update_scroll(SurfacePanel panel, int content) const {
+    if (panel == SurfacePanel::None) {
+        return;
+    }
     const Rect rect = panel_rect(panel);
     if (rect.empty()) {
         return;
     }
     ScrollState& state = const_cast<Impl*>(this)->scroll_state(panel);
-    state.content = panel_rows(panel);
+    state.content = content;
     // The hex dump uses one line per 16 bytes, so its rows are taller than the
     // state panel's; the MAP view uses the compact row height instead.
     const bool hex_dump = panel == SurfacePanel::Memory && !memory_map_view;
@@ -6907,7 +7007,9 @@ void DebuggerSurface::Impl::draw_project_editor_confirm(Canvas& canvas) {
 }
 
 void DebuggerSurface::Impl::draw_scrollbar(Canvas& canvas, SurfacePanel panel) {
-    update_scroll(panel);
+    // Every caller refreshed the panel's scroll geometry for this frame before
+    // asking for the scrollbar, so the bar draws from that state instead of
+    // rebuilding the panel's row content a second time.
     const ScrollState& state = scroll_state(panel);
     if (state.content <= state.visible || state.track.empty()) {
         return;
@@ -6924,7 +7026,9 @@ void DebuggerSurface::Impl::draw_panel(Canvas& canvas, Rect rect,
     if (rect.empty()) {
         return;
     }
-    update_scroll(panel);
+    // The caller built `lines` for this frame already, so the row count comes
+    // from that list instead of rebuilding it through panel_rows().
+    update_scroll(panel, static_cast<int>(lines.size()));
     const ScrollState& state = scroll_state(panel);
     canvas.fill(rect, ui::theme::kPanel);
     canvas.frame(rect,
@@ -7281,7 +7385,10 @@ void DebuggerSurface::Impl::draw_memory_panel(Canvas& canvas) {
     if (rect.empty()) {
         return;
     }
-    update_scroll(SurfacePanel::Memory);
+    // The body rows are needed for the scroll size and the draw; build them once.
+    const std::vector<std::string> body_rows =
+        memory_map_view ? memory_map_lines() : memory_lines();
+    update_scroll(SurfacePanel::Memory, static_cast<int>(body_rows.size()));
     const ScrollState& state = scroll_state(SurfacePanel::Memory);
     canvas.fill(rect, ui::theme::kPanel);
     canvas.frame(rect,
@@ -7314,7 +7421,7 @@ void DebuggerSurface::Impl::draw_memory_panel(Canvas& canvas) {
 
     int y = rect.y + ui::theme::kPanelHeaderHeight + 4;
     if (memory_map_view) {
-        const std::vector<std::string> rows = memory_map_lines();
+        const std::vector<std::string>& rows = body_rows;
         for (std::size_t index = static_cast<std::size_t>(state.offset);
              index < rows.size() && y + row_height() <= rect.y + rect.height;
              ++index) {
@@ -7324,7 +7431,7 @@ void DebuggerSurface::Impl::draw_memory_panel(Canvas& canvas) {
             y += row_height();
         }
     } else {
-        const std::vector<std::string> lines = memory_lines();
+        const std::vector<std::string>& lines = body_rows;
         for (std::size_t index = static_cast<std::size_t>(state.offset);
              index < lines.size() && y + 20 <= rect.y + rect.height; ++index) {
             if (memory_edit_byte != static_cast<std::uint64_t>(-1)) {
@@ -7360,9 +7467,9 @@ void DebuggerSurface::Impl::draw_variables_panel(Canvas& canvas) {
     if (rect.empty()) {
         return;
     }
-    update_scroll(SurfacePanel::Variables);
-    const ScrollState& state = scroll_state(SurfacePanel::Variables);
     const std::vector<VarRow> rows = variable_rows();
+    update_scroll(SurfacePanel::Variables, static_cast<int>(rows.size()));
+    const ScrollState& state = scroll_state(SurfacePanel::Variables);
     canvas.fill(rect, ui::theme::kPanel);
     canvas.frame(rect,
                  focus == SurfacePanel::Variables ? ui::theme::kAccent
@@ -7572,9 +7679,19 @@ void DebuggerSurface::Impl::draw_state_panel(Canvas& canvas) {
     if (rect.empty()) {
         return;
     }
-    update_scroll(SurfacePanel::State);
-    const ScrollState& state = scroll_state(SurfacePanel::State);
+    // Several rows (the flag strip) share one visual line, so count distinct
+    // lines here rather than letting update_scroll() rebuild the whole state.
     const std::vector<StateRow> rows = state_rows();
+    int content_rows = 0;
+    int content_y = -1;
+    for (const StateRow& row : rows) {
+        if (row.rect.y != content_y) {
+            ++content_rows;
+            content_y = row.rect.y;
+        }
+    }
+    update_scroll(SurfacePanel::State, content_rows);
+    const ScrollState& state = scroll_state(SurfacePanel::State);
     canvas.fill(rect, ui::theme::kPanel);
     canvas.frame(rect,
                  focus == SurfacePanel::State ? ui::theme::kAccent
@@ -9541,8 +9658,12 @@ void DebuggerSurface::Impl::draw_com_panel(Canvas& canvas) {
     if (display_tab && display_visible) {
         draw_display_panel(canvas);
     } else if (!video_tab && !video_only) {
-        draw_panel(canvas, rect, com_title(), com_status(),
-                   lines_for(SurfacePanel::Com), SurfacePanel::Com);
+        // Build the console body once: draw_panel() takes the rows and derives
+        // the scroll size from the same list, so a frame copies the scrollback
+        // once instead of once per scroll/row-count query.
+        const std::vector<std::string> lines = com_display_lines();
+        draw_panel(canvas, rect, com_title(), com_status(), lines,
+                   SurfacePanel::Com);
     } else {
         canvas.fill(rect, ui::theme::kPanel);
         canvas.frame(rect,
@@ -10633,6 +10754,9 @@ void DebuggerSurface::set_program_info(ProgramInfo program) {
     const bool changed = impl_->program.loaded != program.loaded;
     impl_->program = std::move(program);
     impl_->source_cache.clear();
+    // A load is a new program even when the path and PC look the same: drop the
+    // decoded-window cache so the first frame after it decodes afresh.
+    impl_->disasm_cache.valid = false;
     if (impl_->program.loaded) {
         // A load ends any chooser/wizard state: the debugger now owns the screen.
         impl_->wizard = Impl::ProjectWizardState{};
