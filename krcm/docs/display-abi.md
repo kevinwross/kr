@@ -346,6 +346,18 @@ int display_get_key(void);
 int display_get_click(int *row, int *col, int *buttons);
 ```
 
+**§8.1 index.** Each declaration above links to its entry:
+
+- [`display_grid`](#display_grid), [`display_cursor_info`](#display_cursor_info)
+- [`display_clear`](#display_clear), [`display_rows`](#display_rows)
+- [`display_cols`](#display_cols), [`display_get_grid`](#display_get_grid)
+- [`display_set_grid`](#display_set_grid), [`display_set_color`](#display_set_color)
+- [`display_get_color`](#display_get_color), [`display_putc`](#display_putc)
+- [`display_puts`](#display_puts), [`display_cursor`](#display_cursor)
+- [`display_get_cursor`](#display_get_cursor), [`display_clear_cells`](#display_clear_cells)
+- [`display_clear_to_eol`](#display_clear_to_eol), [`display_read_line`](#display_read_line)
+- [`display_get_key`](#display_get_key), [`display_get_click`](#display_get_click)
+
 Every declaration is specified individually in [§8.1](#81-programmer-reference): purpose,
 parameters, return values, and the statuses and edge cases that apply.
 
@@ -395,7 +407,9 @@ call can produce. Nothing here changes the ABI.
 The two data structures come first because four calls use them; the functions follow in the
 order of §8.
 
-#### **`display_grid`**
+<a id="display_grid"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_grid</span>
 
 ```c
 struct display_grid {
@@ -422,7 +436,9 @@ reference geometry is 80 columns by 30 rows (`INFO`, §3).
 again after a successful `display_set_grid` or when the front end may have resized the window
 (§6.12).
 
-#### **`display_cursor_info`**
+<a id="display_cursor_info"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_cursor_info</span>
 
 ```c
 struct display_cursor_info {
@@ -450,7 +466,9 @@ through the C API any non-zero value means visible; the raw command rejects a vi
 outside 0/1 with `-1` (§6.6). On output, `visible` is the stored device flag, not a claim that
 the cursor lies inside the front end's visible window (§6.15).
 
-#### **`display_clear`**
+<a id="display_clear"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_clear</span>
 
 ```c
 int display_clear(void);
@@ -468,7 +486,9 @@ so `-1` has no argument to reject; `-2`, `-4` and `-5` do not apply.
 unchanged; only the cells change. The colours used are those current at the call, not the
 device defaults (§6.2). A closed input source does not affect the result (§4).
 
-#### **`display_rows`**
+<a id="display_rows"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_rows</span>
 
 ```c
 int display_rows(void);
@@ -487,7 +507,9 @@ failure, and a guest uses `display_rows() < 0` as its "no display" probe (§9). 
 is a sample only: the host owns the grid and can resize it later (§6.12). Use
 `display_get_grid` when the row and column counts must be consistent.
 
-#### **`display_cols`**
+<a id="display_cols"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_cols</span>
 
 ```c
 int display_cols(void);
@@ -506,7 +528,9 @@ host-defined failure, and a guest uses `display_cols() < 0` as its "no display" 
 result is a sample only: the host owns the grid and can resize it later (§6.12). Use
 `display_get_grid` when the row and column counts must be consistent.
 
-#### **`display_get_grid`**
+<a id="display_get_grid"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_get_grid</span>
 
 ```c
 int display_get_grid(struct display_grid *grid);
@@ -527,7 +551,9 @@ family). `-2`, `-4` and `-5` do not apply.
 non-empty grid. Sample the geometry before using cell coordinates, and again after a successful
 `display_set_grid`.
 
-#### **`display_set_grid`**
+<a id="display_set_grid"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_set_grid</span>
 
 ```c
 int display_set_grid(uint16_t rows, uint16_t cols, int locked);
@@ -564,7 +590,9 @@ if (display_set_grid(40, 100, 1) == DISPLAY_GRID_FIXED) {
 }
 ```
 
-#### **`display_set_color`**
+<a id="display_set_color"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_set_color</span>
 
 ```c
 int display_set_color(uint32_t foreground, uint32_t background);
@@ -586,7 +614,9 @@ does not apply here; `-2`, `-4` and `-5` do not apply.
 scrolling and the line editor's echo; existing cells keep the colours they were written with
 until they are overwritten (§6.3). `display_clear` does not restore the device defaults.
 
-#### **`display_get_color`**
+<a id="display_get_color"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_get_color</span>
 
 ```c
 int display_get_color(uint32_t *foreground, uint32_t *background);
@@ -609,7 +639,9 @@ is not an error; `-2`, `-4` and `-5` do not apply.
 high byte verbatim, or the device defaults (`0xFFFFFFFF` foreground, `0xFF000000` background)
 if the guest has not set any.
 
-#### **`display_putc`**
+<a id="display_putc"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_putc</span>
 
 ```c
 int display_putc(int code);
@@ -635,7 +667,9 @@ bottom, and Carriage return moves to column 0 of the current row (§6.4). Other 
 the cursor, wrapping at the last column and scrolling at the last row, and the cell keeps the
 current colours. `display_putc` is not affected by an active line editor.
 
-#### **`display_puts`**
+<a id="display_puts"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_puts</span>
 
 ```c
 int display_puts(const char *text);
@@ -668,7 +702,9 @@ Example:
 display_puts("hello\n");
 ```
 
-#### **`display_cursor`**
+<a id="display_cursor"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_cursor</span>
 
 ```c
 int display_cursor(const struct display_cursor_info *cursor);
@@ -691,7 +727,9 @@ maps an input `visible` other than 0 or 1 to 1 before the call, so through the C
 non-zero value shows the cursor, and the raw command's `-1` for a visibility outside 0/1
 cannot be produced through this function. Read the result back with `display_get_cursor`.
 
-#### **`display_get_cursor`**
+<a id="display_get_cursor"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_get_cursor</span>
 
 ```c
 int display_get_cursor(struct display_cursor_info *cursor);
@@ -712,7 +750,9 @@ return. `-2`, `-4` and `-5` do not apply.
 stored device flag, not a claim that the cursor is inside the front end's visible window
 (§6.15).
 
-#### **`display_clear_cells`**
+<a id="display_clear_cells"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_clear_cells</span>
 
 ```c
 int display_clear_cells(int count);
@@ -733,7 +773,9 @@ int display_clear_cells(int count);
 The cursor does not move and nothing wraps or scrolls; cells outside the current row are never
 touched, so a large count stops at the last cell (§6.13).
 
-#### **`display_clear_to_eol`**
+<a id="display_clear_to_eol"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_clear_to_eol</span>
 
 ```c
 int display_clear_to_eol(void);
@@ -751,7 +793,9 @@ int display_clear_to_eol(void);
 does not move, nothing wraps or scrolls, and at the last column this clears that one cell
 (§6.14).
 
-#### **`display_read_line`**
+<a id="display_read_line"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_read_line</span>
 
 ```c
 int display_read_line(char *buffer, int capacity, const char *prefill);
@@ -813,7 +857,9 @@ if (n >= 0) {
 }
 ```
 
-#### **`display_get_key`**
+<a id="display_get_key"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_get_key</span>
 
 ```c
 int display_get_key(void);
@@ -839,7 +885,9 @@ is active it consumes every key, so keys typed into the editor are not queued he
 Clicks are a separate queue (`display_get_click`), and closing the input source does not affect
 that queue (§6.11).
 
-#### **`display_get_click`**
+<a id="display_get_click"></a>
+
+#### <span style="font-size:2em;font-weight:700">display_get_click</span>
 
 ```c
 int display_get_click(int *row, int *col, int *buttons);
