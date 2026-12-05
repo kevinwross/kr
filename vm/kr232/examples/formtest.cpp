@@ -112,6 +112,12 @@ bool edit_field(int row, const char* label, char* value, int capacity) {
 }  // namespace
 
 int main() {
+    // Exercise a host grid resize: 100 columns by 40 rows, unlocked so a later
+    // caller can request another size. SET_GRID takes rows first, then columns.
+    if (display_set_grid(40, 100, 0) != DISPLAY_OK) {
+        return 6;
+    }
+
     struct display_grid grid;
     if (display_get_grid(&grid) != DISPLAY_OK) {
         return 1;
