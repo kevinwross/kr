@@ -296,6 +296,40 @@ TEST_CASE("set_grid updates the lock and reset clears it") {
     CHECK_FALSE(display.set_grid(0, 20, false));
 }
 
+TEST_CASE("valid_geometry is the one rule the constructor, resize and set_grid share") {
+    CHECK(TextDisplay::valid_geometry(1, 1));
+    CHECK(TextDisplay::valid_geometry(32767, 1));
+    CHECK_FALSE(TextDisplay::valid_geometry(0, 1));
+    CHECK_FALSE(TextDisplay::valid_geometry(1, 0));
+    CHECK_FALSE(TextDisplay::valid_geometry(40000, 1));
+    CHECK_FALSE(TextDisplay::valid_geometry(3000, 3000));
+}
+
+TEST_CASE("a fixed grid policy refuses a geometry change but keeps accepting the lock") {
+    TextDisplay display(10, 20);
+    display.set_grid_fixed(true);
+    CHECK(display.grid_fixed());
+
+    // A different geometry is refused with nothing changed.
+    CHECK_FALSE(display.set_grid(10, 21, false));
+    CHECK(display.rows() == 10);
+    CHECK(display.cols() == 20);
+
+    // The current geometry still accepts the lock and the unlock: the lock is advisory, so a
+    // guest can always change it.
+    CHECK(display.set_grid(10, 20, true));
+    CHECK(display.grid_locked());
+    CHECK(display.set_grid(10, 20, false));
+    CHECK_FALSE(display.grid_locked());
+
+    // The policy is host configuration, not guest state: reset() keeps it, a resize still
+    // works for the host itself, and the guest's next different-geometry request is refused.
+    display.reset();
+    CHECK(display.grid_fixed());
+    CHECK(display.resize(12, 24));
+    CHECK_FALSE(display.set_grid(10, 20, false));
+}
+
 TEST_CASE("a resize cancels an active line editor") {
     TextDisplay display(2, 10);
     display.set_cursor(1, 2);

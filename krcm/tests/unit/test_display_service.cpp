@@ -11,6 +11,7 @@ using krcm::display::DisplayService;
 using krcm::display::kButtonLeft;
 using krcm::display::kStatusBadArgument;
 using krcm::display::kStatusEndOfInput;
+using krcm::display::kStatusGridFixed;
 using krcm::display::kStatusNotReady;
 using krcm::display::kStatusOk;
 using krcm::display::kStatusUnknownCommand;
@@ -183,6 +184,45 @@ TEST_CASE("SET_GRID resizes, preserves the lock state and rejects bad geometry")
     CHECK(fixture.call(Command::SetGrid, 3) == kStatusBadArgument);
 }
 
+TEST_CASE("SET_GRID answers GRID_FIXED only when a fixed policy refuses a geometry") {
+    Fixture fixture;
+    fixture.display.set_grid_fixed(true);
+    CHECK(fixture.display.grid_fixed());
+
+    // A different geometry is the policy refusal, with the display unchanged.
+    fixture.block[0] = 10;
+    fixture.block[1] = 20;
+    fixture.block[2] = 0;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusGridFixed);
+    CHECK(fixture.display.rows() == 30);
+    CHECK(fixture.display.cols() == 80);
+
+    // A request at the fixed geometry still applies, including the lock bit.
+    fixture.block[0] = 30;
+    fixture.block[1] = 80;
+    fixture.block[2] = 1;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusOk);
+    CHECK(fixture.display.grid_locked());
+    fixture.block[2] = 0;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusOk);
+    CHECK_FALSE(fixture.display.grid_locked());
+
+    // A geometry the host could never satisfy is -1 whatever the policy.
+    fixture.block[0] = 0;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusBadArgument);
+    fixture.block[0] = 40000;
+    fixture.block[1] = 80;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusBadArgument);
+
+    // With the policy cleared, the same geometry request is applied.
+    fixture.display.set_grid_fixed(false);
+    fixture.block[0] = 10;
+    fixture.block[1] = 20;
+    CHECK(fixture.call(Command::SetGrid, 3) == kStatusOk);
+    CHECK(fixture.display.rows() == 10);
+    CHECK(fixture.display.cols() == 20);
+}
+
 TEST_CASE("CLEAR_CELLS and CLEAR_TO_EOL blank the span without moving the cursor") {
     Fixture fixture;
     fixture.display.set_color(0x00FFFFFFu, 0x000000FFu);
@@ -202,6 +242,43 @@ TEST_CASE("CLEAR_CELLS and CLEAR_TO_EOL blank the span without moving the cursor
         CHECK(fixture.display.cell(1, col).code == 0);
     }
     CHECK(fixture.display.cursor_col() == 75);
+}
+
+TEST_CASE("CLEAR_CELLS has no upper count bound and clips at the row end") {
+    Fixture fixture;
+    fixture.display.set_cursor(1, 70);
+    fixture.display.put(0x58);  // 'X' at (1, 70)
+    fixture.display.set_cursor(1, 70);
+    // The largest 32-bit count and a count just above 16 bits both erase to the row end and
+    // succeed: the operation can never leave the cursor's row, so a large count is a clip.
+    for (const std::uint32_t count : {std::uint32_t{0x10000u}, std::uint32_t{0xFFFFFFFFu}}) {
+        fixture.display.set_cursor(1, 70);
+        fixture.display.put(0x58);
+        fixture.display.set_cursor(1, 70);
+        fixture.block[0] = count;
+        CHECK(fixture.call(Command::ClearCells, 1) == kStatusOk);
+        CHECK(fixture.display.cell(1, 70).code == 0);
+        CHECK(fixture.display.cell(1, 79).code == 0);
+        CHECK(fixture.display.cursor_row() == 1);
+        CHECK(fixture.display.cursor_col() == 70);
+    }
+}
+
+TEST_CASE("READ_LINE bounds its capacity to the 16-bit block field") {
+    TextDisplay display;
+    FlatMemory memory(0x20000);
+    std::uint32_t block[krcm::display::kCanonicalWords] = {};
+    block[0] = 0x100;
+    // A capacity above 0xFFFF is -1 and does not arm, even though the buffer range is valid.
+    block[1] = 0x10000;
+    CHECK(DisplayService::execute(display, memory, Command::ReadLine, block, 2) ==
+          kStatusBadArgument);
+    CHECK_FALSE(display.editor_active());
+    // 0xFFFF is the largest representable capacity and is accepted: the poll arms.
+    block[1] = 0xFFFF;
+    CHECK(DisplayService::execute(display, memory, Command::ReadLine, block, 2) ==
+          kStatusNotReady);
+    CHECK(display.editor_active());
 }
 
 TEST_CASE("GET_CURSOR returns the row, column and visibility") {

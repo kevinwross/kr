@@ -158,7 +158,8 @@ Writes one cell at the cursor and advances. Control codes are actions, not cells
 Backspace moves left one column (never across a row boundary), `0x09` Tab advances to the
 next multiple of 8 (wrapping if it passes the last column), `0x0A` Line feed moves to column 0
 of the next row (scrolling at the bottom), `0x0D` Carriage return moves to column 0 of the
-current row.
+current row. The C wrapper (`display_putc`) rejects a code below 0 or above `0xFFFF` with
+`-1` before the call, so an out-of-range code is never truncated into this 16-bit word.
 
 ### 4.5 `PUT_STRING` (5)
 
@@ -190,7 +191,7 @@ returns `-1` and leaves the cursor unchanged.
 | Word | In |
 |---:|---|
 | 0 | guest buffer address |
-| 1 | capacity in bytes, at least 1 |
+| 1 | capacity in bytes, 1 to `0xFFFF` |
 
 The call is polled:
 
@@ -244,22 +245,27 @@ listed here MAY be added without an ABI change as long as they stay in `0x0000�
 Returns `0` with the block written when a click is queued, or `-2` with the block untouched.
 Rows and columns are cell coordinates; the host is trusted to queue coordinates inside the
 screen. Buttons are a mask: left = 1, right = 2, middle = 4. There is no wheel event in
-version 2.
+version 3.
 
 ### 4.10 `SET_GRID` (10)
 
 Block: `rows, column count, locked` as three 16-bit words. Rows and cols must be
 non-zero; locked is 0 or 1. The host validates the request and either applies it or
-answers `-1` (bad geometry) or `-5` (host grid policy fixed). A resize preserves the
-overlapping top-left cells, blanks new cells with the current colours and clamps the
-cursor and an active line editor; an active line editor is cancelled. The actual size is
-read back through `INFO`; a guest can always unlock with `locked = 0`.
+answers `-1` (bad geometry) or `-5` (host grid policy fixed). `-5` means the host's grid is
+fixed and the request named a different geometry; a request that only changes the lock is
+still applied, and the shared library sets the policy through
+`TextDisplay::set_grid_fixed`. A resize preserves the overlapping top-left cells, blanks new
+cells with the current colours and clamps the cursor and an active line editor; an active
+line editor is cancelled. The actual size is read back through `INFO`; a guest can always
+unlock with `locked = 0`.
 
 ### 4.11 `CLEAR_CELLS` (11)
 
 Block: one 16-bit count. Erases up to count cells starting at the cursor, in the current
 row only, with code 0 and the current colours. The cursor does not move and no wrap or
-scroll occurs; a count past the row end clips at the last column.
+scroll occurs; a count past the row end clips at the last column. The count has no upper
+bound, so any value at or above the cells remaining erases exactly those cells; the C
+wrapper rejects only a negative count.
 
 ### 4.12 `CLEAR_TO_EOL` (12)
 
@@ -274,7 +280,10 @@ cursor flag.
 
 ### 4.14 `READ_LINE_PREFILL` (14)
 
-Block: buffer address, capacity, prefill address (the last is 0 for an empty line). The host
+Block: buffer address, capacity, prefill address (the last is 0 for an empty line). The
+capacity is a 16-bit field, 1 to `0xFFFF`, the same bound as `READ_LINE`; the C wrapper
+rejects a `NULL` buffer, a capacity outside that range and a bad prefill with
+`DISPLAY_BAD_ARGUMENT` without arming. The host
 reads the prefill only when it arms the editor: a NUL-terminated printable-ASCII string
 bounded by capacity and narrower than the columns left on the row. It must leave room for
 the output terminator; a length of `capacity` is `-1` without arming. The caret starts after
@@ -510,6 +519,10 @@ bytes.
   entry points survive in its symbol payload; `krc_display_package_consumer` installs the
   build tree into a private prefix and builds a separate CMake project against
   `find_package(krc-display)`.
+- `..\krcompiler`'s `krc_run_display_errata_kr216` builds `tests/fixtures/c/display_errata.c`
+  with this runtime, runs it under the emulator, and asserts the C-level edge statuses (an
+  out-of-range cell code, the line-capacity bound, required `NULL` pointers, an unbounded
+  clear count) that the same source checks on kr32 and kr232.
 
 ## 10. Deferred
 
@@ -534,3 +547,4 @@ bytes.
 | 0.5 | 2026-12-01 | The emulator adopts the family's `krvm surface 1` CLI (ADR 0074) through the installed `krc-vmcli` package: `--display`, `--screenshot` and the input options are the shared canonical spellings, the bare `--display` stays as this VM's compatibility expansion of the auto mode, and `--display-dump`/`--dump-disassembly` become deprecated aliases of the namespaced names that warn once and are suppressed by `--quiet` (§7). |
 | 0.6 | 2026-12-01 | The displayed defaults become the family's 2026-12-01 decision (ADR 0074 implementation decision 11): a run with no `--display` presents the platform window, `--screenshot` without `--display` stays headless, and `--max-steps` `0` (no limit) is the default. Every scripted row passes `--display=null` and an explicit budget, and a build without the presenter accepts `--display=null` while the default window is its named host error (§7, §9). |
 | 0.7 | 2026-12-02 | Display ABI version 3: `SET_GRID` (10), `CLEAR_CELLS` (11), `CLEAR_TO_EOL` (12), `GET_CURSOR` (13) and `READ_LINE_PREFILL` (14), the struct cursor C API and `DISPLAY_GRID_FIXED` (-5). The grid lock is advisory to the host window and reset clears it; erases use code 0 with the current colours, never move the cursor and never wrap (§3, §4.10–4.13). |
+| 0.8 | 2026-12-04 | Display ABI errata: the C wrapper rejects an out-of-range cell code instead of truncating it to the 16-bit word (§4.4), the line capacity is bounded 1–`0xFFFF` in every binding (§4.7, §4.14), the clear count has no upper bound and clips (§4.11), and `DISPLAY_GRID_FIXED` is the shared library's fixed-policy refusal, applied to a different geometry only (§4.10). A fixed-policy test was added to the SYS 5 host suite and the cross-VM `krc_run_display_errata_kr216` row runs the same edge checks as kr32 and kr232 (§9). |

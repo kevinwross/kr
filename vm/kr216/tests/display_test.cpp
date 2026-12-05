@@ -321,6 +321,29 @@ void test_grid_erase_and_cursor_query() {
           "SET_GRID rejects zero geometry");
 }
 
+void test_fixed_grid_policy() {
+    Harness h;
+    // A fixed host grid refuses a different geometry with -5 and leaves the display alone.
+    h.machine.display().set_grid_fixed(true);
+    h.words(kBlock, {10, 20, 0});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::SetGrid), kBlock, 6) ==
+              krcm::display::kStatusGridFixed,
+          "SET_GRID answers GRID_FIXED under a fixed policy");
+    check(h.machine.display().rows() == 30 && h.machine.display().cols() == 80,
+          "a fixed-policy refusal leaves the geometry alone");
+
+    // A lock-only request at the fixed geometry is still applied.
+    h.words(kBlock, {30, 80, 1});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::SetGrid), kBlock, 6) == 0,
+          "a lock-only SET_GRID is applied under a fixed policy");
+    check(h.machine.display().grid_locked(), "the lock is carried under a fixed policy");
+
+    // A geometry the host could never satisfy is -1, not a policy refusal.
+    h.words(kBlock, {0, 80, 0});
+    check(h.call(static_cast<std::uint16_t>(krcm::display::Command::SetGrid), kBlock, 6) == -1,
+          "an invalid geometry is bad argument, not GRID_FIXED");
+}
+
 void test_read_line_prefill() {
     Harness h;
     const char prefill[] = "abc";
@@ -635,6 +658,7 @@ int main() {
     test_scroll();
     test_cursor();
     test_grid_erase_and_cursor_query();
+    test_fixed_grid_policy();
     test_read_line_prefill();
     test_bounds_and_unknown();
     test_event_queues();

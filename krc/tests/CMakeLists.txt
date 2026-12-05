@@ -284,6 +284,21 @@ if(TARGET krc)
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_kr232_wrong_frame PROPERTIES WILL_FAIL TRUE)
 
+        # The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §8.1): the
+        # same fixture is built for kr32, kr216 and kr232 and returns its failed-check
+        # count, so a status that drifts on one machine fails that machine's row.
+        add_test(NAME krc_run_display_errata_kr232
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/display_errata.c
+                    "-DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/display.c;${PROJECT_SOURCE_DIR}/targets/kr232/runtime/display_call.s"
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_display_errata_kr232
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The first compiled programs: a byte stored to a frame slot and loaded
         # back, and a constant return. Both go through crt0 so the status `main`
         # returns is the status the process exits with.
@@ -1574,6 +1589,19 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/global_scalar_conversion_data.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_global_scalar_conversion
                     -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        # The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §8.1): the
+        # same fixture is built for kr32, kr216 and kr232 and returns its failed-check
+        # count, so a status that drifts on one machine fails that machine's row.
+        add_test(NAME krc_run_display_errata_kr216
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/display_errata.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_display_errata_kr216
+                    -DEXPECT_EXIT=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
@@ -9656,4 +9684,27 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
                 -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
     set_tests_properties(krc_run_kr32_display PROPERTIES
         DEPENDS krc_link_kr32_display)
+endif()
+
+# The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §8.1): the same
+# fixture is built for kr32, kr216 and kr232 and returns its failed-check count, so a
+# status that drifts on one machine fails that machine's row.
+add_test(NAME krc_link_display_errata_kr32
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/display_errata.c
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/display_errata_kr32_linked.kr32
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    add_test(NAME krc_run_display_errata_kr32
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/display_errata_kr32_linked.kr32
+                -DEXPECT_EXIT=0
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_display_errata_kr32 PROPERTIES
+        DEPENDS krc_link_display_errata_kr32)
 endif()

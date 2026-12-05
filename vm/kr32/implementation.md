@@ -3,7 +3,7 @@
 > **Status:** active. This file is the working checklist, milestone gate, dependency
 > record, and running log for KR32.
 >
-> **Last updated:** 2026-12-04T19:05:00-08:00
+> **Last updated:** 2026-12-04T22:40:00-08:00
 >
 > **Related:** [KR32-plan.md](KR32-plan.md) (architecture and decisions),
 > [docs/isa-v1.md](docs/isa-v1.md) (encoding), [kr16-final-plan.md](kr16-final-plan.md)
@@ -5218,3 +5218,5 @@ Newest entries at the bottom. Use the local time zone.
 
 - **2026-12-03T22:55:00-08:00** — **kr32 -O1 alloca coalescing.** An -O1-only layout alias removes parameter-home duplicates while preserving V/W records; 127/127 candidates, instructions 5380→4874 and frame 6496→5536 on the audit set. O2/Os output is byte-identical.
 - **2026-12-04T19:05:00-08:00** — **The common display device (SYS 60) is on kr32.** `vm::Host` owns a `krcm::display::TextDisplay` and dispatches the family's one reserved vector 60 through `krcm::display::DisplayService`, marshalling the canonical 32-bit block (R0 command/result, R1 block, R2 length) and validating every guest pointer through `Machine::valid_virtual_range`; `--display-input`/`--display-inputfile` now drive the line editor and key queue one line at a time and close the source for a headless run, while still feeding the MMIO keyboard device for kr32OS. `--display auto` presents the text grid through the presenter until the guest commits a frame, and `--dump display` prints the grid under a `display:` section beside the existing terminal transcript. 13 new unit cases (`kr32_unit_test_text_display`) and three guest rows (`kr32_display_device`, `kr32_display_line_editor`, `kr32_display_input_keys`); the kr32 suite is 63/63 on Windows.
+
+- **2026-12-04T22:40:00-08:00** — **Display ABI errata: the SYS 60 C wrappers follow the family contract.** The kr32 runtime wrappers now reject an out-of-range cell code, a line capacity outside `1..0xFFFF` and a required NULL pointer with `DISPLAY_BAD_ARGUMENT` before the hypercall, so the C-level status matches kr216/kr232 instead of depending on the shared service's validation order; `display_clear_cells` keeps its unbounded count and clips at the row end. The SYS 60 binding suite gained a fixed-policy case: `TextDisplay::set_grid_fixed(true)` makes SET_GRID answer `DISPLAY_GRID_FIXED` for a different geometry while a lock-only request still applies, and a bad geometry stays `-1`. `vm/kr32/docs/display-abi.md` §6/§7/§8 now record the validation split, the free-vs-fixed grid policy and the cross-VM row, and the compiler-tree row `krc_run_display_errata_kr32` runs `krc/tests/fixtures/c/display_errata.c` against the staged runtime. Focused evidence: `kr32_unit_test_text_display`, `krc_run_display_errata_kr32` and `krc_link_display_errata_kr32` in `build/team-display-abi` (Windows Debug).

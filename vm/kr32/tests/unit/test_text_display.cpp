@@ -232,6 +232,27 @@ TEST_CASE("kr32 display: SET_GRID resizes and CLEAR_CELLS/CLEAR_TO_EOL erase") {
     CHECK(harness.signed_result(command(Command::SetGrid), kBlock, 12) == -1);
 }
 
+TEST_CASE("kr32 display: a fixed host grid answers GRID_FIXED") {
+    Harness harness;
+    harness.host.display().set_grid_fixed(true);
+
+    // The host policy refuses a different geometry with -5 and leaves the display alone.
+    harness.words(kBlock, {10, 20, 0});
+    CHECK(harness.signed_result(command(Command::SetGrid), kBlock, 12) ==
+          krcm::display::kStatusGridFixed);
+    CHECK(harness.host.display().rows() == 30);
+    CHECK(harness.host.display().cols() == 80);
+
+    // A lock-only request at the fixed geometry is still applied.
+    harness.words(kBlock, {30, 80, 1});
+    CHECK(harness.signed_result(command(Command::SetGrid), kBlock, 12) == 0);
+    CHECK(harness.host.display().grid_locked());
+
+    // A geometry the host could never satisfy is -1, not a policy refusal.
+    harness.words(kBlock, {0, 80, 0});
+    CHECK(harness.signed_result(command(Command::SetGrid), kBlock, 12) == -1);
+}
+
 TEST_CASE("kr32 display: READ_LINE arms, echoes and delivers a completed line") {
     Harness harness;
     harness.words(kBlock, {kBuffer, 16});

@@ -141,6 +141,12 @@ int display_get_color(uint32_t *foreground, uint32_t *background) {
 
 int display_putc(int code) {
     struct display_char_block block;
+    /* A cell code is 16 bits in every binding. Reject out-of-range values here as well as in
+       the service, so the C-level status does not depend on the host's validation order and
+       matches the 16-bit VMs', which cannot truncate the code. */
+    if (code < 0 || (uint32_t)code > 0xFFFFu) {
+        return DISPLAY_BAD_ARGUMENT;
+    }
     block.code = (uint32_t)code;
     return __krc_display(DISPLAY_CMD_PUT_CHAR, &block, sizeof block);
 }
@@ -188,6 +194,8 @@ int display_get_cursor(struct display_cursor_info *cursor) {
 
 int display_clear_cells(int count) {
     struct display_cells_block block;
+    /* A negative count is a bad argument; there is no upper bound, because the host erases at
+       most the cells left in the cursor's row and clips a larger count at the last column. */
     if (count < 0) {
         return DISPLAY_BAD_ARGUMENT;
     }
@@ -202,7 +210,10 @@ int display_clear_to_eol(void) {
 int display_read_line(char *buffer, int capacity, const char *prefill) {
     struct display_line_prefill_block block;
     int status;
-    if (capacity <= 0) {
+    /* A required output pointer and a 16-bit capacity: a NULL buffer or a capacity outside
+       1..0xFFFF is DISPLAY_BAD_ARGUMENT before arming or consuming a line, like the shared
+       service's own validation. */
+    if (buffer == 0 || capacity <= 0 || (uint32_t)capacity > 0xFFFFu) {
         return DISPLAY_BAD_ARGUMENT;
     }
     block.buffer = buffer;

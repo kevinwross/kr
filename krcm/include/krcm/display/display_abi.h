@@ -13,8 +13,9 @@ namespace krcm::display {
 // ABI version reported by INFO. A new command, a changed canonical block layout or a changed
 // status value takes the next version; a guest must compare it before using a layout it does
 // not know. Version 2 adds kStatusEndOfInput: READ_LINE and GET_KEY answer it when the host
-// input source has been closed. Version 3 adds SET_GRID, CLEAR_CELLS, CLEAR_TO_EOL and
-// GET_CURSOR and the kStatusGridFixed refusal.
+// input source has been closed. Version 3 adds SET_GRID, CLEAR_CELLS, CLEAR_TO_EOL,
+// GET_CURSOR and READ_LINE_PREFILL, and the kStatusGridFixed refusal; a host enables the
+// fixed-policy refusal with TextDisplay::set_grid_fixed.
 inline constexpr std::uint16_t kAbiVersion = 3;
 
 // Reference geometry and colours. The surface is host state; these are the defaults a device
@@ -53,9 +54,18 @@ inline constexpr std::int32_t kStatusUnknownCommand = -3;
 // GET_KEY answer it in place of kStatusNotReady once their queued input is drained; every
 // other command is unaffected.
 inline constexpr std::int32_t kStatusEndOfInput = -4;
-// SET_GRID was refused because the host's grid policy is fixed. The guest may read the
+// SET_GRID was refused because the host's grid policy is fixed: the request named a different
+// geometry, which a fixed window cannot satisfy. A request that only changes the lock is still
+// applied. A host opts into the policy with TextDisplay::set_grid_fixed; the guest reads the
 // actual size with INFO.
 inline constexpr std::int32_t kStatusGridFixed = -5;
+
+// The largest value a canonical field can carry, and the largest cell code. Both are 16-bit
+// quantities in every binding (docs/display-abi.md §5.2): a wrapper rejects a cell code above
+// this rather than truncating it, and the service rejects a marshalled field above it so a
+// 32-bit guest cannot ask a host to read or write an unbounded range.
+inline constexpr std::uint32_t kMaximumFieldValue = 0xFFFFu;
+inline constexpr std::uint32_t kMaximumCellCode = 0xFFFFu;
 
 // Key codes. Printable keys carry their ASCII code; the extended keys sit above it.
 inline constexpr std::uint16_t kKeyBackspace = 8;

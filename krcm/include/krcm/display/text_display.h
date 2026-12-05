@@ -41,11 +41,22 @@ public:
     // inside the new grid. False, with nothing changed, for a geometry the constructor would
     // reject.
     bool resize(std::uint16_t rows, std::uint16_t cols);
+    // True when rows and cols are a geometry this display accepts: the constructor, resize and
+    // set_grid all apply this one rule, so a front end validating a request cannot disagree
+    // with the resize it is about to perform.
+    [[nodiscard]] static bool valid_geometry(std::uint16_t rows, std::uint16_t cols) noexcept;
     // resize() plus the guest-visible lock bit. The lock is advisory to the host's window
-    // policy; SET_GRID may always change it.
+    // policy; SET_GRID may always change it. False, with nothing changed, when the geometry is
+    // invalid or the fixed-grid policy refuses a different geometry (see set_grid_fixed).
     bool set_grid(std::uint16_t rows, std::uint16_t cols, bool locked);
     [[nodiscard]] bool grid_locked() const noexcept { return grid_locked_; }
     void set_grid_locked(bool locked) noexcept { grid_locked_ = locked; }
+    // Host policy for SET_GRID. While fixed, a guest request may change the lock but not the
+    // geometry: set_grid() refuses a different geometry and the service answers
+    // DISPLAY_GRID_FIXED. The flag is host configuration, not guest state, so reset() leaves it
+    // set. A host with a resizable window leaves it clear.
+    void set_grid_fixed(bool fixed) noexcept { grid_fixed_ = fixed; }
+    [[nodiscard]] bool grid_fixed() const noexcept { return grid_fixed_; }
 
     // Erases up to count cells starting at the cursor, in the current row only. A blank is
     // code 0 with the current colours. The cursor does not move and nothing wraps or scrolls.
@@ -145,6 +156,7 @@ private:
     std::uint32_t background_;
     std::vector<Cell> cells_;
     bool grid_locked_ = false;
+    bool grid_fixed_ = false;
 
     std::uint16_t cursor_row_ = 0;
     std::uint16_t cursor_col_ = 0;

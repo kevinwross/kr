@@ -497,6 +497,49 @@ TEST_CASE(sys_write_sends_guest_bytes_to_the_display) {
     CHECK(refusal.machine.display().cell(0, 0).code == 0);
 }
 
+TEST_CASE(the_display_grid_fixed_status_comes_from_the_host_policy) {
+    // SYS 5 SET_GRID: R2 = command 10, R3 = the three-word block, R4 = 12.
+    Program program{0x73};  // sys
+    program.machine.display().set_grid_fixed(true);
+    (void)program.machine.memory().write32(0x2000, 10);
+    (void)program.machine.memory().write32(0x2004, 20);
+    (void)program.machine.memory().write32(0x2008, 0);
+    program.machine.set_reg(7, 5);
+    program.machine.set_reg(2, 10);
+    program.machine.set_reg(3, 0x2000);
+    program.machine.set_reg(4, 12);
+    (void)program.machine.step();
+    CHECK(program.machine.reg(2) ==
+          static_cast<std::uint32_t>(krcm::display::kStatusGridFixed));
+    CHECK(program.machine.display().rows() == 30);
+    CHECK(program.machine.display().cols() == 80);
+
+    // A lock-only request at the fixed geometry is still applied.
+    (void)program.machine.memory().write32(0x2000, 30);
+    (void)program.machine.memory().write32(0x2004, 80);
+    (void)program.machine.memory().write32(0x2008, 1);
+    program.machine.set_pc(0x1000);
+    program.machine.set_reg(7, 5);
+    program.machine.set_reg(2, 10);
+    program.machine.set_reg(3, 0x2000);
+    program.machine.set_reg(4, 12);
+    (void)program.machine.step();
+    CHECK(program.machine.reg(2) == 0u);
+    CHECK(program.machine.display().grid_locked());
+
+    // A geometry the host could never satisfy is -1, not a policy refusal.
+    (void)program.machine.memory().write32(0x2000, 0);
+    (void)program.machine.memory().write32(0x2004, 80);
+    (void)program.machine.memory().write32(0x2008, 0);
+    program.machine.set_pc(0x1000);
+    program.machine.set_reg(7, 5);
+    program.machine.set_reg(2, 10);
+    program.machine.set_reg(3, 0x2000);
+    program.machine.set_reg(4, 12);
+    (void)program.machine.step();
+    CHECK(program.machine.reg(2) == 0xFFFFFFFFu);
+}
+
 TEST_CASE(sys_read_takes_display_input_and_time_answers_two_words) {
     // A queued key is one byte of standard input.
     Program read{0x73};

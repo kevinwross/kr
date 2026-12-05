@@ -32,14 +32,9 @@ TextDisplay::TextDisplay(std::uint16_t rows, std::uint16_t cols, std::uint32_t f
       default_background_(background),
       foreground_(foreground),
       background_(background) {
-    if (rows == 0 || cols == 0) {
-        throw std::invalid_argument("TextDisplay: rows and cols must be non-zero");
-    }
-    if (rows > 32767 || cols > 32767) {
-        throw std::invalid_argument("TextDisplay: rows and cols must fit a 16-bit signed result");
-    }
-    if (static_cast<std::uint32_t>(rows) * static_cast<std::uint32_t>(cols) > kMaximumCells) {
-        throw std::invalid_argument("TextDisplay: the screen exceeds 4,000,000 cells");
+    if (!valid_geometry(rows, cols)) {
+        throw std::invalid_argument(
+            "TextDisplay: the geometry must be 1-32767 rows and columns within 4,000,000 cells");
     }
     cells_.resize(static_cast<std::size_t>(rows) * cols);
     for (Cell& cell : cells_) {
@@ -47,14 +42,17 @@ TextDisplay::TextDisplay(std::uint16_t rows, std::uint16_t cols, std::uint32_t f
     }
 }
 
+bool TextDisplay::valid_geometry(std::uint16_t rows, std::uint16_t cols) noexcept {
+    return rows != 0 && cols != 0 && rows <= 32767 && cols <= 32767 &&
+           static_cast<std::uint32_t>(rows) * static_cast<std::uint32_t>(cols) <= kMaximumCells;
+}
+
 Info TextDisplay::info() const noexcept {
     return Info{kAbiVersion, rows_, cols_};
 }
 
 bool TextDisplay::resize(std::uint16_t rows, std::uint16_t cols) {
-    if (rows == 0 || cols == 0 || rows > 32767 || cols > 32767 ||
-        static_cast<std::uint32_t>(rows) * static_cast<std::uint32_t>(cols) >
-            kMaximumCells) {
+    if (!valid_geometry(rows, cols)) {
         return false;
     }
     if (rows == rows_ && cols == cols_) {
@@ -84,6 +82,12 @@ bool TextDisplay::resize(std::uint16_t rows, std::uint16_t cols) {
 }
 
 bool TextDisplay::set_grid(std::uint16_t rows, std::uint16_t cols, bool locked) {
+    if (!valid_geometry(rows, cols)) {
+        return false;
+    }
+    if (grid_fixed_ && (rows != rows_ || cols != cols_)) {
+        return false;
+    }
     if (!resize(rows, cols)) {
         return false;
     }

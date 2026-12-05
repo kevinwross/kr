@@ -33,11 +33,16 @@ public:
 // The canonical block word counts are fixed by docs/display-abi.md:
 //
 //   INFO 4, CLEAR 0, SET_COLOR 2, GET_COLOR 2, PUT_CHAR 1, PUT_STRING 2,
-//   CURSOR 3, READ_LINE 2, GET_KEY 0, GET_CLICK 3
+//   CURSOR 3, READ_LINE 2, GET_KEY 0, GET_CLICK 3, SET_GRID 3, CLEAR_CELLS 1,
+//   CLEAR_TO_EOL 0, GET_CURSOR 3, READ_LINE_PREFILL 3
 //
 // The block is host memory, not guest memory: the front end fills it from its own guest block
 // on entry and copies the out words back on return. All values are little-endian 32-bit
-// words; a 16-bit VM zero-extends each marshalled field.
+// words; a 16-bit VM zero-extends each marshalled field. Field values are 16-bit quantities
+// whatever the word width: a code above kMaximumCellCode, and a capacity or string length
+// above kMaximumFieldValue, are kStatusBadArgument, so a 32-bit guest cannot ask a host to
+// read or write an unbounded range. CLEAR_CELLS's count is the exception: it has no upper
+// bound and clips at the cursor's row.
 class DisplayService {
 public:
     // The canonical word count a command carries; 0 for a command with no block and for an

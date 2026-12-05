@@ -6,10 +6,10 @@
 namespace krcm::display {
 namespace {
 
-// The largest line and the largest guest string a front end can ask for through the canonical
-// block. A 16-bit VM cannot exceed this, and the service keeps the limit explicit so a 32-bit
-// guest cannot make a host read an unbounded buffer.
-constexpr std::uint32_t kMaximumTransfer = 0xFFFFu;
+// The largest line, guest string and marshalled field a front end can ask for through the
+// canonical block (docs/display-abi.md §5.2). A 16-bit VM cannot exceed this, and the service
+// keeps the limit explicit so a 32-bit guest cannot make a host read an unbounded buffer.
+constexpr std::uint32_t kMaximumTransfer = kMaximumFieldValue;
 
 }  // namespace
 
@@ -76,7 +76,9 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         block[1] = display.background();
         return kStatusOk;
     case Command::PutChar:
-        if (block[0] > 0xFFFFu) return kStatusBadArgument;
+        // A cell code is a 16-bit quantity in every binding. A 16-bit VM's wrapper rejects an
+        // out-of-range code before marshalling, so no VM truncates it.
+        if (block[0] > kMaximumCellCode) return kStatusBadArgument;
         display.put(static_cast<std::uint16_t>(block[0]));
         return kStatusOk;
     case Command::PutString: {
@@ -116,6 +118,7 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
     case Command::ReadLine: {
         const std::uint32_t buffer = block[0];
         const std::uint32_t capacity = block[1];
+        // A capacity is a 16-bit field (§5.2): above 0xFFFF is -1 before arming or consuming.
         if (capacity == 0 || capacity > kMaximumTransfer) return kStatusBadArgument;
         if (!memory.valid_range(buffer, capacity)) return kStatusBadArgument;
         if (!display.line_ready()) {
@@ -135,6 +138,7 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         const std::uint32_t buffer = block[0];
         const std::uint32_t capacity = block[1];
         const std::uint32_t prefill_address = block[2];
+        // A capacity is a 16-bit field (§5.2): above 0xFFFF is -1 before arming or consuming.
         if (capacity == 0 || capacity > kMaximumTransfer) return kStatusBadArgument;
         if (!memory.valid_range(buffer, capacity)) return kStatusBadArgument;
         if (!display.line_ready()) {
@@ -195,13 +199,26 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
             locked > 1) {
             return kStatusBadArgument;
         }
-        if (!display.set_grid(static_cast<std::uint16_t>(rows),
-                              static_cast<std::uint16_t>(cols), locked != 0)) {
+        const auto requested_rows = static_cast<std::uint16_t>(rows);
+        const auto requested_cols = static_cast<std::uint16_t>(cols);
+        // A bad geometry is -1 whatever the policy: a request the host could never satisfy is
+        // not a policy refusal.
+        if (!TextDisplay::valid_geometry(requested_rows, requested_cols)) {
+            return kStatusBadArgument;
+        }
+        // A fixed host grid applies lock changes but refuses a different geometry with -5.
+        if (display.grid_fixed() &&
+            (requested_rows != display.rows() || requested_cols != display.cols())) {
+            return kStatusGridFixed;
+        }
+        if (!display.set_grid(requested_rows, requested_cols, locked != 0)) {
             return kStatusBadArgument;
         }
         return kStatusOk;
     }
     case Command::ClearCells:
+        // The count has no upper bound: the display erases at most the cells left in the
+        // cursor's row, so any value at or above the row end clips (§6.13).
         display.clear_cells(block[0]);
         return kStatusOk;
     case Command::ClearToEol:

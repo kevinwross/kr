@@ -107,7 +107,10 @@ rows use, and it keeps the two devices distinguishable.
 ## 6. Guest runtime and packaging
 
 - `krc/targets/kr32/runtime/display.c` implements every `<krc/display.h>` wrapper over
-  the canonical 32-bit block and calls `__krc_display`.
+  the canonical 32-bit block and calls `__krc_display`. The wrappers validate the C-level
+  bounds before the hypercall: a cell code outside `0x0000`–`0xFFFF`, a line capacity
+  outside `1`–`0xFFFF`, and a required `NULL` pointer are `DISPLAY_BAD_ARGUMENT` without a
+  SYS 60 call. `CLEAR_CELLS` has no upper count bound: a large count clips at the row end.
 - `krc/targets/kr32/runtime/display_call.s` is the trampoline: the kr32 C ABI already
   passes `command, block, length` in `R0/R1/R2` and takes the result from `R0`, so it
   only names `SYSCALL #60`.
@@ -136,9 +139,10 @@ yet" forever); kr32 closes the source for a headless scripted run and reports `-
 - `GET_CLICK` is fed by the window's mouse events. The CLI has no scripted click
   option, so click delivery is covered by the host unit test and is only reachable
   interactively.
-- No kr32 host policy refuses a grid, so `SET_GRID` answers `-1` for an invalid
-  geometry and never `DISPLAY_GRID_FIXED` (-5); that status is the shared library's
-  hook for a host with a fixed window policy.
+- The kr32 front end never enables the shared library's fixed-grid policy, because its
+  window is resizable: `SET_GRID` answers `-1` for an invalid geometry and never
+  `DISPLAY_GRID_FIXED` (-5). `-5` is the shared library's refusal for a host that fixes its
+  grid (`TextDisplay::set_grid_fixed`), and a fixed host still applies a lock-only request.
 
 ## 8. Tests
 
@@ -154,3 +158,8 @@ yet" forever); kr32 closes the source for a headless scripted run and reports `-
   `krc/cmake/LinkRuntime.cmake` and runs as `krc_link_kr32_display` /
   `krc_run_kr32_display`, proving the staged `display.kro`/`display_call.s` reach a
   guest that only names `<krc/display.h>`.
+- `krc/tests/fixtures/c/display_errata.c` is the cross-VM edge-rule fixture: the same
+  source builds for kr32, kr216 and kr232 and exits with its failed-check count. The
+  compiler-tree rows `krc_run_display_errata_kr32`, `krc_run_display_errata_kr216` and
+  `krc_run_display_errata_kr232` run it, so a C-level status that drifts on one machine
+  fails that machine's row.

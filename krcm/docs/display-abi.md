@@ -40,8 +40,8 @@ command numbers.
    reveals a display.
 4. The guest block belongs to the VM. Its length and layout are the VM's marshalling of the
    canonical block (§3); the command semantics do not change with the word size.
-5. Statuses are `0`, `-1`, `-2`, `-3` and `-4` (§4). A VM whose registers are 16 bits wide
-   sign-extends the status into its result register.
+5. Statuses are `0`, `-1`, `-2`, `-3`, `-4` and `-5` (§4). A VM whose registers are 16 bits
+   wide sign-extends the status into its result register.
 
 `kr216` is the reference binding: SYS 5, R2 = command then result, R3 = block address,
 R4 = block length, 16-bit little-endian words (`../kr216/kr216-display.md`).
@@ -68,14 +68,14 @@ number of words it carries; a block of any other length is `-1`. All values are 
 | `PUT_CHAR` | 4 | 1 | cell code | — |
 | `PUT_STRING` | 5 | 2 | guest address, byte count | — |
 | `CURSOR` | 6 | 3 | row, column, visible (0/1) | — |
-| `READ_LINE` | 7 | 2 | guest buffer address, capacity | result length, `-2` or `-4` |
+| `READ_LINE` | 7 | 2 | guest buffer address, capacity | result length, `-1`, `-2` or `-4` |
 | `GET_KEY` | 8 | 0 | — | result key code, `-2` or `-4` |
 | `GET_CLICK` | 9 | 3 | — | row, column, button mask |
 | `SET_GRID` | 10 | 3 | rows, cols, locked (0/1) | — |
 | `CLEAR_CELLS` | 11 | 1 | count | — |
 | `CLEAR_TO_EOL` | 12 | 0 | — | — |
 | `GET_CURSOR` | 13 | 3 | — | row, column, visible (0/1) |
-| `READ_LINE_PREFILL` | 14 | 3 | buffer address, capacity, prefill address (0 = none) | result length, `-2` or `-4` |
+| `READ_LINE_PREFILL` | 14 | 3 | buffer address, capacity, prefill address (0 = none) | result length, `-1`, `-2` or `-4` |
 
 Canonical block, word by word:
 
@@ -98,7 +98,7 @@ block registers for them.
 | `DISPLAY_NOT_READY` | -2 | no key/click is queued, or a line is still being edited |
 | `DISPLAY_UNKNOWN_COMMAND` | -3 | the binding does not know the command number |
 | `DISPLAY_END_OF_INPUT` | -4 | `READ_LINE`/`GET_KEY` only: the host input source is closed and nothing more will arrive |
-| `DISPLAY_GRID_FIXED` | -5 | `SET_GRID` only: the host grid policy refused the request |
+| `DISPLAY_GRID_FIXED` | -5 | `SET_GRID` only: the host's fixed grid policy refused a different geometry, and the display is unchanged |
 
 `READ_LINE` and `GET_KEY` return a non-negative result instead of `0`; only `-2` means
 "nothing yet" while the source is open, and only `-4` means "nothing ever again". An unknown
@@ -121,22 +121,50 @@ windows and null page stay outside it.
 
 ### 5.2 16-bit marshalling
 
-A 16-bit target marshals the canonical fields as follows:
+A 16-bit target marshals the canonical block as one 16-bit little-endian word per canonical
+field. Every word is zero-extended into the 32-bit field it carries, and the guest block
+length is the exact byte count of the layout below (twice the word count), validated like the
+canonical word count.
 
-- A 32-bit field that fits 16 bits (`rows`, `cols`, `code`, `row`, `column`, `visible`,
-  addresses, lengths, capacities) becomes one 16-bit word: the low 16 bits, zero-extended.
-- A 32-bit colour becomes two words, low word first, high word second.
-- `INFO` output is four 16-bit words: abi version, rows, cols, reserved.
-- `SET_COLOR` input is four 16-bit words: foreground low/high, background low/high.
-- `GET_COLOR` output is the same eight bytes. `GET_CLICK` output is three 16-bit words.
-- The guest block length is a byte count of that 16-bit layout and is validated exactly, like
-  the canonical word count.
+| Command | Words | In/out fields, in word order |
+|---|---:|---|
+| `INFO` | 4 | out: abi version, rows, cols, reserved (0) |
+| `CLEAR` | 0 | — |
+| `SET_COLOR` | 4 | in: foreground low, foreground high, background low, background high |
+| `GET_COLOR` | 4 | out: the same four words |
+| `PUT_CHAR` | 1 | in: code |
+| `PUT_STRING` | 2 | in: address, byte count |
+| `CURSOR` | 3 | in: row, column, visible |
+| `READ_LINE` | 2 | in/out: buffer address, capacity |
+| `GET_KEY` | 0 | — |
+| `GET_CLICK` | 3 | out: row, column, buttons |
+| `SET_GRID` | 3 | in: rows, cols, locked |
+| `CLEAR_CELLS` | 1 | in: count |
+| `CLEAR_TO_EOL` | 0 | — |
+| `GET_CURSOR` | 3 | out: row, column, visible |
+| `READ_LINE_PREFILL` | 3 | in/out: buffer address, capacity, prefill address (0 = none) |
+
+A field that fits 16 bits — `rows`, `cols`, `code`, `row`, `column`, `visible`, `locked`,
+`count`, `buttons`, and every address, length and capacity — is one 16-bit word: its low 16
+bits, zero-extended. A 32-bit colour is two words, low word first. A guest pointer is the
+guest's own 16-bit address. The 16-bit layout cannot carry a value above `0xFFFF`, so a
+16-bit VM's wrapper rejects such a C argument with `-1` before marshalling. A 32-bit binding
+carries the full value in the canonical block: an address above `0xFFFF` is an ordinary
+32-bit guest address there, while the three fields that are 16-bit quantities on every VM
+follow the paragraph below.
+
+Three fields are 16-bit quantities in every binding, not only in the 16-bit one: `PUT_CHAR`'s
+`code`, and `READ_LINE`/`READ_LINE_PREFILL`'s `capacity`. A value below 0 or above `0xFFFF` is
+`DISPLAY_BAD_ARGUMENT` on every VM, and each C wrapper rejects it before the hypercall, so a
+16-bit VM never truncates it to a word. `CLEAR_CELLS`'s `count` has no upper bound: the host
+erases at most the cells left in the cursor's row, so a larger count clips at the last column
+rather than failing (§6.13).
 
 ## 6. Command semantics
 
 ### 6.1 `INFO`
 
-Answers the ABI version and geometry. Version 2 is this document. A guest MUST read the
+Answers the ABI version and geometry. Version 3 is this document. A guest MUST read the
 version and MUST NOT assume a layout it does not know. A new command or a changed block layout
 takes the next version; new key or cell codes do not.
 
@@ -157,7 +185,9 @@ scrolling and to the line editor's echo.
 Stores one cell at the cursor and advances it. `0x08` Backspace moves left one column (never
 across a row), `0x09` Tab advances to the next multiple of 8 columns (wrapping past the last
 column), `0x0A` Line feed moves to column 0 of the next row (scrolling at the bottom), `0x0D`
-Carriage return moves to column 0 of the current row. Other codes are stored as cells.
+Carriage return moves to column 0 of the current row. Other codes are stored as cells. The
+code is a 16-bit quantity in every binding: a value outside `0x0000`–`0xFFFF` is `-1` and
+stores nothing, and a 16-bit VM rejects it rather than truncating it (§5.2).
 
 ### 6.5 `PUT_STRING`
 
@@ -179,7 +209,8 @@ Polled:
 3. A line is complete: the next call copies its bytes to the buffer (no terminator), answers
    the length and forgets the line.
 4. A completed line longer than the caller's capacity is `-1` and the line stays pending.
-5. A capacity of 0 or an invalid buffer range is `-1` without arming or consuming anything.
+5. A capacity of 0 or above `0xFFFF`, or an invalid buffer range, is `-1` without arming or
+   consuming anything. The capacity is a 16-bit field in every binding (§5.2).
 6. The host input source is closed (§6.11) and no line is complete: the call answers `-4`.
    A non-empty draft the editor held when the source closed is completed first, so it is
    delivered by the `-4` call's predecessor rules (a line, then `-4` from the next call).
@@ -212,7 +243,7 @@ ABI version change.
 
 Returns `0` with row, column and button mask when a click is queued, or `-2` with the block
 untouched. Row and column are cell coordinates. Buttons: left 1, right 2, middle 4. There is
-no wheel event in version 2.
+no wheel event in version 3.
 
 ### 6.10 Line editor
 
@@ -245,10 +276,13 @@ yet" forever.
 
 Requests a geometry and a lock. The block is `rows, cols, locked`; rows and cols must be
 non-zero and fit the host limit, and locked must be 0 or 1. The host applies the request
-only if it can satisfy it; otherwise the answer is `-1` and the display is unchanged. A
-host whose window policy is fixed may refuse with `-5`. The lock is advisory to the host's
-window policy: a guest can always unlock by sending `locked = 0`. The actual geometry is
-read back with `INFO`.
+only if it can satisfy it; otherwise the answer is `-1` and the display is unchanged. A host
+whose window policy is fixed refuses a *different* geometry with `-5` and leaves the display
+unchanged, while a request that only changes the lock is still applied. The shared host
+library enables that policy through `TextDisplay::set_grid_fixed`; a host with a resizable
+window leaves it off, so the status appears only on a host that opts in. The lock is advisory
+to the host's window policy: a guest can always unlock by sending `locked = 0`. The actual
+geometry is read back with `INFO`.
 
 Resizing preserves the overlapping top-left cells, blanks the newly exposed cells with the
 current colours, and clamps the cursor and an active line editor into the new grid. It
@@ -258,7 +292,10 @@ cancels an active line editor so the echo cannot be left outside the new cells.
 
 Erases up to `count` cells starting at the cursor, in the current row only. A blank is code
 0 with the current foreground and background. The cursor does not move and nothing wraps or
-scrolls. A count past the right edge clips at the last cell; count 0 is a no-op.
+scrolls. A count past the right edge clips at the last cell; count 0 is a no-op. The count has
+no upper bound, because the operation never leaves the cursor's row: any value at or above the
+cells remaining erases exactly those cells. The canonical block carries a 32-bit count; the C
+wrapper rejects a negative `int` with `-1` before the command (§8.1).
 
 ### 6.14 `CLEAR_TO_EOL`
 
@@ -301,14 +338,16 @@ target_link_libraries(my_target PRIVATE krcm::display)
 | Header | Contents |
 |---|---|
 | `krcm/display/display_abi.h` | command numbers, statuses, key/button codes, `Cell`, `Click`, `Info`, defaults |
-| `krcm/display/text_display.h` | `TextDisplay`: cells, colours, cursor, line editor, key/click queues, polled results, `close_input()`, `resize`/`set_grid`, `clear_cells`/`clear_to_eol` |
+| `krcm/display/text_display.h` | `TextDisplay`: cells, colours, cursor, line editor, key/click queues, polled results, `close_input()`, `resize`/`set_grid`, `set_grid_fixed` (the fixed-policy hook behind `DISPLAY_GRID_FIXED`), `clear_cells`/`clear_to_eol` |
 | `krcm/display/display_service.h` | `DisplayMemory` (the VM's memory view) and `DisplayService::execute`, which implements the whole command set |
 | `krcm/display/surface.h` | `Surface`: XRGB8888 back/front buffers, mode validation, clipping, flip, frame hash, text overlay composition through a consumer-supplied `GlyphSource` |
 
 A VM front end translates its guest hypercall into a canonical block, calls
 `DisplayService::execute` with a `DisplayMemory` over its guest address space, and marshals the
 result and output words back. That keeps every command's semantics in one place; the VM owns
-only the block layout and the memory-map validation.
+only the block layout and the memory-map validation. A front end whose window fixes the grid
+enables the refusal with `TextDisplay::set_grid_fixed(true)`; `SET_GRID` then answers
+`DISPLAY_GRID_FIXED` for a different geometry, while a lock-only request still applies.
 
 ### 7.1 `Surface`
 
@@ -391,6 +430,13 @@ call can produce. Nothing here changes the ABI.
 - **Cells and strings.** A cell is a 16-bit code; code 0 is blank. Guest strings are 8-bit
   ASCII today (§6.5) and are NUL-terminated at the C boundary; each byte before the NUL
   becomes one cell code. No command returns a cell, because the guest has no screen memory.
+- **Pointers.** A required input or output pointer that is `NULL` is `DISPLAY_BAD_ARGUMENT`,
+  and the wrapper answers it before the hypercall, so nothing is read or written. The
+  required-pointer calls are `display_get_grid`, `display_cursor`, `display_get_cursor`,
+  `display_puts` (its `text`) and `display_read_line` (its `buffer`). A pointer the ABI marks
+  optional — either output of `display_get_color`, and any of `display_get_click`'s three —
+  may be `NULL`; the call still runs its command and answers its normal status, but that
+  output is not written.
 - **Colours.** XRGB8888, 32 bits. The high byte is stored and returned verbatim and is never
   interpreted, so there is no alpha blending (§6.3). The defaults are white `0xFFFFFFFF` on
   black `0xFF000000`.
@@ -559,8 +605,10 @@ applies the request only if it can satisfy it.
 
 **Return value.** `DISPLAY_OK` when the host applied the request. `-1` when a count is zero or
 above the host limit, or when the host cannot satisfy an otherwise valid geometry; the display
-is then unchanged. `-5` (`DISPLAY_GRID_FIXED`) when a fixed window policy refuses the request.
-`-2` and `-4` do not apply.
+is then unchanged. `-5` (`DISPLAY_GRID_FIXED`) when a fixed window policy refuses a different
+geometry; the display is then unchanged, while a request that only changes the lock is still
+applied. No in-tree VM fixes its grid, so `-5` appears only on a host that enables the policy
+(§6.12). `-2` and `-4` do not apply.
 
 **Rules and edge cases.** Read the resulting geometry back with `display_get_grid`; the host
 owns the grid. Resizing preserves the overlapping top-left cells, blanks newly exposed cells
@@ -633,12 +681,13 @@ int display_putc(int code);
 
 - `code` — `int`, in. Cell code in `0x0000`–`0xFFFF` (§5.2). `0x08` Backspace, `0x09` Tab,
   `0x0A` Line feed and `0x0D` Carriage return are controls and are not stored; every other
-  value in the range is stored as one 16-bit cell. A 16-bit VM marshals the low 16 bits of the
-  value (§5.2); values outside 0–65535 are not defined by this ABI.
+  value in the range is stored as one 16-bit cell. A value below 0 or above `0xFFFF` is
+  rejected by every binding; the 16-bit wrapper checks it before marshalling rather than
+  truncating it to a word (§5.2).
 
-**Return value.** `DISPLAY_OK` after the cell is stored or the control applied. `-1` if the
-binding rejects the code as a bad argument (a 32-bit binding rejects a value above `0xFFFF`);
-`-2`, `-4` and `-5` do not apply.
+**Return value.** `DISPLAY_OK` after the cell is stored or the control applied. `-1` when the
+code is outside `0x0000`–`0xFFFF`, on every VM; the cursor and the cells are unchanged. `-2`,
+`-4` and `-5` do not apply.
 
 **Rules and edge cases.** The controls move the cursor rather than store a cell: Backspace
 moves left one column and never across a row, Tab moves to the next multiple of 8 columns and
@@ -735,11 +784,13 @@ int display_clear_cells(int count);
 
 **Parameters.**
 
-- `count` — `int`, in. `0` or a positive count; `0` is a no-op. A count past the last column
-  clips at the last cell. A negative count is `-1`. A 16-bit VM marshals the count as one
+- `count` — `int`, in. `0` or a positive count; `0` is a no-op. Any positive count is valid:
+  a count past the last column clips at the last cell, so there is no upper bound and no count
+  is rejected for being large. A negative count is `-1`. A 16-bit VM marshals the count as one
   16-bit word (§5.2).
 
-**Return value.** `DISPLAY_OK`; `-1` for a negative count; `-2`, `-4` and `-5` do not apply.
+**Return value.** `DISPLAY_OK`; `-1` for a negative count only; `-2`, `-4` and `-5` do not
+apply.
 
 **Rules and edge cases.** A blank is cell code 0 with the current foreground and background.
 The cursor does not move and nothing wraps or scrolls; cells outside the current row are never
@@ -779,9 +830,11 @@ address for `NULL`.
 - `buffer` — `char *`, out. Writable guest data range of `capacity` bytes. The line is copied
   only when one is delivered; the buffer is untouched on `-2`, on `-4`, and on every `-1`
   (§6.16). `NULL` or an unaddressable range is `-1`.
-- `capacity` — `int`, in. Must be at least 1. The editor caps a line at `capacity - 1` bytes
-  and at the columns left on the cursor's row (§6.7); a capacity of 1 therefore leaves room
-  only for an empty line. A 16-bit VM marshals the capacity as one 16-bit word (§5.2).
+- `capacity` — `int`, in. Must be at least 1 and at most `0xFFFF`; a capacity outside that
+  range is `-1` before anything is armed or consumed. The editor caps a line at
+  `capacity - 1` bytes and at the columns left on the cursor's row (§6.7); a capacity of 1
+  therefore leaves room only for an empty line. A 16-bit VM marshals the capacity as one
+  16-bit word (§5.2), and every binding applies the same bound.
 - `prefill` — `const char *`, in, optional. `NULL` means an empty line. Otherwise a
   NUL-terminated printable-ASCII string in guest data memory, read only on the arming call and
   used as the editor's initial content with the caret after its last character. It must be
@@ -801,9 +854,9 @@ address for `NULL`.
 - `-4` (`DISPLAY_END_OF_INPUT`): the input source is closed and no line is complete. A
   non-empty draft that the editor held when the source closed is completed and delivered by the
   preceding rule first.
-- `-1` (`DISPLAY_BAD_ARGUMENT`): `capacity` below 1, a `NULL` or unaddressable buffer, a
-  completed line longer than `capacity` (the line stays pending), or an invalid prefill. No
-  call that returns `-1` arms the editor or consumes a line.
+- `-1` (`DISPLAY_BAD_ARGUMENT`): `capacity` below 1 or above `0xFFFF`, a `NULL` or
+  unaddressable buffer, a completed line longer than `capacity` (the line stays pending), or an
+  invalid prefill. No call that returns `-1` arms the editor or consumes a line.
 
 **Rules and edge cases.** The call is polled and never waits. The guest receives only completed
 lines: typing is echoed by the host, Enter completes and moves the cursor to the next row,
@@ -904,4 +957,4 @@ Version 3 is additive for every VM that adopts it:
 | 0.1 | 2026-11-27 | First draft: common command set, canonical block, 16-bit marshalling, host and guest library, capability rule. |
 | 1.0 | 2026-11-27 | Version 1 frozen with the kr216 reference binding: SYS 5, statuses `0/-1/-2/-3`, polled `READ_LINE`/`GET_KEY`. |
 | 2.0 | 2026-11-27 | Adds `DISPLAY_END_OF_INPUT (-4)` and the input-closed rule (§6.11) so a host can close stdin; `INFO` reports version 2. |
-| 3.0 | 2026-12-02 | Adds `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`, `GET_CURSOR` and `READ_LINE_PREFILL`, and `DISPLAY_GRID_FIXED (-5)`; `INFO` reports version 3 (ADR 0078). |
+| 3.0 | 2026-12-02 | Adds `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`, `GET_CURSOR` and `READ_LINE_PREFILL`, and `DISPLAY_GRID_FIXED (-5)`; `INFO` reports version 3 (ADR 0078). The 16-bit marshalling table (§5.2) covers every version-3 command, the fixed-grid refusal is implemented by the shared host library's policy hook, and the C-level bounds for cell codes, line capacities and clear counts are uniform on all three VMs. |

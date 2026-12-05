@@ -152,6 +152,12 @@ int display_get_color(uint32_t *foreground, uint32_t *background) {
 
 int display_putc(int code) {
     struct display_char_block block;
+    /* kr216's int is 16 bits, so every positive value is already a valid 16-bit cell
+       code; only a negative value is out of range here. The 32-bit bindings reject
+       values above 0xFFFF. */
+    if (code < 0) {
+        return DISPLAY_BAD_ARGUMENT;
+    }
     block.code = (uint16_t)code;
     return __krc_display(DISPLAY_CMD_PUT_CHAR, &block, sizeof block);
 }
@@ -199,7 +205,10 @@ int display_get_cursor(struct display_cursor_info *cursor) {
 
 int display_clear_cells(int count) {
     struct display_cells_block block;
-    if (count < 0 || count > 0xFFFF) {
+    /* A negative count is a bad argument; there is no upper bound, because the host erases at
+       most the cells left in the cursor's row and clips a larger count at the last column.
+       The 16-bit int cannot exceed 0x7FFF, so the 16-bit word never truncates it. */
+    if (count < 0) {
         return DISPLAY_BAD_ARGUMENT;
     }
     block.count = (uint16_t)count;
@@ -213,7 +222,11 @@ int display_clear_to_eol(void) {
 int display_read_line(char *buffer, int capacity, const char *prefill) {
     struct display_line_prefill_block block;
     int status;
-    if (capacity <= 0) {
+    /* A required output pointer and a positive capacity: a NULL buffer or a
+       non-positive capacity is DISPLAY_BAD_ARGUMENT before arming or consuming
+       a line. kr216's int cannot exceed 0x7FFF, so the 16-bit capacity is
+       inherently within the ABI's 0xFFFF bound. */
+    if (buffer == 0 || capacity <= 0) {
         return DISPLAY_BAD_ARGUMENT;
     }
     block.buffer = buffer;
