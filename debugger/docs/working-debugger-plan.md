@@ -277,6 +277,14 @@ in the gate.
 | P3.7 | Remote debugging: the session over a socket, attach to a running VM, detach without killing it. | New capability. |
 | P3.8 | Trace and time-travel where the VM supports snapshots: instruction ring buffer, step back, reverse continue. | New capability. |
 
+**P3.1 status (2026-12-05):** implemented. `krdbg --dap` serves the protocol on
+stdio over `DebugSession`; launch/attach, line breakpoints, stepping,
+stack/scopes/variables, source, evaluate and readMemory are covered, with unit
+tests and real-binary CTest rows for the kr32 and kr232 fixtures. The `<vm> dbg
+--dap` spelling still needs the VM front-end option wiring, and `pause` cannot
+interrupt the synchronous continue. Design, capabilities and gaps are in
+[`dap.md`](dap.md).
+
 ---
 
 ## 5. KR32 parity matrix

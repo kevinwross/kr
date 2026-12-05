@@ -17,6 +17,17 @@ case "$preset" in
     *sanitize*) section="sanitize" ;;
     *) section="default" ;;
 esac
+# The ARM64 suite omits the two x64-only path/font goldens; its table is
+# the same except for those rows. A missing arch section falls back to the
+# all-platform one.
+machine="$(uname -m 2>/dev/null || echo unknown)"
+case "$machine" in
+    aarch64|arm64|ARM64)
+        if grep -qxF "[$section-arm64]" "$table"; then
+            section="$section-arm64"
+        fi
+        ;;
+esac
 
 rows="$(ctest --preset "$preset" -N 2>/dev/null | sed -n 's/^ *Test *#[0-9][0-9]*: //p' | sed 's/ \.*$//')"
 total="$(printf '%s\n' "$rows" | sed '/^$/d' | wc -l | tr -d ' ')"

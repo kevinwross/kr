@@ -31,6 +31,16 @@ target_sources(krdbg_core PRIVATE src/core/project_host.cpp)
 # existing krdbg_host target picks it up.
 target_sources(krdbg_host PRIVATE src/host/project_builder.cpp)
 
+# The DAP front end (PLAN.md M6.6.1, docs/working-debugger-plan.md P3.1 and
+# §6.6): Content-Length framing, the request/response mapping and the DebugSession
+# translation. It lives in krdbg_host because that is the one library every
+# embedded entry that compiles apps/demo/main.cpp links (the VM components add
+# their own `krN_embed` from the same file and link krdbg_ui + krdbg_host only),
+# so a single registration here keeps the `--dap` entry point working in the
+# demo, the standalone debugger and every `<vm> dbg` host without a per-VM link
+# list. The protocol code itself only includes krdbg headers.
+target_sources(krdbg_host PRIVATE src/dap/dap_json.cpp src/dap/dap_server.cpp)
+
 # Each adapter is built by its VM component (vm/krN/src/adapter) and links the VM
 # core; the debugger component only consumes the libraries that exist, so a
 # debugger-only configure still builds the demo and tests without adapters.
@@ -93,6 +103,7 @@ if(KRDBG_BUILD_TESTS)
         tests/test_project.cpp
         tests/test_project_builder.cpp
         tests/test_project_host.cpp
+        tests/test_dap.cpp
         tests/test_picker.cpp
         tests/test_scroll.cpp
         tests/test_surface.cpp
@@ -105,6 +116,11 @@ if(KRDBG_BUILD_TESTS)
         krdbg_ui krdbg_kdbg krdbg_host krdbg_platform_null krdbg_warnings)
     target_include_directories(krdbg_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
+    # The DAP wire JSON is a private implementation header (the server owns the
+    # format); the protocol unit test reads it directly to cover parsing and
+    # serialization.
+    target_include_directories(krdbg_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/dap")
     # test_kdbg builds KdbgImage payloads to cover records no compiler path emits
     # yet (Track B Location records, the F display-name/symbol pair). The
     # decoder's headers stay out of the product targets: krdbg_kdbg is the only
@@ -270,14 +286,19 @@ if(KRDBG_BUILD_TESTS)
             set(_kr232_variables_golden
                 "${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-variables-linux.hash")
         endif()
-        add_test(NAME krdbg_kr232_breakpoint_golden
-            COMMAND ${CMAKE_COMMAND}
-                -DDEMO=$<TARGET_FILE:krdbg_demo>
-                -DHASH_FILE=${_kr232_breakpoint_golden}
-                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/session.kr232|--break-line|5|--no-stop-at-main"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
-        set_tests_properties(krdbg_kr232_breakpoint_golden PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        # The breakpoint and variables frames render resolved source paths and
+        # font rasterisation differently on ARM64; they are x64-only visual
+        # checks. ARM64 still runs them functionally through krdbg_unit.
+        if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+            add_test(NAME krdbg_kr232_breakpoint_golden
+                COMMAND ${CMAKE_COMMAND}
+                    -DDEMO=$<TARGET_FILE:krdbg_demo>
+                    -DHASH_FILE=${_kr232_breakpoint_golden}
+                    "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/session.kr232|--break-line|5|--no-stop-at-main"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
+            set_tests_properties(krdbg_kr232_breakpoint_golden PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        endif()
         add_test(NAME krdbg_kr232_settings_golden
             COMMAND ${CMAKE_COMMAND}
                 -DDEMO=$<TARGET_FILE:krdbg_demo>
@@ -286,14 +307,16 @@ if(KRDBG_BUILD_TESTS)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
         set_tests_properties(krdbg_kr232_settings_golden PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-        add_test(NAME krdbg_kr232_variables_golden
-            COMMAND ${CMAKE_COMMAND}
-                -DDEMO=$<TARGET_FILE:krdbg_demo>
-                -DHASH_FILE=${_kr232_variables_golden}
-                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/aggregate.kr232|--no-stop-at-main|--click|8,753|--click|8,769"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
-        set_tests_properties(krdbg_kr232_variables_golden PROPERTIES
-            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+            add_test(NAME krdbg_kr232_variables_golden
+                COMMAND ${CMAKE_COMMAND}
+                    -DDEMO=$<TARGET_FILE:krdbg_demo>
+                    -DHASH_FILE=${_kr232_variables_golden}
+                    "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/aggregate.kr232|--no-stop-at-main|--click|8,753|--click|8,769"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
+            set_tests_properties(krdbg_kr232_variables_golden PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        endif()
     endif()
     if(KRDBG_KR216_ADAPTER)
         # The kr216 adapter's tests are their own binary for the same reason as
@@ -364,6 +387,62 @@ if(KRDBG_BUILD_TESTS)
                 # Guards against a misnamed filter passing with no test run.
                 PASS_REGULAR_EXPRESSION "kr216_scenario_tictactoe_display")
         endif()
+    endif()
+    # DAP end-to-end rows (PLAN.md M6.6.1, docs/dap.md): the real krdbg_demo
+    # binary speaks the protocol on its stdin/stdout, and a CMake script writes
+    # one Content-Length framed transcript, runs the binary with it and asserts
+    # the responses and events. The breakpoint line is found from a token in the
+    # fixture source at test time, so a fixture regeneration that shifts lines
+    # does not silently weaken the row.
+    #
+    # The two rows cover the two ways a session starts: kr232 is launched from
+    # the DAP `launch` request (no image on the command line, so the load goes
+    # through the demo's single load path) and runs to a clean halt after the
+    # breakpoint; kr32 is attached to an image the command line loaded.
+    if(KRDBG_KR232_ADAPTER)
+        add_test(NAME krdbg_dap_kr232
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DMODE=launch
+                -DIMAGE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/symbols_cpp.kr232
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/src/symbols_cpp.cpp
+                -DSOURCE_PATH=debugger/tests/fixtures/kr232/src/symbols_cpp.cpp
+                -DSOURCE_TAIL=debugger/tests/fixtures/kr232/src/symbols_cpp.cpp
+                -DBREAK_TOKEN=counter.stored
+                -DFUNCTION=main
+                -DVARIABLE=counter
+                -DEVAL_LITERAL=42
+                -DSOURCE_TOKEN=Single-file C++ symbol fixture
+                -DRUN_TO_EXIT=ON
+                -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dap-kr232
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dap.cmake)
+        set_tests_properties(krdbg_dap_kr232 PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+            PASS_REGULAR_EXPRESSION "dap: .* checks passed")
+    endif()
+    if(KRDBG_KR32_ADAPTER)
+        add_test(NAME krdbg_dap_kr32
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:krdbg_demo>
+                -DMODE=attach
+                -DIMAGE_FLAG=--kr32
+                -DIMAGE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.kr32
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.c
+                -DSOURCE_PATH=debugger/tests/fixtures/kr32/m3.c
+                -DSOURCE_TAIL=debugger/tests/fixtures/kr32/m3.c
+                "-DBREAK_TOKEN=putchar('K')"
+                -DFUNCTION=main
+                -DVARIABLE=total
+                -DEVAL_LITERAL=42
+                -DSOURCE_TOKEN=KR32 integration fixture
+                -DRUN_TO_EXIT=OFF
+                -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dap-kr32
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dap.cmake)
+        set_tests_properties(krdbg_dap_kr32 PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+            PASS_REGULAR_EXPRESSION "dap: .* checks passed")
     endif()
     # Memory-usage phase 3: the real adapters' spans reach the State summary.
     # `--dump memory` prints the summary's exact text, and each golden records

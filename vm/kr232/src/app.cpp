@@ -67,6 +67,7 @@ struct DebuggerOptions {
     bool headless = false;
     bool no_stop_at_main = false;
     bool print_status = false;
+    bool dap = false;
 };
 class Kr232App final : public krcm::app::App {
 public:
@@ -237,6 +238,7 @@ private:
         debugger_.headless = reader.flag("--headless");
         debugger_.no_stop_at_main = reader.flag("--no-stop-at-main");
         debugger_.print_status = reader.flag("--print-status");
+        debugger_.dap = reader.flag("--dap");
     }
     krcm::app::Stop run_debugger() {
 #if defined(KR232_WITH_DEBUGGER)
@@ -265,6 +267,7 @@ private:
         options.headless = debugger_.headless;
         options.no_stop_at_main = debugger_.no_stop_at_main;
         options.print_status = debugger_.print_status;
+        options.dap = debugger_.dap;
         const std::vector<std::string> words = krdbg::embed::command_arguments(options, "--kr232");
         std::vector<std::string_view> arguments;
         arguments.reserve(words.size());

@@ -1,3 +1,4 @@
+#include "krdbg/dap.h"
 #include "krdbg/embed.h"
 #include "krdbg/project.h"
 #include "krdbg/session.h"
@@ -1421,6 +1422,9 @@ struct Options {
     // Headless: print the surface status text, so a CTest row can assert the
     // stop reason without reading pixels.
     bool print_status = false;
+    // `--dap`: serve the Debug Adapter Protocol on stdin/stdout instead of
+    // opening the surface (PLAN.md M6.6.1, docs/dap.md).
+    bool dap = false;
     // Headless: print the State panel's MEMORY summary (`--dump memory`), the
     // numbers-only view a test can assert without a screenshot.
     bool dump_memory = false;
@@ -1539,6 +1543,8 @@ void print_usage() {
         "  --break-line N         Add a line breakpoint in the first source\n"
         "  --no-stop-at-main      Do not run to main on the first frame\n"
         "  --print-status         Headless: print the status-bar text\n"
+        "  --dap                  Serve the Debug Adapter Protocol on stdin/stdout\n"
+        "                         instead of opening the surface (see docs/dap.md)\n"
         "  --dump memory          Headless: print the State panel's MEMORY rows\n"
         "                         (used/reserved byte counts, \"?\" when unknown)\n"
         "  --set ID=VALUE         Apply and persist one setting before loading\n"
@@ -1635,6 +1641,8 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
             options.no_stop_at_main = true;
         } else if (argument == "--print-status") {
             options.print_status = true;
+        } else if (argument == "--dap") {
+            options.dap = true;
         } else if (argument == "--dump" && index + 1 < arguments.size()) {
             const std::string_view kind = arguments[++index];
             if (kind == "memory") {
@@ -2779,6 +2787,76 @@ int run(std::span<const std::string_view> arguments) {
         surface.set_program_info(
             krdbg::ProgramInfo{"examples/fake/main.c", "fake.kr32", 0x1000, true});
     }
+
+    // The DAP front end (PLAN.md M6.6.1, docs/dap.md). It runs after every
+    // command-line/project load, so the session, the source roots, the toolchain
+    // and the settings are exactly the GUI's; a launch request that names a
+    // program reuses load_any, which is the debugger's single load path (the
+    // same one --load, --project and the LOAD dialog use). --dap owns stdout: no
+    // frame is rendered and no demo status line is printed, so the stream stays
+    // a protocol stream.
+    if (options.dap) {
+        const bool preloaded =
+            !options.load_path.empty() || options.kr32_os ||
+            !options.kr32_image.empty() || !options.kr216_image.empty() ||
+            !options.kr232_image.empty() ||
+            !options.kr232_kernel_path.empty();
+        krdbg::dap::ServerConfig dap_config;
+        dap_config.preloaded = preloaded;
+        dap_config.source_roots = configured_source_roots();
+        dap_config.initial_stop = apply_pending_stop;
+        dap_config.launch =
+            [&](const krdbg::dap::LaunchRequest& request,
+                krdbg::dap::LaunchResult& result, std::string& error) {
+                std::string path;
+                if (!request.program.empty()) {
+                    path = request.program;
+                } else if (!request.source.empty()) {
+                    path = request.source;
+                } else if (!request.project.empty()) {
+                    path = request.project;
+                }
+                if (!path.empty()) {
+                    if (!request.target.empty()) {
+                        if (!krdbg::is_supported_target(request.target)) {
+                            error = "unsupported target '" + request.target +
+                                    "' (expected " +
+                                    krdbg::supported_targets_text() + ")";
+                            return false;
+                        }
+                        options.build_target = request.target;
+                        options.build_target_set = true;
+                    }
+                    if (!request.source_root.empty()) {
+                        options.source_root = request.source_root;
+                        options.source_root_set = true;
+                    }
+                    if (!load_any(path, error)) {
+                        return false;
+                    }
+                    result.loaded = true;
+                    result.program_path = path;
+                    result.program_name =
+                        std::filesystem::path(path).filename().string();
+                    // The server applies the initial stop (run-to-main) at
+                    // configurationDone; a stopAtEntry launch means entry is
+                    // where the client wants to start, so drop the pending run.
+                    if (request.stop_at_entry) {
+                        pending_initial_stop = 0;
+                    }
+                    return true;
+                }
+                if (!preloaded) {
+                    error =
+                        "launch names no program (program, source or project) "
+                        "and the command line loaded none";
+                    return false;
+                }
+                return true;
+            };
+        return krdbg::dap::serve_stdio(*session, std::move(dap_config));
+    }
+
     if (options.error) {
         surface.set_error("could not load examples/fake/fake.kr32");
     }
@@ -2974,6 +3052,9 @@ std::vector<std::string> command_arguments(const DebugOptions& options,
     }
     if (options.print_status) {
         words.emplace_back("--print-status");
+    }
+    if (options.dap) {
+        words.emplace_back("--dap");
     }
     return words;
 }

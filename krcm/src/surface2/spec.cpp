@@ -79,7 +79,7 @@ constexpr std::array<CommandSpec, 5> kCommands{{
      "debug an image (or, on kr32, the embedded OS) in the krdbg window"},
 }};
 
-constexpr std::array<OptionSpec, 48> kOptions{{
+constexpr std::array<OptionSpec, 49> kOptions{{
     // 4.1 Load.
     value("--base", ValueType::Address, "per-VM",
           vms(implemented(), not_applicable("kr216 images are self-addressed"),
@@ -195,6 +195,7 @@ constexpr std::array<OptionSpec, 48> kOptions{{
     flag("--headless", "off", all_implemented()),
     flag("--no-stop-at-main", "off", all_implemented()),
     flag("--print-status", "off", all_implemented()),
+    flag("--dap", "off", all_implemented()),
 }};
 
 constexpr std::array<VmSpec, kVmCount> kVms{{

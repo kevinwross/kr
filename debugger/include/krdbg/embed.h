@@ -32,6 +32,10 @@ struct DebugOptions {
     bool headless = false;
     bool no_stop_at_main = false;
     bool print_status = false;
+    // `dbg --dap`: speak the Debug Adapter Protocol on stdio instead of opening
+    // the surface (PLAN.md M6.6.1, docs/dap.md). The VM host must declare the
+    // option itself before this can be set from a `<vm> dbg` command line.
+    bool dap = false;
 };
 
 // The krdbg_demo argument words for one request. `image_flag` is the machine's

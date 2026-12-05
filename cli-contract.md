@@ -237,6 +237,17 @@ kr232 has the block device at `0xFFF01000` page 1 and the same sandbox behind SY
 | `--headless` | flag | off | yes | yes | yes | krdbg `--headless` |
 | `--no-stop-at-main` | flag | off | yes | yes | yes | krdbg `--no-stop-at-main` |
 | `--print-status` | flag | off | yes | yes | yes | krdbg `--print-status` |
+| `--dap` | flag | off | no | no | no | krdbg `--dap` |
+
+`--dap` serves the Debug Adapter Protocol on stdio (`docs/dap.md`). The debugger
+side is implemented: `krdbg_demo --dap` (and the embedded entry) speak the
+protocol over the same `DebugSession`, and the CTest rows `krdbg_dap_kr232` /
+`krdbg_dap_kr32` drive the real binary. The `<vm> dbg --dap` spelling above is
+not accepted yet: the surface-2 model declares the `dbg` option set and rejects
+unknown options, so the flag needs a model row plus a one-line pass-through in
+each `vm/krN/src/app.cpp` (`DebugOptions::dap` and `command_arguments` already
+support it). Those files are the VM front-end workstreams', not the debugger
+component's.
 
 The debugger is **inside the VM executable**: the VM hosts the same krdbg surface and
 window the standalone demo used, with its own adapter linked. Without `--toolchain` the

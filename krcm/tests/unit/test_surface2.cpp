@@ -38,7 +38,7 @@ bool is_ascii(const std::string& text) {
 TEST_CASE("surface2: the tables are well formed") {
     const auto& model = spec();
     CHECK(model.commands.size() == 5);
-    CHECK(model.options.size() == 48);
+    CHECK(model.options.size() == 49);
     CHECK(model.vms.size() == kVmCount);
     for (const auto& command : model.commands) {
         CHECK(command.vm_mask != 0);

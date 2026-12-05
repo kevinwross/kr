@@ -1996,11 +1996,14 @@ link krdbg, done.
 | **M7 — Working kr232 debugger** | Adapter-enabled kr232 debugger artifact, chooser and target selection, kernel+user, step/unwind correctness, the startrekng multi-file case (`docs/working-debugger-plan.md`) | A1–A20 pass headless on Windows and Linux; the D1 artifact loads a kr232 image; the adapter-free UI artifact is unchanged | 6–7 weeks |
 
 **Release state.** 0.2.0 shipped the M0–M6 packaging work with the KR32 and KR16
-adapters. The DAP server and multi-core scheduler run remain post-v1, as do the
-kr216 and kr232 adapters. `implementation.md` §8.1 records adapter coverage and
-the remaining gaps. M7 is the post-0.2.0 path from a UI shell to a working
-debugger: its plan is `docs/working-debugger-plan.md`, its decisions D1–D6 are
-settled, and its tasks are `implementation.md` §8.2.
+adapters. The multi-core scheduler run remains post-v1, as do the kr216 and kr232
+adapters. M6.6.1, the DAP front end over the same session, landed post-v1 on
+2026-12-05 (`docs/dap.md`): `krdbg --dap` speaks the protocol on stdio, with the
+`<vm> dbg --dap` spelling still needing the VM front-end option wiring.
+`implementation.md` §8.1 records adapter coverage and the remaining gaps. M7 is
+the post-0.2.0 path from a UI shell to a working debugger: its plan is
+`docs/working-debugger-plan.md`, its decisions D1–D6 are settled, and its tasks
+are `implementation.md` §8.2.
 
 The order is deliberate: **visual baseline first** (the user's priority), then
 the engine, then a real target, then a second architecture to prove the
@@ -2202,7 +2205,10 @@ and tracked in `implementation.md` §8.1:
   is live in both debugger builds; COM is the debug serial stream.
 - Remaining: a kr216 fixture, test and golden; a gate that builds all four
   adapters; and kr216/kr232 coverage in the platform boundary check.
-- DAP server from the same session.
+- DAP server from the same session: implemented post-v1 on 2026-12-05
+  (`docs/dap.md`, M6.6.1). `krdbg --dap` serves launch/attach, line breakpoints,
+  stepping, stack/scopes/variables, `source`, `evaluate` and `readMemory` over
+  stdio; `<vm> dbg --dap` still needs the VM front-end option wiring.
 - Multi-core scheduler run.
 
 ---
