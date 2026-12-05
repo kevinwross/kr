@@ -495,6 +495,26 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-04T23:40:00-08:00 — project/display/editor batch (Windows + WSL, four configurations)
+Revision: cf63efe
+
+windows-msvc-debug    PASS 1266/1266
+windows-msvc-release  PASS 1266/1266
+linux-gcc-debug       PASS 1266/1266
+linux-clang-debug     PASS 1266/1266
+linux-sanitize        PASS 1264/1264
+
+not verified: linux-gcc-release, native Linux x64, Linux ARM64
+
+The batch covers the project LOAD external-trust flow and target coherence, kr32 SYS 60 in
+debugger and kr32OS user mode, standalone presenter font scaling/resizing, the settings
+Apply-error popup and editor usability pass, the cross-VM display parity matrix, the project
+LOAD CTest row and the canonical-refresh script. The sanitizer row is two lower by the
+documented release path-hygiene rows. Windows Debug and Linux gcc Debug each run 1266;
+clang Debug is 1266 after five missing `override` markers were added to the demo host, and
+sanitize is 1264. The clang gate was the only matrix row to catch a defect the other
+configurations missed.
+
 2026-12-04T00:50:00-08:00 — settings/defines batch (Windows + WSL Debug)
 Revision: 85449f5
 
