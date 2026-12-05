@@ -346,6 +346,9 @@ int display_get_key(void);
 int display_get_click(int *row, int *col, int *buttons);
 ```
 
+Every declaration is specified individually in [§8.1](#81-programmer-reference): purpose,
+parameters, return values, and the statuses and edge cases that apply.
+
 The header lives in the common sysroot (`sysroot/include/krc/display.h`) and is staged and
 installed with the rest of the sysroot. The wrappers are per VM: `kr216`'s live in
 `targets/kr216/runtime/display.c` and call the `__krc_display` trampoline in
@@ -354,6 +357,519 @@ over `display_call.s`; `kr32`'s live in `targets/kr32/runtime/display.c` over th
 trampoline in `display_call.s`, and the staged `kr32/lib` carries `display.kro` beside
 `libkrcrt.kro` so a guest links `display_*` with the runtime. A VM with a display adds
 its own wrapper file with the same names and statuses.
+
+### 8.1 Programmer reference
+
+This is the per-function reference for the declarations in §8. The normative command semantics
+remain in §3–§6; each entry maps one wrapper onto its command and records the C-level contract a
+caller needs: units, pointer and NULL rules, capacities, return values, and the statuses that
+call can produce. Nothing here changes the ABI.
+
+**Common conventions.**
+
+- **Return value.** Every function returns `int`. `DISPLAY_OK` (0) is success and a negative
+  value is one of the statuses in §4. `display_rows`, `display_cols`, `display_get_key` and
+  `display_read_line` return a non-negative *result* instead (a count, a key code or a length);
+  a non-negative value is never an error.
+- **Units and coordinates.** Cell coordinates are 0-based: row 0 is the top row and column 0
+  the leftmost column, so `(row, col)` is inside the grid exactly while
+  `row < display_rows()` and `col < display_cols()`. Geometry values are counts, not maximum
+  indices: a grid with `cols` columns has column indices `0` through `cols - 1`. Block and
+  struct fields are `uint16_t`, and §5.2 gives the 16-bit marshalling of each field.
+- **Cells and strings.** A cell is a 16-bit code; code 0 is blank. Guest strings are 8-bit
+  ASCII today (§6.5) and are NUL-terminated at the C boundary; each byte before the NUL
+  becomes one cell code. No command returns a cell, because the guest has no screen memory.
+- **Colours.** XRGB8888, 32 bits. The high byte is stored and returned verbatim and is never
+  interpreted, so there is no alpha blending (§6.3). The defaults are white `0xFFFFFFFF` on
+  black `0xFF000000`.
+- **Input is polled.** No call blocks waiting for a key, a click or a line. `-2`
+  (`DISPLAY_NOT_READY`) means "nothing yet, call again"; `-4` (`DISPLAY_END_OF_INPUT`) means
+  "nothing will ever arrive again" (§6.11).
+- **Which statuses apply.** `-2` and `-4` apply only to `display_read_line` and
+  `display_get_key`; `-5` applies only to `display_set_grid`. Every other call in a complete
+  version-3 binding succeeds or returns the `-1` argument failure named in its entry. `-3`
+  (`DISPLAY_UNKNOWN_COMMAND`) means the binding does not know the command; a VM without the
+  display family instead traps or answers a host-defined failure, which a guest treats as
+  "no display" (§2 rule 3, §9).
+
+The two data structures come first because four calls use them; the functions follow in the
+order of §8.
+
+#### display_grid
+
+```c
+struct display_grid {
+    uint16_t rows;
+    uint16_t cols;
+};
+```
+
+**Purpose.** A grid geometry sample: the current row and column counts. `display_get_grid`
+fills both in one `INFO` exchange so they are consistent.
+
+**Fields.**
+
+| Field | Type | Direction | Meaning | Valid range |
+|---|---|---|---|---|
+| `rows` | `uint16_t` | out | Number of rows in the grid. | `1` to the host limit (§6.12); one 16-bit field (§5.2). |
+| `cols` | `uint16_t` | out | Number of columns in the grid. | `1` to the host limit (§6.12); one 16-bit field (§5.2). |
+
+The top-left cell is `(0, 0)` and the bottom-right cell is `(rows - 1, cols - 1)`. The
+reference geometry is 80 columns by 30 rows (`INFO`, §3).
+
+**Rules and edge cases.** `display_get_grid` writes both fields only when it returns
+`DISPLAY_OK`; on a negative status the struct is untouched. The host owns the grid, so sample it
+again after a successful `display_set_grid` or when the front end may have resized the window
+(§6.12).
+
+#### display_cursor_info
+
+```c
+struct display_cursor_info {
+    uint16_t row;
+    uint16_t col;
+    uint16_t visible;
+};
+```
+
+**Purpose.** A cursor position plus visibility: the input of `display_cursor` and the output of
+`display_get_cursor`.
+
+**Fields.**
+
+| Field | Type | Direction | Meaning | Valid range |
+|---|---|---|---|---|
+| `row` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | 0-based cursor row. | In: `0` to `display_rows() - 1`; out: inside the current grid. |
+| `col` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | 0-based cursor column. | In: `0` to `display_cols() - 1`; out: inside the current grid. |
+| `visible` | `uint16_t` | in for `display_cursor`, out for `display_get_cursor` | Visibility: 0 hidden, 1 visible. | 0 or 1. |
+
+**Rules and edge cases.** The command block calls the column `column`; the C struct names it
+`col`; they are the same field (§3). Position and visibility travel together: there is no
+separate visibility call. `display_cursor` maps an input `visible` other than 0 or 1 to 1, so
+through the C API any non-zero value means visible; the raw command rejects a visibility
+outside 0/1 with `-1` (§6.6). On output, `visible` is the stored device flag, not a claim that
+the cursor lies inside the front end's visible window (§6.15).
+
+#### display_clear
+
+```c
+int display_clear(void);
+```
+
+**Purpose.** Fills every cell with the current colours and cell code 0 (blank), the visible
+effect of `CLEAR` (§6.2).
+
+**Parameters.** None (`void`).
+
+**Return value.** `DISPLAY_OK` on success; there is no result value. The call carries no block,
+so `-1` has no argument to reject; `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** The cursor, the line editor, the key queue and the click queue are
+unchanged; only the cells change. The colours used are those current at the call, not the
+device defaults (§6.2). A closed input source does not affect the result (§4).
+
+#### display_rows
+
+```c
+int display_rows(void);
+```
+
+**Purpose.** Returns the current row count from one `INFO` sample.
+
+**Parameters.** None (`void`).
+
+**Return value.** The row count on success, a positive `int` (the reference is 30). A negative
+value is a status instead: a VM without the display family traps or answers a host-defined
+failure, and a guest uses `display_rows() < 0` as its "no display" probe (§9). `-2`, `-4` and
+`-5` do not apply.
+
+**Rules and edge cases.** Valid row coordinates are `0` through `display_rows() - 1`. The result
+is a sample only: the host owns the grid and can resize it later (§6.12). Use
+`display_get_grid` when the row and column counts must be consistent.
+
+#### display_cols
+
+```c
+int display_cols(void);
+```
+
+**Purpose.** Returns the current column count from one `INFO` sample.
+
+**Parameters.** None (`void`).
+
+**Return value.** The column count on success, a positive `int` (the reference is 80). A
+negative value is a status instead: a VM without the display family traps or answers a
+host-defined failure, and a guest uses `display_cols() < 0` as its "no display" probe (§9).
+`-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** Valid column coordinates are `0` through `display_cols() - 1`. The
+result is a sample only: the host owns the grid and can resize it later (§6.12). Use
+`display_get_grid` when the row and column counts must be consistent.
+
+#### display_get_grid
+
+```c
+int display_get_grid(struct display_grid *grid);
+```
+
+**Purpose.** Copies the current geometry into `*grid` from one `INFO` exchange.
+
+**Parameters.**
+
+- `grid` — `struct display_grid *`, out. Must point to writable storage; `NULL` is
+  `DISPLAY_BAD_ARGUMENT` (`-1`). Both fields are written on success.
+
+**Return value.** `DISPLAY_OK` with `grid->rows` and `grid->cols` written; `-1` when `grid` is
+`NULL`; another negative status when the `INFO` exchange fails (a VM without the display
+family). `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** The struct is untouched on a negative return. Both counts describe a
+non-empty grid. Sample the geometry before using cell coordinates, and again after a successful
+`display_set_grid`.
+
+#### display_set_grid
+
+```c
+int display_set_grid(uint16_t rows, uint16_t cols, int locked);
+```
+
+**Purpose.** Requests a grid geometry and a lock, the `SET_GRID` command (§6.12). The host
+applies the request only if it can satisfy it.
+
+**Parameters.**
+
+- `rows` — `uint16_t`, in. Row count to request. Must be non-zero and fit the host limit; `0`
+  is `-1`.
+- `cols` — `uint16_t`, in. Column count to request. Same bounds as `rows`.
+- `locked` — `int`, in. `0` requests an unlocked grid and any non-zero value requests the lock;
+  the wrapper marshals non-zero as `1`. The lock is advisory to the host's window policy, and a
+  guest can always unlock by passing `0` (§6.12).
+
+**Return value.** `DISPLAY_OK` when the host applied the request. `-1` when a count is zero or
+above the host limit, or when the host cannot satisfy an otherwise valid geometry; the display
+is then unchanged. `-5` (`DISPLAY_GRID_FIXED`) when a fixed window policy refuses the request.
+`-2` and `-4` do not apply.
+
+**Rules and edge cases.** Read the resulting geometry back with `display_get_grid`; the host
+owns the grid. Resizing preserves the overlapping top-left cells, blanks newly exposed cells
+with the current colours, brings the cursor inside the new grid, and cancels an active line
+editor (§6.12). The lock does not prevent a later `display_set_grid`; only the host's window
+policy acts on it.
+
+Example:
+
+```c
+if (display_set_grid(40, 100, 1) == DISPLAY_GRID_FIXED) {
+    /* the front end has a fixed window: keep the current geometry */
+}
+```
+
+#### display_set_color
+
+```c
+int display_set_color(uint32_t foreground, uint32_t background);
+```
+
+**Purpose.** Sets the foreground and background used by later text, `CLEAR`, scrolling and the
+line editor's echo (§6.3).
+
+**Parameters.**
+
+- `foreground` — `uint32_t`, in. XRGB8888 colour in `0x00000000`–`0xFFFFFFFF`, stored verbatim.
+  The high byte is not interpreted, and no colour value is rejected.
+- `background` — `uint32_t`, in. Same rules.
+
+**Return value.** `DISPLAY_OK`; there is no result value. No argument can be invalid, so `-1`
+does not apply here; `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** The colours affect cells written afterwards, later `CLEAR` calls,
+scrolling and the line editor's echo; existing cells keep the colours they were written with
+until they are overwritten (§6.3). `display_clear` does not restore the device defaults.
+
+#### display_get_color
+
+```c
+int display_get_color(uint32_t *foreground, uint32_t *background);
+```
+
+**Purpose.** Returns the current text colours, the `GET_COLOR` command (§6.3).
+
+**Parameters.**
+
+- `foreground` — `uint32_t *`, out. Receives the current foreground. May be `NULL`, in which
+  case that output is not written and the call still succeeds.
+- `background` — `uint32_t *`, out. Receives the current background; `NULL` behaves as for
+  `foreground`.
+
+**Return value.** `DISPLAY_OK` with each non-`NULL` output written; another negative status
+when the `GET_COLOR` exchange fails (a VM without the display family). A `NULL` output pointer
+is not an error; `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** The values are the last ones set by `display_set_color`, with the
+high byte verbatim, or the device defaults (`0xFFFFFFFF` foreground, `0xFF000000` background)
+if the guest has not set any.
+
+#### display_putc
+
+```c
+int display_putc(int code);
+```
+
+**Purpose.** Stores one cell at the cursor and advances it, the `PUT_CHAR` command (§6.4).
+
+**Parameters.**
+
+- `code` — `int`, in. Cell code in `0x0000`–`0xFFFF` (§5.2). `0x08` Backspace, `0x09` Tab,
+  `0x0A` Line feed and `0x0D` Carriage return are controls and are not stored; every other
+  value in the range is stored as one 16-bit cell. A 16-bit VM marshals the low 16 bits of the
+  value (§5.2); values outside 0–65535 are not defined by this ABI.
+
+**Return value.** `DISPLAY_OK` after the cell is stored or the control applied. `-1` if the
+binding rejects the code as a bad argument (a 32-bit binding rejects a value above `0xFFFF`);
+`-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** The controls move the cursor rather than store a cell: Backspace
+moves left one column and never across a row, Tab moves to the next multiple of 8 columns and
+wraps past the last column, Line feed moves to column 0 of the next row and scrolls at the
+bottom, and Carriage return moves to column 0 of the current row (§6.4). Other codes advance
+the cursor, wrapping at the last column and scrolling at the last row, and the cell keeps the
+current colours. `display_putc` is not affected by an active line editor.
+
+#### display_puts
+
+```c
+int display_puts(const char *text);
+```
+
+**Purpose.** Writes a NUL-terminated string one cell at a time, the `PUT_STRING` command
+(§6.5).
+
+**Parameters.**
+
+- `text` — `const char *`, in. A NUL-terminated byte string in guest data memory. `NULL` is
+  `-1`. Every byte before the NUL becomes one cell code; the bytes are 8-bit ASCII today, and
+  the NUL itself is not written. An empty string is valid and writes nothing. The whole byte
+  range must be addressable in guest data memory (§5.1); a range the VM cannot address is
+  `-1`.
+
+**Return value.** `DISPLAY_OK` after every byte is written. `-1` for `NULL` or an
+unaddressable range; `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** The wrapper measures the string before the call, and the host
+validates the whole range before touching memory, so a rejected range has no partial effect
+(§5.1). Each byte follows `display_putc`'s rules, so an embedded `0x08`, `0x09`, `0x0A` or
+`0x0D` acts as the matching control rather than being stored (§6.5, §6.4). Wrapping and
+scrolling are `PUT_CHAR`'s. A 16-bit VM's byte count is one 16-bit word (§5.2), so the measured
+length must fit it.
+
+Example:
+
+```c
+display_puts("hello\n");
+```
+
+#### display_cursor
+
+```c
+int display_cursor(const struct display_cursor_info *cursor);
+```
+
+**Purpose.** Moves the cursor and sets its visibility from one struct, the `CURSOR` command
+(§6.6).
+
+**Parameters.**
+
+- `cursor` — `const struct display_cursor_info *`, in. Must point to readable guest data;
+  `NULL` is `-1`. `row` and `col` must be inside the current grid and `visible` must be 0 or 1
+  (§6.6, §8).
+
+**Return value.** `DISPLAY_OK` when the cursor moved. `-1` for `NULL`, a position outside the
+grid, or an invalid visibility, and the cursor is unchanged. `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** An out-of-grid position is rejected, not clamped (§6.6). The wrapper
+maps an input `visible` other than 0 or 1 to 1 before the call, so through the C API any
+non-zero value shows the cursor, and the raw command's `-1` for a visibility outside 0/1
+cannot be produced through this function. Read the result back with `display_get_cursor`.
+
+#### display_get_cursor
+
+```c
+int display_get_cursor(struct display_cursor_info *cursor);
+```
+
+**Purpose.** Reads the cursor position and visibility, the `GET_CURSOR` command (§6.15).
+
+**Parameters.**
+
+- `cursor` — `struct display_cursor_info *`, out. Must point to writable storage; `NULL` is
+  `-1`. All three fields are written on success.
+
+**Return value.** `DISPLAY_OK` with the fields written; `-1` when `cursor` is `NULL`; another
+negative status when the `GET_CURSOR` exchange fails. The struct is untouched on a negative
+return. `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** `row` and `col` are always inside the current grid. `visible` is the
+stored device flag, not a claim that the cursor is inside the front end's visible window
+(§6.15).
+
+#### display_clear_cells
+
+```c
+int display_clear_cells(int count);
+```
+
+**Purpose.** Erases up to `count` cells starting at the cursor, in the current row only, the
+`CLEAR_CELLS` command (§6.13).
+
+**Parameters.**
+
+- `count` — `int`, in. `0` or a positive count; `0` is a no-op. A count past the last column
+  clips at the last cell. A negative count is `-1`. A 16-bit VM marshals the count as one
+  16-bit word (§5.2).
+
+**Return value.** `DISPLAY_OK`; `-1` for a negative count; `-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** A blank is cell code 0 with the current foreground and background.
+The cursor does not move and nothing wraps or scrolls; cells outside the current row are never
+touched, so a large count stops at the last cell (§6.13).
+
+#### display_clear_to_eol
+
+```c
+int display_clear_to_eol(void);
+```
+
+**Purpose.** Erases from the cursor through the last column of the current row, the
+`CLEAR_TO_EOL` command (§6.14).
+
+**Parameters.** None (`void`).
+
+**Return value.** `DISPLAY_OK`; the call carries no argument, so `-1` does not apply, and
+`-2`, `-4` and `-5` do not apply.
+
+**Rules and edge cases.** The blank and cursor rules are `display_clear_cells`'s: the cursor
+does not move, nothing wraps or scrolls, and at the last column this clears that one cell
+(§6.14).
+
+#### display_read_line
+
+```c
+int display_read_line(char *buffer, int capacity, const char *prefill);
+```
+
+**Purpose.** Polls the host line editor and, when a line is complete, copies it into `buffer`.
+It is the `READ_LINE` command when `prefill` is `NULL` and the `READ_LINE_PREFILL` command
+otherwise (§6.7, §6.16). The wrapper always sends the prefilled form, with a zero prefill
+address for `NULL`.
+
+**Parameters.**
+
+- `buffer` — `char *`, out. Writable guest data range of `capacity` bytes. The line is copied
+  only when one is delivered; the buffer is untouched on `-2`, on `-4`, and on every `-1`
+  (§6.16). `NULL` or an unaddressable range is `-1`.
+- `capacity` — `int`, in. Must be at least 1. The editor caps a line at `capacity - 1` bytes
+  and at the columns left on the cursor's row (§6.7); a capacity of 1 therefore leaves room
+  only for an empty line. A 16-bit VM marshals the capacity as one 16-bit word (§5.2).
+- `prefill` — `const char *`, in, optional. `NULL` means an empty line. Otherwise a
+  NUL-terminated printable-ASCII string in guest data memory, read only on the arming call and
+  used as the editor's initial content with the caret after its last character. It must be
+  shorter than `capacity` and no wider than the columns left on the current row; a missing NUL,
+  a non-printable byte, or a string that is too long or too wide is `-1` and does not arm the
+  editor (§6.16).
+
+**Return value.**
+
+- A non-negative **length**: a completed line was copied to `buffer`. The device writes no
+  terminator; the C wrapper writes a NUL at `buffer[length]` when `length < capacity`, so the
+  buffer is a C string whenever the line leaves room. A line that exactly fills `capacity` has
+  no room for the terminator.
+- `-2` (`DISPLAY_NOT_READY`): no completed line and the input source is open. The first such
+  call arms the editor at the cursor; later calls keep returning `-2` while the line is being
+  edited and leave the editor unchanged.
+- `-4` (`DISPLAY_END_OF_INPUT`): the input source is closed and no line is complete. A
+  non-empty draft that the editor held when the source closed is completed and delivered by the
+  preceding rule first.
+- `-1` (`DISPLAY_BAD_ARGUMENT`): `capacity` below 1, a `NULL` or unaddressable buffer, a
+  completed line longer than `capacity` (the line stays pending), or an invalid prefill. No
+  call that returns `-1` arms the editor or consumes a line.
+
+**Rules and edge cases.** The call is polled and never waits. The guest receives only completed
+lines: typing is echoed by the host, Enter completes and moves the cursor to the next row,
+column 0, Escape cancels so the next call arms a new editor and answers `-2` again, and an
+active editor consumes every key, so a key it ignores is not queued for `display_get_key`
+(§6.10). The output buffer is untouched until a line is delivered (§6.16).
+
+Example:
+
+```c
+char line[80];
+const int n = display_read_line(line, (int)sizeof line, NULL);
+if (n >= 0) {
+    /* n bytes were copied into line */
+} else if (n == DISPLAY_NOT_READY) {
+    /* polling: no line yet */
+} else if (n == DISPLAY_END_OF_INPUT) {
+    /* the input source is closed */
+}
+```
+
+#### display_get_key
+
+```c
+int display_get_key(void);
+```
+
+**Purpose.** Pops the oldest queued key, the `GET_KEY` command (§6.8).
+
+**Parameters.** None (`void`).
+
+**Return value.**
+
+- A non-negative **key code** in `0x0000`–`0x7FFE`. Printable ASCII keys carry their ASCII
+  code; the extended codes are Backspace `0x08`, Tab `0x09`, Enter `0x0D`, Escape `0x1B`, Left
+  arrow `0x0102` and Right arrow `0x0103`. Codes in the range may grow without an ABI version
+  change (§6.8).
+- `-2` (`DISPLAY_NOT_READY`): the queue is empty and the input source is open.
+- `-4` (`DISPLAY_END_OF_INPUT`): the input source is closed and the queue is drained.
+
+`-1` and `-5` do not apply; `-3` only for a binding that does not know the command.
+
+**Rules and edge cases.** Polled; the oldest queued key is returned first. While a line editor
+is active it consumes every key, so keys typed into the editor are not queued here (§6.10).
+Clicks are a separate queue (`display_get_click`), and closing the input source does not affect
+that queue (§6.11).
+
+#### display_get_click
+
+```c
+int display_get_click(int *row, int *col, int *buttons);
+```
+
+**Purpose.** Polls the click queue, the `GET_CLICK` command (§6.9).
+
+**Parameters.**
+
+- `row` — `int *`, out. Receives the 0-based row of the click. May be `NULL`, in which case
+  that output is not written.
+- `col` — `int *`, out. Receives the 0-based column; `NULL` behaves as for `row`.
+- `buttons` — `int *`, out. Receives the button mask: left `1`, right `2`, middle `4`, ORed
+  together. May be `NULL`.
+
+**Return value.**
+
+- `DISPLAY_OK`: a click was queued and every non-`NULL` output was written.
+- `-2` (`DISPLAY_NOT_READY`): the queue is empty; the outputs are untouched. Unlike
+  `display_read_line` and `display_get_key`, this call keeps answering `-2` after the input
+  source closes, because the click queue is a separate device (§4, §6.11).
+
+`-4` and `-5` do not apply: the click queue is not closed by `-4`, and the function has no
+guest buffer to reject. `-1` is not produced for an argument because each output pointer may be
+`NULL`; `-3` only for a binding that does not know the command.
+
+**Rules and edge cases.** `row` and `col` are cell coordinates in the current grid (§6.9). The
+mask uses the three button bits; the wheel is not part of the ABI. A queued click is removed
+when it is returned, oldest first. `display_get_click` is not affected by an active line editor
+or by a closed input source.
 
 ## 9. Capability and compatibility
 
