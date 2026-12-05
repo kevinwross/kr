@@ -3122,6 +3122,47 @@ KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
 
 // A successful project build stays in the editor for inspection; DEBUG closes
 // the modal and returns to the debugger with the loaded image.
+// A synchronous host build still drives the Build tab: the active action is
+// highlighted, each command/output chunk reaches the log, and the repaint hook
+// runs before the host call returns. Both states must be clear afterwards.
+KRDBG_TEST(surface_project_editor_build_reports_live_progress_and_highlight) {
+    EditorScene fixture;
+    const krdbg::project::LoadResult loaded =
+        krdbg::project::load_project(fixture.root());
+    CHECK(loaded.ok);
+
+    krdbg::test::TestScene scene(true);
+    attach_open_project(scene, loaded.project, loaded.location);
+    open_editor_from_toolbar(scene);
+    click_editor_tab(scene, 4);
+    scene.host.next_build_progress = {
+        "> krc -c --target=kr32 main.c\n",
+        "compiled main.c\n",
+    };
+    int repaints = 0;
+    bool saw_running = false;
+    bool saw_command = false;
+    scene.surface->set_repaint_callback([&]() {
+        ++repaints;
+        if (scene.surface->project_editor_build_running()) {
+            saw_running = true;
+        }
+        if (scene.surface->project_editor_build_log_text().find(
+                "> krc -c --target=kr32 main.c") != std::string::npos) {
+            saw_command = true;
+        }
+    });
+
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK(repaints > 0);
+    CHECK(saw_running);
+    CHECK(saw_command);
+    CHECK(!scene.surface->project_editor_build_running());
+    CHECK(scene.surface->project_editor_build_status().find("building:") ==
+          std::string::npos);
+    CHECK(scene.surface->project_editor_build_log_visible() == false);
+}
+
 KRDBG_TEST(surface_project_editor_debug_returns_to_the_surface_after_build) {
     EditorScene fixture;
     const krdbg::project::LoadResult loaded =

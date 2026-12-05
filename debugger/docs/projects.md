@@ -185,6 +185,15 @@ build root: .krdbg/build
   automatic discards it, because the model rejects objects listed while the mode
   is automatic. The edited profile is saved with the document and is exactly the
   profile the build host receives.
+- **Build live progress** - while a native build runs, the clicked BUILD,
+  BUILD ALL or CLEAN button is drawn success-green and the status line names the
+  compiler/linker command currently running. The project builder forwards each
+  exact argv before it executes and the captured output afterwards through
+  `IHostServices::set_project_build_progress`; the windowed host's repaint
+  callback presents the updated frame immediately, so the Build tab does not look
+  frozen during a synchronous build. The complete progress text is kept in the
+  existing BUILD LOG, which opens automatically only for a failure. The green
+  state and the callback are cleared when the host returns.
 - **Build** (Phase 4A) - BUILD (the selected target), BUILD ALL and CLEAN run
   through the host's project builder. Each target gets a result row (`built
   <path>`, `failed: <diagnostic>` or `clean`) and the last-good image a later

@@ -292,7 +292,8 @@ fs::path resolve_program(const fs::path& executable,
 bool run_command(const std::vector<std::string>& argv,
                  const fs::path& working_directory,
                  std::vector<std::vector<std::string>>& executed,
-                 std::string& log, std::string& error) {
+                 std::string& log, std::string& error,
+                 const std::function<void(std::string_view)>& progress = {}) {
     if (argv.empty()) {
         error = "empty command";
         return false;
@@ -303,9 +304,15 @@ bool run_command(const std::vector<std::string>& argv,
         return false;
     }
     executed.push_back(argv);
+    if (progress) {
+        progress("> " + display_command(argv) + "\n");
+    }
     const std::vector<std::string> arguments(argv.begin() + 1, argv.end());
     const ProcessResult run = run_process(program, arguments, working_directory);
     append_log(log, run.output);
+    if (progress && !run.output.empty()) {
+        progress(run.output);
+    }
     if (run.exit_code != 0) {
         error = "command failed (exit " + std::to_string(run.exit_code) + "): " +
                 display_command(argv);
@@ -1208,7 +1215,8 @@ bool check_link_inputs(const ProjectBuildPlan& plan, std::string& error) {
 bool execute_compiles(const ProjectBuildPlan& plan,
                       const std::vector<bool>& reuse,
                       std::vector<std::vector<std::string>>& executed,
-                      std::string& log, std::string& error) {
+                      std::string& log, std::string& error,
+                      const std::function<void(std::string_view)>& progress) {
     const fs::path root(plan.location.root);
     std::size_t index = 0;
     for (const ProjectCommand& command : plan.commands) {
@@ -1221,7 +1229,7 @@ bool execute_compiles(const ProjectBuildPlan& plan,
             continue;
         }
         std::string failure;
-        if (!run_command(command.argv, root, executed, log, failure)) {
+        if (!run_command(command.argv, root, executed, log, failure, progress)) {
             error = "krc failed to compile \"" + command.unit + "\"";
             if (!failure.empty()) {
                 error += " (" + failure + ")";
@@ -1234,13 +1242,28 @@ bool execute_compiles(const ProjectBuildPlan& plan,
 
 bool execute_link(const ProjectBuildPlan& plan,
                   std::vector<std::vector<std::string>>& executed,
-                  std::string& log, std::string& error) {
+                  std::string& log, std::string& error,
+                  const std::function<void(std::string_view)>& progress) {
     for (const ProjectCommand& command : plan.commands) {
         if (command.kind != "link") {
             continue;
         }
-        return run_command(command.argv, fs::path(plan.location.root), executed,
-                           log, error);
+        // The package-runtime link is a probe: if it fails, the builder retries
+        // with the full runtime. Show the command live, but hold its output until
+        // it succeeds, so a transient undefined-symbol probe does not flash a
+        // failure in the BUILD LOG before the successful retry replaces it.
+        if (progress) {
+            progress("> " + display_command(command.argv) + "\n");
+        }
+        const std::size_t log_start = log.size();
+        if (!run_command(command.argv, fs::path(plan.location.root), executed,
+                         log, error)) {
+            return false;
+        }
+        if (progress && log.size() > log_start) {
+            progress(std::string_view(log).substr(log_start));
+        }
+        return true;
     }
     error = "the plan has no link command";
     return false;
@@ -1293,7 +1316,7 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         append_compile_arguments(argv, source, object);
         std::string failure;
         if (!run_command(argv, fs::path(location.root), executed, log,
-                         failure)) {
+                         failure, options.progress)) {
             retry_error = "runtime compile " + source.generic_string() + ": " +
                           failure;
             return fs::path{};
@@ -1360,7 +1383,7 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         append_compile_arguments(argv, source, object);
         std::string failure;
         if (!run_command(argv, fs::path(location.root), executed, log,
-                         failure)) {
+                         failure, options.progress)) {
             retry_error = "wide compile " + source.generic_string() + ": " +
                           failure;
             return false;
@@ -1391,7 +1414,8 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         link.push_back("--source-root=" + plan.source_root);
     }
     std::string failure;
-    if (!run_command(link, fs::path(location.root), executed, log, failure)) {
+    if (!run_command(link, fs::path(location.root), executed, log, failure,
+                     options.progress)) {
         retry_error = "retry link: " + failure;
         return false;
     }
@@ -1501,7 +1525,8 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
         }
         std::string failure;
         if (!run_command(result.plan.commands.front().argv, root,
-                         result.commands, result.log, failure)) {
+                         result.commands, result.log, failure,
+                         options.progress)) {
             result.error = "the external build command failed: " + failure;
             return result;
         }
@@ -1542,7 +1567,7 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
         result.cache = cached.report;
     }
     if (!execute_compiles(result.plan, cached.reuse, result.commands,
-                          result.log, result.error)) {
+                          result.log, result.error, options.progress)) {
         return result;
     }
     if (options.cache) {
@@ -1557,7 +1582,8 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
         return result;
     }
     const std::size_t link_log_start = result.log.size();
-    if (!execute_link(result.plan, result.commands, result.log, result.error)) {
+    if (!execute_link(result.plan, result.commands, result.log, result.error,
+                      options.progress)) {
         const std::string original_error = result.error;
         // The minimal kr232 package runtime may lack a libc symbol the program
         // needs (strcpy is the common case). The full-runtime retry below is an

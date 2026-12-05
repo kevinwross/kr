@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -393,6 +394,13 @@ public:
         return false;
     }
 
+    // Optional live sink for a native project build. The host calls it with the
+    // exact compiler/linker command before it runs and with the captured output
+    // after it finishes. The surface installs one for the duration of a build
+    // so the BUILD tab can show progress and repaint.
+    virtual void set_project_build_progress(
+        std::function<void(std::string_view)> /*progress*/) {}
+
     // Builds (or cleans) the named enabled targets and reports one row apiece.
     // `error` is a document-wide failure beside the rows, such as a missing
     // toolchain. A clean removes only the target's build directory; a failed
@@ -579,6 +587,12 @@ public:
     [[nodiscard]] std::string project_editor_build_log_text() const;
     // The BUILD tab's one-line status (empty before any build).
     [[nodiscard]] std::string project_editor_build_status() const;
+    // True only for the synchronous host build call that is currently running;
+    // the matching BUILD/BUILD ALL/CLEAN button is drawn highlighted.
+    [[nodiscard]] bool project_editor_build_running() const;
+    // The windowed host installs this so project-build progress can repaint
+    // immediately; a headless surface leaves it empty.
+    void set_repaint_callback(std::function<void()> callback);
     // The project's external build command as resolved for display, without
     // running it: the expanded argv, its project-relative image, and whether this
     // session already trusts it. Empty argv when the project declares no command.

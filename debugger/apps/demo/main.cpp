@@ -729,6 +729,7 @@ public:
             options.target = target;
             options.config = config;
             options.source_root = location.root;
+            options.progress = project_build_progress_;
             const std::string relative_image =
                 krdbg::project::resolve_output(project, target, location.root);
             const std::string absolute_image =
@@ -852,6 +853,7 @@ public:
         options.config = "debug";
         options.source_root = location.root;
         options.external_command_confirmed = true;
+        options.progress = project_build_progress_;
         const krdbg::host::ProjectBuilder builder(paths);
         const krdbg::host::ProjectBuildResult built =
             builder.build(project, location, options,
@@ -1222,6 +1224,15 @@ public:
     // session (Phase 4A). Session-scoped on purpose: a document's command is
     // arbitrary code and a new session means a new consent.
     std::set<std::string> confirmed_external_roots_;
+
+    // The project editor installs this for one native build; the builder calls
+    // it with each compiler/linker command and its captured output.
+    std::function<void(std::string_view)> project_build_progress_;
+
+    void set_project_build_progress(
+        std::function<void(std::string_view)> progress) override {
+        project_build_progress_ = std::move(progress);
+    }
     // The LOAD/OPEN a `.krproj` is waiting on: the picked document, its resolved
     // project/location (the trust key and re-run inputs) and what the confirmation
     // card displays. Empty when no load is waiting.
@@ -2913,6 +2924,16 @@ int run(std::span<const std::string_view> arguments) {
     int canvas_height = 0;
     std::string last_window_title;
     std::unique_ptr<krdbg::Canvas> canvas;
+    // Project builds run synchronously on this thread. The surface asks for a
+    // repaint after each compiler/linker progress line; use the frame canvas so
+    // the highlighted action and BUILD LOG update while the command runs.
+    surface.set_repaint_callback([&]() {
+        if (canvas == nullptr) {
+            return;
+        }
+        surface.render(*canvas);
+        window->present(*canvas);
+    });
     while (running) {
         // The title follows the active target and the last loaded image, so a
         // LOAD or a target switch renames the window without reopening it. The

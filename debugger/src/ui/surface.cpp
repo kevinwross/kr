@@ -243,8 +243,19 @@ void draw_small_button(Canvas& canvas, Rect rect, std::string_view label,
 // A chooser action button: a wide target with a centred label and a highlighted
 // frame while the pointer is over it.
 void draw_chooser_button(Canvas& canvas, Rect rect, std::string_view label,
-                         bool hovered) {
+                         bool hovered, bool active = false) {
     if (rect.empty()) {
+        return;
+    }
+    if (active) {
+        // A running action owns a success-green button, independent of hover.
+        canvas.fill(rect, ui::theme::kGood);
+        canvas.frame(rect, ui::theme::kGood);
+        const int text_width = Canvas::text_width(label, FontRole::Ui);
+        const int text_y =
+            rect.y + (rect.height - Canvas::text_height(FontRole::Ui)) / 2;
+        canvas.text(rect.x + (rect.width - text_width) / 2, text_y, label,
+                    ui::theme::kBackground, FontRole::Ui);
         return;
     }
     canvas.fill(rect, hovered ? ui::theme::kPanelAlt : ui::theme::kPanel);
@@ -1059,6 +1070,12 @@ struct DebuggerSurface::Impl {
         std::string build_log;
         int build_log_scroll = 0;
         bool build_log_open = false;
+        // The build action currently running. The matching button is drawn in
+        // the success colour and the progress sink repaints the editor after
+        // every command; both reset when the host returns.
+        enum class BuildAction { None, Build, BuildAll, Clean, External };
+        BuildAction build_action = BuildAction::None;
+        bool build_running = false;
         // The external command (Phase 4A): what the host resolved without running
         // it, its resolution failure, and the confirmation card. `confirmed` in
         // the struct mirrors the host's session trust; the surface never runs the
@@ -1069,6 +1086,9 @@ struct DebuggerSurface::Impl {
         int external_focus = 0;  // 0 = TRUST & RUN, 1 = CANCEL
     };
     ProjectEditorState editor;
+    // Installed by the windowed host around a build so command progress can
+    // redraw immediately instead of waiting for the build to return.
+    std::function<void()> repaint_callback;
     // The parts of a closed editor session that outlive it for the same project:
     // the last build's per-target results and complete log, and the target the
     // user last selected. Reopening the editor restores them, so a failed build
@@ -1193,6 +1213,8 @@ struct DebuggerSurface::Impl {
     bool project_editor_save();
     bool project_editor_save_as();
     void project_editor_run_build(bool clean, bool all_targets);
+    // Repaint through the windowed host's installed callback, if any.
+    void repaint_now();
     // --- BUILD/SETTINGS ERROR popup -----------------------------------------
     // A failed single-source build (or a source LOAD/RESET rebuild that returned
     // compiler/linker diagnostics) retains its complete text here, keeps the
@@ -5466,6 +5488,12 @@ bool DebuggerSurface::Impl::project_editor_save_as() {
     return true;
 }
 
+void DebuggerSurface::Impl::repaint_now() {
+    if (repaint_callback) {
+        repaint_callback();
+    }
+}
+
 void DebuggerSurface::Impl::project_editor_run_build(bool clean,
                                                      bool all_targets) {
     if (editor.editing) {
@@ -5490,10 +5518,60 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
         recompute_layout();
         return;
     }
+
+    // The action stays highlighted and the LOG stays open while the synchronous
+    // host call runs. The progress sink below updates the last command line and
+    // asks the windowed host to repaint, so the Build tab is live rather than
+    // looking frozen until the call returns.
+    editor.build_action = clean
+                              ? ProjectEditorState::BuildAction::Clean
+                              : (all_targets
+                                     ? ProjectEditorState::BuildAction::BuildAll
+                                     : ProjectEditorState::BuildAction::Build);
+    editor.build_running = true;
+    editor.build_log.clear();
+    editor.build_log_scroll = 0;
+    editor.build_log_open = false;
+    editor.build_status = clean ? "cleaning" : "building";
+    for (const std::string& target : targets) {
+        editor.build_status += " " + target;
+    }
+    editor.build_status += "...";
+    recompute_layout();
+    repaint_now();
+
+    host->set_project_build_progress([this](std::string_view progress) {
+        if (progress.empty()) {
+            return;
+        }
+        editor.build_log.append(progress);
+        if (editor.build_log.back() != '\n') {
+            editor.build_log.push_back('\n');
+        }
+        // The status line names what just happened, using the last non-empty
+        // line of the progress chunk (a command or its final output line).
+        std::string_view tail = progress;
+        while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
+            tail.remove_suffix(1);
+        }
+        const std::size_t line_start = tail.find_last_of("\r\n");
+        const std::string_view last =
+            line_start == std::string_view::npos ? tail
+                                                 : tail.substr(line_start + 1);
+        if (!last.empty()) {
+            editor.build_status = "building: " + std::string(last);
+        }
+        recompute_layout();
+        repaint_now();
+    });
+
     std::vector<ProjectBuildStatus> results;
     std::string error;
     host->build_project(editor.draft, editor.location, targets, clean, results,
                         error);
+    host->set_project_build_progress({});
+    editor.build_running = false;
+    editor.build_action = ProjectEditorState::BuildAction::None;
     editor.build_results = results;
     editor.build_error = error;
     if (results.empty()) {
@@ -5879,10 +5957,43 @@ void DebuggerSurface::Impl::project_editor_run_external_build() {
         recompute_layout();
         return;
     }
+    editor.build_action = ProjectEditorState::BuildAction::External;
+    editor.build_running = true;
+    editor.build_log.clear();
+    editor.build_log_scroll = 0;
+    editor.build_log_open = false;
+    editor.build_status = "external: building " + target + "...";
+    recompute_layout();
+    repaint_now();
+    host->set_project_build_progress([this](std::string_view progress) {
+        if (progress.empty()) {
+            return;
+        }
+        editor.build_log.append(progress);
+        if (editor.build_log.back() != '\n') {
+            editor.build_log.push_back('\n');
+        }
+        std::string_view tail = progress;
+        while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
+            tail.remove_suffix(1);
+        }
+        const std::size_t line_start = tail.find_last_of("\r\n");
+        const std::string_view last =
+            line_start == std::string_view::npos ? tail
+                                                 : tail.substr(line_start + 1);
+        if (!last.empty()) {
+            editor.build_status = "external: " + std::string(last);
+        }
+        recompute_layout();
+        repaint_now();
+    });
     std::vector<ProjectBuildStatus> results;
     std::string error;
     const bool ok = host->build_project_external(editor.draft, editor.location,
                                                  target, results, error);
+    host->set_project_build_progress({});
+    editor.build_running = false;
+    editor.build_action = ProjectEditorState::BuildAction::None;
     editor.build_results = results;
     editor.build_error = error;
     if (!ok || results.empty()) {
@@ -6753,13 +6864,20 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                     ui::theme::kDim, FontRole::MonoSmall);
     }
     if (editor.tab == 4) {
-        draw_chooser_button(canvas, layout.project_editor_build, "BUILD", false);
+        const auto active = [this](ProjectEditorState::BuildAction action) {
+            return editor.build_running && editor.build_action == action;
+        };
+        draw_chooser_button(canvas, layout.project_editor_build, "BUILD", false,
+                            active(ProjectEditorState::BuildAction::Build));
         draw_chooser_button(canvas, layout.project_editor_build_all,
-                            "BUILD ALL", false);
-        draw_chooser_button(canvas, layout.project_editor_clean, "CLEAN", false);
+                            "BUILD ALL", false,
+                            active(ProjectEditorState::BuildAction::BuildAll));
+        draw_chooser_button(canvas, layout.project_editor_clean, "CLEAN", false,
+                            active(ProjectEditorState::BuildAction::Clean));
         if (!layout.project_editor_external.empty()) {
-            draw_chooser_button(canvas, layout.project_editor_external,
-                                "EXTERNAL BUILD", false);
+            draw_chooser_button(
+                canvas, layout.project_editor_external, "EXTERNAL BUILD", false,
+                active(ProjectEditorState::BuildAction::External));
         }
         if (!layout.project_editor_log_button.empty()) {
             draw_chooser_button(canvas, layout.project_editor_log_button, "LOG",
@@ -10954,6 +11072,14 @@ std::vector<std::string> DebuggerSurface::project_editor_build_rows() const {
 
 std::string DebuggerSurface::project_editor_build_status() const {
     return impl_->editor.build_status;
+}
+
+bool DebuggerSurface::project_editor_build_running() const {
+    return impl_->editor.build_running;
+}
+
+void DebuggerSurface::set_repaint_callback(std::function<void()> callback) {
+    impl_->repaint_callback = std::move(callback);
 }
 
 bool DebuggerSurface::project_editor_build_log_visible() const {

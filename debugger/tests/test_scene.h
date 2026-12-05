@@ -222,12 +222,21 @@ public:
         file = chosen_source_file;
         return true;
     }
+    void set_project_build_progress(
+        std::function<void(std::string_view)> progress) override {
+        project_build_progress = std::move(progress);
+    }
     bool build_project(const krdbg::project::Project& project,
                        const krdbg::project::ProjectLocation& location,
                        const std::vector<std::string>& targets, bool clean,
                        std::vector<krdbg::ProjectBuildStatus>& results,
                        std::string& error) override {
         ++build_project_calls;
+        if (project_build_progress) {
+            for (const std::string& line : next_build_progress) {
+                project_build_progress(line);
+            }
+        }
         last_build_targets = targets;
         last_build_clean = clean;
         last_build_project = project;
@@ -444,6 +453,9 @@ public:
     std::string chosen_source_file;
     std::string choose_source_file_error;
     int build_project_calls = 0;
+    std::function<void(std::string_view)> project_build_progress;
+    // Lines a fake build emits through the progress sink before returning.
+    std::vector<std::string> next_build_progress;
     bool build_ok = true;
     std::string build_error;
     bool next_build_ok = true;

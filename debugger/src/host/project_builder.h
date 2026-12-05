@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -113,6 +114,10 @@ struct ProjectObjectCacheKey {
 std::string project_object_cache_key(const ProjectObjectCacheKey& key);
 
 struct ProjectBuildOptions {
+    // Optional progress sink: receives the exact command about to run and the
+    // captured stdout/stderr once that command finishes. Used by the project
+    // editor to show live BUILD progress; a headless build leaves it empty.
+    std::function<void(std::string_view)> progress;
     // The enabled target to build; required.
     std::string target;
     // Artifact config directory under the build root. Phase 1 builds one config.

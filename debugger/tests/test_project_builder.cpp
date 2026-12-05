@@ -875,9 +875,24 @@ KRDBG_TEST(project_builder_kr232_full_runtime_retry_recompiles_crt0_wide) {
   "targets": { "kr232": { "runtime": "auto", "libraries": "auto" } }
 })json");
     const host::ProjectBuilder builder(*toolchain);
+    host::ProjectBuildOptions options =
+        build_options_for("kr232", temp.text());
+    std::vector<std::string> progress;
+    options.progress = [&progress](std::string_view line) {
+        progress.emplace_back(line);
+    };
     const host::ProjectBuildResult built =
-        builder.build(temp.text(), build_options_for("kr232", temp.text()));
+        builder.build(temp.text(), options);
     CHECK(built.ok);
+    CHECK(!progress.empty());
+    CHECK(std::any_of(progress.begin(), progress.end(),
+                      [](const std::string& line) {
+                          return line.find("krc") != std::string::npos;
+                      }));
+    CHECK(std::any_of(progress.begin(), progress.end(),
+                      [](const std::string& line) {
+                          return line.find("krld") != std::string::npos;
+                      }));
     if (!built.ok) {
         CHECK_EQ(built.error, std::string{});
         return;

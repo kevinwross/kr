@@ -16,6 +16,7 @@ inline constexpr Color kDim{132, 146, 158, 255};
 inline constexpr Color kStats{163, 173, 182, 255};
 inline constexpr Color kAccent{76, 170, 255, 255};
 inline constexpr Color kBad{255, 104, 104, 255};
+inline constexpr Color kGood{82, 214, 128, 255};
 
 inline constexpr int kToolbarHeight = 30;
 inline constexpr int kStatusBarHeight = 22;
