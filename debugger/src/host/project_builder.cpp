@@ -956,10 +956,17 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     if (profile.runtime == pm::AutoMode::Auto) {
         if (options.target == "kr32") {
             // kr32 assembles its runtime inside krld: the .s files are link
-            // inputs, not objects this build compiles.
+            // inputs, not objects this build compiles. The shared display
+            // object and its SYS 60 trampoline are staged beside the C runtime.
             for (const char* name : {"crt0.s", "fileio.s", "eh.s"}) {
                 plan.runtime_inputs.push_back(
                     (paths.sysroot / "kr32" / "lib" / name).generic_string());
+            }
+            for (const char* name : {"display.kro", "display_call.s"}) {
+                const fs::path display = paths.sysroot / "kr32" / "lib" / name;
+                if (fs::exists(display)) {
+                    plan.runtime_inputs.push_back(display.generic_string());
+                }
             }
         } else if (options.target == "kr216") {
             for (const char* name :

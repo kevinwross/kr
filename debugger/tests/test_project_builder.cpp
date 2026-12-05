@@ -99,7 +99,7 @@ host::ToolchainPaths write_fake_toolchain(const TempDir& temp) {
 
     temp.write("toolchain/bin/krc", "fake krc\n");
     temp.write("toolchain/bin/krld", "fake krld\n");
-    for (const char* name : {"crt0.s", "fileio.s", "eh.s", "libkrcrt.kro"}) {
+    for (const char* name : {"crt0.s", "fileio.s", "eh.s", "display.kro", "display_call.s", "libkrcrt.kro"}) {
         temp.write(std::string("toolchain/share/krc/sysroot/kr32/lib/") + name,
                    "");
     }
@@ -344,6 +344,8 @@ KRDBG_TEST(project_plan_selects_the_target_runtime) {
                   lib + "/kr32/lib/crt0.s",
                   lib + "/kr32/lib/fileio.s",
                   lib + "/kr32/lib/eh.s",
+                  lib + "/kr32/lib/display.kro",
+                  lib + "/kr32/lib/display_call.s",
               }));
         CHECK(kr32.library_inputs ==
               std::vector<std::string>({lib + "/kr32/lib/libkrcrt.kro"}));

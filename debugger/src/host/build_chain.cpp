@@ -264,8 +264,19 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             (paths_.sysroot / "kr32" / "lib" / "crt0.s").string(),
             (paths_.sysroot / "kr32" / "lib" / "fileio.s").string(),
             (paths_.sysroot / "kr32" / "lib" / "eh.s").string(),
-            (paths_.sysroot / "kr32" / "lib" / "libkrcrt.kro").string(),
         };
+        // The shared display device: a guest that calls display_* links the
+        // staged display object and its SYS 60 trampoline, the same way the
+        // CMake runtime recipe does. Older prefixes carry neither file.
+        for (const char* name : {"display.kro", "display_call.s"}) {
+            const std::filesystem::path display =
+                paths_.sysroot / "kr32" / "lib" / name;
+            if (std::filesystem::exists(display)) {
+                runtime.push_back(display.string());
+            }
+        }
+        runtime.push_back(
+            (paths_.sysroot / "kr32" / "lib" / "libkrcrt.kro").string());
     }
 
     if (options.target != "kr216") {
