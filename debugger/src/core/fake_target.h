@@ -74,6 +74,9 @@ public:
     bool send_text(std::string_view text) override;
     bool send_click(int row, int col, std::uint16_t buttons) override;
 
+    // Rebuilds the fake grid at a new geometry; used by the DISPLAY pop-out
+    // resize test to stand in for a guest display_set_grid().
+    void set_grid(int rows, int cols);
     void set_char(int row, int col, std::uint16_t code);
     void set_cursor(int row, int col, bool visible = true);
     void clear_input();
@@ -88,6 +91,8 @@ public:
     [[nodiscard]] const TextCursor& cursor() const { return cursor_; }
 
 private:
+    int rows_ = kRows;
+    int cols_ = kCols;
     std::vector<TextCell> cells_;
     TextCursor cursor_{10, 13, true};
     std::vector<int> keys_;

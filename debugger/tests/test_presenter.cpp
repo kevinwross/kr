@@ -20,6 +20,16 @@ krdbg::test::WindowSize& last_created_size() {
     return size;
 }
 
+krdbg::test::WindowSize& last_resized_size() {
+    static krdbg::test::WindowSize size;
+    return size;
+}
+
+int& resize_calls() {
+    static int calls = 0;
+    return calls;
+}
+
 // Mirrors src/platform/null/window.cpp's NullVideoWindow: a create() that takes
 // the title and geometry, a destroy() that invalidates, a present() that keeps
 // no copy, and a poll() whose only events are the ones a test queued.
@@ -45,6 +55,10 @@ public:
         (void)frame;
         (void)fit;
     }
+    void resize_client(int width, int height) override {
+        last_resized_size() = krdbg::test::WindowSize{width, height};
+        ++resize_calls();
+    }
     void set_title(std::string_view title) override { (void)title; }
 
 private:
@@ -62,9 +76,15 @@ void push_video_event(platform::Event event) {
 void clear_video_events() {
     pending_events().clear();
     last_created_size() = WindowSize{};
+    last_resized_size() = WindowSize{};
+    resize_calls() = 0;
 }
 
 WindowSize last_video_window_size() { return last_created_size(); }
+
+WindowSize last_video_window_resize() { return last_resized_size(); }
+
+int video_window_resize_calls() { return resize_calls(); }
 
 } // namespace krdbg::test
 

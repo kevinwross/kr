@@ -434,6 +434,19 @@ public:
         }
     }
 
+    void resize_client(int width, int height) override {
+        if (window_ == nullptr || width <= 0 || height <= 0) {
+            return;
+        }
+        SDL_SetWindowSize(window_, width, height);
+        render_last();
+    }
+
+    void set_resize_unit(int width, int height) override {
+        resize_unit_width_ = std::max(0, width);
+        resize_unit_height_ = std::max(0, height);
+    }
+
 private:
     // Keeps the pop-out client at the presented frame's aspect. The window size
     // includes no border in SDL, so the client size is the window size.
@@ -448,7 +461,10 @@ private:
                               static_cast<double>(frame_height_);
         const ClientSize locked = lock_client_aspect(width, height, aspect);
         const ClientSize snapped =
-            snap_client_to_whole_frames(locked, frame_width_, frame_height_);
+            resize_unit_width_ > 0 && resize_unit_height_ > 0
+                ? snap_client_to_cells(locked, resize_unit_width_,
+                                       resize_unit_height_)
+                : snap_client_to_whole_frames(locked, frame_width_, frame_height_);
         if (snapped.width == width && snapped.height == height) {
             return;
         }
@@ -491,6 +507,8 @@ private:
     int texture_height_ = 0;
     int frame_width_ = 0;
     int frame_height_ = 0;
+    int resize_unit_width_ = 0;
+    int resize_unit_height_ = 0;
     bool fit_ = true;
     bool resizing_ = false;
     std::uint64_t last_frame_number_ = 0;

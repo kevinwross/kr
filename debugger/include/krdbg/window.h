@@ -90,6 +90,12 @@ public:
     [[nodiscard]] virtual bool valid() const = 0;
     virtual bool poll(Event& event) = 0;
     virtual void present(const FramebufferView& frame, bool fit) = 0;
+    // Resizes the client area while keeping the platform's frame decoration.
+    // The surface uses this when a guest grid change updates the natural size.
+    virtual void resize_client(int /*width*/, int /*height*/) {}
+    // Sets the manual-resize step. Text-display pop-outs pass one character
+    // cell; a zero pair keeps the default whole-frame snapping (video pop-outs).
+    virtual void set_resize_unit(int /*width*/, int /*height*/) {}
     virtual void set_title(std::string_view title) = 0;
 };
 

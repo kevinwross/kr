@@ -51,6 +51,29 @@ Event named_key(int key) {
 // A printable key typed in the popped-out VIDEO window reaches the guest through
 // the target's text display, not the COM queue: the same routing the in-surface
 // test covers through handle_event().
+// The DISPLAY pop-out tracks a guest grid change: a display_set_grid() changes
+// the natural client size, so the surface resizes the open pop-out instead of
+// merely stretching the new frame into the old client.
+KRDBG_TEST(surface_display_popout_resizes_when_the_grid_changes) {
+    krdbg::test::clear_video_events();
+    krdbg::test::TestScene scene(true, false, false, true, true, true);
+    (void)scene.render_hash();
+    const krdbg::Rect pop_out = scene.surface->layout().video_pop_out;
+    CHECK(scene.click(center_x(pop_out), center_y(pop_out)));
+    CHECK(scene.surface->display_popped());
+    CHECK_EQ(krdbg::test::video_window_resize_calls(), 0);
+
+    scene.fake_target->display_source().set_grid(30, 80);
+    (void)scene.render_hash();
+
+    const krdbg::Point expected = scene.surface->display_popout_size();
+    CHECK_EQ(krdbg::test::video_window_resize_calls(), 1);
+    const krdbg::test::WindowSize resized =
+        krdbg::test::last_video_window_resize();
+    CHECK_EQ(resized.width, expected.x);
+    CHECK_EQ(resized.height, expected.y);
+}
+
 KRDBG_TEST(surface_video_window_forwards_printable_keys_to_the_text_display) {
     krdbg::test::clear_video_events();
     krdbg::test::TestScene scene(true, false, false, true, true, true);

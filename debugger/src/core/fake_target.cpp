@@ -181,11 +181,22 @@ FakeTextDisplay::FakeTextDisplay()
 }
 
 bool FakeTextDisplay::frame(TextDisplayView& out) const {
-    out.rows = kRows;
-    out.cols = kCols;
+    out.rows = rows_;
+    out.cols = cols_;
     out.cells = std::span<const TextCell>(cells_);
     out.cursor = cursor_;
     return true;
+}
+
+void FakeTextDisplay::set_grid(int rows, int cols) {
+    if (rows <= 0 || cols <= 0) {
+        return;
+    }
+    rows_ = rows;
+    cols_ = cols;
+    cells_.assign(static_cast<std::size_t>(rows_) * static_cast<std::size_t>(cols_),
+                  TextCell{0, kTextForeground, kTextBackground});
+    set_cursor(0, 0, true);
 }
 
 bool FakeTextDisplay::send_key(int key) {
@@ -204,17 +215,17 @@ bool FakeTextDisplay::send_click(int row, int col, std::uint16_t buttons) {
 }
 
 void FakeTextDisplay::set_char(int row, int col, std::uint16_t code) {
-    if (row < 0 || row >= kRows || col < 0 || col >= kCols) {
+    if (row < 0 || row >= rows_ || col < 0 || col >= cols_) {
         return;
     }
-    cells_[static_cast<std::size_t>(row) * static_cast<std::size_t>(kCols) +
+    cells_[static_cast<std::size_t>(row) * static_cast<std::size_t>(cols_) +
            static_cast<std::size_t>(col)]
         .code = code;
 }
 
 void FakeTextDisplay::set_cursor(int row, int col, bool visible) {
-    cursor_.row = std::clamp(row, 0, kRows - 1);
-    cursor_.col = std::clamp(col, 0, kCols - 1);
+    cursor_.row = std::clamp(row, 0, rows_ - 1);
+    cursor_.col = std::clamp(col, 0, cols_ - 1);
     cursor_.visible = visible;
 }
 

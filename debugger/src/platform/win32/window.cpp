@@ -496,6 +496,23 @@ public:
         }
     }
 
+    void resize_client(int width, int height) override {
+        if (hwnd_ == nullptr || width <= 0 || height <= 0) {
+            return;
+        }
+        RECT frame{0, 0, width, height};
+        AdjustWindowRectEx(&frame, GetWindowLongW(hwnd_, GWL_STYLE), FALSE,
+                           GetWindowLongW(hwnd_, GWL_EXSTYLE));
+        SetWindowPos(hwnd_, nullptr, 0, 0, frame.right - frame.left,
+                     frame.bottom - frame.top,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    void set_resize_unit(int width, int height) override {
+        resize_unit_width_ = std::max(0, width);
+        resize_unit_height_ = std::max(0, height);
+    }
+
     void set_title(std::string_view title) override {
         if (hwnd_ != nullptr) {
             const std::wstring wide(title.begin(), title.end());
@@ -603,7 +620,10 @@ private:
         const ClientSize locked =
             lock_client_aspect(client_width, client_height, aspect_);
         const ClientSize snapped =
-            snap_client_to_whole_frames(locked, width_, height_);
+            resize_unit_width_ > 0 && resize_unit_height_ > 0
+                ? snap_client_to_cells(locked, resize_unit_width_,
+                                       resize_unit_height_)
+                : snap_client_to_whole_frames(locked, width_, height_);
         const LONG window_width = snapped.width + border_x_;
         const LONG window_height = snapped.height + border_y_;
         const bool moves_left = edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT ||
@@ -711,6 +731,8 @@ private:
     int stride_ = 0;
     bool fit_ = true;
     double aspect_ = kDefaultPopoutAspect;
+    int resize_unit_width_ = 0;
+    int resize_unit_height_ = 0;
     int border_x_ = 0;
     int border_y_ = 0;
     std::vector<std::uint8_t> pixels_;

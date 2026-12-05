@@ -190,6 +190,28 @@ KRDBG_TEST(aspect_lock_handles_rounding_and_a_bad_aspect) {
     CHECK_EQ(invalid.height, 500);
 }
 
+KRDBG_TEST(pop_out_resize_snaps_to_cells_for_the_text_display) {
+    // A text-display pop-out steps by one character cell: a small drag moves
+    // the client by whole cells instead of rounding back to the next whole
+    // frame. The frame is 100x40 cells of 10x22 px.
+    const krdbg::platform::ClientSize one =
+        krdbg::platform::snap_client_to_cells({1000, 880}, 10, 22);
+    CHECK_EQ(one.width, 1000);
+    CHECK_EQ(one.height, 880);
+    const krdbg::platform::ClientSize slightly_wider =
+        krdbg::platform::snap_client_to_cells({1014, 880}, 10, 22);
+    CHECK_EQ(slightly_wider.width, 1010);
+    CHECK_EQ(slightly_wider.height, 880);
+    const krdbg::platform::ClientSize both_ways =
+        krdbg::platform::snap_client_to_cells({1026, 900}, 10, 22);
+    CHECK_EQ(both_ways.width, 1030);
+    CHECK_EQ(both_ways.height, 902);
+    const krdbg::platform::ClientSize degenerate =
+        krdbg::platform::snap_client_to_cells({0, 0}, 0, 0);
+    CHECK_EQ(degenerate.width, 0);
+    CHECK_EQ(degenerate.height, 0);
+}
+
 KRDBG_TEST(pop_out_resize_snaps_to_whole_frames) {
     // At 150% the 80x30 text display is 960x780; a one-to-one resize is a
     // whole frame, and a drag below it clamps to one frame rather than a

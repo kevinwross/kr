@@ -250,10 +250,12 @@ The two font scales are independent presentation settings:
   never moves a debugger panel, row, status bar or the settings dialog.
 
 The DISPLAY pop-out opens at its natural grid size (cols × display cell width,
-rows × display cell height) as its client area, is aspect-locked after that, and
-snaps a resize to whole-frame multiples so the glyphs are never fractionally
-scaled. Raising the display font scale also enlarges the terminal window instead
-of fitting it back into a fixed 640x480 frame.
+rows × display cell height) as its client area, tracks later guest grid changes
+by resizing to the new natural size, and is aspect-locked after opening. A
+manual resize steps by whole display cells, so dragging changes one or more
+cells at a time; the VIDEO pop-out keeps whole-frame snapping instead. Raising
+the display font scale also enlarges the terminal window instead of fitting it
+back into a fixed 640x480 frame.
 
 ## Current limits and owner-to-confirm items
 

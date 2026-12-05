@@ -7366,6 +7366,8 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 if (display_window &&
                     display_window->create("krdbg display", popout.x,
                                            popout.y)) {
+                    display_window->set_resize_unit(display_cell_width(),
+                                                    display_cell_height());
                     display_popped = true;
                     // The pop-out opens on the current frame even if the next
                     // tick would find the display unchanged.
@@ -8374,6 +8376,14 @@ void DebuggerSurface::Impl::refresh_display_canvas(const TextDisplayView& view) 
     if (geometry) {
         display_canvas = std::make_unique<Canvas>(natural_width, natural_height);
         display_canvas->clear(Color{0, 0, 0, 255});
+        // The pop-out tracks the guest grid: a set_grid from the program (or a
+        // display-font-scale change) changes the natural client size. Without
+        // this the presenter would merely stretch the new frame into the old
+        // window, so the window appeared not to resize.
+        if (display_popped && display_window && display_window->valid()) {
+            display_window->set_resize_unit(cell_width, cell_height);
+            display_window->resize_client(natural_width, natural_height);
+        }
     }
 
     const auto draw_code = [&](int x, int y, std::uint16_t code, Color color) {

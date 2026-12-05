@@ -57,4 +57,21 @@ inline ClientSize snap_client_to_whole_frames(ClientSize size, int frame_width,
     return ClientSize{frame_width * multiple, frame_height * multiple};
 }
 
+// Pins a resized text-display pop-out to whole character cells. The frame is
+// the host-rendered text grid, so cell-sized steps let a drag change one or two
+// cells at a time instead of rounding back until the next whole-frame multiple.
+inline ClientSize snap_client_to_cells(ClientSize size, int cell_width,
+                                       int cell_height) {
+    if (cell_width <= 0 || cell_height <= 0) {
+        return size;
+    }
+    const auto cells = [](int pixels, int cell) {
+        return std::max(1, static_cast<int>(
+                              std::lround(static_cast<double>(pixels) /
+                                          static_cast<double>(cell))));
+    };
+    return ClientSize{cells(size.width, cell_width) * cell_width,
+                      cells(size.height, cell_height) * cell_height};
+}
+
 } // namespace krdbg::platform

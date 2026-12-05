@@ -24,5 +24,9 @@ struct WindowSize {
     int height = 0;
 };
 WindowSize last_video_window_size();
+// The client size last passed to resize_client() by the surface, and how many
+// such calls it made since clear_video_events().
+WindowSize last_video_window_resize();
+int video_window_resize_calls();
 
 } // namespace krdbg::test
