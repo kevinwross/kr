@@ -6,6 +6,7 @@ add_executable(krcm_tests
     unit/test_display_service.cpp
     unit/test_display_surface.cpp
     unit/test_display_text.cpp
+    unit/test_display_parity.cpp
     unit/test_vmcli.cpp
     unit/test_presenter.cpp
     unit/test_surface2.cpp
@@ -25,6 +26,10 @@ endif()
 krc_apply_sanitizers(krcm_tests)
 
 add_test(NAME krcm_tests COMMAND krcm_tests)
+# The cross-VM display parity matrix (display_parity_matrix.h) runs on its own so a
+# binding that drifts names itself instead of hiding in the whole-unit row. The other
+# three rows are the same case table over each VM's guest front end.
+add_test(NAME krcm_display_parity COMMAND krcm_tests "--test-case=display parity:*")
 # The two contract surfaces also run on their own, so a failing row names itself.
 add_test(NAME krcm_vmcli_unit COMMAND krcm_tests "--test-case=vmcli:*")
 add_test(NAME krcm_presenter_unit COMMAND krcm_tests "--test-case=presenter:*")

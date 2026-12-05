@@ -653,11 +653,10 @@ StepResult Machine::execute(const Decoded& d) {
                                         krcm::display::kStatusBadArgument);
                                     return retired;
                                 }
-                            } else if (length != 0u) {
-                                regs_[2] = static_cast<std::uint32_t>(
-                                    krcm::display::kStatusUnknownCommand);
-                                return retired;
                             }
+                            // No-block commands ignore the block registers: a
+                            // caller that leaves a stale R3/R4 still gets the
+                            // command's ordinary answer (display-abi §3).
                             std::uint32_t block[4] = {};
                             for (std::uint32_t word_index = 0; word_index < words;
                                  ++word_index) {

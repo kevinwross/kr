@@ -9,21 +9,21 @@
 [default]
 krc_	1017
 krld_	1
-krcm_	10
+krcm_	11
 kr216_	93
 kr232_	37
-kr32_	69
+kr32_	70
 krdbg_	33
 other	3
-total	1263
+total	1265
 
 [sanitize]
 krc_	1017
 krld_	1
-krcm_	10
+krcm_	11
 kr216_	93
 kr232_	35
-kr32_	69
+kr32_	70
 krdbg_	33
 other	3
-total	1261
+total	1263

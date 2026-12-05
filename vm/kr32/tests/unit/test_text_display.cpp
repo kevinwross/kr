@@ -7,6 +7,8 @@
 
 #include "doctest.h"
 
+#include "display_parity_matrix.h"
+
 #include "krcm/display/display_abi.h"
 #include "kr32/core/machine.h"
 #include "kr32/isa/encoding.h"
@@ -14,7 +16,9 @@
 
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <string>
+#include <vector>
 
 using kr32::core::Machine;
 using kr32::isa::Encoded;
@@ -390,4 +394,97 @@ TEST_CASE("kr32 display: reset returns the device to its boot state") {
     CHECK(!harness.host.display().editor_active());
     CHECK(harness.signed_result(command(Command::GetKey)) == -2);
     CHECK(harness.signed_result(command(Command::GetClick), kBlock, 12) == -2);
+}
+
+// The cross-VM display parity matrix (krcm/tests/unit/display_parity_matrix.h) over the
+// kr32 guest binding: the same case table the other VMs' suites run, driven through SYS 60
+// with the canonical 32-bit block. A case that fails here names the kr32 front end.
+namespace {
+
+class ParityBinding final : public display_parity::Binding {
+public:
+    ParityBinding() { reset(); }
+
+    void reset() override { harness_ = std::make_unique<Harness>(); }
+
+    [[nodiscard]] krcm::display::TextDisplay& display() override {
+        return harness_->host.display();
+    }
+
+    bool write_guest(std::uint32_t address, const void* data, std::size_t size) override {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        for (std::size_t index = 0; index < size; ++index) {
+            if (!harness_->machine.write8(address + static_cast<std::uint32_t>(index),
+                                          bytes[index])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    bool read_guest(std::uint32_t address, void* data, std::size_t size) override {
+        auto* bytes = static_cast<std::uint8_t*>(data);
+        for (std::size_t index = 0; index < size; ++index) {
+            if (!harness_->machine.read8(address + static_cast<std::uint32_t>(index),
+                                         bytes[index])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::int32_t execute(Command command, const std::vector<std::uint32_t>& fields,
+                         std::vector<std::uint32_t>* out) override {
+        const std::uint32_t words =
+            krcm::display::DisplayService::required_words(command);
+        for (std::size_t index = 0; index < fields.size() && index < words; ++index) {
+            (void)harness_->machine.write32(
+                kBlock + static_cast<std::uint32_t>(index) * 4u, fields[index]);
+        }
+        const std::int32_t status =
+            harness_->signed_result(static_cast<std::uint32_t>(command), kBlock, words * 4u);
+        if (out != nullptr) {
+            out->assign(words, 0);
+            for (std::size_t index = 0; index < out->size(); ++index) {
+                std::uint32_t word = 0;
+                (void)harness_->machine.read32(
+                    kBlock + static_cast<std::uint32_t>(index) * 4u, word);
+                (*out)[index] = word;
+            }
+        }
+        return status;
+    }
+
+    std::int32_t execute_raw(Command command, std::uint32_t block_address,
+                             std::uint32_t block_length) override {
+        return harness_->signed_result(static_cast<std::uint32_t>(command), block_address,
+                                       block_length);
+    }
+
+    [[nodiscard]] std::uint32_t block_address() const override { return kBlock; }
+    [[nodiscard]] std::uint32_t buffer_address() const override { return kBuffer; }
+    [[nodiscard]] std::uint32_t string_address() const override { return kString; }
+    [[nodiscard]] std::uint32_t block_bytes(Command command) const override {
+        return krcm::display::DisplayService::required_words(command) * 4u;
+    }
+    [[nodiscard]] bool wide_block() const override { return true; }
+
+private:
+    std::unique_ptr<Harness> harness_;
+};
+
+}  // namespace
+
+TEST_CASE("display parity: the kr32 binding") {
+    for (const auto& test : display_parity::all_cases()) {
+        ParityBinding binding;
+        const display_parity::Outcome outcome = display_parity::run_case(binding, test);
+        std::string failures;
+        for (const std::string& message : outcome.messages) {
+            failures += "\n  - ";
+            failures += message;
+        }
+        CHECK_MESSAGE(outcome.failures() == 0,
+                      "display parity case '" << std::string(test.name) << "' failed:"
+                                              << failures);
+    }
 }

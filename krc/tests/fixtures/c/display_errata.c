@@ -1,8 +1,9 @@
 /*
- * Cross-VM contract checks for the display ABI's C-level edge rules
- * (krcm/docs/display-abi.md §5.2 and §8.1). One source is built for kr32, kr216
- * and kr232, so a status that drifted on one machine fails that machine's row.
- * Returns the number of failed checks, so the executed row asserts exit 0.
+ * Cross-VM contract checks for the display ABI's C-level and guest-API rules
+ * (krcm/docs/display-abi.md §5.2, §6 and §8.1). One source is built for kr32,
+ * kr216 and kr232, so a status or behaviour that drifted on one machine fails
+ * that machine's row. Returns the number of failed checks, so the executed row
+ * asserts exit 0.
  *
  * The #if guards cover only values the 16-bit VM's C type system makes
  * inexpressible: on kr216 `int` is 16 bits, so no code above 0xFFFF, capacity
@@ -22,6 +23,7 @@ int main(void) {
     struct display_grid grid;
     struct display_cursor_info before;
     struct display_cursor_info after;
+    struct display_cursor_info shown;
     char line[16];
     int row = 0;
     int column = 0;
@@ -38,6 +40,19 @@ int main(void) {
     /* Optional output pointers may be NULL and the call still answers its command. */
     check(display_get_color(0, 0) == DISPLAY_OK);
     check(display_get_click(0, 0, 0) == DISPLAY_NOT_READY);
+
+    /* CURSOR: the wrapper maps any non-zero visibility to 1, and GET_CURSOR reads the
+       stored flag back, on every machine. */
+    shown.row = 0;
+    shown.col = 0;
+    shown.visible = 7;
+    check(display_cursor(&shown) == DISPLAY_OK);
+    check(display_get_cursor(&shown) == DISPLAY_OK);
+    check(shown.visible == 1);
+    shown.visible = 0;
+    check(display_cursor(&shown) == DISPLAY_OK);
+    check(display_get_cursor(&shown) == DISPLAY_OK);
+    check(shown.visible == 0);
 
     /* PUT_CHAR: an out-of-range code is -1 on every machine and does not move the cursor. */
     check(display_get_cursor(&before) == DISPLAY_OK);
@@ -62,10 +77,25 @@ int main(void) {
 #if !defined(__kr216__)
     check(display_read_line(line, 0x10000, 0) == DISPLAY_BAD_ARGUMENT);
 #endif
+    /* READ_LINE_PREFILL: a seed that fills the buffer or carries a non-printable byte is
+       rejected without arming. A host with a closed source reports end-of-input first, so
+       both answers are the family contract here; the valid poll below is the arming proof. */
+    poll = display_read_line(line, 3, "abc");
+    check(poll == DISPLAY_BAD_ARGUMENT || poll == DISPLAY_END_OF_INPUT);
+    poll = display_read_line(line, 4, "a\x01");
+    check(poll == DISPLAY_BAD_ARGUMENT || poll == DISPLAY_END_OF_INPUT);
     poll = display_read_line(line, (int)sizeof line, 0);
     check(poll == DISPLAY_NOT_READY || poll == DISPLAY_END_OF_INPUT);
 
-    /* The in-tree hosts resize freely, so a valid SET_GRID is applied and never -5. */
+    /* The grid: a valid SET_GRID is applied on every in-tree host (they resize freely, so a
+       valid request is never GRID_FIXED), INFO reads the new geometry back, and the lock
+       request is accepted. */
+    check(display_set_grid(30, 80, 0) == DISPLAY_OK);
+    check(display_get_grid(&grid) == DISPLAY_OK);
+    check(grid.rows == 30 && grid.cols == 80);
+    check(display_set_grid(20, 40, 1) == DISPLAY_OK);
+    check(display_get_grid(&grid) == DISPLAY_OK);
+    check(grid.rows == 20 && grid.cols == 40);
     check(display_set_grid(30, 80, 0) == DISPLAY_OK);
     check(display_get_grid(&grid) == DISPLAY_OK);
     check(grid.rows == 30 && grid.cols == 80);

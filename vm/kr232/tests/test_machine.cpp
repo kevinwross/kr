@@ -1,9 +1,15 @@
 #include "harness.h"
 
+#include "../../../krcm/tests/unit/display_parity_matrix.h"
+
 #include <kr232/machine.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
+#include <string>
+#include <vector>
 
 using kr232::Machine;
 using kr232::Stop;
@@ -497,6 +503,27 @@ TEST_CASE(sys_write_sends_guest_bytes_to_the_display) {
     CHECK(refusal.machine.display().cell(0, 0).code == 0);
 }
 
+TEST_CASE(no_block_display_commands_ignore_the_block_registers) {
+    // CLEAR and GET_KEY carry no block. A caller that leaves R3/R4 stale still
+    // gets the command's ordinary answer instead of an unknown-command refusal.
+    Program clear{0x73};
+    clear.machine.set_reg(7, 5);
+    clear.machine.set_reg(2, 1);  // CLEAR
+    clear.machine.set_reg(3, 0x2000);
+    clear.machine.set_reg(4, 16);
+    (void)clear.machine.step();
+    CHECK(clear.machine.reg(2) == 0u);
+
+    Program key{0x73};
+    key.machine.display().push_text("x");
+    key.machine.set_reg(7, 5);
+    key.machine.set_reg(2, 8);  // GET_KEY
+    key.machine.set_reg(3, 0x2000);
+    key.machine.set_reg(4, 16);
+    (void)key.machine.step();
+    CHECK(key.machine.reg(2) == static_cast<std::uint32_t>('x'));
+}
+
 TEST_CASE(the_display_grid_fixed_status_comes_from_the_host_policy) {
     // SYS 5 SET_GRID: R2 = command 10, R3 = the three-word block, R4 = 12.
     Program program{0x73};  // sys
@@ -666,5 +693,112 @@ TEST_CASE(a_shift_by_an_immediate_selects_its_own_direction) {
         CHECK(program.machine.step().stop == Stop::Retired);
         CHECK(program.machine.step().stop == Stop::Retired);
         CHECK(program.machine.reg(7) == shift.expected);
+    }
+}
+
+// The cross-VM display parity matrix (krcm/tests/unit/display_parity_matrix.h) over the
+// kr232 SYS 5 binding: the shared case table the other VMs' suites run, driven through
+// SYS 5 with the canonical 32-bit block, so a case that fails here names the kr232 front
+// end rather than a VM-specific reading of a family rule.
+namespace {
+
+using krcm::display::Command;
+
+class ParityBinding final : public display_parity::Binding {
+public:
+    ParityBinding() { reset(); }
+
+    void reset() override {
+        machine_ = std::make_unique<Machine>(0x10000);
+        (void)machine_->memory().write8(0x1000, 0x73);  // SYS
+        machine_->set_sp(0x8000);
+        machine_->set_pc(0x1000);
+    }
+
+    [[nodiscard]] krcm::display::TextDisplay& display() override {
+        return machine_->display();
+    }
+
+    bool write_guest(std::uint32_t address, const void* data, std::size_t size) override {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        for (std::size_t index = 0; index < size; ++index) {
+            if (machine_->memory().write8(address + static_cast<std::uint32_t>(index),
+                                          bytes[index]) != kr232::Access::Ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+    bool read_guest(std::uint32_t address, void* data, std::size_t size) override {
+        auto* bytes = static_cast<std::uint8_t*>(data);
+        for (std::size_t index = 0; index < size; ++index) {
+            if (machine_->memory().read8(address + static_cast<std::uint32_t>(index),
+                                         bytes[index]) != kr232::Access::Ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::int32_t execute(Command command, const std::vector<std::uint32_t>& fields,
+                         std::vector<std::uint32_t>* out) override {
+        const std::uint32_t words =
+            krcm::display::DisplayService::required_words(command);
+        for (std::size_t index = 0; index < fields.size() && index < words; ++index) {
+            (void)machine_->memory().write32(
+                kBlock + static_cast<std::uint32_t>(index) * 4u, fields[index]);
+        }
+        const std::int32_t status =
+            execute_raw(command, kBlock, words * 4u);
+        if (out != nullptr) {
+            out->assign(words, 0);
+            for (std::size_t index = 0; index < out->size(); ++index) {
+                std::uint32_t word = 0;
+                (void)machine_->memory().read32(
+                    kBlock + static_cast<std::uint32_t>(index) * 4u, word);
+                (*out)[index] = word;
+            }
+        }
+        return status;
+    }
+
+    std::int32_t execute_raw(Command command, std::uint32_t block_address,
+                             std::uint32_t block_length) override {
+        machine_->set_pc(0x1000);
+        machine_->set_reg(7, 5);
+        machine_->set_reg(2, static_cast<std::uint32_t>(command));
+        machine_->set_reg(3, block_address);
+        machine_->set_reg(4, block_length);
+        (void)machine_->step();
+        return static_cast<std::int32_t>(machine_->reg(2));
+    }
+
+    [[nodiscard]] std::uint32_t block_address() const override { return kBlock; }
+    [[nodiscard]] std::uint32_t buffer_address() const override { return kBuffer; }
+    [[nodiscard]] std::uint32_t string_address() const override { return kString; }
+    [[nodiscard]] std::uint32_t block_bytes(Command command) const override {
+        return krcm::display::DisplayService::required_words(command) * 4u;
+    }
+    [[nodiscard]] bool wide_block() const override { return true; }
+
+private:
+    static constexpr std::uint32_t kBlock = 0x2000;
+    static constexpr std::uint32_t kBuffer = 0x3000;
+    static constexpr std::uint32_t kString = 0x4000;
+    std::unique_ptr<Machine> machine_;
+};
+
+}  // namespace
+
+TEST_CASE(the_display_parity_matrix_passes_on_the_kr232_binding) {
+    for (const auto& parity_case : display_parity::all_cases()) {
+        ParityBinding binding;
+        const display_parity::Outcome outcome =
+            display_parity::run_case(binding, parity_case);
+        for (const std::string& message : outcome.messages) {
+            std::fprintf(stderr, "FAIL display parity '%s': %s\n", parity_case.name,
+                         message.c_str());
+        }
+        CHECK(outcome.ok());
     }
 }

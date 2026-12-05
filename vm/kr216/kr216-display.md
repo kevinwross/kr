@@ -47,8 +47,10 @@ leaves out:
 
 `TextDisplay::clear()` paints every cell with the *current* colours and code 0 and leaves the
 cursor alone. It is the CLEAR command. `reset()` is the device reset: it restores the
-construction colours and geometry, homes and shows the cursor, clears the screen, and drops
-the key queue, click queue, line editor, any completed line and the input-closed state.
+construction colours, homes and shows the cursor, clears the screen, and drops the key queue,
+click queue, line editor, any completed line and the input-closed state. The grid geometry is
+host-owned and survives a reset: a front end replaces the display when it wants the
+construction size back, and the guest reads the current size with `INFO`.
 
 The screen scrolls one row when a write advances past the last row: rows 1..N-1 move up,
 the bottom row is filled with code 0 in the current colours, and the cursor stays on the
@@ -340,12 +342,13 @@ are unaffected:
 - **New host, old image.** The image never executes SYS 5, so nothing changes. An image that
   did execute SYS 5 on an ISA 1.0 host was already trapping; on the new host it now gets a
   device answer. Call numbers 6 and above still trap.
-- **Version field.** `INFO` word 0 is the ABI version, 2 for this document. A new command, a
+- **Version field.** `INFO` word 0 is the ABI version, 3 for this document. A new command, a
   changed block layout or a changed status value takes the next version; a guest MUST compare
   the version and MUST NOT use a layout or status it does not know. Adding key codes and cell
-  codes is compatible and does not change the version. Version 2 adds `DISPLAY_END_OF_INPUT`
-  and the input-close rule of §5.1; a version 1 guest that reads input must treat any negative
-  answer as "no input", because it has no name for `-4`.
+  codes is compatible and does not change the version. Version 2 added `DISPLAY_END_OF_INPUT`
+  and the input-close rule of §5.1; version 3 adds `SET_GRID`, `CLEAR_CELLS`, `CLEAR_TO_EOL`,
+  `GET_CURSOR`, `READ_LINE_PREFILL` and `DISPLAY_GRID_FIXED`. A version 1 guest that reads
+  input must treat any negative answer as "no input", because it has no name for `-4`.
 
 Adoption into the frozen ISA takes the next `kr216-isa.md` revision: record SYS 5 in §13 and
 change "5 and above" to "6 and above" in §15.13, citing this document.
@@ -495,6 +498,11 @@ bytes.
   `test_display_surface.cpp` and `test_display_service.cpp` cover the device, the framebuffer
   core and the dispatcher, including the canonical marshalling, `close_input()` and the `-4`
   statuses.
+- The cross-VM parity matrix (`krcm/tests/unit/display_parity_matrix.h`, cited by
+  `..\krcm\docs\display-abi.md` §7.2) runs the same named cases over every binding; the kr216
+  run is inside `tests/display_test.cpp` (row `kr216_display`) and marshals the canonical
+  block into the 16-bit layout of §4, so a kr216 drift fails the case that names the family
+  rule.
 - `tests/display_test.cpp` (kr216, host) covers the SYS 5 front end: defaults through
   `MachineOptions`, `INFO`, colour round-trips, `PUT_CHAR`/`PUT_STRING` wrapping and control
   codes, the cursor, every bad-block/bad-pointer path, the key and click queues, the line

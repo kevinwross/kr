@@ -8,8 +8,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <memory>
 #include <string>
+#include <vector>
 
+#include "display_parity_matrix.h"
 #include "krcm/display/display_abi.h"
 #include "kr216/machine.h"
 
@@ -647,6 +650,140 @@ void test_console_remains_the_debug_serial() {
     check(h.machine.console_output() == "dbg", "a display write does not touch the console");
 }
 
+// The cross-VM display parity matrix (krcm/tests/unit/display_parity_matrix.h) over the
+// kr216 SYS 5 binding: the canonical fields are marshalled into the 16-bit block layout of
+// kr216-display.md §4, so a case that fails here names the kr216 front end rather than a
+// VM-specific reading of a family rule.
+using krcm::display::Command;
+
+class ParityBinding final : public display_parity::Binding {
+public:
+    ParityBinding() { reset(); }
+
+    void reset() override { harness_ = std::make_unique<Harness>(); }
+
+    [[nodiscard]] krcm::display::TextDisplay& display() override {
+        return harness_->machine.display();
+    }
+
+    bool write_guest(std::uint32_t address, const void* data, std::size_t size) override {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        for (std::size_t index = 0; index < size; ++index) {
+            harness_->machine.write_memory(
+                static_cast<std::uint16_t>(address + index), bytes[index]);
+        }
+        return true;
+    }
+    bool read_guest(std::uint32_t address, void* data, std::size_t size) override {
+        auto* bytes = static_cast<std::uint8_t*>(data);
+        for (std::size_t index = 0; index < size; ++index) {
+            bytes[index] = harness_->machine.read_memory(
+                static_cast<std::uint16_t>(address + index));
+        }
+        return true;
+    }
+
+    std::int32_t execute(Command command, const std::vector<std::uint32_t>& fields,
+                         std::vector<std::uint32_t>* out) override;
+    std::int32_t execute_raw(Command command, std::uint32_t block_address,
+                             std::uint32_t block_length) override {
+        return harness_->call(static_cast<std::uint16_t>(command),
+                              static_cast<std::uint16_t>(block_address),
+                              static_cast<std::uint16_t>(block_length));
+    }
+
+    [[nodiscard]] std::uint32_t block_address() const override { return kBlock; }
+    [[nodiscard]] std::uint32_t buffer_address() const override { return kBuffer; }
+    [[nodiscard]] std::uint32_t string_address() const override { return kString; }
+    [[nodiscard]] std::uint32_t block_bytes(Command command) const override;
+    [[nodiscard]] bool wide_block() const override { return false; }
+
+private:
+    std::unique_ptr<Harness> harness_;
+};
+
+std::uint32_t ParityBinding::block_bytes(Command command) const {
+    switch (command) {
+        case Command::Info:
+        case Command::SetColor:
+        case Command::GetColor:
+            return 8;
+        case Command::Clear:
+        case Command::GetKey:
+        case Command::ClearToEol:
+            return 0;
+        case Command::PutChar:
+        case Command::ClearCells:
+            return 2;
+        case Command::PutString:
+        case Command::ReadLine:
+            return 4;
+        case Command::Cursor:
+        case Command::GetClick:
+        case Command::SetGrid:
+        case Command::GetCursor:
+        case Command::ReadLinePrefill:
+            return 6;
+    }
+    return 6;
+}
+
+std::int32_t ParityBinding::execute(Command command,
+                                    const std::vector<std::uint32_t>& fields,
+                                    std::vector<std::uint32_t>* out) {
+    const std::uint32_t bytes = block_bytes(command);
+    const std::size_t words = bytes / 2u;
+    std::vector<std::uint16_t> block(words, 0);
+    if (command == Command::SetColor) {
+        for (std::size_t index = 0; index < fields.size() && index < 2; ++index) {
+            block[index * 2] = static_cast<std::uint16_t>(fields[index] & 0xFFFFu);
+            block[index * 2 + 1] = static_cast<std::uint16_t>(fields[index] >> 16);
+        }
+    } else {
+        for (std::size_t index = 0; index < fields.size() && index < words; ++index) {
+            block[index] = static_cast<std::uint16_t>(fields[index] & 0xFFFFu);
+        }
+    }
+    for (std::size_t index = 0; index < words; ++index) {
+        harness_->machine.write_memory_word(static_cast<std::uint16_t>(kBlock + index * 2u),
+                                            block[index]);
+    }
+    const std::int32_t status = harness_->call(static_cast<std::uint16_t>(command), kBlock,
+                                               static_cast<std::uint16_t>(bytes));
+    if (out != nullptr) {
+        out->assign(krcm::display::DisplayService::required_words(command), 0);
+        std::vector<std::uint16_t> result(words, 0);
+        for (std::size_t index = 0; index < words; ++index) {
+            result[index] = harness_->machine.read_memory_word(
+                static_cast<std::uint16_t>(kBlock + index * 2u));
+        }
+        if (command == Command::GetColor) {
+            (*out)[0] = static_cast<std::uint32_t>(result[0]) |
+                        (static_cast<std::uint32_t>(result[1]) << 16);
+            (*out)[1] = static_cast<std::uint32_t>(result[2]) |
+                        (static_cast<std::uint32_t>(result[3]) << 16);
+        } else {
+            for (std::size_t index = 0; index < out->size() && index < words; ++index) {
+                (*out)[index] = result[index];
+            }
+        }
+    }
+    return status;
+}
+
+void test_parity_matrix() {
+    for (const auto& parity_case : display_parity::all_cases()) {
+        ParityBinding binding;
+        const display_parity::Outcome outcome =
+            display_parity::run_case(binding, parity_case);
+        for (const std::string& message : outcome.messages) {
+            std::fprintf(stderr, "FAIL display parity '%s': %s\n", parity_case.name,
+                         message.c_str());
+        }
+        check(outcome.ok(), parity_case.name);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -667,6 +804,7 @@ int main() {
     test_reset();
     test_display_input_refill();
     test_console_remains_the_debug_serial();
+    test_parity_matrix();
 
     if (failures != 0) {
         std::fprintf(stderr, "display_test: %d failure(s)\n", failures);

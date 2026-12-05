@@ -21,6 +21,10 @@ add_test(NAME kr216_machine COMMAND kr216_machine_test)
 
 add_executable(kr216_display_test display_test.cpp)
 target_link_libraries(kr216_display_test PRIVATE kr216_core kr216_warnings)
+# The cross-VM display parity matrix header (display_parity_matrix.h) lives with the shared
+# host library's tests; every VM suite compiles the one copy.
+target_include_directories(kr216_display_test PRIVATE
+    "${PROJECT_SOURCE_DIR}/../../krcm/tests/unit")
 add_test(NAME kr216_display COMMAND kr216_display_test)
 
 add_executable(kr216_image_test image_test.cpp)

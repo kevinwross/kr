@@ -195,6 +195,11 @@ yet" forever); kr32 closes the source for a headless scripted run and reports `-
   and covers INFO, output, colours, cursor, grid, erase, the line editor, key/click
   queues, unknown-command and bad-block statuses, the scripted source and end of input,
   and reset.
+- `vm/kr32/tests/unit/test_text_display.cpp` also runs the cross-VM parity matrix
+  (`krcm/tests/unit/display_parity_matrix.h`, `../../krcm/docs/display-abi.md` §7.2) over the
+  kr32 binding; its row is `kr32_display_parity`. The same named cases run on the reference
+  service binding (`krcm_display_parity`), kr216 (`kr216_display`) and kr232 (`kr232_unit`),
+  so a binding that drifts fails the case that names the family rule.
 - `vm/kr32/tests/unit/test_adapter_display.cpp` loads guest images through the krdbg
   adapter (`kr32 dbg`'s front end): the adapter exposes a DISPLAY view with ABI geometry,
   a loaded guest's canonical-block calls reach the same `TextDisplay`, the view's

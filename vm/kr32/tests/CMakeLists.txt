@@ -30,6 +30,12 @@ add_executable(kr32_tests ${KR32_TEST_SOURCES})
 add_test(NAME kr32_keyboard_encoding
     COMMAND kr32_tests "-tc=kr32: keyboard*")
 
+# The cross-VM display parity matrix over the kr32 SYS 60 binding: the same case table
+# runs on kr216 and kr232 and on krcm's reference service binding (display_parity_matrix.h).
+add_test(NAME kr32_display_parity
+    COMMAND kr32_tests "-tc=display parity:*")
+set_tests_properties(kr32_display_parity PROPERTIES LABELS "unit")
+
 target_link_libraries(kr32_tests PRIVATE
     kr32_core
     kr32_dis
@@ -49,7 +55,8 @@ target_compile_definitions(kr32_tests PRIVATE
 target_include_directories(kr32_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
 target_include_directories(kr32_tests PRIVATE
     "${PROJECT_SOURCE_DIR}/src"
-    "${PROJECT_SOURCE_DIR}/src/adapter")
+    "${PROJECT_SOURCE_DIR}/src/adapter"
+    "${PROJECT_SOURCE_DIR}/../../krcm/tests/unit")
 target_compile_features(kr32_tests PRIVATE cxx_std_20)
 
 # doctest 2.4.11 includes <ciso646>, which libstdc++ 15 flags with #warning.

@@ -284,7 +284,7 @@ if(TARGET krc)
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr232Image.cmake)
         set_tests_properties(krc_kr232_wrong_frame PROPERTIES WILL_FAIL TRUE)
 
-        # The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §8.1): the
+        # The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §6, §8.1): the
         # same fixture is built for kr32, kr216 and kr232 and returns its failed-check
         # count, so a status that drifts on one machine fails that machine's row.
         add_test(NAME krc_run_display_errata_kr232
@@ -1590,7 +1590,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_global_scalar_conversion
                     -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
-        # The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §8.1): the
+        # The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §6, §8.1): the
         # same fixture is built for kr32, kr216 and kr232 and returns its failed-check
         # count, so a status that drifts on one machine fails that machine's row.
         add_test(NAME krc_run_display_errata_kr216
@@ -9686,7 +9686,7 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         DEPENDS krc_link_kr32_display)
 endif()
 
-# The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §8.1): the same
+# The cross-VM display ABI edge rules (krcm/docs/display-abi.md §5.2, §6, §8.1): the same
 # fixture is built for kr32, kr216 and kr232 and returns its failed-check count, so a
 # status that drifts on one machine fails that machine's row.
 add_test(NAME krc_link_display_errata_kr32

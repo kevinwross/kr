@@ -359,6 +359,30 @@ The package carries no font: a consumer supplies one. The shared host presenter
 (`krcm::presenter`, ADR 0074) is that consumer for the VMs and owns the font asset, its
 licence and its provenance; the no-font rule here still holds for `krcm::display` itself.
 
+### 7.2 Cross-VM parity matrix
+
+One behavioural table — [`tests/unit/display_parity_matrix.h`](../tests/unit/display_parity_matrix.h)
+— defines the family behaviour a guest binding must deliver, as a list of named cases over a
+`display_parity::Binding`: line editor (arming, echo, editing keys, prefill, capacity, Escape),
+end of input (`-4`, the draft and completed-line rules, queued keys, validation),
+keys (ordering and code identity), clicks (row/column/buttons, ordering, out-of-grid
+pass-through) and the grid (`INFO`, `SET_GRID` resize and lock, cursor clamping, editor
+cancellation, `DISPLAY_GRID_FIXED`, host resize visibility). Each case asserts the shared
+`TextDisplay` state and the binding's statuses, so it is the whole guest-visible contract,
+not one VM's reading of it.
+
+The same table runs on four bindings. `krcm/tests/unit/test_display_parity.cpp` runs it on the
+reference service binding (canonical 32-bit block over a flat guest memory) as the row
+`krcm_display_parity`; `kr32` runs it over SYS 60 (`kr32_display_parity`), `kr216` over its
+16-bit SYS 5 marshalling (`kr216_display`) and `kr232` over SYS 5 (`kr232_unit`). A change to a
+family rule is one edit to the table, and a VM whose front end drifts fails at the case that
+names the rule rather than in its own private copy of the test.
+
+Host policy hooks the ABI leaves to the front end are exercised on the shared device: the
+matrix turns `TextDisplay::set_grid_fixed` on to check `DISPLAY_GRID_FIXED`, and calls
+`TextDisplay::resize` directly to stand in for a platform-window resize. What a presenter does
+with the lock and the window is outside this ABI and is tested with the presenter.
+
 ## 8. Guest library
 
 ```c
