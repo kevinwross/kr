@@ -174,8 +174,10 @@ VM without touching the dialog.
   affects the next load, not an already-loaded image.
 - The kr232 COM panel reports the console's real RX/TX/OVERRUN bits; the guest
   console has no output-side status bit, so TX is constant.
-- **No DISPLAY tab yet.** The kr232 machine's shared text terminal is not exposed
-  by the adapter; `text_display()` is null and the tab is hidden.
+- **DISPLAY is available.** The adapter exposes the machine's shared text terminal
+  through `ITextDisplay`: the DISPLAY tab renders the grid and cursor, forwards
+  printable keys, paste, editor keys and cell clicks with guest focus, and the
+  pop-out follows the display font scale and grid resizing rules.
 - The milestone and gate state is `implementation.md` §8.2. When a task is still
   open, this page describes only what the build does today.
 

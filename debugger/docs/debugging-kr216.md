@@ -169,8 +169,10 @@ kr232 and is what the fixtures' tests do.
 - **No video.** kr216 has no framebuffer device; the adapter reports
   `has_framebuffer = false`. Video parity with kr232 is out of scope for this
   adapter.
-- **No DISPLAY tab yet.** The kr216 machine's shared text terminal is not exposed
-  by the adapter; `text_display()` is null and the tab is hidden.
+- **DISPLAY is available.** The adapter exposes the machine's shared text terminal
+  through `ITextDisplay`: the DISPLAY tab renders the grid and cursor and forwards
+  printable keys, paste, editor keys and cell clicks with guest focus. The pop-out
+  follows the display font scale and grid resizing rules.
 - **The fixture images are `-O0`.** Named locals live in their frame slots at
   every source line. `-O1`/`-O2` use the target-independent promotion policy and
   can leave a variable without a home slot; no kr216 `P`/register-location
