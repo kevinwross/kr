@@ -280,6 +280,32 @@ KRDBG_TEST(session_breakpoints_disable_and_run_to) {
     CHECK(scene.session->breakpoints().empty());
 }
 
+KRDBG_TEST(session_line_breakpoint_arms_every_cloned_location) {
+    // The compiler emits one copy of a member function per derived type; each
+    // copy repeats the source line. A line breakpoint must arm at every record,
+    // not only the first, or only the clone the compiler happened to emit first
+    // can ever stop.
+    auto target = std::make_unique<FakeTarget>();
+    FakeTarget* raw = target.get();
+    krdbg::DebugInfo info = krdbg::make_fake_debug_info();
+    // A second function range repeating the same source line, like a compiler
+    // clone for another derived type.
+    info.functions.push_back(
+        krdbg::FunctionInfo{"main_clone", "main_clone", 0x1028, 0x1030, 1, 6});
+    info.lines.push_back(krdbg::LineInfo{0x1028, 1, 6, 0});
+    const std::unique_ptr<DebugSession> session = std::make_unique<DebugSession>(
+        std::move(target), std::optional<krdbg::DebugInfo>{info},
+        std::function<bool(krdbg::IDebugTarget&, std::string&)>{});
+    const BreakpointId id = session->add_line_breakpoint("main.c", 6);
+    CHECK(id != krdbg::kInvalidBreakpoint);
+    CHECK_EQ(session->breakpoints().front().address, 0x1008U);
+    CHECK(raw->set_pc(0x1028));
+    const StopResult result = session->run(1);
+    CHECK_EQ(result.kind, StopKind::Retired);
+    CHECK_EQ(result.message, "breakpoint");
+    CHECK_EQ(raw->pc(), 0x1028U);
+}
+
 KRDBG_TEST(session_call_stack_and_frame_selection) {
     Scene scene;
     CHECK(scene.target_->set_pc(0x1008));

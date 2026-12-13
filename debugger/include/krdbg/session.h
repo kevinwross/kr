@@ -30,7 +30,11 @@ inline constexpr BreakpointId kInvalidBreakpoint = 0;
 struct BreakpointView {
     BreakpointId id = kInvalidBreakpoint;
     bool enabled = true;
-    std::uint64_t address = 0;   // valid when has_line is false
+    std::uint64_t address = 0;   // first location; valid when resolved
+    // Every location a line breakpoint armed. Cloned C++ functions repeat one
+    // source line, and all copies stop the session; `address` stays the first
+    // for the single-address UI and DAP breakpoint response.
+    std::vector<std::uint64_t> addresses;
     bool has_line = false;
     std::string file;
     int line = 0;

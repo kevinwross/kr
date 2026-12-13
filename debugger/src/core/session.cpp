@@ -96,6 +96,10 @@ struct DebugSession::Impl {
         bool has_line = false;
         bool resolved = false;
         bool temporary = false;
+        // A source line can have several records: cloned C++ functions emit one
+        // copy per derived type, and every copy executes the same line. The
+        // breakpoint must arm at all of them; `address` is the first for the UI.
+        std::vector<std::uint64_t> addresses;
         std::uint64_t address = 0;
         std::string file;
         int line = 0;
@@ -148,18 +152,41 @@ struct DebugSession::Impl {
     void resolve(Breakpoint& breakpoint) const {
         breakpoint.resolved = false;
         breakpoint.address = 0;
+        breakpoint.addresses.clear();
         const DebugInfo& debug = info.has_value() ? *info : empty_info;
         const SourceFile* source = detail::find_source(debug, breakpoint.file);
         if (source == nullptr) {
             return;
         }
+        // One location per function: a cloned function repeats the line in each
+        // copy, but a single function can also have several line records for one
+        // statement. Stopping on the first record of the function is the line
+        // breakpoint contract; arming every record would make a step re-trigger
+        // the same source line.
+        std::vector<const FunctionInfo*> seen_functions;
+        bool seen_functionless = false;
         for (const LineInfo& line : debug.lines) {
-            if (line.source == source->id &&
-                line.line == static_cast<std::uint32_t>(breakpoint.line)) {
-                breakpoint.address = line.address;
-                breakpoint.resolved = true;
-                return;
+            if (line.source != source->id ||
+                line.line != static_cast<std::uint32_t>(breakpoint.line)) {
+                continue;
             }
+            const FunctionInfo* function =
+                detail::find_function(debug, line.address);
+            if (function == nullptr) {
+                if (seen_functionless) continue;
+                seen_functionless = true;
+            } else {
+                if (std::find(seen_functions.begin(), seen_functions.end(),
+                              function) != seen_functions.end()) {
+                    continue;
+                }
+                seen_functions.push_back(function);
+            }
+            breakpoint.addresses.push_back(line.address);
+        }
+        if (!breakpoint.addresses.empty()) {
+            breakpoint.address = breakpoint.addresses.front();
+            breakpoint.resolved = true;
         }
     }
 
@@ -188,7 +215,10 @@ struct DebugSession::Impl {
                 continue;
             }
             if (breakpoint.has_line) {
-                if (breakpoint.resolved && breakpoint.address == pc) {
+                if (breakpoint.resolved &&
+                    std::find(breakpoint.addresses.begin(),
+                              breakpoint.addresses.end(),
+                              pc) != breakpoint.addresses.end()) {
                     return breakpoint.id;
                 }
             } else if (breakpoint.address == pc) {
@@ -727,6 +757,10 @@ std::vector<BreakpointView> DebugSession::breakpoints() const {
         view.id = breakpoint.id;
         view.enabled = breakpoint.enabled;
         view.address = breakpoint.address;
+        view.addresses = breakpoint.addresses;
+        if (!view.has_line && view.addresses.empty()) {
+            view.addresses.push_back(breakpoint.address);
+        }
         view.has_line = breakpoint.has_line;
         view.file = breakpoint.file;
         view.line = breakpoint.line;

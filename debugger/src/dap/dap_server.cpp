@@ -1356,12 +1356,21 @@ void Server::Impl::report_stop(const StopResult& result, bool stepped) {
         Json ids = Json::array();
         const std::uint64_t pc = session.pc();
         for (const BreakpointView& breakpoint : session.breakpoints()) {
-            if (!breakpoint.enabled || breakpoint.address != pc) {
+            if (!breakpoint.enabled) {
+                continue;
+            }
+            const bool hit =
+                breakpoint.has_line
+                    ? std::find(breakpoint.addresses.begin(),
+                                breakpoint.addresses.end(),
+                                pc) != breakpoint.addresses.end()
+                    : breakpoint.address == pc;
+            if (!hit) {
                 continue;
             }
             // An unresolved line breakpoint keeps address 0; a real hit at
             // address 0 is not a thing on these machines, but check anyway.
-            if (breakpoint.has_line && breakpoint.address == 0) {
+            if (breakpoint.has_line && breakpoint.addresses.empty()) {
                 continue;
             }
             ids.push(Json::integer(breakpoint.id));
