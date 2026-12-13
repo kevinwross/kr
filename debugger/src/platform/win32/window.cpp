@@ -941,6 +941,10 @@ bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
     return true;
 }
 
+bool has_file_picker() { return true; }
+
+bool has_folder_picker() { return true; }
+
 std::filesystem::path executable_directory() {
     wchar_t buffer[MAX_PATH] = {};
     const DWORD length = GetModuleFileNameW(nullptr, buffer, MAX_PATH);

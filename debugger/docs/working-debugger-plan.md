@@ -216,7 +216,7 @@ it a gate case and fixing the frame and step behaviour.
 | P0.3 | Stop the inert default (D2): build with an adapter and start on a chooser with recent files and the fixtures; keep the fake target behind `--fake` for UI goldens. Never show a loaded-looking surface when `program.loaded` is false. | Launching the debugger with no arguments shows a chooser, not an inert fake session. |
 | P0.4 | Target selection: derive the adapter from the image extension and show the available targets in the picker; for source builds, choose the target explicitly (`--target` equivalent in the dialog). | Loading a `.kr232` and building a `.c` for kr232 both work from the GUI. |
 | P0.5 | Fix the keyboard: letter keys via the character fallback (`R`, Ctrl-V), `F9` toggle, `Shift+F11` step out, and the video-window forwarding path. | Every shortcut in `PLAN.md` §6.2 either works or is removed from the docs. |
-| P0.6 | Host services: real clipboard on Win32 and SDL2, and a Linux file dialog (`zenity`/`kdialog`, with a clear error when neither exists). | LOAD and Ctrl-V work on Windows and Linux/WSLg. |
+| P0.6 | Host services: real clipboard on Win32 and SDL2, and a Linux file dialog (`zenity`/`kdialog`, with an in-process SDL2 browser when neither exists). | LOAD and Ctrl-V work on Windows and Linux/WSLg. |
 | P0.7 | Source roots: a source-root field in the load flow and settings; resolve KDBG paths against the image directory, the roots, and the working directory; show "source unavailable" with the path when nothing matches. | The fixtures' source opens with `--source-root ../krcompiler`; the dialog can set it. |
 | P0.8 | Ship the D1 artifact: a second package with the kr232 adapter linked, while the adapter-free artifact remains the UI-golden baseline. | A downloaded artifact loads a kr232 image; the UI-golden artifact is unchanged. |
 | P0.9 | Document the workflow in `README.md` and a new `docs/debugging-kr232.md`: prerequisites, the one command, the fixtures, and the source root. | A new session follows the page and reaches A4. |
@@ -296,7 +296,7 @@ present, proved by P2 tests".
 |---|---|---|---|
 | Load an image | yes | adapter-dependent; no shipped adapter | P0 |
 | Load/build source | yes (krc in-process) | yes via build chain, target defaults kr32 | P0 |
-| File picker | native + zenity/kdialog | yes on Windows, SDL2/zenity/kdialog on Linux | — |
+| File picker | native + zenity/kdialog + built-in SDL2 browser | yes on Windows, zenity/kdialog or SDL2 on Linux | — |
 | Line/address breakpoints | yes | yes | — |
 | Enable/disable breakpoints | yes | yes | — |
 | `F9` current-line toggle | yes | yes | — |

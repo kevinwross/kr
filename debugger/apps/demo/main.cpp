@@ -982,6 +982,11 @@ public:
                                               active_target_)) {
             return load_callback(chosen, error);
         }
+        if (krdbg::platform::has_file_picker()) {
+            // The picker existed and the user cancelled it: that is not a host
+            // capability failure, so leave `error` empty and change nothing.
+            return false;
+        }
         const std::string configured = environment_value("KRDBG_LOAD_PATH");
         if (configured.empty()) {
             error = "no file picker in this host; pass --load <path> or set "

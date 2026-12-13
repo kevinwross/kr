@@ -85,6 +85,10 @@ bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
     return false;
 }
 
+bool has_file_picker() { return false; }
+
+bool has_folder_picker() { return false; }
+
 std::filesystem::path executable_directory() {
     return {};
 }

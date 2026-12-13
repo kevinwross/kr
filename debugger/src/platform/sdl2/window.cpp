@@ -13,11 +13,16 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include "../window_aspect.h"
 
@@ -106,6 +111,117 @@ bool run_picker(const char* command, std::string& path) {
     return picker_output_path(exit_code, line, path);
 }
 
+// True when `name` is an executable on PATH. The external zenity/kdialog path
+// is preferred when a desktop tool is actually installed; the built-in browser
+// below is the fallback when neither is.
+bool executable_on_path(const char* name) {
+    const char* path = std::getenv("PATH");
+    if (path == nullptr) {
+        return false;
+    }
+    std::string_view rest(path);
+    while (!rest.empty()) {
+        const std::size_t colon = rest.find(':');
+        const std::string_view entry = rest.substr(0, colon);
+        if (!entry.empty()) {
+            const std::filesystem::path candidate =
+                std::filesystem::path(entry) / name;
+            if (::access(candidate.c_str(), X_OK) == 0) {
+                return true;
+            }
+        }
+        if (colon == std::string_view::npos) {
+            break;
+        }
+        rest.remove_prefix(colon + 1);
+    }
+    return false;
+}
+
+bool external_picker_available() {
+    return executable_on_path("zenity") || executable_on_path("kdialog");
+}
+
+class SdlWindow;
+
+SdlWindow* g_active_window = nullptr;
+
+// Draws the built-in browser. The layout is fixed so the mouse mapping and the
+// keyboard highlight share one set of constants.
+constexpr int kPickerWidth = 960;
+constexpr int kPickerHeight = 600;
+constexpr int kPickerListTop = 106;
+constexpr int kPickerRowHeight = 24;
+constexpr int kPickerFooterHeight = 38;
+
+int picker_rows() {
+    return (kPickerHeight - kPickerListTop - kPickerFooterHeight) /
+           kPickerRowHeight;
+}
+
+int picker_first(const PickerState& state) {
+    const int rows = picker_rows();
+    if (rows <= 0 || state.selected() < static_cast<std::size_t>(rows)) {
+        return 0;
+    }
+    return static_cast<int>(state.selected()) - rows + 1;
+}
+
+void draw_picker(Canvas& canvas, const PickerState& state, bool directories_only,
+                 int first) {
+    const Color background{18, 18, 22};
+    const Color header{28, 28, 34};
+    const Color path_bar{24, 24, 29};
+    const Color selection{48, 64, 96};
+    const Color text{220, 220, 226};
+    const Color dim{150, 152, 162};
+    canvas.clear(background);
+    canvas.fill(Rect{0, 0, canvas.width(), 58}, header);
+    canvas.text(18, 10, directories_only ? "Choose a folder" : "Open a file",
+                text, FontRole::UiBold);
+    canvas.text(18, 32,
+                directories_only
+                    ? "Enter open   O choose this folder   Backspace parent   Esc cancel"
+                    : "Enter open   Backspace parent   Esc cancel",
+                dim, FontRole::Ui);
+    canvas.fill(Rect{0, 58, canvas.width(), 34}, path_bar);
+    std::string shown = state.directory().string();
+    while (shown.size() > 4 &&
+           Canvas::text_width(shown) > canvas.width() - 36) {
+        shown.erase(0, 1);
+    }
+    canvas.text(18, 66, shown, text, FontRole::Mono);
+
+    const int rows = picker_rows();
+    const int start = first;
+    const int stop = std::min(static_cast<int>(state.entries().size()),
+                              start + rows);
+    for (int index = start; index < stop; ++index) {
+        const int y = kPickerListTop + (index - start) * kPickerRowHeight;
+        const bool selected = static_cast<std::size_t>(index) == state.selected();
+        if (selected) {
+            canvas.fill(Rect{8, y - 3, canvas.width() - 16, kPickerRowHeight},
+                        selection);
+        }
+        const PickerEntry& entry = state.entries()[static_cast<std::size_t>(index)];
+        std::string name = entry.name;
+        if (entry.directory) name += "/";
+        canvas.text(24, y, name, selected ? text : dim, FontRole::Mono);
+    }
+    if (state.entries().empty()) {
+        canvas.text(24, kPickerListTop, "(empty directory)", dim, FontRole::Mono);
+    }
+    const int footer_y = canvas.height() - 27;
+    canvas.text(18, footer_y, "Esc cancel", dim, FontRole::Ui);
+    if (!state.entries().empty()) {
+        const std::string counter =
+            std::to_string(state.selected() + 1) + "/" +
+            std::to_string(state.entries().size());
+        canvas.text(canvas.width() - Canvas::text_width(counter) - 20, footer_y,
+                    counter, dim, FontRole::Ui);
+    }
+}
+
 class SdlWindow final : public IWindow {
 public:
     ~SdlWindow() override { destroy(); }
@@ -118,6 +234,11 @@ public:
     void present(const Canvas& canvas) override;
     void set_title(std::string_view title) override;
     void invalidate() override {}
+
+    // The built-in file/folder browser used when no desktop picker tool is
+    // installed. Returns true only when the user chose a path.
+    bool pick_path(std::string& path, std::string_view initial_directory,
+                   bool directories_only);
 
 private:
     void recreate_texture(int width, int height);
@@ -154,6 +275,7 @@ bool SdlWindow::create(std::string_view title, int width, int height) {
         return false;
     }
     recreate_texture(width, height);
+    g_active_window = this;
     return texture_ != nullptr;
 }
 
@@ -169,6 +291,9 @@ void SdlWindow::recreate_texture(int width, int height) {
 }
 
 void SdlWindow::destroy() {
+    if (g_active_window == this) {
+        g_active_window = nullptr;
+    }
     if (texture_ != nullptr) {
         SDL_DestroyTexture(texture_);
         texture_ = nullptr;
@@ -282,6 +407,124 @@ void SdlWindow::present(const Canvas& canvas) {
     SDL_RenderClear(renderer_);
     SDL_RenderCopy(renderer_, texture_, nullptr, nullptr);
     SDL_RenderPresent(renderer_);
+}
+
+bool SdlWindow::pick_path(std::string& path, std::string_view initial_directory,
+                          bool directories_only) {
+    if (window_ == nullptr || renderer_ == nullptr) {
+        return false;
+    }
+    PickerState state;
+    if (!state.open(std::string(initial_directory), directories_only)) {
+        return false;
+    }
+    Canvas canvas(kPickerWidth, kPickerHeight);
+    std::string chosen;
+    int last_click_index = -1;
+    std::uint32_t last_click_time = 0;
+    for (;;) {
+        const int first = picker_first(state);
+        draw_picker(canvas, state, directories_only, first);
+        present(canvas);
+        bool handled = false;
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            handled = true;
+            switch (event.type) {
+            case SDL_QUIT:
+                return false;
+            case SDL_WINDOWEVENT:
+                if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
+                    return false;
+                }
+                break;
+            case SDL_KEYDOWN: {
+                const SDL_Keycode key = event.key.keysym.sym;
+                if (key == SDLK_ESCAPE) {
+                    return false;
+                }
+                if (key == SDLK_UP) {
+                    state.move(-1);
+                } else if (key == SDLK_DOWN) {
+                    state.move(1);
+                } else if (key == SDLK_PAGEUP) {
+                    state.page(-picker_rows());
+                } else if (key == SDLK_PAGEDOWN) {
+                    state.page(picker_rows());
+                } else if (key == SDLK_HOME) {
+                    state.begin();
+                } else if (key == SDLK_END) {
+                    state.end();
+                } else if (key == SDLK_BACKSPACE || key == SDLK_LEFT) {
+                    (void)state.parent();
+                } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+                    const PickAction action = state.activate(chosen);
+                    if (action == PickAction::Chosen) {
+                        path = chosen;
+                        return true;
+                    }
+                } else if (directories_only &&
+                           (key == SDLK_o || key == SDLK_SPACE)) {
+                    if (state.choose_directory(chosen)) {
+                        path = chosen;
+                        return true;
+                    }
+                }
+                break;
+            }
+            case SDL_MOUSEWHEEL:
+                state.move(-event.wheel.y);
+                break;
+            case SDL_MOUSEBUTTONDOWN:
+                if (event.button.button != SDL_BUTTON_LEFT) {
+                    break;
+                }
+                {
+                    int output_width = 0;
+                    int output_height = 0;
+                    SDL_GetWindowSize(window_, &output_width, &output_height);
+                    if (output_width <= 0 || output_height <= 0) {
+                        break;
+                    }
+                    const int canvas_y =
+                        event.button.y * canvas.height() / output_height;
+                    if (canvas_y < kPickerListTop) {
+                        break;
+                    }
+                    const int row = (canvas_y - kPickerListTop) / kPickerRowHeight;
+                    if (row < 0 || row >= picker_rows()) {
+                        break;
+                    }
+                    const std::size_t index =
+                        static_cast<std::size_t>(first + row);
+                    if (index >= state.entries().size()) {
+                        break;
+                    }
+                    const bool same =
+                        index == static_cast<std::size_t>(last_click_index);
+                    state.select(index);
+                    const std::uint32_t now = SDL_GetTicks();
+                    if (same && now - last_click_time < 400) {
+                        const PickAction action = state.activate(chosen);
+                        if (action == PickAction::Chosen) {
+                            path = chosen;
+                            return true;
+                        }
+                        last_click_index = -1;
+                    } else {
+                        last_click_index = static_cast<int>(index);
+                        last_click_time = now;
+                    }
+                }
+                break;
+            default:
+                break;
+            }
+        }
+        if (!handled) {
+            SDL_Delay(8);
+        }
+    }
 }
 
 void SdlWindow::set_title(std::string_view title) {
@@ -544,6 +787,13 @@ std::unique_ptr<IVideoWindow> create_video_window() {
 
 bool open_file_dialog(std::string& path, std::string_view initial_directory,
                       std::string_view target) {
+    // No desktop picker tool: use the in-process browser instead of reporting
+    // that the host has no picker. The browser is also what makes cancellation
+    // distinguishable from an unavailable service (see has_file_picker()).
+    if (!external_picker_available()) {
+        return g_active_window != nullptr &&
+               g_active_window->pick_path(path, initial_directory, false);
+    }
     // LOAD's picker on Linux. The commands are fixed literals: no user data
     // reaches the shell, and each picker runs only if the previous one produced
     // no path. A cancelled dialog and a missing program are the same answer,
@@ -573,6 +823,10 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
 }
 
 bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
+    if (!external_picker_available()) {
+        return g_active_window != nullptr &&
+               g_active_window->pick_path(path, initial_directory, true);
+    }
     // OPEN PROJECT's picker on Linux: zenity first, kdialog second, exactly one
     // fixed command per tool with the initial directory single-quoted by
     // folder_picker_commands(). A cancelled dialog and a missing program are the
@@ -585,6 +839,14 @@ bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
         }
     }
     return false;
+}
+
+bool has_file_picker() {
+    return g_active_window != nullptr || external_picker_available();
+}
+
+bool has_folder_picker() {
+    return g_active_window != nullptr || external_picker_available();
 }
 
 std::filesystem::path executable_directory() {

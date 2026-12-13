@@ -1,7 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -80,6 +84,153 @@ namespace krdbg::platform {
     }
     path.assign(first_line);
     return true;
+}
+
+// A display-independent directory browser used when the host has no native
+// picker tool. The SDL2 window renders this state; the tests exercise it without
+// a display. Entries are directories first, then files, each group ordered by a
+// case-insensitive name. `activate()` enters a directory or chooses a file;
+// `choose_directory()` is the folder picker's explicit "use this directory"
+// action.
+enum class PickAction { None, Changed, Chosen, Cancelled };
+
+struct PickerEntry {
+    std::filesystem::path path;
+    std::string name;
+    bool directory = false;
+};
+
+class PickerState {
+public:
+    [[nodiscard]] bool open(const std::filesystem::path& seed,
+                            bool directories_only);
+    [[nodiscard]] bool parent();
+    [[nodiscard]] bool directories_only() const { return directories_only_; }
+    [[nodiscard]] const std::filesystem::path& directory() const {
+        return directory_;
+    }
+    [[nodiscard]] const std::vector<PickerEntry>& entries() const {
+        return entries_;
+    }
+    [[nodiscard]] std::size_t selected() const { return selected_; }
+    void select(std::size_t index);
+    void move(int delta);
+    void page(int rows);
+    void begin();
+    void end();
+    // Enters the selected directory or chooses the selected file.
+    [[nodiscard]] PickAction activate(std::string& chosen);
+    // Folder mode's explicit choice of the current directory.
+    [[nodiscard]] bool choose_directory(std::string& chosen) const;
+
+private:
+    void read();
+
+    std::filesystem::path directory_;
+    std::vector<PickerEntry> entries_;
+    std::size_t selected_ = 0;
+    bool directories_only_ = false;
+};
+
+inline bool PickerState::open(const std::filesystem::path& seed,
+                              bool directories_only) {
+    directories_only_ = directories_only;
+    std::error_code error;
+    std::filesystem::path directory = seed;
+    if (directory.empty()) {
+        directory = std::filesystem::current_path(error);
+        if (error) return false;
+    }
+    if (!std::filesystem::is_directory(directory, error) || error) {
+        directory = directory.parent_path();
+    }
+    if (directory.empty() || !std::filesystem::is_directory(directory, error) ||
+        error) {
+        directory = std::filesystem::current_path(error);
+        if (error) return false;
+    }
+    directory_ = std::filesystem::absolute(directory, error);
+    if (error) directory_ = directory;
+    read();
+    return true;
+}
+
+inline bool PickerState::parent() {
+    if (directory_.empty() || directory_ == directory_.root_path()) {
+        return false;
+    }
+    const std::filesystem::path parent_directory = directory_.parent_path();
+    if (parent_directory.empty() || parent_directory == directory_) {
+        return false;
+    }
+    return open(parent_directory, directories_only_);
+}
+
+inline void PickerState::select(std::size_t index) {
+    selected_ = entries_.empty() ? 0 : std::min(index, entries_.size() - 1);
+}
+
+inline void PickerState::move(int delta) {
+    if (entries_.empty()) return;
+    const auto current = static_cast<long long>(selected_) + delta;
+    const auto last = static_cast<long long>(entries_.size()) - 1;
+    selected_ = static_cast<std::size_t>(std::clamp(current, 0LL, last));
+}
+
+inline void PickerState::page(int rows) {
+    move(rows > 0 ? rows : -rows);
+}
+
+inline void PickerState::begin() { select(0); }
+
+inline void PickerState::end() {
+    if (!entries_.empty()) selected_ = entries_.size() - 1;
+}
+
+inline PickAction PickerState::activate(std::string& chosen) {
+    if (entries_.empty()) return PickAction::None;
+    const PickerEntry& entry = entries_[selected_];
+    if (entry.directory) {
+        if (!open(entry.path, directories_only_)) return PickAction::None;
+        return PickAction::Changed;
+    }
+    chosen = entry.path.string();
+    return PickAction::Chosen;
+}
+
+inline bool PickerState::choose_directory(std::string& chosen) const {
+    if (!directories_only_ || directory_.empty()) return false;
+    chosen = directory_.string();
+    return true;
+}
+
+inline void PickerState::read() {
+    entries_.clear();
+    selected_ = 0;
+    std::error_code error;
+    std::filesystem::directory_iterator iterator(directory_, error);
+    if (error) return;
+    for (const std::filesystem::directory_entry& entry : iterator) {
+        std::error_code entry_error;
+        const bool is_directory = entry.is_directory(entry_error);
+        if (entry_error) continue;
+        if (directories_only_ && !is_directory) continue;
+        entries_.push_back(
+            PickerEntry{entry.path(), entry.path().filename().string(),
+                        is_directory});
+    }
+    std::sort(entries_.begin(), entries_.end(),
+              [](const PickerEntry& left, const PickerEntry& right) {
+                  if (left.directory != right.directory) return left.directory;
+                  const auto lower = [](std::string text) {
+                      std::transform(text.begin(), text.end(), text.begin(),
+                                     [](unsigned char ch) {
+                                         return static_cast<char>(std::tolower(ch));
+                                     });
+                      return text;
+                  };
+                  return lower(left.name) < lower(right.name);
+              });
 }
 
 } // namespace krdbg::platform

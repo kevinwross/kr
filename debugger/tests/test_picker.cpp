@@ -1,5 +1,7 @@
 #include "test_framework.h"
 
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -95,4 +97,48 @@ KRDBG_TEST(picker_null_platform_refuses_folder_selection) {
     CHECK_EQ(path, std::string("sentinel"));
     CHECK(!platform::open_folder_dialog(path, "/tmp"));
     CHECK_EQ(path, std::string("sentinel"));
+    CHECK(!platform::has_file_picker());
+    CHECK(!platform::has_folder_picker());
+}
+
+// The built-in browser is the fallback when neither zenity nor kdialog exists.
+// Its state layer is display-independent: directories sort first, entering one
+// changes the view, and folder mode refuses a file as a directory choice.
+KRDBG_TEST(picker_state_navigates_directories_and_files) {
+    namespace fs = std::filesystem;
+    const fs::path root =
+        fs::path(KRDBG_TEST_TEMP_DIR) / "picker-state-test";
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    fs::create_directories(root / "zeta", ignored);
+    fs::create_directories(root / "alpha", ignored);
+    std::ofstream(root / "beta.txt") << "b";
+    std::ofstream(root / "Alpha.txt") << "a";
+
+    platform::PickerState state;
+    CHECK(state.open(root, false));
+    CHECK_EQ(state.entries().size(), static_cast<std::size_t>(4));
+    CHECK(state.entries()[0].name == "alpha");
+    CHECK(state.entries()[1].name == "zeta");
+    CHECK(state.entries()[0].directory);
+    CHECK(state.entries()[2].name == "Alpha.txt");
+    CHECK(!state.entries()[2].directory);
+
+    state.select(0);
+    std::string chosen;
+    CHECK(state.activate(chosen) == platform::PickAction::Changed);
+    CHECK_EQ(state.directory(), fs::absolute(root / "alpha"));
+    CHECK(state.parent());
+    CHECK_EQ(state.directory(), fs::absolute(root));
+
+    state.select(2);
+    CHECK(state.activate(chosen) == platform::PickAction::Chosen);
+    CHECK_EQ(chosen, std::filesystem::absolute(root / "Alpha.txt").string());
+
+    platform::PickerState folders_only;
+    CHECK(folders_only.open(root, true));
+    CHECK_EQ(folders_only.entries().size(), static_cast<std::size_t>(2));
+    CHECK(folders_only.choose_directory(chosen));
+    CHECK_EQ(chosen, fs::absolute(root).string());
+    fs::remove_all(root, ignored);
 }

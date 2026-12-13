@@ -131,6 +131,13 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory = {}
 bool open_folder_dialog(std::string& path,
                         std::string_view initial_directory = {});
 
+// Whether the host can present the picker at all. A false `open_*_dialog()`
+// result is a cancellation on a host that has a picker, and an unavailable
+// service only on one that does not. The SDL2 host has a built-in fallback when
+// neither zenity nor kdialog is installed; the Win32 and null hosts are fixed.
+[[nodiscard]] bool has_file_picker();
+[[nodiscard]] bool has_folder_picker();
+
 // The directory holding the running executable; empty when the platform cannot
 // report it. Used to find the toolchain and the project root beside the binary.
 [[nodiscard]] std::filesystem::path executable_directory();
