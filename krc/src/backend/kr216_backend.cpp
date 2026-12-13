@@ -1403,9 +1403,33 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     };
     std::size_t synthetic_label = 0;
     std::size_t debug_label_counter = 0;
+    // The folded-store path loads the GEP base into R3. Consecutive folded
+    // stores with the same base can share it: the value loads go to R2 and the
+    // GEPs themselves emit no code. Any other instruction may write R3, so it
+    // drops the cache.
+    const ir::Value* cached_folded_base = nullptr;
     for (const auto& block : function.blocks) {
+        cached_folded_base = nullptr;
         out += label_for(*block) + ":\n";
         for (const auto& instruction : block->instructions) {
+            const bool elided_cast =
+                instruction->opcode == ir::Opcode::BitCast &&
+                folded_geps.elided_casts.count(instruction.get()) != 0;
+            const bool folded_gep =
+                instruction->opcode == ir::Opcode::GetElementPtr &&
+                folded_geps.locations.count(instruction.get()) != 0;
+            const bool folded_store =
+                instruction->opcode == ir::Opcode::Store &&
+                dynamic_cast<const ir::Instruction*>(
+                    instruction->operands.size() > 1
+                        ? instruction->operands[1]
+                        : nullptr) != nullptr &&
+                folded_geps.locations.count(
+                    dynamic_cast<const ir::Instruction*>(
+                        instruction->operands[1])) != 0;
+            if (!folded_gep && !folded_store && !elided_cast) {
+                cached_folded_base = nullptr;
+            }
             // A coalesced store has no code of its own: a parameter alloca's ABI
             // home was written by the prologue, and an SSA alloca's home is the
             // slot the initialising value already writes. The store's source line
@@ -1475,7 +1499,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                             instruction->operands[1])) {
                     const auto folded = folded_geps.locations.find(address);
                     if (folded != folded_geps.locations.end()) {
-                        load_word(folded->second.first, "R3");
+                        if (cached_folded_base != folded->second.first) {
+                            load_word(folded->second.first, "R3");
+                            cached_folded_base = folded->second.first;
+                        }
                         address_offset =
                             static_cast<int>(folded->second.second);
                     } else {
