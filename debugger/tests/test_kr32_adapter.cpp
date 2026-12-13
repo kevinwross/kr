@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "krdbg/disassembly.h"
 #include "krdbg/session.h"
 #include "krdbg/surface.h"
 
@@ -252,6 +253,25 @@ KRDBG_TEST(kr32_adapter_memory_disassembly_and_unwind) {
     CHECK(raw->disassemble(0x10214, startup));
     CHECK(startup.length >= 4U);
     CHECK(startup.mnemonic != ".word");
+
+    // The shared disassembly resolver needs structured operands from the
+    // adapter, not only rendered text. Scan the fixture's functions for a
+    // base-R7 frame access whose slot the debug payload can name.
+    bool labelled_frame_slot = false;
+    for (const krdbg::FunctionInfo& function : info.functions) {
+        for (std::uint64_t at = function.begin; at < function.end;) {
+            krdbg::InstructionView view;
+            if (!raw->disassemble(at, view) || view.length == 0) break;
+            if (view.has_frame_offset &&
+                !krdbg::instruction_comment(info, view).empty()) {
+                labelled_frame_slot = true;
+                break;
+            }
+            at += view.length;
+        }
+        if (labelled_frame_slot) break;
+    }
+    CHECK(labelled_frame_slot);
 
     const std::vector<krdbg::RawFrame> frames = raw->unwind();
     CHECK(frames.size() >= 2U);

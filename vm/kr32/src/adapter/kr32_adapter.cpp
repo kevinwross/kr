@@ -20,6 +20,7 @@
 #include "kr32/core/devices.h"
 #include "kr32/core/machine.h"
 #include "kr32/dis/disassembler.h"
+#include "kr32/isa/encoding.h"
 #include "kr32/os/bootinfo.h"
 #include "kr32/vm/display_bridge.h"
 #include "kr32/vm/memory_bridge.h"
@@ -477,6 +478,36 @@ public:
         return true;
     }
 
+    static bool memory_opcode(std::uint8_t opcode) {
+        switch (opcode) {
+        case 0x01:  // LOAD
+        case 0x02:  // STORE
+        case 0x03:  // LOAD8U
+        case 0x04:  // LOAD8S
+        case 0x05:  // LOAD16U
+        case 0x06:  // LOAD16S
+        case 0x07:  // STORE8
+        case 0x08:  // STORE16
+        case 0x09:  // LEA
+        case 0x10: case 0x11: case 0x12: case 0x13: case 0x14:
+        case 0x15: case 0x16: case 0x17: case 0x18:  // indexed loads/stores
+        case 0x46:  // LL
+        case 0x47:  // SC
+        case 0x50: case 0x51:  // FLOAD/FSTORE
+        case 0x52: case 0x53:  // MLOAD/MSTORE
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static std::int64_t address_value(const kr32::isa::Instruction& instruction) {
+        return instruction.extension
+                   ? static_cast<std::int64_t>(
+                         static_cast<std::int32_t>(instruction.extension_word))
+                   : static_cast<std::int64_t>(instruction.immediate);
+    }
+
     bool disassemble(std::uint64_t address, InstructionView& out) const override {
         if (address > 0xFFFF'FFFFU) {
             return false;
@@ -510,6 +541,42 @@ public:
         out.mnemonic = mnemonic;
         out.operands = operands;
         out.help = mnemonic + (operands.empty() ? "" : " " + operands);
+
+        // Structured operands for the shared label resolver. The kr32 word
+        // encoder keeps the frame base in R7 and the addressing mode in `field`;
+        // only a base-R7 memory form is a frame slot. Branch/call literals and
+        // absolute memory addresses are resolved against the debug symbol table.
+        std::uint32_t words_arr[2] = {0, 0};
+        for (std::size_t index = 0; index < 8; ++index) {
+            words_arr[index / 4] |= static_cast<std::uint32_t>(bytes[index])
+                                    << (8 * (index % 4));
+        }
+        kr32::isa::Instruction decoded;
+        if (kr32::isa::decode(words_arr, 2, decoded)) {
+            if (decoded.literal &&
+                (mnemonic == "CALL" || mnemonic == "JMP" || mnemonic == "JZ" ||
+                 mnemonic == "JNZ" || mnemonic == "JCS" || mnemonic == "JNC" ||
+                 mnemonic == "JMI" || mnemonic == "JPL" || mnemonic == "JVS" ||
+                 mnemonic == "JVC" || mnemonic == "JHI" || mnemonic == "JLS" ||
+                 mnemonic == "JGE" || mnemonic == "JLT" || mnemonic == "JGT" ||
+                 mnemonic == "JLE")) {
+                out.has_target = true;
+                out.target = static_cast<std::uint64_t>(
+                    static_cast<std::uint32_t>(address_value(decoded)));
+            }
+            if (memory_opcode(decoded.opcode)) {
+                if (decoded.field == 5) {
+                    out.has_constant = true;
+                    out.constant = static_cast<std::uint64_t>(
+                        static_cast<std::uint32_t>(address_value(decoded)));
+                }
+                if (decoded.rs1 == 7 && (decoded.field == 2 || decoded.field == 3)) {
+                    out.has_frame_offset = true;
+                    out.frame_offset =
+                        decoded.field == 2 ? 0 : address_value(decoded);
+                }
+            }
+        }
         return true;
     }
 
