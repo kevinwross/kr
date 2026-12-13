@@ -646,10 +646,10 @@ TEST_CASE("A recorded loop local's frame home and register range agree at the ed
     CHECK_MESSAGE(count("LOAD ", slot) == 0, body);
     CHECK_MESSAGE(count("STORE ", slot) == 2, body);
     CHECK_MESSAGE(body.find("MOV R8, #0") != std::string::npos, body);
-    CHECK_MESSAGE(count("STORE ", "R8, " + slot) == 1, body);
+    CHECK_MESSAGE(count("STORE ", slot + ", R8") == 1, body);
     // R8 is callee-saved, so the function saves it in the prologue and restores
     // it on the way out; a caller never sees the promotion.
-    CHECK_MESSAGE(body.find("STORE R8, [R7 + ") != std::string::npos, body);
+    CHECK_MESSAGE(count("STORE ", "], R8") >= 1, body);
     CHECK_MESSAGE(body.find("LOAD R8, [R7 + ") != std::string::npos, body);
     // The bridge is the producer's own spelling of that range; the linker turns
     // it into the KDBG record the test decoded above.

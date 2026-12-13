@@ -125,8 +125,10 @@ std::string forward_store_loads(std::string_view assembly) {
     while (std::getline(input, line)) {
         lines.push_back(line);
     }
+    // A load names its destination first and an address second; a store names its
+    // destination address first and its source register second.
     const auto parse = [](std::string_view text, std::string_view mnemonic,
-                          std::string& reg, std::string& offset) {
+                          bool address_first, std::string& reg, std::string& offset) {
         text = trim(text);
         if (text.rfind(mnemonic, 0) != 0) {
             return false;
@@ -136,22 +138,26 @@ std::string forward_store_loads(std::string_view assembly) {
         if (comma == std::string_view::npos) {
             return false;
         }
-        reg = std::string(trim(text.substr(0, comma)));
-        auto address = trim(text.substr(comma + 1));
+        const auto first = trim(text.substr(0, comma));
+        const auto second = trim(text.substr(comma + 1));
+        const auto address = address_first ? first : second;
+        const auto register_text = address_first ? second : first;
         if (address.size() < 8 || address.front() != '[' ||
             address.back() != ']') {
             return false;
         }
-        address.remove_prefix(1);
-        address.remove_suffix(1);
-        const auto plus = address.find('+');
+        std::string_view folded = address;
+        folded.remove_prefix(1);
+        folded.remove_suffix(1);
+        const auto plus = folded.find('+');
         if (plus == std::string_view::npos) {
             return false;
         }
-        if (trim(address.substr(0, plus)) != "R7") {
+        if (trim(folded.substr(0, plus)) != "R7") {
             return false;
         }
-        offset = std::string(trim(address.substr(plus + 1)));
+        offset = std::string(trim(folded.substr(plus + 1)));
+        reg = std::string(register_text);
         return !reg.empty() && !offset.empty();
     };
     std::vector<bool> dead(lines.size(), false);
@@ -159,7 +165,7 @@ std::string forward_store_loads(std::string_view assembly) {
     for (std::size_t index = 0; index < lines.size(); ++index) {
         std::string reg;
         std::string offset;
-        if (!parse(lines[index], "STORE ", reg, offset)) {
+        if (!parse(lines[index], "STORE ", true, reg, offset)) {
             continue;
         }
         std::size_t next = index + 1;
@@ -189,7 +195,7 @@ std::string forward_store_loads(std::string_view assembly) {
         }
         std::string load_reg;
         std::string load_offset;
-        if (parse(lines[next], "LOAD ", load_reg, load_offset) &&
+        if (parse(lines[next], "LOAD ", false, load_reg, load_offset) &&
             load_offset == offset) {
             if (load_reg == reg) {
                 dead[next] = true;
@@ -1289,7 +1295,13 @@ std::string fold_address_arithmetic(std::string_view assembly) {
         if (comma == std::string_view::npos) {
             continue;
         }
-        const auto address = trim(access_text.substr(comma + 1));
+        // A load names its destination first and an address second; a store names
+        // its destination address first and its source register second.
+        const auto store_access = mnemonic == "STORE" || mnemonic == "STORE8" ||
+                                  mnemonic == "STORE16";
+        const auto first_field = trim(access_text.substr(space + 1, comma - space - 1));
+        const auto second_field = trim(access_text.substr(comma + 1));
+        const auto address = store_access ? first_field : second_field;
         if (address != "[" + destination + "]") {
             continue;
         }
@@ -1342,11 +1354,14 @@ std::string fold_address_arithmetic(std::string_view assembly) {
         }
         new_address += "]";
         replacement[access] =
-            "        " + std::string(access_text.substr(0, comma + 1)) + " " +
-            new_address;
+            store_access
+                ? "        " + std::string(mnemonic) + " " + new_address + ", " +
+                      std::string(second_field)
+                : "        " + std::string(access_text.substr(0, comma + 1)) + " " +
+                      new_address;
         remove[index] = true;
     }
-    // Collapse `MOV Rd,Rb; MOV Rb,#imm; STORE Rb,[Rd+off]` by moving the
+    // Collapse `MOV Rd,Rb; MOV Rb,#imm; STORE [Rd+off], Rb` by moving the
     // constant to a dead caller-saved register and keeping Rb as the base.
     const auto scratch_dead = [&](std::size_t store, std::string_view reg) {
         for (std::size_t next = store + 1; next < lines.size(); ++next) {
@@ -1415,17 +1430,17 @@ std::string fold_address_arithmetic(std::string_view assembly) {
                 if (store_comma == std::string_view::npos) {
                     break;
                 }
-                std::string source;
-                if (!register_name(
-                        candidate.substr(space + 1,
-                                         store_comma - space - 1),
-                        source) ||
-                    source != base) {
-                    break;
-                }
-                const auto address = trim(candidate.substr(store_comma + 1));
+                // Destination first: the address is before the comma and the
+                // source register is after it.
+                const auto address =
+                    trim(candidate.substr(space + 1, store_comma - space - 1));
                 if (address.rfind("[" + destination, 0) != 0 ||
                     address.back() != ']') {
+                    break;
+                }
+                std::string source;
+                if (!register_name(trim(candidate.substr(store_comma + 1)), source) ||
+                    source != base) {
                     break;
                 }
                 store_line = next;
@@ -1456,13 +1471,19 @@ std::string fold_address_arithmetic(std::string_view assembly) {
         }
         value_text.replace(value_at, base.size(), scratch);
         std::string store_text = lines[store_line];
-        const auto source_at = store_text.find(base, store_text.find("STORE"));
-        const auto address_at = store_text.find("[" + destination);
-        if (source_at == std::string::npos || address_at == std::string::npos) {
+        const auto store_comma = store_text.find(',');
+        if (store_comma == std::string_view::npos) {
             continue;
         }
-        store_text.replace(address_at + 1, destination.size(), base);
+        const auto address_at = store_text.find("[" + destination);
+        const auto source_at = store_text.find(base, store_comma);
+        if (source_at == std::string_view::npos || address_at == std::string_view::npos) {
+            continue;
+        }
+        // The source is later in the line than the address, so rewrite it first and
+        // the address offset stays valid.
         store_text.replace(source_at, base.size(), scratch);
+        store_text.replace(address_at + 1, destination.size(), base);
         replacement[value_line] = value_text;
         replacement[store_line] = store_text;
         remove[index] = true;
@@ -1667,18 +1688,20 @@ std::string coalesce_store_addresses(std::string_view assembly) {
         if (comma == std::string_view::npos) {
             continue;
         }
+        const auto first_field = trim(text.substr(operation_mnemonic.size(),
+                                                  comma - operation_mnemonic.size()));
+        const auto second_field = trim(text.substr(comma + 1));
         std::string store_value;
         std::string load_destination;
+        std::string_view address;
         if (is_store) {
-            store_value = std::string(trim(text.substr(
-                operation_mnemonic.size(),
-                comma - operation_mnemonic.size())));
+            // Destination first: `STORE [addr], Rs`.
+            address = first_field;
+            store_value = std::string(second_field);
         } else {
-            load_destination = std::string(trim(text.substr(
-                operation_mnemonic.size(),
-                comma - operation_mnemonic.size())));
+            load_destination = std::string(first_field);
+            address = second_field;
         }
-        auto address = trim(text.substr(comma + 1));
         if (address.size() < 2 || address.front() != '[') {
             continue;
         }
@@ -1757,7 +1780,7 @@ std::string coalesce_store_addresses(std::string_view assembly) {
         }
         replacements[store] =
             is_store ? "        " + std::string(operation_mnemonic) + " " +
-                           store_value + ", " + rewritten_address
+                           rewritten_address + ", " + store_value
                      : "        " + std::string(operation_mnemonic) + " " +
                            load_destination + ", " + rewritten_address;
     }
@@ -1953,8 +1976,7 @@ std::string coalesce_store_sources(std::string_view assembly) {
             continue;
         }
         std::string store_register;
-        if (!register_name(store_text.substr(
-                               store_space, store_comma - store_space),
+        if (!register_name(trim(store_text.substr(store_comma + 1)),
                            store_register) ||
             store_register != destination) {
             continue;
@@ -2022,12 +2044,16 @@ std::string coalesce_store_sources(std::string_view assembly) {
             continue;
         }
         std::string rewritten = lines[store];
-        const auto prefix = std::string(store_mnemonic) + " ";
-        const auto position = rewritten.find(prefix);
-        if (position == std::string::npos) {
+        const auto comma_position = rewritten.find(',');
+        if (comma_position == std::string::npos) {
             continue;
         }
-        const auto source_position = position + prefix.size();
+        // The source register is the second operand: after the comma.
+        auto source_position = comma_position + 1;
+        while (source_position < rewritten.size() &&
+               (rewritten[source_position] == ' ' || rewritten[source_position] == '\t')) {
+            ++source_position;
+        }
         if (rewritten.compare(source_position, destination.size(),
                               destination) != 0) {
             continue;

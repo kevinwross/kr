@@ -832,7 +832,7 @@ exception delivery:
 ```asm
 retry:  LL      R1, [R2]
         ADD     R1, R1, #1
-        SC      R1, [R2]
+        SC      [R2], R1
         JNZ     retry           ; Z = 0 means the reservation was lost
 ```
 
@@ -842,7 +842,7 @@ double memory operations:
 ```asm
         FLOAD.D F0, [R1]
         FADD.D  F0, F0, F1
-        FSTORE.D F0, [R2]
+        FSTORE.D [R2], F0
         FCVT.W.D R0, F0         ; saturating conversion to int
 ```
 
@@ -902,19 +902,20 @@ instruction and raise `#UD`. `LEA` computes `ea` without touching memory.
 | `MOV Rd, Rs` | Move register | `Rd ← Rs1` | R | — | — |
 | `MOV Rd, #imm` | Load immediate | `Rd ← imm` | I | — | — |
 | `LOAD Rd, [mem]` | Load word | `Rd ← mem32[ea]` | M | — | `#UD` bad mode, `#GP`/`#PF` |
-| `STORE Rs, [mem]` | Store word | `mem32[ea] ← Rd` | M | — | `#UD` bad mode, `#GP`/`#PF` |
+| `STORE [mem], Rs` | Store word | `mem32[ea] ← Rd` | M | — | `#UD` bad mode, `#GP`/`#PF` |
 | `LOAD8U Rd, [mem]` | Load unsigned byte | `Rd ← zero_extend(mem8[ea])` | M | — | as `LOAD` |
 | `LOAD8S Rd, [mem]` | Load signed byte | `Rd ← sign_extend(mem8[ea])` | M | — | as `LOAD` |
 | `LOAD16U Rd, [mem]` | Load unsigned halfword | `Rd ← zero_extend(mem16[ea])` | M | — | as `LOAD` |
 | `LOAD16S Rd, [mem]` | Load signed halfword | `Rd ← sign_extend(mem16[ea])` | M | — | as `LOAD` |
-| `STORE8 Rs, [mem]` | Store byte | `mem8[ea] ← Rd & 0xFF` | M | — | as `STORE` |
-| `STORE16 Rs, [mem]` | Store halfword | `mem16[ea] ← Rd & 0xFFFF` | M | — | as `STORE` |
+| `STORE8 [mem], Rs` | Store byte | `mem8[ea] ← Rd & 0xFF` | M | — | as `STORE` |
+| `STORE16 [mem], Rs` | Store halfword | `mem16[ea] ← Rd & 0xFFFF` | M | — | as `STORE` |
 | `LEA Rd, [mem]` | Load effective address | `Rd ← ea` | M | — | `#UD` bad mode |
 
 Notes:
 
-- For stores the data register is the first operand and occupies the `Rd` field.
-  `STORE R6, [R7]` stores `R6`.
+- Stores are destination-first: the memory operand is written first and the data
+  register second. The data register still occupies the `Rd` field, so
+  `STORE [R7], R6` stores `R6` at `[R7]`.
 - `LOAD`/`STORE` are byte-granular and do not require alignment. A 32-bit access
   crossing a page boundary is split, and either half can fault.
 - `MOV` never touches memory; it has no memory operand form.
@@ -1098,7 +1099,7 @@ Notes:
 | Mnemonic | Title | Effect | Addr | Flags | Faults |
 | --- | --- | --- | --- | --- | --- |
 | `LL Rd, [mem]` | Load-linked | `Rd ← mem32[ea]`; set this core's reservation on the physical word | M | — | `#ALIGN`, `#GP` outside RAM, `#PF`/`#GP` |
-| `SC Rs, [mem]` | Store-conditional | store `Rd` if the reservation still holds; `Z = 1` on success | M | `Z` only | `#ALIGN`, `#GP` outside RAM, `#PF`/`#GP` |
+| `SC [mem], Rs` | Store-conditional | store `Rd` if the reservation still holds; `Z = 1` on success | M | `Z` only | `#ALIGN`, `#GP` outside RAM, `#PF`/`#GP` |
 
 - The address must be 4-byte aligned; a misaligned address raises `#ALIGN`.
 - RAM only: a ROM, MMIO, or framebuffer address raises `#GP`.
@@ -1116,14 +1117,14 @@ Notes:
 | --- | --- | --- | --- | --- |
 | `FLOAD.W Fd, [mem]` | Load single | `Fd ← mem32[ea]`, bits 63..32 cleared | M | — |
 | `FLOAD.D Fd, [mem]` | Load double | `Fd ← mem64[ea]` | M | — |
-| `FSTORE.W Fd, [mem]` | Store single | `mem32[ea] ← Fd[31:0]` | M | — |
-| `FSTORE.D Fd, [mem]` | Store double | `mem64[ea] ← Fd` | M | — |
+| `FSTORE.W [mem], Fd` | Store single | `mem32[ea] ← Fd[31:0]` | M | — |
+| `FSTORE.D [mem], Fd` | Store double | `mem64[ea] ← Fd` | M | — |
 | `MLOAD Td, [mem]` | Load 4x4 tile | `Td ← 4 rows of 4 floats` at `ea`, rows 16 bytes apart | M | — |
 | `MLOAD Td, [Rs], #stride` | Load strided tile | rows at `Rs + r * stride` | B | — |
-| `MSTORE Td, [mem]` | Store 4x4 tile | four rows at `ea`, rows 16 bytes apart | M | — |
-| `MSTORE Td, [Rs], #stride` | Store strided tile | rows at `Rs + r * stride` | B | — |
+| `MSTORE [mem], Td` | Store 4x4 tile | four rows at `ea`, rows 16 bytes apart | M | — |
+| `MSTORE [Rs], Td, #stride` | Store strided tile | rows at `Rs + r * stride` | B | — |
 | `VLOAD Td, [mem]` | Load vector | row 0 from `ea`; rows 1..3 cleared | M | — |
-| `VSTORE Td, [mem]` | Store vector | row 0 to `ea` | M | — |
+| `VSTORE [mem], Td` | Store vector | row 0 to `ea` | M | — |
 
 `L` selects the width: `L = 0` is `.W` or a 64-byte matrix, `L = 1` is `.D` or a
 16-byte vector. `E = 1` on `MLOAD`/`MSTORE` carries the row stride.
@@ -1139,7 +1140,7 @@ Rules and limits:
 - **Use the bare register form for a strided transfer.** The encoder stores the
   stride in the extension word, and the machine also reads the payload as the
   displacement, so a form such as `[R2 + 0]` loads from `R2 + stride`, not from
-  `R2`. Write `MLOAD Td, [R2], #stride`.
+  `R2`. Write `MLOAD Td, [R2], #stride` or `MSTORE [R2], Td, #stride`.
 - Faults are not atomic across rows: a fault on row 2 leaves rows 0 and 1
   transferred and `Td` partially written.
 
@@ -1336,9 +1337,9 @@ Every word below is produced by the krc assembler and accepted by this emulator;
 | `SLTU R1, R2, R3` | `0x3224_6000` |
 | `LOAD R4, [R5 + 8]` | `0x028A_6808` |
 | `LOAD8U R4, [R5 + 8]` | `0x068A_6808` |
-| `STORE R6, [R7]` | `0x04CE_4800` |
+| `STORE [R7], R6` | `0x04CE_4800` |
 | `LL R1, [R2]` | `0x8C24_4800` |
-| `SC R1, [R2]` | `0x8E24_4800` |
+| `SC [R2], R1` | `0x8E24_4800` |
 | `JMP 0x0040_0000` | `0x7000_1800`, `0x0040_0000` |
 | `CALL 0x0040_0000` | `0x7400_1800`, `0x0040_0000` |
 | `JZ R7` | `0x720E_0000` |

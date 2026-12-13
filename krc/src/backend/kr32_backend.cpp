@@ -943,7 +943,8 @@ void Kr32Backend::store_value(std::string& out, const ir::Function& function,
     }
     machine::Instruction store;
     store.opcode = machine::Opcode::Store;
-    store.operands = {register_from_name(reg), machine::Operand::frame_offset(*slot)};
+    // Destination first, the assembler's textual order: `STORE [R7 + slot], reg`.
+    store.operands = {machine::Operand::frame_offset(*slot), register_from_name(reg)};
     emit_machine(out, store);
     annotate_destination(&instruction);
 }
@@ -1035,8 +1036,8 @@ void Kr32Backend::store_wide(std::string& out, const ir::Function& function,
         out += "; " + error + "\n";
         return;
     }
-    out += "        STORE R0, [R7 + " + std::to_string(*slot) + "]\n";
-    out += "        STORE R1, [R7 + " + std::to_string(*slot + 4) + "]\n";
+    out += "        STORE [R7 + " + std::to_string(*slot) + "], R0\n";
+    out += "        STORE [R7 + " + std::to_string(*slot + 4) + "], R1\n";
 }
 
 // Lowers a 64-bit binary operation onto the 32-bit word pair. The pair is
@@ -1244,10 +1245,10 @@ void Kr32Backend::load_fp(std::string& out, const ir::Function& function,
                   machine::Operand::immediate(static_cast<std::int32_t>(bits)));
         emit_move(out, machine::Operand::physical(1),
                   machine::Operand::immediate(static_cast<std::int32_t>(bits >> 32)));
-        emit_store(out, machine::Operand::physical(0),
-                   machine::Operand::frame_offset(layout.float_temp));
-        emit_store(out, machine::Operand::physical(1),
-                   machine::Operand::frame_offset(layout.float_temp + 4));
+        emit_store(out, machine::Operand::frame_offset(layout.float_temp),
+                   machine::Operand::physical(0));
+        emit_store(out, machine::Operand::frame_offset(layout.float_temp + 4),
+                   machine::Operand::physical(1));
         emit_load_opcode(out,
                          value->type && value->type->bits == 32 ? "FLOAD.W" : "FLOAD.D",
                          register_from_name(reg),
@@ -1349,8 +1350,8 @@ void Kr32Backend::store_fp(std::string& out, const ir::Function& function,
         return;
     }
     const auto width = instruction.type && instruction.type->bits == 32 ? "FSTORE.W" : "FSTORE.D";
-    emit_store_opcode(out, width, register_from_name(reg),
-                      machine::Operand::frame_offset(*slot));
+    emit_store_opcode(out, width, machine::Operand::frame_offset(*slot),
+                      register_from_name(reg));
 }
 
 void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
@@ -1375,7 +1376,9 @@ void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
             return;
         }
         out += "        LEA R1, [R7 + " + std::to_string(slot->second) + "]\n";
-        out += "        " + std::string(opcode) + " " + std::string(tile) + ", [R1]\n";
+        // Tile stores are destination first like the integer and float stores:
+        // `MSTORE [addr], Td`.
+        out += "        " + std::string(opcode) + " [R1], " + std::string(tile) + "\n";
     };
 
     switch (instruction.intrinsic) {
@@ -1421,7 +1424,7 @@ void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
     case ir::Intrinsic::TransformPop:
         out += "        MPOP T0\n";
         trace_argument(0, "R1");
-        out += "        MSTORE T0, [R1]\n";
+        out += "        MSTORE [R1], T0\n";
         break;
     case ir::Intrinsic::TransformDrop:
         out += "        MDROP\n";
@@ -1682,29 +1685,31 @@ void Kr32Backend::emit_binary(std::string& out, machine::Opcode opcode,
     emit_machine(out, binary);
 }
 
-void Kr32Backend::emit_store(std::string& out, const machine::Operand& source,
-                             const machine::Operand& address) const {
+void Kr32Backend::emit_store(std::string& out, const machine::Operand& address,
+                             const machine::Operand& source) const {
     machine::Instruction store;
     store.opcode = machine::Opcode::Store;
-    store.operands = {source, address};
+    // The machine form carries the operands in printed order: destination first.
+    store.operands = {address, source};
     emit_machine(out, store);
 }
 
 void Kr32Backend::emit_store_opcode(std::string& out, std::string_view mnemonic,
-                                    const machine::Operand& source,
-                                    const machine::Operand& address) const {
+                                    const machine::Operand& address,
+                                    const machine::Operand& source) const {
     const auto opcode = machine::mnemonic_to_opcode(mnemonic);
     if (!opcode) {
         // An unknown mnemonic must produce the right text, not a substitute: printing
         // `STORE` where the emitter chose `STORE8` would be a silent miscompile, and
-        // the coverage test catches the resulting gap.
-        out += "        " + std::string(mnemonic) + " " + machine::print_operand(source) +
-               ", " + machine::print_operand(address) + "\n";
+        // the coverage test catches the resulting gap. The fallback still prints the
+        // destination first, so the text form is the same one every other store uses.
+        out += "        " + std::string(mnemonic) + " " + machine::print_operand(address) +
+               ", " + machine::print_operand(source) + "\n";
         return;
     }
     machine::Instruction store;
     store.opcode = *opcode;
-    store.operands = {source, address};
+    store.operands = {address, source};
     emit_machine(out, store);
 }
 
@@ -1752,10 +1757,10 @@ void Kr32Backend::emit_zero_float(std::string& out, const FrameLayout& layout,
                                   std::string_view reg, bool single) const {
     emit_move(out, machine::Operand::physical(0), machine::Operand::immediate(0));
     emit_move(out, machine::Operand::physical(1), machine::Operand::immediate(0));
-    emit_store(out, machine::Operand::physical(0),
-               machine::Operand::frame_offset(layout.float_temp));
-    emit_store(out, machine::Operand::physical(1),
-               machine::Operand::frame_offset(layout.float_temp + 4));
+    emit_store(out, machine::Operand::frame_offset(layout.float_temp),
+               machine::Operand::physical(0));
+    emit_store(out, machine::Operand::frame_offset(layout.float_temp + 4),
+               machine::Operand::physical(1));
     emit_load_opcode(out, single ? "FLOAD.W" : "FLOAD.D", register_from_name(reg),
                      machine::Operand::frame_offset(layout.float_temp));
 }
@@ -1869,14 +1874,14 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
     frame_base.operands = {machine::Operand::physical(7), stack_address};
     emit_machine(out, frame_base);
     if (layout.has_return_pointer) {
-        out += "        STORE R4, [R7 + " + std::to_string(layout.return_pointer) + "]\n";
+        out += "        STORE [R7 + " + std::to_string(layout.return_pointer) + "], R4\n";
     }
     for (std::size_t index = 0; index < callee_saved_.size() && index < 3; ++index) {
         machine::Instruction save;
         save.opcode = machine::Opcode::Store;
-        save.operands = {machine::Operand::physical(callee_saved_[index]),
-                         machine::Operand::frame_offset(
-                             layout.callee_saved_offsets[index])};
+        save.operands = {machine::Operand::frame_offset(
+                             layout.callee_saved_offsets[index]),
+                         machine::Operand::physical(callee_saved_[index])};
         emit_machine(out, save);
     }
 
@@ -1892,10 +1897,9 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
         if (ir::is_float(parameter->type)) {
             if (fp_parameter < 8) {
                 const auto width = parameter->type->bits == 32 ? "FSTORE.W" : "FSTORE.D";
-                emit_store_opcode(out, width,
+                emit_store_opcode(out, width, machine::Operand::frame_offset(slot->second),
                                   machine::Operand::float_register(
-                                      static_cast<int>(fp_parameter)),
-                                  machine::Operand::frame_offset(slot->second));
+                                      static_cast<int>(fp_parameter)));
             }
             fp_parameter++;
         } else if (parameter->type &&
@@ -1908,24 +1912,23 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
                 continue;
             }
             for (std::uint64_t word = 0; word < words; ++word) {
-                out += "        STORE " +
-                       std::string(register_name(integer_parameter + word)) +
-                       ", [R7 + " +
-                       std::to_string(slot->second + word * 4) + "]\n";
+                out += "        STORE [R7 + " +
+                       std::to_string(slot->second + word * 4) + "], " +
+                       std::string(register_name(integer_parameter + word)) + "\n";
             }
             integer_parameter += words;
         } else if (is_wide(parameter->type)) {
             for (std::uint64_t word = 0; word < 2; ++word) {
                 const auto target = std::to_string(slot->second + word * 4);
                 if (integer_parameter < 4) {
-                    out += "        STORE " + register_name(integer_parameter) + ", [R7 + " +
-                           target + "]\n";
+                    out += "        STORE [R7 + " + target + "], " +
+                           register_name(integer_parameter) + "\n";
                 } else {
                     out += "        LOAD R0, [R7 + " +
                            std::to_string(layout.frame_size + 8 +
                                           (integer_parameter - 4) * 4) +
                            "]\n";
-                    out += "        STORE R0, [R7 + " + target + "]\n";
+                    out += "        STORE [R7 + " + target + "], R0\n";
                 }
                 integer_parameter++;
             }
@@ -1935,8 +1938,8 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
             // function's coverage to the whole of its text.
             machine::Instruction store;
             store.opcode = machine::Opcode::Store;
-            store.operands = {register_from_name(register_name(integer_parameter)),
-                              machine::Operand::frame_offset(slot->second)};
+            store.operands = {machine::Operand::frame_offset(slot->second),
+                              register_from_name(register_name(integer_parameter))};
             emit_machine(out, store);
             integer_parameter++;
         } else {
@@ -1948,8 +1951,8 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
             emit_machine(out, load);
             machine::Instruction store;
             store.opcode = machine::Opcode::Store;
-            store.operands = {machine::Operand::physical(0),
-                              machine::Operand::frame_offset(slot->second)};
+            store.operands = {machine::Operand::frame_offset(slot->second),
+                              machine::Operand::physical(0)};
             emit_machine(out, store);
             integer_parameter++;
         }
@@ -3000,8 +3003,8 @@ void Kr32Backend::emit_phi_copies(std::string& out, const ir::Function& function
                     for (std::uint64_t offset = 0; offset < size; offset += 4) {
                         out += "        LOAD R0, [R7 + " +
                                std::to_string(*source + offset) + "]\n";
-                        out += "        STORE R0, [R7 + " +
-                               std::to_string(*destination + offset) + "]\n";
+                        out += "        STORE [R7 + " +
+                               std::to_string(*destination + offset) + "], R0\n";
                     }
                 } else {
                     load_value(out, function, layout, incoming.first, "R0");
@@ -4211,8 +4214,8 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 emit_load_opcode(out, "LOAD", machine::Operand::physical(0),
                                  machine::Operand::address(
                                      "R1", static_cast<std::int64_t>(offset)));
-                emit_store(out, machine::Operand::physical(0),
-                           machine::Operand::frame_offset(slot->second + offset));
+                emit_store(out, machine::Operand::frame_offset(slot->second + offset),
+                           machine::Operand::physical(0));
             }
         } else {
             // The address is in R0 and the result may go straight to its own
@@ -4233,7 +4236,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
             out += "        " +
                    std::string(instruction.operands[0]->type->bits == 32 ? "FSTORE.W"
                                                                          : "FSTORE.D") +
-                   " F0, [R1]\n";
+                   " [R1], F0\n";
         } else if (instruction.operands[0]->type &&
                    instruction.operands[0]->type->kind == ir::TypeKind::Struct) {
             const auto* source = instruction.operands[0];
@@ -4248,23 +4251,24 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
             for (std::uint64_t offset = 0; offset < size; offset += 4) {
                 emit_load_opcode(out, "LOAD", machine::Operand::physical(0),
                                  machine::Operand::frame_offset(slot->second + offset));
-                emit_store(out, machine::Operand::physical(0),
+                emit_store(out,
                            machine::Operand::address("R1",
-                                                     static_cast<std::int64_t>(offset)));
+                                                     static_cast<std::int64_t>(offset)),
+                           machine::Operand::physical(0));
             }
         } else if (is_wide(instruction.operands[0]->type)) {
             load_wide(out, function, layout, instruction.operands[0]);
             load_value(out, function, layout, instruction.operands[1], "R2");
-            emit_store(out, machine::Operand::physical(0),
-                       machine::Operand::bare_address("R2"));
-            emit_store(out, machine::Operand::physical(1),
-                       machine::Operand::address("R2", 4));
+            emit_store(out, machine::Operand::bare_address("R2"),
+                       machine::Operand::physical(0));
+            emit_store(out, machine::Operand::address("R2", 4),
+                       machine::Operand::physical(1));
         } else if (const auto object = frame_object(instruction.operands[1]); object) {
             // Storing through a frame slot is an addressing mode too.
             load_value(out, function, layout, instruction.operands[0], "R0");
             emit_store_opcode(out, store_opcode(instruction.operands[0]->type),
-                              machine::Operand::physical(0),
-                              machine::Operand::frame_offset(*object));
+                              machine::Operand::frame_offset(*object),
+                              machine::Operand::physical(0));
         } else {
             const auto* address =
                 dynamic_cast<const ir::Instruction*>(instruction.operands[1]);
@@ -4275,14 +4279,14 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 // not touch, so store through it instead of copying to R1.
                 load_value(out, function, layout, instruction.operands[0], "R0");
                 emit_store_opcode(out, store_opcode(instruction.operands[0]->type),
-                                  machine::Operand::physical(0),
-                                  machine::Operand::bare_address(address_register));
+                                  machine::Operand::bare_address(address_register),
+                                  machine::Operand::physical(0));
             } else {
                 load_value(out, function, layout, instruction.operands[0], "R0");
                 load_value(out, function, layout, instruction.operands[1], "R1");
                 emit_store_opcode(out, store_opcode(instruction.operands[0]->type),
-                                  machine::Operand::physical(0),
-                                  machine::Operand::bare_address("R1"));
+                                  machine::Operand::bare_address("R1"),
+                                  machine::Operand::physical(0));
             }
         }
         break;
@@ -4564,8 +4568,8 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                              return_offset += 4) {
                             out += "        LOAD R0, [R7 + " +
                                    std::to_string(slot->second + return_offset) + "]\n";
-                            out += "        STORE R0, [R1 + " +
-                                   std::to_string(return_offset) + "]\n";
+                            out += "        STORE [R1 + " +
+                                   std::to_string(return_offset) + "], R0\n";
                         }
                     }
                 } else {
@@ -4621,21 +4625,21 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 fixed_stack_words * 4 + (index - fixed) * 8);
             if (argument->type && ir::is_float(argument->type)) {
                 load_fp(out, function, layout, argument, "F0");
-                out += "        FSTORE.D F0, [R7 + " + std::to_string(offset) + "]\n";
+                out += "        FSTORE.D [R7 + " + std::to_string(offset) + "], F0\n";
             } else if (argument->type && is_wide(argument->type)) {
                 load_wide(out, function, layout, argument);
-                emit_store(out, machine::Operand::physical(0),
-                           machine::Operand::frame_offset(offset));
-                emit_store(out, machine::Operand::physical(1),
-                           machine::Operand::frame_offset(offset + 4));
+                emit_store(out, machine::Operand::frame_offset(offset),
+                           machine::Operand::physical(0));
+                emit_store(out, machine::Operand::frame_offset(offset + 4),
+                           machine::Operand::physical(1));
             } else {
                 load_value(out, function, layout, argument, "R0");
-                emit_store(out, machine::Operand::physical(0),
-                           machine::Operand::frame_offset(offset));
+                emit_store(out, machine::Operand::frame_offset(offset),
+                           machine::Operand::physical(0));
                 emit_move(out, machine::Operand::physical(0),
                           machine::Operand::immediate(0));
-                emit_store(out, machine::Operand::physical(0),
-                           machine::Operand::frame_offset(offset + 4));
+                emit_store(out, machine::Operand::frame_offset(offset + 4),
+                           machine::Operand::physical(0));
             }
         }
         std::size_t integer_index = 0;
@@ -4703,8 +4707,8 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                         } else {
                             out += "        HALT ; 64-bit argument has no frame slot\n";
                         }
-                        out += "        STORE R4, [R7 + " +
-                               std::to_string((position - 4) * 4) + "]\n";
+                        out += "        STORE [R7 + " +
+                               std::to_string((position - 4) * 4) + "], R4\n";
                     }
                 }
                 integer_index += 2;
@@ -4714,8 +4718,8 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                                register_name(integer_index++));
                 } else {
                     load_value(out, function, layout, argument, "R4");
-                    out += "        STORE R4, [R7 + " +
-                           std::to_string((integer_index - 4) * 4) + "]\n";
+                    out += "        STORE [R7 + " +
+                           std::to_string((integer_index - 4) * 4) + "], R4\n";
                     integer_index++;
                 }
             }
@@ -4774,9 +4778,9 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                     out += "        ; aggregate result unavailable\n";
                 } else {
                     for (std::uint64_t word = 0; word < words; ++word) {
-                        out += "        STORE " +
-                               std::string(register_name(word)) + ", [R7 + " +
-                               std::to_string(slot->second + word * 4) + "]\n";
+                        out += "        STORE [R7 + " +
+                               std::to_string(slot->second + word * 4) + "], " +
+                               std::string(register_name(word)) + "\n";
                     }
                 }
             } else {
@@ -4797,10 +4801,10 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         }
         // The unwinder enters here with the exception object pointer in R0 and
         // its typeinfo in R1 (ADR 0026).
-        emit_store(out, machine::Operand::physical(0),
-                   machine::Operand::frame_offset(layout.eh_scratch));
-        emit_store(out, machine::Operand::physical(1),
-                   machine::Operand::frame_offset(layout.eh_scratch + 4));
+        emit_store(out, machine::Operand::frame_offset(layout.eh_scratch),
+                   machine::Operand::physical(0));
+        emit_store(out, machine::Operand::frame_offset(layout.eh_scratch + 4),
+                   machine::Operand::physical(1));
         emit_lea(out, machine::Operand::physical(0),
                  machine::Operand::frame_offset(layout.eh_scratch));
         store_value(out, function, layout, instruction, "R0");

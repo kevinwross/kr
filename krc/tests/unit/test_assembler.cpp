@@ -89,15 +89,16 @@ TEST_CASE("KR32 assembler encodes the tile and transform instructions") {
         MTRANS T3, T0
         MVEC T4, T0, T2
         VDOT F0, T4, T2
-        MSTORE T4, [R5]
-        VSTORE T4, [R5]
+        MSTORE [R5], T4
+        VSTORE [R5], T4
         MPUSH T4
         MPOP T4
         MDROP
         MLOAD T1, [R2], #64
+        MSTORE [R5], T4, #64
         RET
 )ASM");
-    REQUIRE(result.text.size() == 60);
+    REQUIRE(result.text.size() == 68);
     const auto word_at = [&](std::size_t index) {
         return static_cast<std::uint32_t>(result.text[index * 4]) |
                (static_cast<std::uint32_t>(result.text[index * 4 + 1]) << 8) |
@@ -111,14 +112,101 @@ TEST_CASE("KR32 assembler encodes the tile and transform instructions") {
     CHECK(word_at(4) == 0xC2600003u);   // MTRANS T3, T0
     CHECK(word_at(5) == 0xC2804002u);   // MVEC T4, T0, T2
     CHECK(word_at(6) == 0xC2084004u);   // VDOT F0, T4, T2
-    CHECK(word_at(7) == 0xA68A4000u);   // MSTORE T4, [R5]
-    CHECK(word_at(8) == 0xA68A4800u);   // VSTORE T4, [R5]
+    CHECK(word_at(7) == 0xA68A4000u);   // MSTORE [R5], T4
+    CHECK(word_at(8) == 0xA68A4800u);   // VSTORE [R5], T4
     CHECK(word_at(9) == 0xC2800005u);   // MPUSH T4
     CHECK(word_at(10) == 0xC2800006u);  // MPOP T4
     CHECK(word_at(11) == 0xC2000007u);  // MDROP
     CHECK(word_at(12) == 0xA4245000u);  // MLOAD T1, [R2], #64
     CHECK(word_at(13) == 64u);          // row stride
-    CHECK(word_at(14) == 0x76000000u);  // RET
+    CHECK(word_at(14) == 0xA68A5000u);  // MSTORE [R5], T4, #64
+    CHECK(word_at(15) == 64u);          // row stride
+    CHECK(word_at(16) == 0x76000000u);  // RET
+}
+
+TEST_CASE("KR32 assembler encodes the general stores destination first") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text
+        STORE [R5], R3
+        STORE8 [R1], R2
+        STORE16 [R4], R9
+        STORE [R7 + 12], R0
+        STORE8 [R2 - 4], R1
+        STORE [SP + 16], R6
+        STORE [target], R0
+        RET
+target:
+        RET
+)ASM");
+    REQUIRE(result.text.size() == 40);
+    const auto word_at = [&](std::size_t index) {
+        return static_cast<std::uint32_t>(result.text[index * 4]) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 1]) << 8) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 2]) << 16) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 3]) << 24);
+    };
+    // The source register stays in the encoder's `rd` slot and the memory
+    // operand keeps its address format, so these are the words the assembler
+    // emitted for the same instructions before the text order changed.
+    CHECK(word_at(0) == 0x046A4800u);  // STORE [R5], R3
+    CHECK(word_at(1) == 0x0E424800u);  // STORE8 [R1], R2
+    CHECK(word_at(2) == 0x11284800u);  // STORE16 [R4], R9
+    CHECK(word_at(3) == 0x040E680Cu);  // STORE [R7 + 12], R0
+    CHECK(word_at(4) == 0x0E246FFCu);  // STORE8 [R2 - 4], R1
+    CHECK(word_at(5) == 0x04C08810u);  // STORE [SP + 16], R6
+    CHECK(word_at(6) == 0x0400B800u);  // STORE [target], R0
+    CHECK(word_at(7) == 36u);          // target: its address after the store and RET
+    CHECK(word_at(8) == 0x76000000u);  // RET
+    CHECK(word_at(9) == 0x76000000u);  // target: RET
+    REQUIRE(result.relocations.size() == 1);
+    CHECK(result.relocations[0].symbol == "target");
+    CHECK(result.relocations[0].offset == 28);
+    CHECK(result.relocations[0].section == 0);
+}
+
+TEST_CASE("KR32 assembler encodes the floating-point stores destination first") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text
+        FSTORE.W [R7 + 20], F0
+        FSTORE.D [R7 + 24], F2
+        FSTORE.D [R3], F5
+        FLOAD.W F1, [R7 + 28]
+        RET
+)ASM");
+    REQUIRE(result.text.size() == 20);
+    const auto word_at = [&](std::size_t index) {
+        return static_cast<std::uint32_t>(result.text[index * 4]) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 1]) << 8) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 2]) << 16) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 3]) << 24);
+    };
+    CHECK(word_at(0) == 0xA20E6014u);  // FSTORE.W [R7 + 20], F0
+    CHECK(word_at(1) == 0xA24E6818u);  // FSTORE.D [R7 + 24], F2
+    CHECK(word_at(2) == 0xA2A64800u);  // FSTORE.D [R3], F5
+    CHECK(word_at(3) == 0xA02E601Cu);  // FLOAD.W F1, [R7 + 28]
+    CHECK(word_at(4) == 0x76000000u);  // RET
+}
+
+TEST_CASE("KR32 assembler accepts only destination-first store text") {
+    const auto rejects = [](const std::string& source, const std::string& expected) {
+        AssemblyResult result;
+        std::string error;
+        CHECK_FALSE(krc::asmkr32::assemble(source, result, error));
+        CHECK_MESSAGE(error.find(expected) != std::string::npos, error);
+    };
+    // The old register-first spelling is a clean break, not an alias.
+    rejects("\n.text\nSTORE R1, [R3]\nRET\n", "destination first");
+    rejects("\n.text\nSTORE8 R1, [R3]\nRET\n", "destination first");
+    rejects("\n.text\nSTORE16 R1, [R3]\nRET\n", "destination first");
+    rejects("\n.text\nFSTORE.W F0, [R7]\nRET\n", "destination first");
+    rejects("\n.text\nFSTORE.D F0, [R7]\nRET\n", "destination first");
+    rejects("\n.text\nMSTORE T4, [R5]\nRET\n", "destination first");
+    rejects("\n.text\nVSTORE T4, [R5]\nRET\n", "destination first");
+    // The destination must be a memory operand and the source a register.
+    rejects("\n.text\nSTORE [R1]\nRET\n", "expected [addr], register");
+    rejects("\n.text\nSTORE [R1], [R2]\nRET\n", "expected a source register");
+    rejects("\n.text\nSTORE [R1], R2, R3\nRET\n", "expected [addr], register");
+    rejects("\n.text\nFSTORE.W [R7], R0\nRET\n", "expected a floating-point register");
 }
 
 TEST_CASE("KR32 assembler rejects a misaligned tile operand") {

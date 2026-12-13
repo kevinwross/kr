@@ -44,6 +44,7 @@ unit rows carry CTest's `unit` label, so `ctest -L unit` runs every one of them.
 | `kr32_unit_test_embedded_os` | The embedded BIOS and kernel pair |
 | `kr32_unit_test_version` | The version tuple agrees with [isa-v1.md](isa-v1.md)'s frozen status line |
 | `kr32_unit_test_fault_report` | Fault symbols parse and label a listing |
+| `kr32_unit_test_disassembler` | Store-family destination-first text across every address mode, with the encodings unchanged |
 | `kr32_keyboard_encoding` | The text-to-event keyboard convention (G-020) |
 | `kr32_keyboard_input`, `kr32_keyboard_input_file` | The two `--keyboard-input*` spellings reach the engine |
 | `kr32_version`, `kr32_help`, `kr32_help_command`, `kr32_dump_schema` | The version string, the command list, per-command help, and the surface-2 schema dump |

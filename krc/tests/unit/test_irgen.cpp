@@ -1722,7 +1722,7 @@ TEST_CASE("A phi's value is written on the incoming edges") {
             REQUIRE(start != std::string::npos);
             const auto end = assembly->find("\n.L", start + arm.size());
             const auto body = assembly->substr(start, end - start);
-            const bool stored = body.find("STORE R0, [") != std::string::npos ||
+            const bool stored = body.find("STORE [") != std::string::npos ||
                                 body.find("ST [SP+") != std::string::npos;
             CHECK(stored);
         }

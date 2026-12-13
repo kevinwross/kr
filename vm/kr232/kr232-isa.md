@@ -1286,11 +1286,11 @@ relative encoding depends on the address.
 
 | Assembly | Bytes |
 |---|---|
-| `ld r4, [r5+3]` | `C0 45 03` |
-| `st [r5+3], r4` | `C1 45 03` |
-| `ldhu r4, [r5+2]` | `DD 45 02` |
-| `sth [r5+2], r4` | `DE 45 02` |
-| `ldhs r4, [r5+2]` | `DF 45 02` |
+| `ld r4, [r5+0x3]` | `C0 45 03` |
+| `st [r5+0x3], r4` | `C1 45 03` |
+| `ldhu r4, [r5+0x2]` | `DD 45 02` |
+| `sth [r5+0x2], r4` | `DE 45 02` |
+| `ldhs r4, [r5+0x2]` | `DF 45 02` |
 | `ld r4, #0x34` | `C6 40 34` |
 | `ld r4, #-3` | `C5 40 FD` |
 | `setlt r2` | `D3 2B 00` |
@@ -1318,14 +1318,14 @@ relative encoding depends on the address.
 |---|---|
 | `ldbu r2, [0x4000]` | `F1 02 00 40 00 00` |
 | `ldhu r2, [0x4000]` | `F1 52 00 40 00 00` |
-| `lea r2, [sp+6]` | `F1 42 06 00 00 00` |
+| `lea r2, [sp+0x6]` | `F1 42 06 00 00 00` |
 | `fadd f0, f1` | `F3 01` |
 | `fadd f2, f3` | `F3 0B` |
 | `fcmp f0, f1` | `F3 81` |
 | `frnd f1` | `F3 94` |
-| `fld f0, [r2+8]` | `F4 01 20 08` |
+| `fld f0, [r2+0x8]` | `F4 01 20 08` |
 | `fst f1, [r2]` | `F4 14 20` |
-| `fsts f1, [r2+4]` | `F4 35 20 04` |
+| `fsts f1, [r2+0x4]` | `F4 35 20 04` |
 | `i2f f0, r2` | `F5 00 20` |
 | `f2i r2, f0` | `F5 20 20` |
 | `fpush f1` | `F6 01` |
@@ -1334,13 +1334,13 @@ relative encoding depends on the address.
 | `enter #300, #0` | `F8 2C 01 00 00` |
 | `enter #0x1000, #0x0100` | `FB 00 10 00 00 00 01` |
 | `mov r2, r3` (generic) | `F0 00 02 03` |
-| `ld r2, [r3+4]` (generic) | `F0 0E 02 53 04` |
-| `ld r2, [r3+6]` (generic) | `F0 0E 02 63 06 00` |
+| `ld r2, [r3+0x4]` (generic) | `F0 0E 02 53 04` |
+| `ld r2, [r3+0x6]` (generic) | `F0 0E 02 63 06 00` |
 | `ld r2, [r3+0x1234]` (generic) | `F0 0E 02 73 34 12 00 00` |
-| `st [r3+2], r2` (generic) | `F0 0F 02 53 02` |
+| `st [r3+0x2], r2` (generic) | `F0 0F 02 53 02` |
 | `mov r2, #0x4000` (generic) | `F0 00 02 10 00 40` |
 | `sxth r2` (generic) | `F0 1B 02 00` |
-| `ldhu r2, [r3+2]` (generic) | `F0 1C 02 53 02` |
+| `ldhu r2, [r3+0x2]` (generic) | `F0 1C 02 53 02` |
 | `jmp 0x0200` | `F9 00 00 02 00 00` |
 | `call 0x0200` | `F9 10 00 02 00 00` |
 | `jmp [0x4000]` | `F9 20 00 40 00 00` |

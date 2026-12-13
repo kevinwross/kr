@@ -75,7 +75,7 @@ bios_entry:
     MOV R3, #0
 .Llow_pages:
     ADD R4, R3, #PAGE_KERNEL_RWX
-    STORE R4, [R1]
+    STORE [R1], R4
     ADD R1, R1, #4
     ADD R3, R3, #PAGE_SIZE
     ADD R2, R2, #1
@@ -86,19 +86,19 @@ bios_entry:
     MOV R1, #LOW_PAGE_TABLE_PHYS
     MOV R2, #0
 .Lclear_guard:
-    STORE R2, [R1]
+    STORE [R1], R2
     ADD R1, R1, #4
     ADD R2, R2, #1
     CMP R2, #LOW_GUARD_PAGES
     JLT .Lclear_guard
     MOV R1, #LOW_GUARD_PTE          ; PTE for 0x00060000
     MOV R2, #0
-    STORE R2, [R1]
+    STORE [R1], R2
 
     ; Page directory entry 0 -> low page table.
     MOV R1, #LOW_PAGE_TABLE_PHYS
     ADD R1, R1, #1
-    STORE R1, [PAGE_DIRECTORY_PHYS]
+    STORE [PAGE_DIRECTORY_PHYS], R1
 
     ; High page table at 0x42000 for PDE 0x3FF
     ; (0xFFC0_0000..0xFFFF_FFFF): MMIO and ROM.
@@ -107,7 +107,7 @@ bios_entry:
     MOV R3, #MMIO_BASE
 .Lmmio_pages:
     ADD R4, R3, #PAGE_KERNEL_RW
-    STORE R4, [R1]
+    STORE [R1], R4
     ADD R1, R1, #4
     ADD R3, R3, #PAGE_SIZE
     ADD R2, R2, #1
@@ -121,7 +121,7 @@ bios_entry:
     MOV R3, #ROM_BASE
 .Lrom_pages:
     ADD R4, R3, #PAGE_KERNEL_RX
-    STORE R4, [R1]
+    STORE [R1], R4
     ADD R1, R1, #4
     ADD R3, R3, #PAGE_SIZE
     ADD R2, R2, #1
@@ -129,7 +129,7 @@ bios_entry:
     JLT .Lrom_pages
     MOV R1, #HIGH_PAGE_TABLE_PHYS
     ADD R1, R1, #1
-    STORE R1, [HIGH_PAGE_DIRECTORY_ENTRY] ; PDE 0x3FF
+    STORE [HIGH_PAGE_DIRECTORY_ENTRY], R1 ; PDE 0x3FF
 
     ; Framebuffer page tables at 0x43000..0x4A000 for 0xFC00_0000..0xFDFF_FFFF.
     MOV R8, #FRAMEBUFFER_TABLE_START
@@ -141,14 +141,14 @@ bios_entry:
     MOV R2, #0
 .Lfb_pages:
     ADD R5, R3, #PAGE_KERNEL_RW
-    STORE R5, [R1]
+    STORE [R1], R5
     ADD R1, R1, #4
     ADD R3, R3, #PAGE_SIZE
     ADD R2, R2, #1
     CMP R2, #FRAMEBUFFER_PAGE_COUNT
     JLT .Lfb_pages
     ADD R5, R8, #1
-    STORE R5, [R9]
+    STORE [R9], R5
     ADD R8, R8, #PAGE_SIZE
     ADD R9, R9, #4
     SUB R6, R6, #1
@@ -160,7 +160,7 @@ bios_entry:
     MOV R9, #0
     LEA R10, [.Ldefault_handler]
 .Lvector_loop:
-    STORE R10, [R8]
+    STORE [R8], R10
     ADD R8, R8, #4
     ADD R9, R9, #1
     CMP R9, #VECTOR_TABLE_ENTRIES

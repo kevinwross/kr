@@ -9,6 +9,7 @@
 #include "doctest.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <filesystem>
@@ -20,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "asm/kr32_assembler.h"
+#include "asm/kr32_encoder.h"
 #include "backend/machine_ir.h"
 #include "backend/kr32_backend.h"
 #include "krc/frontend/diagnostics.h"
@@ -113,8 +116,9 @@ bool printed_after_annotations(const krc::backend::machine::Function& function,
 TEST_CASE("A machine instruction prints in the assembler's syntax") {
     Instruction store;
     store.opcode = Opcode::Store;
-    store.operands = {Operand::physical(0), Operand::frame_offset(12)};
-    CHECK(print_instruction(store) == "        STORE R0, [R7 + 12]\n");
+    // A store is destination first: the address operand comes before the source.
+    store.operands = {Operand::frame_offset(12), Operand::physical(0)};
+    CHECK(print_instruction(store) == "        STORE [R7 + 12], R0\n");
 
     Instruction load;
     load.opcode = Opcode::Load;
@@ -181,7 +185,9 @@ TEST_CASE("A virtual register prints distinctly from a physical one") {
 }
 
 TEST_CASE("Parsing a printed instruction reproduces it") {
-    for (const auto* text : {"        STORE R0, [R7 + 12]\n",
+    for (const auto* text : {"        STORE [R7 + 12], R0\n",
+                             "        STORE8 [R1], R2\n",
+                             "        FSTORE.D [R7 + 16], F0\n",
                              "        LOAD R1, [R7 + 68]\n",
                              "        LOAD R0, [R7 - 4]\n",
                              "        ADJSP #-104\n",
@@ -197,6 +203,61 @@ TEST_CASE("Parsing a printed instruction reproduces it") {
         REQUIRE(parsed.has_value());
         CHECK(print_instruction(*parsed) == text);
     }
+}
+
+TEST_CASE("The machine parser accepts only the destination-first store order") {
+    // The text form is a clean break, not an alias: a register-first store is not
+    // read back, so no producer can keep emitting the old order and pass unnoticed.
+    for (const auto* old_order : {"        STORE R0, [R7 + 12]\n",
+                                  "        STORE8 R2, [R1]\n",
+                                  "        FSTORE.D F0, [R7 + 16]\n"}) {
+        const auto text = std::string_view(old_order);
+        CHECK_FALSE(parse_instruction(text.substr(0, text.size() - 1)).has_value());
+    }
+    // A store whose two operands are both in the new order parses and prints back.
+    const auto parsed = parse_instruction("        FSTORE.W [R3 + 8], F1");
+    REQUIRE(parsed.has_value());
+    CHECK(print_instruction(*parsed) == "        FSTORE.W [R3 + 8], F1\n");
+}
+
+TEST_CASE("Destination-first store text encodes to the same word as the encoder") {
+    // Text order is the only change: the destination-first spelling drives the same
+    // encoder arguments (and therefore the same machine word) the register-first
+    // spelling did. `STORE [R2], R3` is opcode 0x02, source R3 in Rd, base R2 in
+    // Rs1, register-indirect mode; `MSTORE [R5], T4` puts tile T4 in Rd and base R5
+    // in Rs1. Both words are checked against the encoder directly.
+    const auto assemble_word = [](const std::string& instruction) {
+        krc::asmkr32::AssemblyResult result;
+        std::string error;
+        INFO(instruction);
+        REQUIRE_MESSAGE(krc::asmkr32::assemble("        .text\n" + instruction + "\n",
+                                               result, error),
+                        error);
+        REQUIRE(result.text.size() >= 4);
+        // The text section is little-endian, the layout of the machine word.
+        return static_cast<std::uint32_t>(result.text[0]) |
+               (static_cast<std::uint32_t>(result.text[1]) << 8) |
+               (static_cast<std::uint32_t>(result.text[2]) << 16) |
+               (static_cast<std::uint32_t>(result.text[3]) << 24);
+    };
+    const auto encode_word = [](krc::asmkr32::Opcode opcode, std::uint8_t rd,
+                                std::uint8_t rs1, std::uint8_t mode, bool literal) {
+        std::string error;
+        const auto encoded = krc::asmkr32::encode(opcode, rd, rs1, mode, literal, 0, false,
+                                                  0, error);
+        REQUIRE_MESSAGE(encoded.has_value(), error);
+        return encoded->words[0];
+    };
+    CHECK(assemble_word("STORE [R2], R3") ==
+          encode_word(krc::asmkr32::Opcode::Store, 3, 2, 2, true));
+    CHECK(assemble_word("STORE8 [R1], R2") ==
+          encode_word(krc::asmkr32::Opcode::Store8, 2, 1, 2, true));
+    CHECK(assemble_word("STORE16 [R4], R9") ==
+          encode_word(krc::asmkr32::Opcode::Store16, 9, 4, 2, true));
+    CHECK(assemble_word("MSTORE [R5], T4") ==
+          encode_word(krc::asmkr32::Opcode::MStore, 4, 5, 2, false));
+    CHECK(assemble_word("VSTORE [R5], T4") ==
+          encode_word(krc::asmkr32::Opcode::MStore, 4, 5, 2, true));
 }
 
 TEST_CASE("A label or a directive is not an instruction") {

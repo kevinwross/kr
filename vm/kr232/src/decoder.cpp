@@ -55,11 +55,11 @@ std::string address_hex(std::uint32_t value) {
     return buffer;
 }
 
-// A signed memory displacement keeps the ISA's decimal spelling, because the
-// assembler round-trip table names it that way. Immediates use signed_hex below.
-std::string displacement(std::int64_t value) {
-    return (value < 0 ? "" : "+") + std::to_string(value);
-}
+// A signed memory displacement is hexadecimal with an explicit sign, matching
+// the immediate form above: `[fp-0x8]`, `[r7+0x14]`, `[sp+0x0]`. The assembler's
+// numeric parser accepts the same spelling, so an assembled displacement comes
+// back as this canonical text.
+std::string displacement(std::int64_t value) { return signed_hex(value, true); }
 
 // The operand syntax of one compact register-form opcode.
 enum class CompactForm { Binary, Unary, Load, Store, Jump };

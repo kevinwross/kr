@@ -400,7 +400,7 @@ TEST_CASE(user_mode_cannot_load_or_call_into_kernel_memory) {
     constexpr std::uint32_t kUserPc = 0x08000000u;
     Machine machine{256u * 1024u * 1024u};
     (void)machine.memory().write8(0x1000, 0x77);              // iret
-    (void)machine.memory().write8(kUserPc, 0xC0);             // ld r2, [r0+16]
+    (void)machine.memory().write8(kUserPc, 0xC0);             // ld r2, [r0+0x10]
     (void)machine.memory().write8(kUserPc + 1, 0x20);
     (void)machine.memory().write8(kUserPc + 2, 0x10);
     (void)machine.memory().write32(0x2000, 0);

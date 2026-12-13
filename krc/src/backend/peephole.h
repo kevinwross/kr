@@ -42,7 +42,7 @@ enum class OptimizationLevel {
 // that the KR32 backend emits. This is lowering, so it runs at every level.
 [[nodiscard]] std::string peephole(std::string_view assembly);
 
-// Removes a `LOAD Rx, [frame]` that reads back the value `STORE Rx, [frame]`
+// Removes a `LOAD Rx, [frame]` that reads back the value `STORE [frame], Rx`
 // just wrote, when only `.Ldbg` line labels sit between them. No other
 // instruction, label or branch may intervene.
 [[nodiscard]] std::string forward_store_loads(std::string_view assembly);
@@ -59,7 +59,7 @@ enum class OptimizationLevel {
 // operation with E as its destination, when D is dead after the move.
 [[nodiscard]] std::string coalesce_load_moves(std::string_view assembly);
 
-// Rewrites `MOV D,S; STORE V,[D+off]` to `STORE V,[S+off]`, dropping the move
+// Rewrites `MOV D,S; STORE [D+off],V` to `STORE [S+off],V`, dropping the move
 // when D is written again before it is read.
 [[nodiscard]] std::string remove_dead_moves_across_blocks(
     std::string_view assembly);
@@ -88,7 +88,7 @@ enum class OptimizationLevel {
 // operations the emitter produces after a move into the result register.
 [[nodiscard]] std::string combine_move_arithmetic(std::string_view assembly);
 
-// Replaces `MOV R0, Rn; STORE R0, [frame]` with `STORE Rn, [frame]` when R0 is
+// Replaces `MOV R0, Rn; STORE [frame], R0` with `STORE [frame], Rn` when R0 is
 // written again before it is read, so the move has no other consumer.
 [[nodiscard]] std::string coalesce_store_sources(std::string_view assembly);
 

@@ -229,6 +229,25 @@ std::string format_operand(const Operand& operand) {
 
 std::string print_operand(const Operand& operand) { return format_operand(operand); }
 
+namespace {
+
+// The store-family opcodes print destination first: `STORE [addr], Rs`,
+// `FSTORE.D [addr], Fd`. The operand vector already holds that order, so the
+// printer needs no special case; the parser uses this to reject the old
+// register-first order rather than read it and print it back.
+bool is_store_family(Opcode opcode) {
+    return opcode == Opcode::Store || opcode == Opcode::Store8 ||
+           opcode == Opcode::StoreFloat || opcode == Opcode::FStoreWord;
+}
+
+bool is_register(const Operand& operand) {
+    return operand.kind == Operand::Kind::PhysicalRegister ||
+           operand.kind == Operand::Kind::FloatRegister ||
+           operand.kind == Operand::Kind::VirtualRegister;
+}
+
+}  // namespace
+
 std::string print_instruction(const Instruction& instruction) {
     std::string text = "        ";
     text += mnemonic(instruction.opcode);
@@ -448,6 +467,16 @@ std::optional<Instruction> parse_instruction(std::string_view line) {
             break;
         }
         start = comma + 1;
+    }
+    // A store-family instruction is destination first (`STORE [addr], Rs`). Rejecting
+    // the old register-first order here keeps the text form a clean break rather than
+    // a parser that silently accepts both and hides a producer that was not updated.
+    if (is_store_family(instruction.opcode)) {
+        if (instruction.operands.size() != 2 ||
+            instruction.operands[0].kind != Operand::Kind::FrameOffset ||
+            !is_register(instruction.operands[1])) {
+            return std::nullopt;
+        }
     }
     return instruction;
 }

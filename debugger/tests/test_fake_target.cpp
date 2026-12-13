@@ -55,6 +55,11 @@ KRDBG_TEST(fake_target_disassembles_known_and_unknown_code) {
     CHECK(target.disassemble(0x1002, view));
     CHECK_EQ(view.mnemonic, "NOP");
 
+    // Store rows follow the kr32 destination-first store spelling.
+    CHECK(target.disassemble(0x101C, view));
+    CHECK_EQ(view.mnemonic, "STORE");
+    CHECK_EQ(view.operands, "[R7 + 4], R0");
+
     CHECK(!target.disassemble(0x2000, view));
 }
 

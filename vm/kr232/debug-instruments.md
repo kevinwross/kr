@@ -198,7 +198,7 @@ The shift defect, in one line of output each:
 --watch           one instruction, pc=0x00166b41, writes both
 ```
 
-The instruction was `st [fp-96], r6` after `shl r7, #2`, and `shl r7, #2` was the
+The instruction was `st [fp-0x60], r6` after `shl r7, #2`, and `shl r7, #2` was the
 bug: it shifted right. A five-line assembly test of the shift — `ld r7, #1; shl r7,
 #2`, break after, expect `r7 = 4` — now exists in `kr232/tests/test_machine.cpp` and
 would have caught it in the first hour.

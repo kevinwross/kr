@@ -126,31 +126,31 @@ TEST_CASE("copy propagation invalidates an integer conversion destination") {
 }
 
 TEST_CASE("store-to-load forwarding drops a frame reload") {
-    const auto input = std::string("        STORE R0, [R7 + 104]\n"
+    const auto input = std::string("        STORE [R7 + 104], R0\n"
                                    ".Ldbg.f.1:\n"
                                    "        LOAD R0, [R7 + 104]\n"
-                                   "        STORE R1, [R7 + 108]\n"
+                                   "        STORE [R7 + 108], R1\n"
                                    ".Lf.bb1:\n"
                                    "        LOAD R1, [R7 + 108]\n");
     const auto output = krc::backend::forward_store_loads(input);
     CHECK(output.find("LOAD R0, [R7 + 104]") == std::string::npos);
     CHECK(output.find("LOAD R1, [R7 + 108]") != std::string::npos);
-    CHECK(output.find("STORE R0, [R7 + 104]") != std::string::npos);
+    CHECK(output.find("STORE [R7 + 104], R0") != std::string::npos);
 }
 
 TEST_CASE("store-to-load forwarding crosses the IR entry label") {
-    const auto input = std::string("        STORE R0, [R7 + 8]\n"
+    const auto input = std::string("        STORE [R7 + 8], R0\n"
                                    ".Lf.entry:\n"
                                    ".Ldbg.f.0:\n"
                                    "        LOAD R0, [R7 + 8]\n"
-                                   "        STORE R0, [R7 + 12]\n");
+                                   "        STORE [R7 + 12], R0\n");
     const auto output = krc::backend::forward_store_loads(input);
     CHECK(output.find("LOAD R0, [R7 + 8]") == std::string::npos);
-    CHECK(output.find("STORE R0, [R7 + 12]") != std::string::npos);
+    CHECK(output.find("STORE [R7 + 12], R0") != std::string::npos);
 }
 
 TEST_CASE("store-to-load forwarding rewrites a cross-register reload") {
-    const auto input = std::string("        STORE R0, [R7 + 104]\n"
+    const auto input = std::string("        STORE [R7 + 104], R0\n"
                                    ".Ldbg.f.1:\n"
                                    "        LOAD R1, [R7 + 104]\n");
     const auto output = krc::backend::forward_store_loads(input);
@@ -160,14 +160,14 @@ TEST_CASE("store-to-load forwarding rewrites a cross-register reload") {
 
 TEST_CASE("store-source coalescing removes a dead move into R0") {
     const auto input = std::string("        MOV R0, R15\n"
-                                   "        STORE R0, [R7 + 4]\n"
+                                   "        STORE [R7 + 4], R0\n"
                                    "        MOV R0, #1\n"
                                    "        MOV R0, R14\n"
-                                   "        STORE R0, [R7 + 8]\n"
+                                   "        STORE [R7 + 8], R0\n"
                                    "        MOV R1, R0\n");
     const auto output = krc::backend::coalesce_store_sources(input);
-    CHECK(output.find("STORE R15, [R7 + 4]") != std::string::npos);
-    CHECK(output.find("STORE R14, [R7 + 8]") == std::string::npos);
+    CHECK(output.find("STORE [R7 + 4], R15") != std::string::npos);
+    CHECK(output.find("STORE [R7 + 8], R14") == std::string::npos);
     CHECK(output.find("MOV R0, R14") != std::string::npos);
 }
 
@@ -188,10 +188,10 @@ TEST_CASE("argument producer coalescing rewrites both call arguments") {
 
 TEST_CASE("store-source coalescing handles subword stores") {
     const auto input = std::string("        MOV R0, R15\n"
-                                   "        STORE8 R0, [R7 + 4]\n"
+                                   "        STORE8 [R7 + 4], R0\n"
                                    "        MOV R0, #1\n");
     const auto output = krc::backend::coalesce_store_sources(input);
-    CHECK(output.find("STORE8 R15, [R7 + 4]") != std::string::npos);
+    CHECK(output.find("STORE8 [R7 + 4], R15") != std::string::npos);
     CHECK(output.find("MOV R0, R15") == std::string::npos);
 }
 
@@ -250,14 +250,14 @@ TEST_CASE("address coalescing forwards into a load") {
 TEST_CASE("address arithmetic folds into the store when the base survives") {
     const auto input = std::string("        ADD R13, R12, #4\n"
                                    "        MOV R0, #0\n"
-                                   "        STORE R0, [R13]\n"
+                                   "        STORE [R13], R0\n"
                                    "        ADD R13, R12, #8\n"
                                    "        MOV R0, #0\n"
-                                   "        STORE R0, [R13]\n"
+                                   "        STORE [R13], R0\n"
                                    "        RET\n");
     const auto output = krc::backend::fold_address_arithmetic(input);
-    CHECK(output.find("        STORE R0, [R12 + 4]") != std::string::npos);
-    CHECK(output.find("STORE R0, [R12 + 8]") != std::string::npos);
+    CHECK(output.find("        STORE [R12 + 4], R0") != std::string::npos);
+    CHECK(output.find("STORE [R12 + 8], R0") != std::string::npos);
     CHECK(output.find("ADD R13, R12, #4") == std::string::npos);
     CHECK(output.find("ADD R13, R12, #8") == std::string::npos);
 }
@@ -265,18 +265,18 @@ TEST_CASE("address arithmetic folds into the store when the base survives") {
 TEST_CASE("address arithmetic folds across a function epilogue label") {
     const auto input = std::string("        ADD R13, R12, #8\n"
                                    "        MOV R0, #0\n"
-                                   "        STORE R0, [R13]\n"
+                                   "        STORE [R13], R0\n"
                                    ".Lf.ret:\n"
                                    "        RET\n");
     const auto output = krc::backend::fold_address_arithmetic(input);
-    CHECK(output.find("STORE R0, [R12 + 8]") != std::string::npos);
+    CHECK(output.find("STORE [R12 + 8], R0") != std::string::npos);
     CHECK(output.find("ADD R13, R12, #8") == std::string::npos);
 }
 
 TEST_CASE("address fold moves a clobbering value to a dead scratch register") {
     const auto input = std::string("        MOV R13, R0\n"
                                    "        MOV R0, #0\n"
-                                   "        STORE R0, [R13 + 4]\n"
+                                   "        STORE [R13 + 4], R0\n"
                                    "        RET\n");
     const auto output = krc::backend::fold_address_arithmetic(input);
     CHECK(output.find("[R13 + 4]") == std::string::npos);
@@ -285,25 +285,25 @@ TEST_CASE("address fold moves a clobbering value to a dead scratch register") {
 
 TEST_CASE("a repeated constant move is dropped while the register keeps it") {
     const auto input = std::string("        MOV R0, #0\n"
-                                   "        STORE R0, [R12]\n"
+                                   "        STORE [R12], R0\n"
                                    "        MOV R0, #0\n"
-                                   "        STORE R0, [R12 + 4]\n"
+                                   "        STORE [R12 + 4], R0\n"
                                    "        RET\n");
     const auto output = krc::backend::reuse_constant_registers(input);
     CHECK(output.find("MOV R0, #0") != std::string::npos);
-    CHECK(output.find("STORE R0, [R12]") != std::string::npos);
-    CHECK(output.find("STORE R0, [R12 + 4]") != std::string::npos);
-    CHECK(output.find("MOV R0, #0\n        STORE R0, [R12 + 4]") ==
+    CHECK(output.find("STORE [R12], R0") != std::string::npos);
+    CHECK(output.find("STORE [R12 + 4], R0") != std::string::npos);
+    CHECK(output.find("MOV R0, #0\n        STORE [R12 + 4], R0") ==
           std::string::npos);
 }
 
 TEST_CASE("address arithmetic stays when the value clobbers the base") {
     const auto input = std::string("        ADD R13, R0, #4\n"
                                    "        MOV R0, #0\n"
-                                   "        STORE R0, [R13]\n");
+                                   "        STORE [R13], R0\n");
     const auto output = krc::backend::fold_address_arithmetic(input);
     CHECK(output.find("ADD R13, R0, #4") != std::string::npos);
-    CHECK(output.find("STORE R0, [R13]") != std::string::npos);
+    CHECK(output.find("STORE [R13], R0") != std::string::npos);
 }
 
 TEST_CASE("load coalescing loads directly into a dead move destination") {
@@ -348,7 +348,7 @@ TEST_CASE("size coalescing folds a producer into a return move") {
 TEST_CASE("size coalescing keeps a producer read after the move") {
     const auto input = std::string("        ADD R12, R0, R1\n"
                                    "        MOV R2, R12\n"
-                                   "        STORE R12, [R7 + 8]\n"
+                                   "        STORE [R7 + 8], R12\n"
                                    "        RET\n");
     const auto output = krc::backend::coalesce_producer_moves(input);
     CHECK(output.find("ADD R12, R0, R1") != std::string::npos);
@@ -380,10 +380,10 @@ TEST_CASE("load coalescing includes arithmetic results") {
 
 TEST_CASE("address coalescing covers sized stores") {
     const auto input = std::string("        MOV R1, R14\n"
-                                   "        STORE8 R0, [R1]\n"
+                                   "        STORE8 [R1], R0\n"
                                    "        RET\n");
     const auto output = krc::backend::coalesce_store_addresses(input);
-    CHECK(output.find("STORE8 R0, [R14]") != std::string::npos);
+    CHECK(output.find("STORE8 [R14], R0") != std::string::npos);
     CHECK(output.find("MOV R1, R14") == std::string::npos);
 }
 

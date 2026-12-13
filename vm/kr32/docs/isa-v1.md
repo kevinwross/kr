@@ -1,12 +1,13 @@
 # KR32 Instruction Set v1
 
 > **Status:** v1, frozen 2026-11-15; revision 1.0a (2026-11-27) is an errata
-> revision, described in §14. Encoding decisions D8, D13–D16, D20–D22,
-> D51, and D52 are applied; the golden vectors in §12 are verified by an encoder
-> that does not call the implementation, and every item in §13 is closed. What
-> may change from here is defined in §15. Freezing the instruction set does not
-> version the toolchain: `kr32` itself is `0.3.0`, and this document says nothing
-> about its maturity.
+> revision and revision 1.0b (2026-12-13) restates the store-family operand
+> order as destination-first, both described in §14. Encoding decisions D8,
+> D13–D16, D20–D22, D51, and D52 are applied; the golden vectors in §12 are
+> verified by an encoder that does not call the implementation, and every item
+> in §13 is closed. What may change from here is defined in §15. Freezing the
+> instruction set does not version the toolchain: `kr32` itself is `0.3.0`, and
+> this document says nothing about its maturity.
 >
 > **Sources:** `KR32-plan.md` §5.3 (format), §5.8–§5.10 (FP, M, transform
 > stack), §5.11–§5.12 (paging, exceptions), and decision rows D45–D50.
@@ -228,13 +229,13 @@ The map uses 72 of the 128 top-level slots; 56 are reserved, 29 of them in
 | --- | --- | --- | --- |
 | `MOV` | `Rd, Rs` / `Rd, #imm` | `Rd = source` | — |
 | `LOAD` | `Rd, [addr]` | `Rd = u32` | — |
-| `STORE` | `Rs, [addr]` | `u32 at addr = Rs` | — |
+| `STORE` | `[addr], Rs` | `u32 at addr = Rs` | — |
 | `LOAD8U` | `Rd, [addr]` | zero-extended `u8` | — |
 | `LOAD8S` | `Rd, [addr]` | sign-extended `s8` | — |
 | `LOAD16U` | `Rd, [addr]` | zero-extended `u16` | — |
 | `LOAD16S` | `Rd, [addr]` | sign-extended `s16` | — |
-| `STORE8` | `Rs, [addr]` | low 8 bits | — |
-| `STORE16` | `Rs, [addr]` | low 16 bits | — |
+| `STORE8` | `[addr], Rs` | low 8 bits | — |
+| `STORE16` | `[addr], Rs` | low 16 bits | — |
 | `LEA` | `Rd, [addr]` | `Rd = effective address` | — |
 
 For `STORE`/`STORE8`/`STORE16` and the indexed stores, the data source is in the
@@ -376,7 +377,7 @@ The assembler provides `JZ`, `JNZ`, `JCS`, `JNC`, `JMI`, `JPL`, `JVS`, `JVC`,
 | `BRK` | | raise `#BRK`; saves the next PC |
 | `NOP` | | no effect |
 | `LL` | `Rd, [addr]` | load-linked; set this core's reservation |
-| `SC` | `Rs, [addr]` | store if the reservation holds; `Z = 1` on success |
+| `SC` | `[addr], Rs` | store if the reservation holds; `Z = 1` on success |
 | `FENCE` | | full barrier; a no-op under sequential consistency |
 | `RDCR` | `Rd, CRn` | kernel only; `Rd = CRn` |
 | `WRCR` | `CRn, Rs` | kernel only; `CRn = Rs` |
@@ -597,9 +598,9 @@ has its own `PTBR`. There is no TLB in v1.
 | `SLTU R1, R2, R3` | `0x3224_6000` |
 | `LOAD R4, [R5 + 8]` | `0x028A_6808` |
 | `LOAD8U R4, [R5 + 8]` | `0x068A_6808` |
-| `STORE R6, [R7]` | `0x04CE_4800` |
+| `STORE [R7], R6` | `0x04CE_4800` |
 | `LL R1, [R2]` | `0x8C24_4800` |
-| `SC R1, [R2]` | `0x8E24_4800` |
+| `SC [R2], R1` | `0x8E24_4800` |
 | `JMP 0x0040_0000` | `0x7000_1800`, `0x0040_0000` |
 | `CALL 0x0040_0000` | `0x7400_1800`, `0x0040_0000` |
 | `JZ R7` | `0x720E_0000` |
@@ -678,6 +679,7 @@ required, because every operation in §6 is correctly rounded. The evidence is i
 | 0.9 | 2026-11-15 | Pseudo-op item closed. The assembler's conveniences are documented in one table, `docs/KR32ProgrammersReference.md` §3.9: the fourteen branch-condition aliases (fifteen names, since `JNZ` and `JNE` both name condition 1), `VLOAD`/`VSTORE` as the vector forms of `MLOAD`/`MSTORE`, and the directive aliases. The item's earlier claim that `NEG` was an alias is corrected: `NEG` is `0x2E` and `NOT` is `0x2D`. §13 now holds no open questions, only the freeze itself. |
 | 1.0 | 2026-11-15 | Frozen. The encoding is v1: §12's golden vectors are verified by an independent encoder covering every opcode and both widths, §13's items are closed, Q9 and Q10 are decided, and §15 defines what may change from here. `kIsaVersion` reports `1`. |
 | 1.0a | 2026-11-27 | Errata in this document only; the machine is unchanged. A misaligned `SP` on `PUSH`, `POP`, `PUSHR`, `POPR`, `PUSHFP`, `POPFP`, and `CALL` raises `#GP` (the document said `#ALIGN` for all of them), and `MVEC` fills column 0 of all four rows (the document said rows 1..3 were cleared). The machine and `tests/unit/test_matrix.cpp` are the evidence; this revision aligns the text with them, and any future change to either behaviour is a v2 change under §15. |
+| 1.0b | 2026-12-13 | Assembly-text revision only: every store-family form is written destination-first, with the memory operand first and the data register second. `STORE`/`STORE8`/`STORE16` are `[addr], Rs`, the indexed `STOREX`/`STORE8X`/`STORE16X` are `[addr], Rs`, `FSTORE.W`/`FSTORE.D` are `[mem], Fd`, `MSTORE`/`VSTORE` are `[mem], Td` (strided `MSTORE [addr], Td, #stride`), and `SC` is `[addr], Rs`. The `Rd` field, the encodings, and the machine's observable state are unchanged; loads keep their destination-register-first form. The assembler, disassembler, debugger and these tables changed together, with no alias for the old order; the earlier revision entries stay as recorded. |
 
 ## 15. Change control
 

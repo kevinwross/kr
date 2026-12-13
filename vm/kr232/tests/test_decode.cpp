@@ -487,6 +487,41 @@ TEST_CASE(disassembly_formats_immediates_as_hex) {
     CHECK(add.text == "add r6, #0x2");
 }
 
+TEST_CASE(disassembly_formats_memory_displacements_as_signed_hex) {
+    // Every memory displacement is signed, unpadded hexadecimal with an explicit
+    // sign: the same spelling the assembler's numeric parser reads back.
+    const std::uint8_t positive[] = {0xC0, 0x27, 0x14};  // ld r2, [r7+0x14]
+    CHECK(kr232::decode(positive).text == "ld r2, [r7+0x14]");
+
+    const std::uint8_t frame_negative[] = {0xC0, 0x5D, 0xF8};  // base R13 prints fp
+    CHECK(kr232::decode(frame_negative).text == "ld r5, [fp-0x8]");
+
+    const std::uint8_t frame_positive[] = {0xC0, 0x5D, 0x08};
+    CHECK(kr232::decode(frame_positive).text == "ld r5, [fp+0x8]");
+
+    // Zero is spelled `+0x0`: the compact form owns the bare `[Rb]` spelling.
+    const std::uint8_t zero[] = {0xC0, 0x45, 0x00};
+    CHECK(kr232::decode(zero).text == "ld r4, [r5+0x0]");
+
+    const std::uint8_t stack[] = {0xF1, 0x42, 0x08, 0x00, 0x00, 0x00};
+    CHECK(kr232::decode(stack).text == "lea r2, [sp+0x8]");
+
+    const std::uint8_t stack_negative[] = {0xF1, 0x42, 0xF8, 0xFF, 0xFF, 0xFF};
+    CHECK(kr232::decode(stack_negative).text == "lea r2, [sp-0x8]");
+
+    const std::uint8_t pc[] = {0xD1, 0x40, 0x08};
+    CHECK(kr232::decode(pc).text == "ldbu r4, [pc+0x8]");
+
+    // The FP form takes its displacement from its own trailing byte.
+    const std::uint8_t fp_store[] = {0xF4, 0x35, 0x20, 0x04};
+    CHECK(kr232::decode(fp_store).text == "fsts f1, [r2+0x4]");
+
+    // A compact branch target is an immediate, not a memory displacement; it
+    // keeps the signed-hex immediate form it already had.
+    const std::uint8_t branch[] = {0xA0, 0x06};
+    CHECK(kr232::decode(branch).text == "beq +0x6");
+}
+
 TEST_CASE(disassembly_resolves_branch_targets_when_the_address_is_known) {
     const std::uint8_t call_bytes[] = {0xD0, 0x06, 0x00};
     const auto relative = kr232::decode(call_bytes);

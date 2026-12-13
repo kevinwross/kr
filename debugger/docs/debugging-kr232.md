@@ -75,13 +75,13 @@ and elides the left of an overlong path, keeping the file name visible. The
 disassembly pane covers at least 512 bytes around the current function and has a
 scrollbar; while following, the current instruction stays between 20% and 80% of
 the pane's height. Branch and call operands show the resolved absolute address in
-hex, and immediate operands use hex (`ld r6, #0x1d70`); memory displacements keep
-their decimal spelling. A dim `;` comment names a branch/call target when the
-debug payload knows it (`; gfx_fill_rect`), names a global for an absolute address
-operand, and names a local or parameter for an unambiguous `[fp-N]` slot
-(`st [fp-12], r6 ; x`). Comments are omitted for stripped images, interior
-branches within the current function, and frame slots with no unique live
-variable.
+hex, and immediate operands use hex (`ld r6, #0x1d70`); memory displacements use
+signed unpadded hex (`[fp-0xc]`, `[r7+0x14]`, `[sp+0x8]`). A dim `;` comment names
+a branch/call target when the debug payload knows it (`; gfx_fill_rect`), names a
+global for an absolute address operand, and names a local or parameter for an
+unambiguous `[fp-N]` slot (`st [fp-0xc], r6 ; x`). Comments are omitted for
+stripped images, interior branches within the current function, and frame slots
+with no unique live variable.
 
 ## Kernel and user program
 

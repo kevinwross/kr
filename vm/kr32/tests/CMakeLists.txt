@@ -7,6 +7,7 @@ endif()
 set(KR32_TEST_SOURCES
     unit/test_main.cpp
     unit/test_encoding.cpp
+    unit/test_disassembler.cpp
     unit/test_golden_vectors.cpp
     unit/test_version.cpp
     unit/test_machine.cpp

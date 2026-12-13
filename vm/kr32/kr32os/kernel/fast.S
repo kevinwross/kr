@@ -15,7 +15,7 @@ fast_WordFill:
     CMP R0, #0
     JLE .Lword_done
 .Lword_loop:
-    STORE R2, [R1]
+    STORE [R1], R2
     ADD R1, R1, #4
     SUB R0, R0, #1
     JNZ .Lword_loop
@@ -46,7 +46,7 @@ fast_ByteFill:
     JLE .Lbyte_head
     MOV R4, R0
 .Lbyte_head:
-    STORE8 R2, [R1]
+    STORE8 [R1], R2
     ADD R1, R1, #1
     SUB R0, R0, #1
     SUB R4, R4, #1
@@ -58,7 +58,7 @@ fast_ByteFill:
     CMP R4, #0
     JLE .Lbyte_tail
 .Lbyte_words:
-    STORE R3, [R1]
+    STORE [R1], R3
     ADD R1, R1, #4
     SUB R4, R4, #1
     JNZ .Lbyte_words
@@ -66,7 +66,7 @@ fast_ByteFill:
     CMP R0, #0
     JLE .Lbyte_done
 .Lbyte_tail_loop:
-    STORE8 R2, [R1]
+    STORE8 [R1], R2
     ADD R1, R1, #1
     SUB R0, R0, #1
     JNZ .Lbyte_tail_loop

@@ -236,6 +236,15 @@ bool is_tile_operation(std::string_view mnemonic) {
     return matrix_function(mnemonic).has_value() || is_tile_transfer(mnemonic);
 }
 
+// The general and floating-point stores name their memory destination first and
+// their source register or FP register second, so `rd` in the encoding is the
+// second text operand. The tile transfers keep their own order and are handled
+// by is_tile_transfer, so they are not part of this family.
+bool is_store(std::string_view mnemonic) {
+    return mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16" ||
+           mnemonic == "FSTORE.W" || mnemonic == "FSTORE.D";
+}
+
 std::optional<std::uint32_t> fp_function(std::string_view mnemonic) {
     if (mnemonic == "FADD.S") return 0x000;
     if (mnemonic == "FSUB.S") return 0x001;
@@ -404,6 +413,37 @@ bool parse_memory(std::string_view text, MemoryOperand& memory, std::string& err
 
 bool fits_inline(std::int64_t value) { return value >= -1024 && value <= 1023; }
 
+// Store-family operands are destination first: `MNEMONIC [addr], Rs` (or `Fd`
+// for FSTORE.W/FSTORE.D). The memory operand keeps the load syntax, and the
+// source register takes the encoder's `rd` slot, so a destination-first
+// statement encodes to the same word the old register-first order did. The old
+// order is refused rather than accepted as an alias.
+bool parse_store_operands(const std::vector<std::string>& operands, bool fp_source,
+                          MemoryOperand& memory, std::uint8_t& source, std::string& error) {
+    if (operands.size() != 2) {
+        error = "expected [addr], register";
+        return false;
+    }
+    if (!parse_memory(operands[0], memory, error)) {
+        std::uint8_t register_operand = 0;
+        const bool starts_with_register = fp_source
+                                              ? parse_fp_register(operands[0], register_operand)
+                                              : parse_register(operands[0], register_operand);
+        if (starts_with_register) {
+            error = "store operands are destination first: expected [addr], register";
+        }
+        return false;
+    }
+    const bool parsed = fp_source ? parse_fp_register(operands[1], source)
+                                  : parse_register(operands[1], source);
+    if (!parsed) {
+        error = fp_source ? "expected a floating-point register"
+                          : "expected a source register";
+        return false;
+    }
+    return true;
+}
+
 struct ParsedInstruction {
     std::string mnemonic;
     std::vector<std::string> operands;
@@ -476,17 +516,27 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
         return true;
     }
     if (is_tile_transfer(mnemonic)) {
+        // Tile loads are `MLOAD Td, [addr]`, tile stores are destination
+        // first as well: `MSTORE [addr], Td`. The optional row stride stays the
+        // last operand in both cases.
+        const bool store = mnemonic == "MSTORE" || mnemonic == "VSTORE";
         if (operands.size() < 2 || operands.size() > 3) {
-            error = "expected Td, [addr], optional #stride";
+            error = store ? "expected [addr], Td, optional #stride"
+                          : "expected Td, [addr], optional #stride";
             return false;
         }
         std::uint8_t tile = 0;
-        if (!parse_tile(operands[0], tile)) {
+        if (!parse_tile(operands[store ? 1 : 0], tile)) {
+            std::uint8_t first_tile = 0;
+            if (store && parse_tile(operands[0], first_tile)) {
+                error = "tile store operands are destination first: expected [addr], Td";
+                return false;
+            }
             error = "expected a tile register";
             return false;
         }
         MemoryOperand memory;
-        if (!has_memory(1, memory)) {
+        if (!has_memory(store ? 0 : 1, memory)) {
             error = "invalid memory operand";
             return false;
         }
@@ -513,10 +563,9 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
                     (memory.mode >= 3 && !fits_inline(memory.displacement));
         return true;
     }
-    if (mnemonic == "FLOAD.W" || mnemonic == "FLOAD.D" || mnemonic == "FSTORE.W" ||
-        mnemonic == "FSTORE.D") {
+    if (mnemonic == "FLOAD.W" || mnemonic == "FLOAD.D") {
         if (operands.size() != 2) {
-            error = "floating load/store expects two operands";
+            error = "floating load expects two operands";
             return false;
         }
         std::uint8_t fp_register = 0;
@@ -527,6 +576,16 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
         MemoryOperand memory;
         if (!has_memory(1, memory)) {
             error = "invalid floating memory operand";
+            return false;
+        }
+        extension = memory.has_symbol ||
+                    (memory.mode >= 3 && !fits_inline(memory.displacement));
+        return true;
+    }
+    if (mnemonic == "FSTORE.W" || mnemonic == "FSTORE.D") {
+        MemoryOperand memory;
+        std::uint8_t fp_register = 0;
+        if (!parse_store_operands(operands, true, memory, fp_register, error)) {
             return false;
         }
         extension = memory.has_symbol ||
@@ -581,11 +640,10 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
         extension = memory.has_symbol || (memory.mode >= 3 && !fits_inline(memory.displacement));
         return true;
     }
-    if ((mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16") &&
-        operands.size() == 2 && has_register(0)) {
+    if (mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16") {
         MemoryOperand memory;
-        if (!has_memory(1, memory)) {
-            error = "invalid memory operand";
+        std::uint8_t source = 0;
+        if (!parse_store_operands(operands, false, memory, source, error)) {
             return false;
         }
         extension = memory.has_symbol || (memory.mode >= 3 && !fits_inline(memory.displacement));
@@ -1181,7 +1239,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
             mnemonic != "RDCR" &&
             condition_for(mnemonic) == std::nullopt && !fp_function(mnemonic) &&
             !is_tile_operation(mnemonic) &&
-            mnemonic.rfind("FLOAD", 0) != 0 && mnemonic.rfind("FSTORE", 0) != 0) {
+            mnemonic.rfind("FLOAD", 0) != 0 && !is_store(mnemonic)) {
             error = "line " + std::to_string(item.line) + ": expected a destination register";
             return false;
         }
@@ -1215,10 +1273,14 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                                          false, function, false, 0);
             }
         } else if (is_tile_transfer(mnemonic)) {
+            // Tile stores are destination first, matching the general stores:
+            // the memory operand is text operand 0 and the tile is operand 1.
+            // A tile load keeps the tile first.
+            const bool store = mnemonic == "MSTORE" || mnemonic == "VSTORE";
             std::uint8_t tile = 0;
-            parse_tile(operands[0], tile);
+            parse_tile(operands[store ? 1 : 0], tile);
             MemoryOperand memory;
-            if (!parse_memory(operands[1], memory, error)) {
+            if (!parse_memory(operands[store ? 0 : 1], memory, error)) {
                 error = "line " + std::to_string(item.line) + ": " + error;
                 return false;
             }
@@ -1254,8 +1316,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                                      static_cast<std::uint8_t>(memory.base),
                                      static_cast<std::uint8_t>(memory.mode), vector,
                                      memory.displacement, extension, extension_word);
-        } else if (mnemonic == "FLOAD.W" || mnemonic == "FLOAD.D" || mnemonic == "FSTORE.W" ||
-            mnemonic == "FSTORE.D") {
+        } else if (mnemonic == "FLOAD.W" || mnemonic == "FLOAD.D") {
             std::uint8_t fp_register = 0;
             if (!parse_fp_register(operands[0], fp_register)) {
                 error = "line " + std::to_string(item.line) + ": expected a floating register";
@@ -1267,7 +1328,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 return false;
             }
             std::uint32_t extension_word = static_cast<std::uint32_t>(memory.displacement);
-            const bool is_double = mnemonic == "FLOAD.D" || mnemonic == "FSTORE.D";
+            const bool is_double = mnemonic == "FLOAD.D";
             bool extension = memory.has_symbol ||
                              (memory.mode >= 3 && !fits_inline(memory.displacement));
             if (memory.has_symbol) {
@@ -1282,9 +1343,36 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                     {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
                      section_index(item.section)});
             }
-            const auto opcode = (mnemonic.rfind("FLOAD", 0) == 0) ? 0x50 : 0x51;
             encoded = encode_or_fail(
-                static_cast<Opcode>(opcode), fp_register,
+                static_cast<Opcode>(0x50), fp_register,
+                static_cast<std::uint8_t>(memory.base),
+                static_cast<std::uint8_t>(memory.mode), is_double, memory.displacement,
+                extension, extension_word);
+        } else if (mnemonic == "FSTORE.W" || mnemonic == "FSTORE.D") {
+            MemoryOperand memory;
+            std::uint8_t fp_register = 0;
+            if (!parse_store_operands(operands, true, memory, fp_register, error)) {
+                error = "line " + std::to_string(item.line) + ": " + error;
+                return false;
+            }
+            std::uint32_t extension_word = static_cast<std::uint32_t>(memory.displacement);
+            const bool is_double = mnemonic == "FSTORE.D";
+            bool extension = memory.has_symbol ||
+                             (memory.mode >= 3 && !fits_inline(memory.displacement));
+            if (memory.has_symbol) {
+                bool external = false;
+                std::uint32_t address = 0;
+                if (!resolve_symbol(memory.symbol, address, external, error)) {
+                    return false;
+                }
+                extension_word = address;
+                static_cast<void>(external);
+                result.relocations.push_back(
+                    {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
+                     section_index(item.section)});
+            }
+            encoded = encode_or_fail(
+                static_cast<Opcode>(0x51), fp_register,
                 static_cast<std::uint8_t>(memory.base),
                 static_cast<std::uint8_t>(memory.mode), is_double, memory.displacement,
                 extension, extension_word);
@@ -1451,9 +1539,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                                          true, 0, true, address);
             }
         } else if (mnemonic == "LOAD" || mnemonic == "LOAD8U" || mnemonic == "LOAD8S" ||
-                   mnemonic == "LOAD16U" || mnemonic == "LOAD16S" ||
-                   mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16" ||
-                   mnemonic == "LEA") {
+                   mnemonic == "LOAD16U" || mnemonic == "LOAD16S" || mnemonic == "LEA") {
             MemoryOperand memory;
             if (!parse_memory(operands[1], memory, error)) {
                 error = "line " + std::to_string(item.line) + ": " + error;
@@ -1479,6 +1565,38 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 return false;
             }
             encoded = encode_or_fail(*opcode, rd, static_cast<std::uint8_t>(memory.base),
+                                     static_cast<std::uint8_t>(memory.mode), true,
+                                     memory.displacement, extension, extension_word);
+            if (encoded && external) {
+                encoded->words[1] = 0;
+            }
+        } else if (mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16") {
+            MemoryOperand memory;
+            std::uint8_t source = 0;
+            if (!parse_store_operands(operands, false, memory, source, error)) {
+                error = "line " + std::to_string(item.line) + ": " + error;
+                return false;
+            }
+            std::uint32_t extension_word = static_cast<std::uint32_t>(memory.displacement);
+            bool extension = memory.has_symbol || (memory.mode >= 3 && !fits_inline(memory.displacement));
+            bool external = false;
+            if (memory.has_symbol) {
+                std::uint32_t address = 0;
+                if (!resolve_symbol(memory.symbol, address, external, error)) {
+                    return false;
+                }
+                extension_word = address;
+                static_cast<void>(external);
+                result.relocations.push_back(
+                    {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
+                     section_index(item.section)});
+            }
+            auto opcode = opcode_for(mnemonic);
+            if (!opcode) {
+                error = "line " + std::to_string(item.line) + ": unknown memory opcode";
+                return false;
+            }
+            encoded = encode_or_fail(*opcode, source, static_cast<std::uint8_t>(memory.base),
                                      static_cast<std::uint8_t>(memory.mode), true,
                                      memory.displacement, extension, extension_word);
             if (encoded && external) {

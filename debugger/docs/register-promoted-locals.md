@@ -280,7 +280,7 @@ observable to a debugger but not to this pass. Measured on
 `int fixed(int a){int unused=a+1;return a;}` at `-O1`: the assembly still emits
 `.debug_var fixed unused -16 0 4` but contains no store to `[r13-16]`, so a breakpoint
 in `fixed` reads stale or zero bytes for a local the Variables window lists. The KR32
-backend keeps the corresponding `STORE R14, [R7 + 20]` because its IR dead-store pass
+backend keeps the corresponding `STORE [R7 + 20], R14` because its IR dead-store pass
 refuses `.addr` allocas and it has no equivalent text pass (§6). This is the most
 concrete "promotion coping" regression in the current tree: at the default level,
 kr232 can list a local with the wrong value.
@@ -715,7 +715,7 @@ unchanged by the later commits).
    `int fixed(int a){int unused=a+1;return a;}` at `-O1`:
    - kr232 assembly: `.debug_var fixed unused -16 0 4` present, no
      `st [r13-16]` anywhere.
-   - kr32 assembly: `.Ldbg.fixed.2: STORE R14, [R7 + 20]` for the same local.
+   - kr32 assembly: `.Ldbg.fixed.2: STORE [R7 + 20], R14` for the same local.
 4. **kr232 lists compiler temporaries.** C++
    `struct P{int x;P(int v){x=v;}int get()const{return x;}}; int f(){return P(3).get();}`
    at `-O1`:

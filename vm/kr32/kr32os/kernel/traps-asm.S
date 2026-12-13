@@ -28,21 +28,21 @@
 traps_install:
     MOV R1, #VECTOR_TABLE_BASE
     LEA R2, [trap_invalid_opcode]
-    STORE R2, [R1 + VECTOR_INVALID_OPCODE]
+    STORE [R1 + VECTOR_INVALID_OPCODE], R2
     LEA R2, [trap_divide_zero]
-    STORE R2, [R1 + VECTOR_DIVIDE_ZERO]
+    STORE [R1 + VECTOR_DIVIDE_ZERO], R2
     LEA R2, [trap_breakpoint]
-    STORE R2, [R1 + VECTOR_BREAKPOINT]
+    STORE [R1 + VECTOR_BREAKPOINT], R2
     LEA R2, [trap_page_fault]
-    STORE R2, [R1 + VECTOR_PAGE_FAULT]
+    STORE [R1 + VECTOR_PAGE_FAULT], R2
     LEA R2, [trap_general_protection]
-    STORE R2, [R1 + VECTOR_GENERAL_PROTECTION]
+    STORE [R1 + VECTOR_GENERAL_PROTECTION], R2
     LEA R2, [trap_alignment]
-    STORE R2, [R1 + VECTOR_ALIGNMENT]
+    STORE [R1 + VECTOR_ALIGNMENT], R2
     LEA R2, [trap_double_fault]
-    STORE R2, [R1 + VECTOR_DOUBLE_FAULT]
+    STORE [R1 + VECTOR_DOUBLE_FAULT], R2
     LEA R2, [trap_timer]
-    STORE R2, [R1 + VECTOR_TIMER]
+    STORE [R1 + VECTOR_TIMER], R2
     RET
 
     .global kernel_enable_interrupts

@@ -88,40 +88,40 @@ user_install_syscalls:
     MOV R5, #SYSCALL_VECTOR_COUNT     ; vectors 32..255
     LEA R6, [syscall_unimplemented_stub]
 .Lsyscall_fill:
-    STORE R6, [R4]
+    STORE [R4], R6
     ADD R4, R4, #4
     SUB R5, R5, #1
     JNZ .Lsyscall_fill
 
     MOV R1, #VECTOR_TABLE_BASE
     LEA R2, [syscall_exit_stub]
-    STORE R2, [R1 + SYSCALL_EXIT_OFFSET]
+    STORE [R1 + SYSCALL_EXIT_OFFSET], R2
     LEA R2, [syscall_write_stub]
-    STORE R2, [R1 + SYSCALL_WRITE_OFFSET]
+    STORE [R1 + SYSCALL_WRITE_OFFSET], R2
     LEA R2, [syscall_read_stub]
-    STORE R2, [R1 + SYSCALL_READ_OFFSET]
+    STORE [R1 + SYSCALL_READ_OFFSET], R2
     LEA R2, [syscall_yield_stub]
-    STORE R2, [R1 + SYSCALL_YIELD_OFFSET]
+    STORE [R1 + SYSCALL_YIELD_OFFSET], R2
     LEA R2, [syscall_getpid_stub]
-    STORE R2, [R1 + SYSCALL_GETPID_OFFSET]
+    STORE [R1 + SYSCALL_GETPID_OFFSET], R2
     LEA R2, [syscall_brk_stub]
-    STORE R2, [R1 + SYSCALL_BRK_OFFSET]
+    STORE [R1 + SYSCALL_BRK_OFFSET], R2
     LEA R2, [syscall_gfx_stub]
-    STORE R2, [R1 + SYSCALL_GFX_OFFSET]
+    STORE [R1 + SYSCALL_GFX_OFFSET], R2
     LEA R2, [syscall_gfx_alloc_stub]
-    STORE R2, [R1 + SYSCALL_GFX_ALLOC_OFFSET]
+    STORE [R1 + SYSCALL_GFX_ALLOC_OFFSET], R2
     LEA R2, [syscall_input_poll_stub]
-    STORE R2, [R1 + SYSCALL_INPUT_POLL_OFFSET]
+    STORE [R1 + SYSCALL_INPUT_POLL_OFFSET], R2
     LEA R2, [syscall_input_pending_stub]
-    STORE R2, [R1 + SYSCALL_INPUT_PENDING_OFFSET]
+    STORE [R1 + SYSCALL_INPUT_PENDING_OFFSET], R2
     LEA R2, [syscall_con_stub]
-    STORE R2, [R1 + SYSCALL_CON_OFFSET]
+    STORE [R1 + SYSCALL_CON_OFFSET], R2
     LEA R2, [syscall_halt_stub]
-    STORE R2, [R1 + SYSCALL_HALT_OFFSET]
+    STORE [R1 + SYSCALL_HALT_OFFSET], R2
     LEA R2, [syscall_shutdown_stub]
-    STORE R2, [R1 + SYSCALL_SHUTDOWN_OFFSET]
+    STORE [R1 + SYSCALL_SHUTDOWN_OFFSET], R2
     LEA R2, [syscall_display_stub]
-    STORE R2, [R1 + SYSCALL_DISPLAY_OFFSET]
+    STORE [R1 + SYSCALL_DISPLAY_OFFSET], R2
     RET
 
     .global kernel_enter_user
@@ -129,24 +129,24 @@ kernel_enter_user:
     ; Save all kernel registers, then the kernel stack (which holds the
     ; return address of the C call).
     MOV R15, #__kernel_saved_regs
-    STORE R0, [R15 + SAVED_R0]
-    STORE R1, [R15 + SAVED_R1]
-    STORE R2, [R15 + SAVED_R2]
-    STORE R3, [R15 + SAVED_R3]
-    STORE R4, [R15 + SAVED_R4]
-    STORE R5, [R15 + SAVED_R5]
-    STORE R6, [R15 + SAVED_R6]
-    STORE R7, [R15 + SAVED_R7]
-    STORE R8, [R15 + SAVED_R8]
-    STORE R9, [R15 + SAVED_R9]
-    STORE R10, [R15 + SAVED_R10]
-    STORE R11, [R15 + SAVED_R11]
-    STORE R12, [R15 + SAVED_R12]
-    STORE R13, [R15 + SAVED_R13]
-    STORE R14, [R15 + SAVED_R14]
-    STORE R15, [R15 + SAVED_R15]
+    STORE [R15 + SAVED_R0], R0
+    STORE [R15 + SAVED_R1], R1
+    STORE [R15 + SAVED_R2], R2
+    STORE [R15 + SAVED_R3], R3
+    STORE [R15 + SAVED_R4], R4
+    STORE [R15 + SAVED_R5], R5
+    STORE [R15 + SAVED_R6], R6
+    STORE [R15 + SAVED_R7], R7
+    STORE [R15 + SAVED_R8], R8
+    STORE [R15 + SAVED_R9], R9
+    STORE [R15 + SAVED_R10], R10
+    STORE [R15 + SAVED_R11], R11
+    STORE [R15 + SAVED_R12], R12
+    STORE [R15 + SAVED_R13], R13
+    STORE [R15 + SAVED_R14], R14
+    STORE [R15 + SAVED_R15], R15
     LEA R12, [SP]
-    STORE R12, [__kernel_saved_sp]
+    STORE [__kernel_saved_sp], R12
 
     ; User->kernel traps use a dedicated kernel stack so they cannot overwrite
     ; the saved shell context.
@@ -155,12 +155,12 @@ kernel_enter_user:
 
     ; R0 = user entry, R1 = user stack. Build the IRET frame.
     ADJSP #-16
-    STORE R0, [SP + IRET_ENTRY]
+    STORE [SP + IRET_ENTRY], R0
     MOV R2, #USER_MODE_FLAGS     ; user mode, interrupts enabled
-    STORE R2, [SP + IRET_FLAGS]
-    STORE R1, [SP + IRET_STACK]
+    STORE [SP + IRET_FLAGS], R2
+    STORE [SP + IRET_STACK], R1
     MOV R2, #0
-    STORE R2, [SP + IRET_RESERVED]
+    STORE [SP + IRET_RESERVED], R2
     IRET
 
     .global kernel_leave_user
@@ -199,67 +199,67 @@ syscall_write_stub:
     .global syscall_exit_stub
 syscall_exit_stub:
     MOV R2, #SYSCALL_SCRATCH_PHYS
-    STORE R0, [R2]
+    STORE [R2], R0
     JMP kernel_leave_user
 
 syscall_read_stub:
     MOV R12, #SYSCALL_READ_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_yield_stub:
     MOV R12, #SYSCALL_YIELD_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_getpid_stub:
     MOV R12, #SYSCALL_GETPID_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_brk_stub:
     MOV R12, #SYSCALL_BRK_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_gfx_stub:
     MOV R12, #SYSCALL_GFX_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_gfx_alloc_stub:
     MOV R12, #SYSCALL_GFX_ALLOC_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_input_poll_stub:
     MOV R12, #SYSCALL_INPUT_POLL_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_input_pending_stub:
     MOV R12, #SYSCALL_INPUT_PENDING_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_con_stub:
     MOV R12, #SYSCALL_CON_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_halt_stub:
     MOV R12, #SYSCALL_HALT_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_shutdown_stub:
     MOV R12, #SYSCALL_SHUTDOWN_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 syscall_display_stub:
     MOV R12, #SYSCALL_DISPLAY_VECTOR
-    STORE R12, [SYSCALL_VECTOR_ADDR]
+    STORE [SYSCALL_VECTOR_ADDR], R12
     JMP syscall_common
 
 ; The kernel's SYS 60 hypercall: the same three-register binding a direct guest

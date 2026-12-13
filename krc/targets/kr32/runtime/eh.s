@@ -20,12 +20,12 @@
         .global __cxa_throw
 __cxa_throw:
         SUB R3, R0, #16
-        STORE R1, [R3]                 ; header: typeinfo
-        STORE R2, [R3 + 4]             ; header: destructor
+        STORE [R3], R1                 ; header: typeinfo
+        STORE [R3 + 4], R2             ; header: destructor
         LEA R4, [__krc_current_exception]
         LOAD R5, [R4]
-        STORE R5, [R3 + 8]             ; header: previous exception
-        STORE R3, [R4]
+        STORE [R3 + 8], R5             ; header: previous exception
+        STORE [R4], R3
         LOAD R9, [SP]                  ; return address in the throwing function
         MOV R8, R7                     ; and its frame
         JMP __krc_eh_walk
@@ -98,7 +98,7 @@ __krc_eh_block_loop:
         JGE __krc_eh_block_next
         ; Found the function: publish its frame size.
         LOAD R6, [R2 + 12]
-        STORE R6, [__krc_eh_frame_size]
+        STORE [__krc_eh_frame_size], R6
         LOAD R5, [R2 + 16]             ; region_count
         ADD R2, R2, #20
 __krc_eh_region_loop:
@@ -126,7 +126,7 @@ __krc_eh_block_next:
         ADD R2, R2, R6
         JMP __krc_eh_block_loop
 __krc_eh_no_block:
-        STORE R0, [__krc_eh_frame_size] ; zero: the walk terminates
+        STORE [__krc_eh_frame_size], R0 ; zero: the walk terminates
         MOV R0, #0
         RET
 

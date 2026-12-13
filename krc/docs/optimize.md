@@ -141,7 +141,7 @@ in registers would be near 1.2–1.5×; the excess is the frame round trip per v
   ratio holds in the 14-file tier0+tier1 subset: 2,179 against 8,388). A peephole that matches
   "the next line" sees a label where the next instruction is.
 - **A store is followed by a load of the same slot across a label.** Ignoring labels and looking
-  only at the instruction stream, **838 pairs are `STORE Rn, [R7 + k]` immediately followed by
+  only at the instruction stream, **838 pairs are `STORE [R7 + k], Rn` immediately followed by
   `LOAD Rm, [R7 + k]`** — one pair per ten instructions, and the canonical store→load-forwarding
   opportunity. A strictly line-adjacent matcher finds **zero** of them, and folding all 838 would
   remove 838 loads (10% of the stream) or, where the value can stay in the stored register, 1,676
@@ -312,7 +312,7 @@ and `total += index`) at `-O2` on KR32:
 
 `setup_user_pages` in `vm/kr32/kr32os/kernel/user.c` gets the same treatment for its
 stack-mapping loop: `CMP R8, #768` in the header, no `index` frame load in the body or
-latch, one `STORE R8, [R7 + 40]` per iteration, and `P setup_user_pages index R8
+latch, one `STORE [R7 + 40], R8` per iteration, and `P setup_user_pages index R8
 .Lsetup_user_pages.for.cond .Lsetup_user_pages.for.end` in the bridge. Its IR count and
 frame stay at 41 / 5 / 72: the slot the debugger names is kept, and the slot freed by
 the load results is offset by the save slot for R8. What disappears is the round trip,
@@ -627,7 +627,7 @@ miscompiles; closing it properly means putting the qualifier on the IR type or t
 `implementation.md` (`2026-11-19T01:08:56`).
 
 **Tier 2 — shape assertions on emitted assembly.** Structural predicates, not golden bytes:
-"no `STORE Rn, [R7+k]` is followed by a `LOAD Rm, [R7+k]` in this function", "this `condbr`
+"no `STORE [R7+k], Rn` is followed by a `LOAD Rm, [R7+k]` in this function", "this `condbr`
 emits exactly one conditional branch", "frame size for this function is ≤ N bytes". Golden
 assembly files would fail on every unrelated improvement and teach nothing about the property
 being asserted. Note that the one existing assembly assertion, `test_irgen.cpp:164`'s

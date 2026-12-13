@@ -36,10 +36,10 @@ enum class Opcode {
     Load,
     Load8S,
     Load8U,   // LOAD8U: unsigned byte load
-    Store,
-    Store8,
-    LoadFloat,    // FLOAD.D
-    StoreFloat,   // FSTORE.D
+    Store,        // STORE [addr], Rs
+    Store8,       // STORE8 [addr], Rs
+    LoadFloat,    // FLOAD.D Rd, [addr]
+    StoreFloat,   // FSTORE.D [addr], Fd
     Lea,
     Add,
     Sub,
@@ -57,8 +57,8 @@ enum class Opcode {
     // Floating point: `.D` double, `.S` single, `FCVT` converts between them and to
     // and from integer, `FLT.D`/`FLE.D` compare. Taken from the mnemonics the corpus
     // emits; a representation that cannot express them cannot replace the emitter.
-    FLoadWord,           // FLOAD.W
-    FStoreWord,          // FSTORE.W
+    FLoadWord,           // FLOAD.W Rd, [addr]
+    FStoreWord,          // FSTORE.W [addr], Fd
     FAddDouble,
     FAddSingle,
     FSubDouble,
@@ -139,10 +139,13 @@ struct Operand {
     [[nodiscard]] static Operand named(std::string symbol);
 };
 
-// One machine instruction. `operands` is in emission order, which is what the
-// printer and the allocator both need; `comment` carries the trailing `; ...` text
-// so that a lowered function can be compared with the current emitter's output
-// character for character.
+// One machine instruction. `operands` is in the assembler's textual order, which is
+// what the printer and the allocator both need; `comment` carries the trailing
+// `; ...` text so that a lowered function can be compared with the current emitter's
+// output character for character. A store-family instruction (`Store`, `Store8`,
+// `StoreFloat`, `FStoreWord`) carries the address first and the source register
+// second, matching `STORE [addr], Rs`; every other instruction keeps its own
+// natural order (a load names its destination first).
 struct Instruction {
     Opcode opcode = Opcode::Nop;
     std::vector<Operand> operands;

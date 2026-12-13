@@ -25,7 +25,7 @@ constexpr std::array<FakeInstruction, 8> kInstructions{{
     {0x100C, "ADJSP", "#-16", 4},
     {0x1010, "RET", "", 4},
     {0x1018, "MOV", "R1, R0", 4},
-    {0x101C, "STORE", "R0, [R7 + 4]", 4},
+    {0x101C, "STORE", "[R7 + 4], R0", 4},
     {0x1020, "RET", "", 4},
 }};
 

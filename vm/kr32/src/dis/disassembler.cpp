@@ -184,15 +184,15 @@ std::string format_instruction(const isa::Instruction& instruction,
         const char* name = "STORE";
         if (opcode == 0x07) name = "STORE8";
         if (opcode == 0x08) name = "STORE16";
-        out << name << ' ' << reg(instruction.rd) << ", "
-            << memory_text(instruction, false);
+        out << name << ' ' << memory_text(instruction, false) << ", "
+            << reg(instruction.rd);
         break;
     }
     case 0x10:
         out << "LOADX " << reg(instruction.rd) << ", " << memory_text(instruction, true);
         break;
     case 0x11:
-        out << "STOREX " << reg(instruction.rd) << ", " << memory_text(instruction, true);
+        out << "STOREX " << memory_text(instruction, true) << ", " << reg(instruction.rd);
         break;
     case 0x12:
         out << "LOAD8UX " << reg(instruction.rd) << ", " << memory_text(instruction, true);
@@ -207,10 +207,10 @@ std::string format_instruction(const isa::Instruction& instruction,
         out << "LOAD16SX " << reg(instruction.rd) << ", " << memory_text(instruction, true);
         break;
     case 0x16:
-        out << "STORE8X " << reg(instruction.rd) << ", " << memory_text(instruction, true);
+        out << "STORE8X " << memory_text(instruction, true) << ", " << reg(instruction.rd);
         break;
     case 0x17:
-        out << "STORE16X " << reg(instruction.rd) << ", " << memory_text(instruction, true);
+        out << "STORE16X " << memory_text(instruction, true) << ", " << reg(instruction.rd);
         break;
     case 0x18:
         out << "SLT " << reg(instruction.rd) << ", " << reg(instruction.rs1) << ", "
@@ -311,7 +311,7 @@ std::string format_instruction(const isa::Instruction& instruction,
         out << "LL " << reg(instruction.rd) << ", " << memory_text(instruction, false);
         break;
     case 0x47:
-        out << "SC " << reg(instruction.rd) << ", " << memory_text(instruction, false);
+        out << "SC " << memory_text(instruction, false) << ", " << reg(instruction.rd);
         break;
     case 0x48:
         out << "FENCE";
@@ -346,8 +346,12 @@ std::string format_instruction(const isa::Instruction& instruction,
     case 0x51: {
         const bool wide = instruction.literal;
         out << (opcode == 0x50 ? "FLOAD" : "FSTORE")
-            << (wide ? ".D " : ".W ")
-            << freg(instruction.rd) << ", " << memory_text(instruction, false);
+            << (wide ? ".D " : ".W ");
+        if (opcode == 0x50) {
+            out << freg(instruction.rd) << ", " << memory_text(instruction, false);
+        } else {
+            out << memory_text(instruction, false) << ", " << freg(instruction.rd);
+        }
         break;
     }
 
@@ -358,8 +362,12 @@ std::string format_instruction(const isa::Instruction& instruction,
         if (opcode == 0x52 && vector) name = "VLOAD";
         if (opcode == 0x53) name = "MSTORE";
         if (opcode == 0x53 && vector) name = "VSTORE";
-        out << name << ' ' << treg(instruction.rd) << ", "
-            << memory_text(instruction, false);
+        out << name << ' ';
+        if (opcode == 0x52) {
+            out << treg(instruction.rd) << ", " << memory_text(instruction, false);
+        } else {
+            out << memory_text(instruction, false) << ", " << treg(instruction.rd);
+        }
         if (instruction.extension) {
             out << ", #0x" << std::hex << std::setw(8) << std::setfill('0')
                 << instruction.extension_word;
