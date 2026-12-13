@@ -232,6 +232,9 @@ private:
     // a conditional branch, so the branch carries the comparison and the boolean
     // is never materialised.
     mutable std::unordered_set<const ir::Instruction*> folded_conditions_;
+    // Pointer-to-pointer bitcasts that exist only as a GEP base. The GEP names
+    // the cast's operand directly, so the cast needs no value or move of its own.
+    mutable std::unordered_set<const ir::Instruction*> elided_casts_;
     // The boolean-materialisation diamonds `plan_boolean_diamonds` found in the
     // function currently being emitted: the terminators it replaces, the
     // instructions it removes from the printed function, and the join blocks it

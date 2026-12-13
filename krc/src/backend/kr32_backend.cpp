@@ -1999,6 +1999,55 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
             }
         }
     }
+    // A pointer-to-pointer bitcast used only as a GEP base is a no-op: resolve
+    // the GEP through it and skip the cast. The cast's operand is already live
+    // at the cast site, and the GEP follows immediately in the same block.
+    elided_casts_.clear();
+    if (optimizes(level_)) {
+        std::unordered_map<const ir::Value*, std::size_t> uses;
+        std::unordered_map<const ir::Instruction*, const ir::Instruction*> previous;
+        for (const auto& block : function.blocks) {
+            const ir::Instruction* prior = nullptr;
+            for (const auto& instruction : block->instructions) {
+                if (prior != nullptr) {
+                    previous.emplace(instruction.get(), prior);
+                }
+                prior = instruction.get();
+                for (const auto* operand : instruction->operands) {
+                    if (operand) {
+                        ++uses[operand];
+                    }
+                }
+            }
+            prior = nullptr;
+        }
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block->instructions) {
+                if (!instruction || instruction->opcode != ir::Opcode::GetElementPtr ||
+                    instruction->operands.empty()) {
+                    continue;
+                }
+                const ir::Value* base = instruction->operands[0];
+                const ir::Instruction* expected_next = instruction.get();
+                while (const auto* cast =
+                           dynamic_cast<const ir::Instruction*>(base)) {
+                    if (cast->opcode != ir::Opcode::BitCast ||
+                        previous[expected_next] != cast ||
+                        cast->operands.size() != 1 ||
+                        cast->operands[0] == nullptr ||
+                        cast->operands[0]->type == nullptr || cast->type == nullptr ||
+                        uses[cast] != 1 ||
+                        cast->operands[0]->type->kind != ir::TypeKind::Pointer ||
+                        cast->type->kind != ir::TypeKind::Pointer) {
+                        break;
+                    }
+                    elided_casts_.insert(cast);
+                    expected_next = cast;
+                    base = cast->operands[0];
+                }
+            }
+        }
+    }
     // A boolean-materialisation diamond whose every edge can be decided at its own
     // predecessor does not need the value in a frame slot: see
     // `plan_boolean_diamonds`. Runs after the direct-reader fold so a comparison the
@@ -4294,6 +4343,14 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         // The address is computed in the register the result belongs in, so an
         // allocated address costs no move at the end of the chain.
         const auto destination = result_register(instruction);
+        const ir::Value* base_value = instruction.operands[0];
+        while (const auto* cast =
+                   dynamic_cast<const ir::Instruction*>(base_value)) {
+            if (elided_casts_.count(cast) == 0 || cast->operands.empty()) {
+                break;
+            }
+            base_value = cast->operands[0];
+        }
         // When the base is a frame object its address is `[R7 + d]`, so a constant
         // byte offset accumulated before any variable index folds into that
         // displacement: one LEA in place of LEA + ADD. Both instructions compute the
@@ -4302,7 +4359,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         // address the pair produced.
         std::optional<std::uint32_t> frame_base;
         if (const auto* base =
-                dynamic_cast<const ir::Instruction*>(instruction.operands[0]);
+                dynamic_cast<const ir::Instruction*>(base_value);
             base != nullptr && base->opcode == ir::Opcode::Alloca) {
             const auto found = layout.alloca_offsets.find(base);
             if (found != layout.alloca_offsets.end()) {
@@ -4325,8 +4382,7 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 emit_lea(out, register_from_name(destination),
                          machine::Operand::frame_offset(*frame_base));
             } else {
-                load_value(out, function, layout, instruction.operands[0],
-                           destination);
+                load_value(out, function, layout, base_value, destination);
             }
             base_loaded = true;
         };
@@ -4936,6 +4992,10 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
     case ir::Opcode::BitCast:
     case ir::Opcode::PtrToInt:
     case ir::Opcode::IntToPtr:
+        if (instruction.opcode == ir::Opcode::BitCast &&
+            elided_casts_.count(&instruction) != 0) {
+            break;
+        }
         if (is_wide(instruction.operands[0]->type)) {
             // A cast between equal-width values is a bit copy, so both words
             // travel; a narrower destination stores only the low one. Loading

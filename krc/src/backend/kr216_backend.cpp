@@ -200,10 +200,18 @@ struct ByteSlotPlan {
 // A store whose address is a constant-offset GEP with one use is emitted as a
 // memory operand off the GEP's base, and the GEP itself is never materialized.
 // The base's value therefore has to stay live until the store.
-using FoldedGeps = std::unordered_map<const ir::Instruction*,
-                                      std::pair<const ir::Value*, std::int64_t>>;
+struct FoldedGeps {
+    // GEP instruction -> (fully resolved base value, constant byte offset).
+    std::unordered_map<const ir::Instruction*,
+                       std::pair<const ir::Value*, std::int64_t>>
+        locations;
+    // Pointer-to-pointer bitcasts that existed only as the base of a folded
+    // GEP. The GEP names their operand directly, so the cast needs no frame
+    // value and emits no code.
+    std::unordered_set<const ir::Instruction*> elided_casts;
+};
 
-FoldedGeps collect_folded_geps(const ir::Function& function) {
+FoldedGeps collect_folded_geps(const ir::Function& function, bool fold_casts) {
     std::unordered_map<const ir::Value*, std::size_t> address_uses;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
@@ -213,6 +221,17 @@ FoldedGeps collect_folded_geps(const ir::Function& function) {
                 }
             }
         }
+    }
+    std::unordered_map<const ir::Instruction*, const ir::Instruction*> previous;
+    for (const auto& block : function.blocks) {
+        const ir::Instruction* prior = nullptr;
+        for (const auto& instruction : block->instructions) {
+            if (prior != nullptr) {
+                previous.emplace(instruction.get(), prior);
+            }
+            prior = instruction.get();
+        }
+        prior = nullptr;
     }
     FoldedGeps folded;
     for (const auto& block : function.blocks) {
@@ -241,7 +260,27 @@ FoldedGeps collect_folded_geps(const ir::Function& function) {
             if (offset < -32768 || offset > 32767) {
                 continue;
             }
-            folded.emplace(gep, std::make_pair(gep->operands[0], offset));
+            const ir::Value* base = gep->operands[0];
+            const ir::Instruction* expected_next = gep;
+            while (fold_casts) {
+                const auto* cast =
+                    dynamic_cast<const ir::Instruction*>(base);
+                if (cast == nullptr ||
+                    previous[expected_next] != cast ||
+                    cast->opcode != ir::Opcode::BitCast ||
+                    cast->operands.size() != 1 || address_uses[cast] != 1 ||
+                    cast->operands[0] == nullptr ||
+                    cast->operands[0]->type == nullptr || cast->type == nullptr ||
+                    cast->operands[0]->type->kind != ir::TypeKind::Pointer ||
+                    cast->type->kind != ir::TypeKind::Pointer ||
+                    type_size(cast->operands[0]->type) != type_size(cast->type)) {
+                    break;
+                }
+                folded.elided_casts.insert(cast);
+                expected_next = cast;
+                base = cast->operands[0];
+            }
+            folded.locations.emplace(gep, std::make_pair(base, offset));
         }
     }
     return folded;
@@ -255,7 +294,8 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
     std::size_t position = 0;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
-            if (instruction->opcode != ir::Opcode::Alloca &&
+            if (folded.elided_casts.count(instruction.get()) == 0 &&
+                instruction->opcode != ir::Opcode::Alloca &&
                 instruction->type && !ir::is_void(instruction->type)) {
                 first[instruction.get()] = position;
                 last[instruction.get()] = position;
@@ -296,9 +336,9 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
                 instruction->operands.size() > 1) {
                 const auto* address = dynamic_cast<const ir::Instruction*>(
                     instruction->operands[1]);
-                const auto it = address != nullptr ? folded.find(address)
-                                                   : folded.end();
-                if (it != folded.end()) {
+                const auto it = address != nullptr ? folded.locations.find(address)
+                                                   : folded.locations.end();
+                if (it != folded.locations.end()) {
                     const auto live = last.find(it->second.first);
                     if (live != last.end()) {
                         live->second = std::max(live->second, position);
@@ -319,7 +359,8 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
     for (std::size_t block_index = 0; block_index < function.blocks.size();
          ++block_index) {
         for (const auto& instruction : function.blocks[block_index]->instructions) {
-            if (instruction->opcode == ir::Opcode::Alloca ||
+            if (folded.elided_casts.count(instruction.get()) != 0 ||
+                instruction->opcode == ir::Opcode::Alloca ||
                 !instruction->type || ir::is_void(instruction->type) ||
                 type_size(instruction->type) != kSlotSize) {
                 continue;
@@ -613,7 +654,7 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
             parameter_names.insert(parameter->name);
         }
     }
-    const auto folded_geps = collect_folded_geps(function);
+    const auto folded_geps = collect_folded_geps(function, false);
     // The last owner of each colour, from a plan run at any base: the reuse
     // decision compares colour indices, so the answer is base-independent.
     const auto plan = plan_two_byte_value_slots(function, 0, folded_geps);
@@ -854,7 +895,7 @@ Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& func
         layout.slots[parameter.get()] = offset;
         offset += std::max<std::uint32_t>(kSlotSize, type_size(parameter->type));
     }
-    const auto folded_geps = collect_folded_geps(function);
+    const auto folded_geps = collect_folded_geps(function, optimizes(level_));
     const auto plan = plan_two_byte_value_slots(function, offset, folded_geps);
     for (const auto& [instruction, slot] : plan.slots) {
         layout.slots[instruction] = slot;
@@ -1312,7 +1353,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         }
     }
 
-    const auto folded_geps = collect_folded_geps(function);
+    const auto folded_geps = collect_folded_geps(function, optimizes(level_));
     // A comparison whose only reader is a conditional branch needs no
     // materialized boolean. The branch emits the compare itself and the ICmp is
     // skipped, which removes the 0/1 frame store, the reload of that store and
@@ -1432,8 +1473,8 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 if (const auto* address =
                         dynamic_cast<const ir::Instruction*>(
                             instruction->operands[1])) {
-                    const auto folded = folded_geps.find(address);
-                    if (folded != folded_geps.end()) {
+                    const auto folded = folded_geps.locations.find(address);
+                    if (folded != folded_geps.locations.end()) {
                         load_word(folded->second.first, "R3");
                         address_offset =
                             static_cast<int>(folded->second.second);
@@ -2124,6 +2165,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 break;
             }
             case ir::Opcode::BitCast:
+                if (folded_geps.elided_casts.count(instruction.get()) != 0) {
+                    break;
+                }
+                [[fallthrough]];
             case ir::Opcode::PtrToInt:
             case ir::Opcode::IntToPtr:
             case ir::Opcode::ZExt:
@@ -2169,7 +2214,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 break;
             }
             case ir::Opcode::GetElementPtr: {
-                if (folded_geps.count(instruction.get()) != 0) {
+                if (folded_geps.locations.count(instruction.get()) != 0) {
                     break;
                 }
                 const bool dynamic_index =

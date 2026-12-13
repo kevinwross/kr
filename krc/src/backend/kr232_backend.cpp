@@ -2726,7 +2726,23 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 }
             }
         }
-        std::unordered_set<const ir::Instruction*> folded_geps;
+        std::unordered_map<const ir::Instruction*, const ir::Instruction*>
+            instruction_previous;
+        for (const auto& block : function->blocks) {
+            const ir::Instruction* prior = nullptr;
+            for (const auto& instruction : block->instructions) {
+                if (prior != nullptr) {
+                    instruction_previous.emplace(instruction.get(), prior);
+                }
+                prior = instruction.get();
+            }
+            prior = nullptr;
+        }
+        // A folded store reads its GEP base directly. A pointer-to-pointer
+        // bitcast that exists only to type that base needs no value of its own:
+        // follow it to its operand and skip its spill/reload.
+        std::unordered_map<const ir::Instruction*, const ir::Value*> folded_geps;
+        std::unordered_set<const ir::Instruction*> folded_casts;
         for (const auto& block : function->blocks) {
             for (std::size_t index = 1; index < block->instructions.size(); ++index) {
                 const auto& instruction = block->instructions[index];
@@ -2772,7 +2788,29 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 if (!offset) {
                     continue;
                 }
-                folded_geps.insert(gep);
+                const ir::Value* base = gep->operands[0];
+                const ir::Instruction* expected_next = gep;
+                while (optimizes(level_)) {
+                    const auto* cast =
+                        dynamic_cast<const ir::Instruction*>(base);
+                    if (cast == nullptr || instruction_previous[expected_next] != cast ||
+                        cast->opcode != ir::Opcode::BitCast ||
+                        cast->operands.size() != 1 ||
+                        cast->operands[0] == nullptr ||
+                        cast->operands[0]->type == nullptr ||
+                        cast->type == nullptr ||
+                        address_uses[cast] != 1 ||
+                        cast->operands[0]->type->kind != ir::TypeKind::Pointer ||
+                        cast->type->kind != ir::TypeKind::Pointer ||
+                        type_bytes(cast->operands[0]->type) !=
+                            type_bytes(cast->type)) {
+                        break;
+                    }
+                    folded_casts.insert(cast);
+                    expected_next = cast;
+                    base = cast->operands[0];
+                }
+                folded_geps.emplace(gep, base);
             }
         }
         for (const auto& block : function->blocks) {
@@ -2808,6 +2846,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     case ir::Opcode::ZExt:
                     case ir::Opcode::SExt:
                     case ir::Opcode::BitCast:
+                        if (folded_casts.count(instruction.get()) != 0) {
+                            break;
+                        }
+                        [[fallthrough]];
                     case ir::Opcode::PtrToInt:
                     case ir::Opcode::IntToPtr: {
                         if (!instruction->operands.empty()) {
@@ -2817,18 +2859,22 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         break;
                     }
                     case ir::Opcode::GetElementPtr: {
-                        const bool folded = folded_geps.count(instruction.get()) != 0;
-                        const unsigned destination = folded ? kAddressReg : kValueReg;
+                        const auto folded = folded_geps.find(instruction.get());
+                        const bool is_folded = folded != folded_geps.end();
+                        const unsigned destination =
+                            is_folded ? kAddressReg : kValueReg;
                         if (instruction->operands.empty()) {
                             error = "kr232 backend: getelementptr without a base";
                             return std::nullopt;
                         }
+                        const ir::Value* base_value =
+                            is_folded ? folded->second : instruction->operands[0];
                         const auto* base_type = instruction->operands[0]->type != nullptr
                                                     ? instruction->operands[0]->type->element
                                                     : nullptr;
                         const std::uint32_t element = type_bytes(base_type);
                         const auto* base_instruction =
-                            dynamic_cast<const ir::Instruction*>(instruction->operands[0]);
+                            dynamic_cast<const ir::Instruction*>(base_value);
                         if (base_instruction != nullptr &&
                             base_instruction->opcode == ir::Opcode::Alloca) {
                             // The element offset below is added to the object's lowest
@@ -2837,7 +2883,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             out << "  sub r" << destination << ", #"
                                 << alloca_offset(*base_instruction) << "\n";
                         } else {
-                            operand(0, destination);
+                            materialize(base_value, destination);
                         }
                         // A record member index selects a field: its byte offset is
                         // the sum of the preceding fields' sizes, not the index
@@ -2905,7 +2951,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             }
                             out << "  add r" << destination << ", r" << kSecondReg << "\n";
                         }
-                        if (!folded) {
+                        if (!is_folded) {
                             store_result(instruction.get(), destination);
                         }
                         break;
