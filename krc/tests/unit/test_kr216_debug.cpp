@@ -792,3 +792,66 @@ TEST_CASE("kr216 include-defined code names its own source file") {
     // Every record names a real line of its own file.
     check_lines_are_real(image, {{"debug_include.cpp", line_count(text)}});
 }
+
+TEST_CASE("kr216 gives cloned C++ functions distinct debug identities") {
+    // The compiler can emit one clone of a virtual member per derived type. All
+    // clones keep the source display name, so V/W must use a unique identity or
+    // the debugger has to refuse every frame-slot label as ambiguous.
+    const std::string_view text =
+        "struct Node { int value; };\n"
+        "class Base {\n"
+        "public:\n"
+        "    virtual int compare(const void* a, const void* b) const = 0;\n"
+        "    Node* insert(Node* node, const void* data) {\n"
+        "        if (node == 0) return 0;\n"
+        "        if (compare(data, data) < 0) node->value = 1;\n"
+        "        else node->value = 2;\n"
+        "        return node;\n"
+        "    }\n"
+        "};\n"
+        "class One : public Base {\n"
+        "    int compare(const void* a, const void* b) const { return 0; }\n"
+        "};\n"
+        "class Two : public Base {\n"
+        "    int compare(const void* a, const void* b) const { return 1; }\n"
+        "};\n"
+        "int main() {\n"
+        "    One one;\n"
+        "    Two two;\n"
+        "    Node node;\n"
+        "    one.insert(&node, 0);\n"
+        "    two.insert(&node, 0);\n"
+        "    return 0;\n"
+        "}\n";
+    const auto options = kr216_options(true, 2);
+    const auto built =
+        krc::toolchain::build(std::vector<Source>{source("clones.cpp", text)}, options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    const krc::debug::KdbgImage image = decode(built.image);
+
+    std::vector<const krc::debug::KdbgFunction*> clones;
+    for (const auto& function : image.functions) {
+        if (function.name == "Base::insert") {
+            clones.push_back(&function);
+        }
+    }
+    REQUIRE_EQ(clones.size(), static_cast<std::size_t>(3));
+
+    std::set<std::string> identities;
+    for (const auto* clone : clones) {
+        const krc::debug::KdbgScope* scope = nullptr;
+        for (const auto& record : image.scopes) {
+            if (record.parent.empty() && record.start == clone->start) {
+                scope = &record;
+                break;
+            }
+        }
+        REQUIRE(scope != nullptr);
+        CHECK(!scope->function.empty());
+        CHECK(identities.insert(scope->function).second);
+        for (const char* name : {"this", "node", "data"}) {
+            CHECK(find_variable(image, scope->function, name) != nullptr);
+        }
+    }
+    CHECK_EQ(identities.size(), clones.size());
+}

@@ -100,10 +100,12 @@ resolve; missing `W` lists every variable as a local; a `V` with no matching
 - **C at `-O0`:** `S` per file; `L` per statement plus a definition-line `L`;
   `F` per function; `V`+`W` per parameter and named local; `T/C/M/A/R` for every
   referenced type; `G` per defined global (internal linkage included).
-- **C++ at `-O0`:** the C set, plus: the *same name string* in `F`, `V`, `W`
-  (and `K`/`P` if emitted) so member-function locals are visible — use the
-  display name (`Class::method`) in all of them, the kr216 variant; `C` with the
-  base name; `M` for the class's own fields; a `V`/`W` for `this`.
+- **C++ at `-O0`:** the C set, plus: `F` carries the display name
+  (`Class::method`); `V`/`W` name that display name when it is unique. When the
+  backend emits several source-level clones with one display name, `V`/`W`/`K`
+  use the producer's per-object function identity instead, so the resolver can
+  attribute each clone's slots. `C` carries the base name; `M` the class's own
+  fields; a `V`/`W` for `this`.
 - **Hand-written `.s`:** `S` for the `.s` file; `L` per physical source line;
   `F` per function with real bounds; `G` per named data object; `V`/`W` only if
   the assembly carries directives that define them. Physical line numbers are
@@ -1240,13 +1242,18 @@ The kr216 backend is style A and already closer to the contract than kr232:
 - `-O1`/`-O2` use the same target-independent promotion policy; recorded allocas
   are refused below `-O2`, so the home-slot promise holds at the default level.
 - No `P` exists and none is needed while the promise holds.
+- **Cloned C++ display names (2026-12-13).** The kr216 producer now gives
+  source-level clones distinct `K`/`V`/`W` identities when they share a display
+  name and definition location. Unique names keep the display-name identity, so
+  the wrapper-`main` behavior is unchanged.
 
 So "apply the kr232 work to kr216" means: verify each row of §6 against a
-regenerated kr216 image, and fix the deltas the verification finds. The two
-already-visible deltas are (a) `K` uses the symbol while `F`/`V`/`W` use the
-display name (`KC/src/backend/kr216_backend.cpp:1830-1832`) — harmless to krdbg
-today, wrong for a future consumer; and (b) `F` ends at `.ret`, so the epilogue
-is outside the function (§5.2) — decide whether that is the intended policy.
+regenerated kr216 image, and fix the deltas the verification finds. The
+display-name identity delta is now fixed for source-level clones: `V`/`W` and
+`K` use a unique per-function identity when a display name is shared, while
+unique functions retain the display name. The remaining delta is `F` ending at
+`.ret`, so the epilogue is outside the function (§5.2) — decide whether that is
+the intended policy.
 Add the fixture matrix in §9.3 for kr216 (there is no kr216 symbol-verification
 plan yet) and run its gate with the kr216 adapter option on.
 

@@ -212,12 +212,12 @@ These are tracked as task-20 and are not implemented yet:
   accept explicit `.debug_function`/`.debug_line`/`.debug_var`/
   `.debug_varinfo`/`.debug_scope`/`.debug_global`/`.debug_type` directives for
   richer records. An assembly fixture will assert the emitted records.
-- **Same-named static identity.** Per-object labels fixed the ranges and
-  addresses of two TUs' `static helper()`/`static counter`, but kr216 keeps
-  display names in `V`/`W` and the symbol in `K`, so two statics with the same
-  source name can still merge in the Variables view. The planned fix moves the
-  variable-identity field to the symbol for internal functions (the krdbg
-  consumer already supports that shape) and extends the two-TU static test.
+- **Same-named static identity.** Fixed for source-level clones: when two
+  lowered functions share both a display name and a definition location, the
+  kr216 producer now uses its existing per-object debug id as the `V`/`W`/`K`
+  identity. Unique functions keep the display-name identity, so the wrapper
+  `main` and user `main` retain their deliberate behavior. The krdbg consumer
+  needs no change; the compiler-side clone regression test pins the shape.
 - **Wrapper `main` display name.** A C/C++ image's compiler wrapper and the
   user `main` currently share a display name, so the call stack shows two `main`
   rows; a distinct debug name for the wrapper is part of the same identity pass.
