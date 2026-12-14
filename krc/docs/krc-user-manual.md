@@ -831,7 +831,9 @@ section was collected is pruned and the surviving records are rebased; the table
 stays one contiguous allocation. An object that keeps a section contributes its debug
 data and one with no reachable section contributes none. Function, line and
 symbol records whose labels were collected are dropped when the bridge is
-attached; variable records are not filtered per function inside a kept object.
+attached, and V/W/I variable records are dropped with the function whose text
+section was collected; records for retained functions stay. With GC off every
+debug record is merged unchanged.
 
 KR216's guest link recipes (`BuildAndRunKr216`, the VM's `BuildGuestProgram`,
 and `LinkRuntime` when given a kr216 runtime), KR232's recipes

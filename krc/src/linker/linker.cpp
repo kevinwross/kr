@@ -565,8 +565,9 @@ bool prune_exception_descriptors(std::span<const KroObject> objects, const GcPla
     return true;
 }
 
-std::string merge_debug_records(std::span<const KroObject> objects,
-                                const std::vector<bool>& reachable) {
+std::string merge_debug_records(
+    std::span<const KroObject> objects, const std::vector<bool>& reachable,
+    const std::vector<std::vector<bool>>& section_reachable, bool gc_active) {
     std::string merged;
     std::unordered_map<std::string, std::uint32_t> sources;
     std::vector<std::unordered_map<std::uint32_t, std::uint32_t>> remaps(objects.size());
@@ -578,24 +579,87 @@ std::string merge_debug_records(std::span<const KroObject> objects,
         if (!reachable[object_index]) {
             continue;
         }
-        for (const auto& section : objects[object_index].sections) {
+        const auto& object = objects[object_index];
+        const auto section_kept = [&](std::uint32_t section) {
+            return section < section_reachable[object_index].size() &&
+                   section_reachable[object_index][section];
+        };
+        // The function record fields name a symbol (KR32/KR232) or a debug
+        // identity/display name (KR216). Resolve each against the object's text
+        // symbols and the F/K records that carry the function's begin label, so
+        // a V/W/I record can be attributed to the text section that owns it.
+        // This is only consulted when GC actually ran: with GC off every record
+        // is merged exactly as before, which keeps the no-GC image byte-identical.
+        std::unordered_map<std::string, std::uint32_t> text_symbol_sections;
+        if (gc_active) {
+            for (const KroSymbol& symbol : object.symbols) {
+                if (symbol.section < object.sections.size() &&
+                    object.sections[symbol.section].type == KroSectionType::Text) {
+                    text_symbol_sections.try_emplace(symbol.name, symbol.section);
+                }
+            }
+        }
+        for (const auto& section : object.sections) {
             if (section.name != ".debug_info" || section.data.empty()) {
                 continue;
             }
+            std::vector<std::string> records;
             std::size_t position = 0;
             while (position < section.data.size()) {
                 const auto begin = position;
                 while (position < section.data.size() && section.data[position] != 0) {
                     ++position;
                 }
-                const std::string record(
-                    reinterpret_cast<const char*>(section.data.data() + begin), position - begin);
+                records.emplace_back(
+                    reinterpret_cast<const char*>(section.data.data() + begin),
+                    position - begin);
                 if (position < section.data.size()) {
                     ++position;
                 }
-                if (record.empty()) {
-                    continue;
+                if (records.back().empty()) {
+                    records.pop_back();
                 }
+            }
+            // Identity -> (any retained definition). Multiple definitions can
+            // share a display name (KR216 clones); one retained definition keeps
+            // the records addressable.
+            std::unordered_map<std::string, bool> display_kept;
+            std::unordered_map<std::string, bool> identity_kept;
+            if (gc_active) {
+                for (const std::string& record : records) {
+                    if (record.rfind("F ", 0) == 0) {
+                        std::istringstream stream(record);
+                        std::string tag;
+                        std::string display;
+                        std::string start;
+                        stream >> tag >> display >> start;
+                        const auto found = text_symbol_sections.find(start);
+                        const bool kept = found != text_symbol_sections.end() &&
+                                          section_kept(found->second);
+                        auto [entry, inserted] = display_kept.try_emplace(display, kept);
+                        if (!inserted) {
+                            entry->second = entry->second || kept;
+                        }
+                    } else if (record.rfind("K ", 0) == 0) {
+                        std::istringstream stream(record);
+                        std::string tag;
+                        std::string function;
+                        std::string name;
+                        std::string parent;
+                        std::string start;
+                        stream >> tag >> function >> name >> parent >> start;
+                        const auto found = text_symbol_sections.find(start);
+                        const bool kept = found != text_symbol_sections.end() &&
+                                          section_kept(found->second);
+                        auto [entry, inserted] =
+                            identity_kept.try_emplace(function, kept);
+                        if (!inserted) {
+                            entry->second = entry->second || kept;
+                        }
+                    }
+                }
+            }
+            for (const std::string& record : records) {
                 if (record.rfind("S ", 0) == 0) {
                     const auto id_end = record.find(' ', 2);
                     if (id_end == std::string::npos) {
@@ -638,6 +702,35 @@ std::string merge_debug_records(std::span<const KroObject> objects,
                               record.substr(id_end);
                     merged.push_back('\0');
                     continue;
+                }
+                // V/W/I records name the function whose frame slots they
+                // describe. When GC removed that function's text section, its
+                // variable records would describe a frame that never exists:
+                // drop them even though the object itself is still present.
+                if (gc_active && record.size() > 2 && record[1] == ' ' &&
+                    (record[0] == 'V' || record[0] == 'W' || record[0] == 'I')) {
+                    std::string tag;
+                    std::string function;
+                    std::istringstream stream(record);
+                    stream >> tag >> function;
+                    if (!function.empty()) {
+                        bool drop = false;
+                        const auto symbol = text_symbol_sections.find(function);
+                        if (symbol != text_symbol_sections.end()) {
+                            drop = !section_kept(symbol->second);
+                        } else if (const auto identity = identity_kept.find(function);
+                                   identity != identity_kept.end()) {
+                            drop = !identity->second;
+                        } else if (const auto display = display_kept.find(function);
+                                   display != display_kept.end()) {
+                            drop = !display->second;
+                        }
+                        // A record naming no known function is left alone: a
+                        // hand-written bridge may not carry F/K records at all.
+                        if (drop) {
+                            continue;
+                        }
+                    }
                 }
                 merged += record;
                 merged.push_back('\0');
@@ -784,7 +877,9 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
 
     const auto debug_section = section_index.find(".debug_info");
     if (debug_section != section_index.end()) {
-        const auto merged = merge_debug_records(objects, reachable);
+        const auto merged = merge_debug_records(objects, reachable,
+                                                section_reachable,
+                                                gc_plan != nullptr);
         auto& output = sections[debug_section->second];
         output.data.assign(merged.begin(), merged.end());
         output.size = output.data.size();

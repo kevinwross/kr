@@ -418,7 +418,7 @@ if(TARGET krc)
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
                     -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_gc_unused_function.c
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_function.c
                     -DREJECT_MAP=unused_library_function
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_function_drop
                     -DEXPECT_EXIT=42
@@ -429,12 +429,27 @@ if(TARGET krc)
                     -DKRLD=$<TARGET_FILE:krld>
                     -DVM=${KRC_KR232_VM}
                     -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
-                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_gc_unused_function.c
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_function.c
                     -DGC_SECTIONS=OFF
                     -DEXPECT_MAP=unused_library_function
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_function_drop
                     -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        # The collected function's V/W records go with its section; main's local
+        # stays. The no-GC control keeps both variables.
+        add_test(NAME krc_dump_kr232_gc_function_drop
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_function_drop/kr232_program.kr232)
+        set_tests_properties(krc_dump_kr232_gc_function_drop PROPERTIES
+            DEPENDS krc_run_kr232_gc_function_drop
+            PASS_REGULAR_EXPRESSION "variable main.visible"
+            FAIL_REGULAR_EXPRESSION "unused_library_function")
+        add_test(NAME krc_dump_kr232_nogc_function_drop
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_function_drop/kr232_program.kr232)
+        set_tests_properties(krc_dump_kr232_nogc_function_drop PROPERTIES
+            DEPENDS krc_run_kr232_nogc_function_drop
+            PASS_REGULAR_EXPRESSION "variable unused_library_function.hidden")
 
         # A program built against the installed packages: the header declares
         # cons_puts and the staged object defines it. Without the package objects
@@ -1772,6 +1787,46 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     "-DEXPECT_TRANSCRIPT=hello from puts"
                     -DEXPECT_MAP=rand
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # Per-function V/W debug filtering: the unused function's text section is
+        # collected, so its locals must not reach KDBG; main's local stays, and
+        # the no-GC control retains both.
+        add_test(NAME krc_run_kr216_gc_function_drop
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_function.c
+                    -DREJECT_MAP=unused_library_function
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_function_drop
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_dump_kr216_gc_function_drop
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_function_drop/program.kr216)
+        set_tests_properties(krc_dump_kr216_gc_function_drop PROPERTIES
+            DEPENDS krc_run_kr216_gc_function_drop
+            PASS_REGULAR_EXPRESSION "variable main.visible"
+            FAIL_REGULAR_EXPRESSION "unused_library_function")
+        add_test(NAME krc_run_kr216_nogc_function_drop
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_function.c
+                    -DGC_SECTIONS=OFF
+                    -DEXPECT_MAP=unused_library_function
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_nogc_function_drop
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_dump_kr216_nogc_function_drop
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_nogc_function_drop/program.kr216)
+        set_tests_properties(krc_dump_kr216_nogc_function_drop PROPERTIES
+            DEPENDS krc_run_kr216_nogc_function_drop
+            PASS_REGULAR_EXPRESSION "variable unused_library_function.hidden")
 
         # exception_cleanup.cpp returns 42 only when every cleanup pad and
         # destructor ran. Before the GC fixes this link failed with
