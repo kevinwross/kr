@@ -37,6 +37,18 @@ KR232 retained loaded bytes: full `printf`/`malloc` 59,504 → 16,466 (72.3%),
 link still overflows rel16; with GC narrow calls link (16,276 B vs 16,466 far).
 KR32 and the raw `krld --gc-sections` flag remain opt-in.
 
+**Final scope and deferrals.** KR216 and KR232 default to GC with explicit
+opt-outs; KR32 and the raw `krld` flag stay opt-in until KR32 function sections
+justify the image churn. Archives remain eager (no archiver or lazy extraction);
+`.data` remains one section per object; debug records for V/W inside a kept
+object still merge, so files stay debug-heavy; per-function section/dynamic
+section support for KR32 is deferred. Pre-existing failures left untouched:
+KR216 `exceptions.cpp` exits 126 with and without GC; the KR232 `stng` project
+fixture duplicates `__krc_memory_request` between `syscall.s` and
+`fileio_full.s`; the debugger host-build line-step assertions fail with GC off
+as well. The measured tables in §3 remain useful as the planning baseline; the
+implementation update above records the final numbers.
+
 ## Verdict
 
 The premise is true for **KR32** and **KR216** as the tree's normal link recipes run

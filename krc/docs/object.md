@@ -145,13 +145,16 @@ A `.bss` section is NOBITS: the section table carries its size, it has no file
 payload, and the loader zero-fills the range. `__heap_start` is aligned to 8 on
 KR32 and to the 2-byte word on KR16, matching `kr16`'s linker.
 
-A KR16 object can carry named executable sections (`.text.<name>`, from the
-assembler's `.section` directive) alongside the base `.text`. The linker keeps
-each name as its own output section, lays text sections out together in name
-order after `.text`, and with `--gc-sections` drops a section that no reachable
-section relocates to. Survivors keep their assigned addresses; an image built
-without GC and without named sections is byte-identical to one from before the
-directive existed.
+KR16, KR216 and KR232 objects can carry named executable sections
+(`.text.<name>`), from the assembler's `.section` directive or the backend's
+per-function emission. The linker keeps each name as its own output section,
+lays text sections out together in name order after `.text`, and with
+`--gc-sections` drops a section that no reachable section relocates to.
+Survivors keep their assigned addresses; an image built without GC and without
+named sections is byte-identical to one from before the directive existed. The
+KR232 backend emits one `.text.<symbol>` per function and `.cpp_except` records
+stay paired with their functions through the linker's GC pruning; `.data` is
+still one section per object there.
 
 A `.kr16` carries the `.kdbg` payload beside its text and string table as an
 unallocated debug section; the payload records the image base at KDBG header
@@ -192,6 +195,9 @@ one.
 ## Archives
 
 `krld` accepts Unix `ar` archives (`!<arch>\n`, 60-byte member headers, GNU long
-names) whose members are ordinary KRO objects; a member is linked only when a
-symbol it defines is referenced. The KRO kind `ArchiveMember` (2) is defined but
-no producer writes it: an archive is the `ar` container, not a KRO kind.
+names) whose members are ordinary KRO objects. All archive members are currently
+linked eagerly, whether or not a symbol they define is referenced; there is no
+lazy member extraction and no archiver in the tree. The KRO kind `ArchiveMember`
+(2) is defined but no producer writes it: an archive is the `ar` container, not
+a KRO kind. See `docs/runtime-splitting-feasibility.md` for the measured effect
+and the section-GC alternative.

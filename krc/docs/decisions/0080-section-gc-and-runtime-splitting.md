@@ -97,3 +97,5 @@ The prototype exposed two defects and a coverage gap:
   remains a possible later design, evaluated in the report.
 - KR232 per-function debug filtering is partial: F/L/G records disappear with
   their sections, but V/W records inside a kept object still merge.
+- KR32 function/dynamic sections and lazy archive extraction are deferred; KR32
+  and the raw `krld --gc-sections` flag stay opt-in. Archives remain eager.
