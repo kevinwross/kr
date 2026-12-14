@@ -704,6 +704,32 @@ std::string_view intrinsic_name(Intrinsic intrinsic) {
         return "transform.pop";
     case Intrinsic::TransformDrop:
         return "transform.drop";
+    case Intrinsic::LoadLinked:
+        return "atomic.load_linked";
+    case Intrinsic::StoreConditional:
+        return "atomic.store_conditional";
+    case Intrinsic::Fence:
+        return "atomic.fence";
+    case Intrinsic::AtomicLoad:
+        return "atomic.load";
+    case Intrinsic::AtomicStore:
+        return "atomic.store";
+    case Intrinsic::AtomicExchange:
+        return "atomic.exchange";
+    case Intrinsic::AtomicCompareExchange:
+        return "atomic.compare_exchange";
+    case Intrinsic::AtomicFetchAdd:
+        return "atomic.fetch_add";
+    case Intrinsic::AtomicFetchSub:
+        return "atomic.fetch_sub";
+    case Intrinsic::AtomicFetchAnd:
+        return "atomic.fetch_and";
+    case Intrinsic::AtomicFetchOr:
+        return "atomic.fetch_or";
+    case Intrinsic::AtomicFetchXor:
+        return "atomic.fetch_xor";
+    case Intrinsic::Syscall:
+        return "kr32.syscall";
     }
     return "none";
 }
@@ -2196,7 +2222,35 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                     const auto is_vector = [](TypePtr type) {
                         return is_float_lane_record(type, 4);
                     };
+                    const auto is_atomic_scalar = [](TypePtr type) {
+                        if (type == nullptr) {
+                            return false;
+                        }
+                        if (type->kind == TypeKind::Pointer) {
+                            return true;
+                        }
+                        return type->kind == TypeKind::Integer &&
+                               (type->bits == 1 || type->bits == 8 ||
+                                type->bits == 16 || type->bits == 32);
+                    };
+                    const auto is_atomic_word = [](TypePtr type) {
+                        if (type == nullptr) {
+                            return false;
+                        }
+                        if (type->kind == TypeKind::Pointer) {
+                            return true;
+                        }
+                        return type->kind == TypeKind::Integer && type->bits == 32;
+                    };
+                    const auto pointee = [](const Value* value) -> TypePtr {
+                        if (value == nullptr || !is_pointer(value->type) ||
+                            value->type->element == nullptr) {
+                            return nullptr;
+                        }
+                        return value->type->element;
+                    };
                     std::size_t expected = 0;
+                    bool record_operands = true;
                     switch (instruction.intrinsic) {
                     case Intrinsic::MatrixMultiply:
                     case Intrinsic::MatrixMultiplyAdd:
@@ -2236,6 +2290,43 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                             return function_fail("transform drop must be void");
                         }
                         break;
+                    case Intrinsic::LoadLinked:
+                        record_operands = false;
+                        expected = 1;
+                        break;
+                    case Intrinsic::StoreConditional:
+                        record_operands = false;
+                        expected = 2;
+                        break;
+                    case Intrinsic::Fence:
+                        record_operands = false;
+                        expected = 0;
+                        break;
+                    case Intrinsic::AtomicLoad:
+                        record_operands = false;
+                        expected = 1;
+                        break;
+                    case Intrinsic::AtomicStore:
+                        record_operands = false;
+                        expected = 2;
+                        break;
+                    case Intrinsic::AtomicExchange:
+                    case Intrinsic::AtomicFetchAdd:
+                    case Intrinsic::AtomicFetchSub:
+                    case Intrinsic::AtomicFetchAnd:
+                    case Intrinsic::AtomicFetchOr:
+                    case Intrinsic::AtomicFetchXor:
+                        record_operands = false;
+                        expected = 2;
+                        break;
+                    case Intrinsic::AtomicCompareExchange:
+                        record_operands = false;
+                        expected = 3;
+                        break;
+                    case Intrinsic::Syscall:
+                        record_operands = false;
+                        expected = 4;
+                        break;
                     case Intrinsic::None:
                         return function_fail("intrinsic is not named");
                     }
@@ -2244,14 +2335,112 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                                              std::string(intrinsic_name(instruction.intrinsic)) +
                                              "' has the wrong operand count");
                     }
-                    for (const auto* value : operands) {
-                        if (!value || !is_pointer(value->type) || !value->type->element ||
-                            value->type->element->kind != TypeKind::Struct) {
-                            return function_fail(
-                                "intrinsic '" +
-                                std::string(intrinsic_name(instruction.intrinsic)) +
-                                "' expects record pointers");
+                    if (record_operands) {
+                        for (const auto* value : operands) {
+                            if (!value || !is_pointer(value->type) || !value->type->element ||
+                                value->type->element->kind != TypeKind::Struct) {
+                                return function_fail(
+                                    "intrinsic '" +
+                                    std::string(intrinsic_name(instruction.intrinsic)) +
+                                    "' expects record pointers");
+                            }
                         }
+                        break;
+                    }
+                    switch (instruction.intrinsic) {
+                    case Intrinsic::LoadLinked: {
+                        const auto element = pointee(operands[0]);
+                        if (!is_atomic_word(element) ||
+                            !same_type(instruction.type, element)) {
+                            return function_fail(
+                                "atomic.load_linked takes a pointer to a 4-byte value");
+                        }
+                        break;
+                    }
+                    case Intrinsic::StoreConditional: {
+                        const auto element = pointee(operands[0]);
+                        if (!is_atomic_word(element) ||
+                            !same_type(operands[1]->type, element) ||
+                            !is_integer(instruction.type) ||
+                            instruction.type->bits != 32) {
+                            return function_fail(
+                                "atomic.store_conditional takes a 4-byte pointer/value and returns i32");
+                        }
+                        break;
+                    }
+                    case Intrinsic::Fence:
+                        if (!is_void(instruction.type)) {
+                            return function_fail("atomic.fence must be void");
+                        }
+                        break;
+                    case Intrinsic::AtomicLoad: {
+                        const auto element = pointee(operands[0]);
+                        if (!is_atomic_scalar(element) ||
+                            !same_type(instruction.type, element)) {
+                            return function_fail(
+                                "atomic.load takes a supported atomic pointer and returns its value");
+                        }
+                        break;
+                    }
+                    case Intrinsic::AtomicStore: {
+                        const auto element = pointee(operands[0]);
+                        if (!is_atomic_scalar(element) ||
+                            !same_type(operands[1]->type, element) ||
+                            !is_void(instruction.type)) {
+                            return function_fail(
+                                "atomic.store takes a supported atomic pointer and value and is void");
+                        }
+                        break;
+                    }
+                    case Intrinsic::AtomicExchange:
+                    case Intrinsic::AtomicFetchAdd:
+                    case Intrinsic::AtomicFetchSub:
+                    case Intrinsic::AtomicFetchAnd:
+                    case Intrinsic::AtomicFetchOr:
+                    case Intrinsic::AtomicFetchXor: {
+                        const auto element = pointee(operands[0]);
+                        if (!is_atomic_scalar(element) ||
+                            !same_type(operands[1]->type, element) ||
+                            !same_type(instruction.type, element)) {
+                            return function_fail(
+                                "atomic read-modify-write takes and returns the same supported value");
+                        }
+                        break;
+                    }
+                    case Intrinsic::AtomicCompareExchange: {
+                        const auto element = pointee(operands[0]);
+                        const auto expected_element = pointee(operands[1]);
+                        if (!is_atomic_scalar(element) ||
+                            !same_type(expected_element, element) ||
+                            !same_type(operands[2]->type, element) ||
+                            !is_integer(instruction.type) ||
+                            instruction.type->bits != 32) {
+                            return function_fail(
+                                "atomic.compare_exchange takes (ptr<T>, ptr<T>, T) and returns i32");
+                        }
+                        break;
+                    }
+                    case Intrinsic::Syscall: {
+                        for (const auto* value : operands) {
+                            if (!is_integer(value->type) || value->type->bits != 32) {
+                                return function_fail("kr32.syscall operands must be i32");
+                            }
+                        }
+                        if (!is_integer(instruction.type) ||
+                            instruction.type->bits != 32) {
+                            return function_fail("kr32.syscall returns i32");
+                        }
+                        const auto* vector =
+                            dynamic_cast<const ConstantInt*>(operands[0]);
+                        if (vector == nullptr || vector->value < 0 ||
+                            vector->value > 255) {
+                            return function_fail(
+                                "kr32.syscall needs a constant vector in 0..255");
+                        }
+                        break;
+                    }
+                    default:
+                        break;
                     }
                     break;
                 }

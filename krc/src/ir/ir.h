@@ -265,6 +265,23 @@ enum class Intrinsic {
     TransformPush,           // (ptr<mat4>) -> void
     TransformPop,            // (ptr<mat4>) -> void
     TransformDrop,           // () -> void
+
+    // KR32 atomics. The raw linkage operations expose the ISA's LL/SC/FENCE;
+    // the remaining operations are seq_cst at the IR level and are lowered to
+    // LL/SC retry loops by the backend. Widths are 1, 2 or 4 bytes.
+    LoadLinked,              // (ptr<T>) -> T             T is a 4-byte value
+    StoreConditional,        // (ptr<T>, T) -> i32        1 = stored, 0 = retry
+    Fence,                   // () -> void
+    AtomicLoad,              // (ptr<T>) -> T
+    AtomicStore,             // (ptr<T>, T) -> void
+    AtomicExchange,          // (ptr<T>, T) -> T          returns the old value
+    AtomicCompareExchange,   // (ptr<T>, ptr<T>, T) -> i32 1 = exchanged
+    AtomicFetchAdd,          // (ptr<T>, T) -> T          returns the old value
+    AtomicFetchSub,
+    AtomicFetchAnd,
+    AtomicFetchOr,
+    AtomicFetchXor,
+    Syscall,                 // (i32 vector, i32 a0, i32 a1, i32 a2) -> i32
 };
 
 [[nodiscard]] std::string_view intrinsic_name(Intrinsic intrinsic);

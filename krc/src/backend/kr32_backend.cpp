@@ -1354,6 +1354,304 @@ void Kr32Backend::store_fp(std::string& out, const ir::Function& function,
                       register_from_name(reg));
 }
 
+namespace {
+
+// Truncate a register to the low `bytes` of the value; `bytes` is 1, 2 or 4.
+void normalize_low_bits(std::string& out, std::string_view reg, unsigned bytes) {
+    const std::string r(reg);
+    if (bytes == 1) {
+        out += "        SHL " + r + ", " + r + ", #24\n";
+        out += "        SHR " + r + ", " + r + ", #24\n";
+    } else if (bytes == 2) {
+        out += "        SHL " + r + ", " + r + ", #16\n";
+        out += "        SHR " + r + ", " + r + ", #16\n";
+    }
+}
+
+void sign_extend_low_bits(std::string& out, std::string_view reg, unsigned bytes) {
+    const std::string r(reg);
+    if (bytes == 1) {
+        out += "        SHL " + r + ", " + r + ", #24\n";
+        out += "        SAR " + r + ", " + r + ", #24\n";
+    } else if (bytes == 2) {
+        out += "        SHL " + r + ", " + r + ", #16\n";
+        out += "        SAR " + r + ", " + r + ", #16\n";
+    }
+}
+
+bool is_signed_subword(ir::TypePtr type, unsigned bytes) {
+    return type != nullptr && type->kind == ir::TypeKind::Integer &&
+           type->is_signed && type->bits == bytes * 8;
+}
+
+} // namespace
+
+void Kr32Backend::emit_atomic_load(std::string& out, const ir::Function& function,
+                                   const FrameLayout& layout,
+                                   const ir::Instruction& instruction) const {
+    load_value(out, function, layout, instruction.operands[0], "R0");
+    emit_load_opcode(out, load_opcode(instruction.type), machine::Operand::physical(2),
+                     machine::Operand::bare_address("R0"));
+    store_value(out, function, layout, instruction, "R2");
+}
+
+void Kr32Backend::emit_atomic_store(std::string& out, const ir::Function& function,
+                                    const FrameLayout& layout,
+                                    const ir::Instruction& instruction) const {
+    const auto value = instruction.operands[1];
+    unsigned bytes = 4;
+    std::string error;
+    if (value != nullptr && value->type != nullptr) {
+        bytes = static_cast<unsigned>(size_of(value->type, error));
+    }
+    if (bytes == 4) {
+        load_value(out, function, layout, instruction.operands[1], "R1");
+        load_value(out, function, layout, instruction.operands[0], "R0");
+        emit_store_opcode(out, store_opcode(value->type),
+                          machine::Operand::bare_address("R0"),
+                          machine::Operand::physical(1));
+        return;
+    }
+    const auto serial = atomic_label_counter_++;
+    const std::string stem = ".L" + function.name + ".atomic." +
+                             std::to_string(serial);
+    const std::string loop = stem + ".loop";
+    const std::string done = stem + ".done";
+    load_value(out, function, layout, instruction.operands[1], "R1");
+    load_value(out, function, layout, instruction.operands[0], "R0");
+    normalize_low_bits(out, "R1", bytes);
+    out += "        MOV R4, R0\n";
+    out += "        AND R4, R4, #-4\n";
+    out += "        AND R5, R0, #3\n";
+    out += "        MOV R6, #3\n";
+    out += "        SHL R5, R5, R6\n";
+    out += "        SHL R1, R1, R5\n";
+    out += loop + ":\n";
+    out += "        LL R2, [R4]\n";
+    out += "        MOV R3, #255\n";
+    if (bytes == 2) {
+        out += "        SHL R3, R3, #8\n";
+        out += "        OR R3, R3, #255\n";
+    }
+    out += "        SHL R3, R3, R5\n";
+    out += "        NOT R3, R3\n";
+    out += "        AND R2, R2, R3\n";
+    out += "        OR R2, R2, R1\n";
+    out += "        SC [R4], R2\n";
+    out += "        JZ " + done + "\n";
+    out += "        JMP " + loop + "\n";
+    out += done + ":\n";
+}
+
+void Kr32Backend::emit_atomic_rmw(std::string& out, const ir::Function& function,
+                                  const FrameLayout& layout,
+                                  const ir::Instruction& instruction) const {
+    unsigned bytes = 4;
+    std::string error;
+    if (instruction.type != nullptr) {
+        bytes = static_cast<unsigned>(size_of(instruction.type, error));
+    }
+    const auto serial = atomic_label_counter_++;
+    const std::string stem = ".L" + function.name + ".atomic." +
+                             std::to_string(serial);
+    const std::string loop = stem + ".loop";
+    const std::string done = stem + ".done";
+    load_value(out, function, layout, instruction.operands[1], "R1");
+    load_value(out, function, layout, instruction.operands[0], "R0");
+    const auto compute = [&](std::string_view destination,
+                             std::string_view old_value) {
+        const std::string d(destination);
+        const std::string o(old_value);
+        switch (instruction.intrinsic) {
+        case ir::Intrinsic::AtomicExchange:
+            out += "        MOV " + d + ", R1\n";
+            break;
+        case ir::Intrinsic::AtomicFetchAdd:
+            out += "        ADD " + d + ", " + o + ", R1\n";
+            break;
+        case ir::Intrinsic::AtomicFetchSub:
+            out += "        SUB " + d + ", " + o + ", R1\n";
+            break;
+        case ir::Intrinsic::AtomicFetchAnd:
+            out += "        AND " + d + ", " + o + ", R1\n";
+            break;
+        case ir::Intrinsic::AtomicFetchOr:
+            out += "        OR " + d + ", " + o + ", R1\n";
+            break;
+        case ir::Intrinsic::AtomicFetchXor:
+            out += "        XOR " + d + ", " + o + ", R1\n";
+            break;
+        default:
+            break;
+        }
+    };
+    if (bytes == 4) {
+        out += loop + ":\n";
+        out += "        LL R2, [R0]\n";
+        compute("R3", "R2");
+        out += "        SC [R0], R3\n";
+        out += "        JZ " + done + "\n";
+        out += "        JMP " + loop + "\n";
+        out += done + ":\n";
+        store_value(out, function, layout, instruction, "R2");
+        return;
+    }
+    normalize_low_bits(out, "R1", bytes);
+    out += "        MOV R4, R0\n";
+    out += "        AND R4, R4, #-4\n";
+    out += "        AND R5, R0, #3\n";
+    out += "        MOV R6, #3\n";
+    out += "        SHL R5, R5, R6\n";
+    out += loop + ":\n";
+    out += "        LL R2, [R4]\n";
+    out += "        SHR R0, R2, R5\n";
+    normalize_low_bits(out, "R0", bytes);
+    compute("R6", "R0");
+    normalize_low_bits(out, "R6", bytes);
+    out += "        SHL R6, R6, R5\n";
+    out += "        MOV R3, #255\n";
+    if (bytes == 2) {
+        out += "        SHL R3, R3, #8\n";
+        out += "        OR R3, R3, #255\n";
+    }
+    out += "        SHL R3, R3, R5\n";
+    out += "        NOT R3, R3\n";
+    out += "        AND R2, R2, R3\n";
+    out += "        OR R2, R2, R6\n";
+    out += "        SC [R4], R2\n";
+    out += "        JZ " + done + "\n";
+    out += "        JMP " + loop + "\n";
+    out += done + ":\n";
+    if (is_signed_subword(instruction.type, bytes)) {
+        sign_extend_low_bits(out, "R0", bytes);
+    }
+    store_value(out, function, layout, instruction, "R0");
+}
+
+void Kr32Backend::emit_atomic_compare_exchange(
+    std::string& out, const ir::Function& function, const FrameLayout& layout,
+    const ir::Instruction& instruction) const {
+    const auto* element = instruction.operands[0]->type != nullptr
+                              ? instruction.operands[0]->type->element
+                              : nullptr;
+    unsigned bytes = 4;
+    std::string error;
+    if (element != nullptr) {
+        bytes = static_cast<unsigned>(size_of(element, error));
+    }
+    const auto serial = atomic_label_counter_++;
+    const std::string stem = ".L" + function.name + ".atomic." +
+                             std::to_string(serial);
+    const std::string loop = stem + ".loop";
+    const std::string fail = stem + ".fail";
+    const std::string success = stem + ".success";
+    const std::string done = stem + ".done";
+    load_value(out, function, layout, instruction.operands[2], "R1");
+    load_value(out, function, layout, instruction.operands[1], "R2");
+    load_value(out, function, layout, instruction.operands[0], "R0");
+    if (bytes == 4) {
+        out += "        LOAD R4, [R2]\n";
+        out += loop + ":\n";
+        out += "        LL R3, [R0]\n";
+        out += "        CMP R3, R4\n";
+        out += "        JNZ " + fail + "\n";
+        out += "        SC [R0], R1\n";
+        out += "        JZ " + success + "\n";
+        out += "        JMP " + loop + "\n";
+        out += fail + ":\n";
+        out += "        STORE [R2], R3\n";
+        out += "        MOV R5, #0\n";
+        out += "        JMP " + done + "\n";
+        out += success + ":\n";
+        out += "        MOV R5, #1\n";
+        out += done + ":\n";
+        store_value(out, function, layout, instruction, "R5");
+        return;
+    }
+    normalize_low_bits(out, "R1", bytes);
+    out += "        MOV R4, R0\n";
+    out += "        AND R4, R4, #-4\n";
+    out += "        AND R5, R0, #3\n";
+    out += "        MOV R6, #3\n";
+    out += "        SHL R5, R5, R6\n";
+    out += loop + ":\n";
+    out += "        LL R3, [R4]\n";
+    out += "        SHR R0, R3, R5\n";
+    normalize_low_bits(out, "R0", bytes);
+    if (bytes == 1) {
+        out += "        LOAD8U R6, [R2]\n";
+    } else {
+        out += "        LOAD16U R6, [R2]\n";
+    }
+    out += "        CMP R0, R6\n";
+    out += "        JNZ " + fail + "\n";
+    out += "        MOV R6, R1\n";
+    normalize_low_bits(out, "R6", bytes);
+    out += "        SHL R6, R6, R5\n";
+    out += "        MOV R0, #255\n";
+    if (bytes == 2) {
+        out += "        SHL R0, R0, #8\n";
+        out += "        OR R0, R0, #255\n";
+    }
+    out += "        SHL R0, R0, R5\n";
+    out += "        NOT R0, R0\n";
+    out += "        AND R3, R3, R0\n";
+    out += "        OR R3, R3, R6\n";
+    out += "        SC [R4], R3\n";
+    out += "        JZ " + success + "\n";
+    out += "        JMP " + loop + "\n";
+    out += fail + ":\n";
+    if (bytes == 1) {
+        out += "        STORE8 [R2], R0\n";
+    } else {
+        out += "        STORE16 [R2], R0\n";
+    }
+    out += "        MOV R6, #0\n";
+    out += "        JMP " + done + "\n";
+    out += success + ":\n";
+    out += "        MOV R6, #1\n";
+    out += done + ":\n";
+    store_value(out, function, layout, instruction, "R6");
+}
+
+void Kr32Backend::emit_load_linked(std::string& out, const ir::Function& function,
+                                   const FrameLayout& layout,
+                                   const ir::Instruction& instruction) const {
+    load_value(out, function, layout, instruction.operands[0], "R0");
+    out += "        LL R1, [R0]\n";
+    store_value(out, function, layout, instruction, "R1");
+}
+
+void Kr32Backend::emit_store_conditional(std::string& out, const ir::Function& function,
+                                         const FrameLayout& layout,
+                                         const ir::Instruction& instruction) const {
+    const auto serial = atomic_label_counter_++;
+    const std::string done = ".L" + function.name + ".atomic." +
+                             std::to_string(serial) + ".done";
+    load_value(out, function, layout, instruction.operands[1], "R1");
+    load_value(out, function, layout, instruction.operands[0], "R0");
+    out += "        SC [R0], R1\n";
+    out += "        MOV R2, #1\n";
+    out += "        JZ " + done + "\n";
+    out += "        MOV R2, #0\n";
+    out += done + ":\n";
+    store_value(out, function, layout, instruction, "R2");
+}
+
+void Kr32Backend::emit_syscall_intrinsic(std::string& out,
+                                         const ir::Function& function,
+                                         const FrameLayout& layout,
+                                         const ir::Instruction& instruction) const {
+    load_value(out, function, layout, instruction.operands[1], "R0");
+    load_value(out, function, layout, instruction.operands[2], "R1");
+    load_value(out, function, layout, instruction.operands[3], "R2");
+    const auto* vector =
+        dynamic_cast<const ir::ConstantInt*>(instruction.operands[0]);
+    const auto number = vector == nullptr ? 0 : vector->value;
+    out += "        SYSCALL #" + std::to_string(number) + "\n";
+    store_value(out, function, layout, instruction, "R0");
+}
+
 void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
                                  const FrameLayout& layout,
                                  const ir::Instruction& instruction) const {
@@ -1429,6 +1727,35 @@ void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
     case ir::Intrinsic::TransformDrop:
         out += "        MDROP\n";
         break;
+    case ir::Intrinsic::LoadLinked:
+        emit_load_linked(out, function, layout, instruction);
+        break;
+    case ir::Intrinsic::StoreConditional:
+        emit_store_conditional(out, function, layout, instruction);
+        break;
+    case ir::Intrinsic::Fence:
+        out += "        FENCE\n";
+        break;
+    case ir::Intrinsic::AtomicLoad:
+        emit_atomic_load(out, function, layout, instruction);
+        break;
+    case ir::Intrinsic::AtomicStore:
+        emit_atomic_store(out, function, layout, instruction);
+        break;
+    case ir::Intrinsic::AtomicExchange:
+    case ir::Intrinsic::AtomicFetchAdd:
+    case ir::Intrinsic::AtomicFetchSub:
+    case ir::Intrinsic::AtomicFetchAnd:
+    case ir::Intrinsic::AtomicFetchOr:
+    case ir::Intrinsic::AtomicFetchXor:
+        emit_atomic_rmw(out, function, layout, instruction);
+        break;
+    case ir::Intrinsic::AtomicCompareExchange:
+        emit_atomic_compare_exchange(out, function, layout, instruction);
+        break;
+    case ir::Intrinsic::Syscall:
+        emit_syscall_intrinsic(out, function, layout, instruction);
+        break;
     case ir::Intrinsic::None:
         out += "        HALT ; unnamed intrinsic\n";
         break;
@@ -1450,6 +1777,7 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
     debug_types_.clear();
     next_debug_source_ = 0;
     wide_label_counter_ = 0;
+    atomic_label_counter_ = 0;
 
     for (const auto& helper : wide_division_helpers()) {
         out += "        .extern " + helper + "\n";

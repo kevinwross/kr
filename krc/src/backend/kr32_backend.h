@@ -217,15 +217,31 @@ private:
     void store_value(std::string& out, const ir::Function& function,
                      const FrameLayout& layout, const ir::Instruction& instruction,
                      std::string_view reg) const;
-    // Lowers an Opcode::Intrinsic to the KR32 tile and transform-stack
+    // Lowers an Opcode::Intrinsic to the KR32 tile, atomic and syscall
     // instructions it names.
     void emit_intrinsic(std::string& out, const ir::Function& function,
                         const FrameLayout& layout, const ir::Instruction& instruction) const;
+    void emit_atomic_load(std::string& out, const ir::Function& function,
+                          const FrameLayout& layout, const ir::Instruction& instruction) const;
+    void emit_atomic_store(std::string& out, const ir::Function& function,
+                           const FrameLayout& layout, const ir::Instruction& instruction) const;
+    void emit_atomic_rmw(std::string& out, const ir::Function& function,
+                         const FrameLayout& layout, const ir::Instruction& instruction) const;
+    void emit_atomic_compare_exchange(std::string& out, const ir::Function& function,
+                                      const FrameLayout& layout,
+                                      const ir::Instruction& instruction) const;
+    void emit_load_linked(std::string& out, const ir::Function& function,
+                          const FrameLayout& layout, const ir::Instruction& instruction) const;
+    void emit_store_conditional(std::string& out, const ir::Function& function,
+                                const FrameLayout& layout, const ir::Instruction& instruction) const;
+    void emit_syscall_intrinsic(std::string& out, const ir::Function& function,
+                                const FrameLayout& layout, const ir::Instruction& instruction) const;
     [[nodiscard]] std::string block_label(const ir::Function& function,
                                           const ir::BasicBlock& block) const;
     [[nodiscard]] std::string escape_string(const std::vector<std::uint8_t>& bytes) const;
     mutable std::size_t compare_label_counter_ = 0;
     mutable std::size_t wide_label_counter_ = 0;
+    mutable std::size_t atomic_label_counter_ = 0;
     // The call sites of the function currently being emitted.
     mutable std::vector<EhRegion> eh_regions_;
     // The comparisons of the function currently being emitted whose only use is

@@ -4816,3 +4816,74 @@ int main() { return by_value.value; }
     CHECK(text.find("call void @S_ctor_0_value(ptr<%S> @by_value") ==
           std::string::npos);
 }
+
+TEST_CASE("KR32 lowers atomic intrinsics to LL/SC loops, fences and syscall") {
+    krc::ir::Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    const auto i32 = types.int_type(32);
+    const auto word_pointer = types.pointer_type(i32);
+    const auto function_type =
+        types.function_type(i32, std::vector<krc::ir::TypePtr>{word_pointer});
+    auto* probe =
+        module.add_function("atomic_probe", function_type, krc::ir::Linkage::External);
+    auto* pointer = probe->add_parameter(word_pointer, "p");
+    auto* entry = probe->add_block("entry");
+    krc::ir::IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* expected = builder.create_alloca(i32, 0, "expected");
+    builder.create_store(module.constant_int(i32, 0), expected);
+    auto* loaded = builder.create_intrinsic(
+        krc::ir::Intrinsic::AtomicLoad, i32, {pointer}, "loaded");
+    auto* next = builder.create_add(loaded, module.constant_int(i32, 1), "next");
+    auto* old = builder.create_intrinsic(
+        krc::ir::Intrinsic::AtomicFetchAdd, i32, {pointer, next}, "old");
+    auto* cas = builder.create_intrinsic(
+        krc::ir::Intrinsic::AtomicCompareExchange, i32,
+        {pointer, expected, old}, "cas");
+    auto* ll = builder.create_intrinsic(
+        krc::ir::Intrinsic::LoadLinked, i32, {pointer}, "ll");
+    auto* sc = builder.create_intrinsic(
+        krc::ir::Intrinsic::StoreConditional, i32, {pointer, ll}, "sc");
+    builder.create_intrinsic(krc::ir::Intrinsic::Fence, types.void_type(), {}, "fence");
+    auto* sys = builder.create_intrinsic(
+        krc::ir::Intrinsic::Syscall, i32,
+        {module.constant_int(i32, 44), module.constant_int(i32, 0),
+         module.constant_int(i32, 0), module.constant_int(i32, 0)},
+        "sys");
+    auto* sum = builder.create_add(old, cas, "sum");
+    auto* sum2 = builder.create_add(ll, sc, "sum2");
+    auto* sum3 = builder.create_add(sum, sum2, "sum3");
+    auto* sum4 = builder.create_add(sum3, sys, "sum4");
+    builder.create_ret(sum4);
+
+    krc::ir::Verifier verifier;
+    std::string verifier_error;
+    REQUIRE(verifier.verify(module, verifier_error));
+    CHECK(verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(module, profile,
+                                      krc::backend::OptimizationLevel::O0);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly, error);
+    const std::string& text = *assembly;
+    CHECK(text.find("LOAD R2, [R0]") != std::string::npos);
+    CHECK(text.find("LL R2, [R0]") != std::string::npos);
+    CHECK(text.find("ADD R3, R2, R1") != std::string::npos);
+    CHECK(text.find("SC [R0], R3") != std::string::npos);
+    CHECK(text.find("CMP R3, R4") != std::string::npos);
+    CHECK(text.find("JNZ .Latomic_probe.atomic.") != std::string::npos);
+    CHECK(text.find("LL R1, [R0]") != std::string::npos);
+    CHECK(text.find("SC [R0], R1") != std::string::npos);
+    CHECK(text.find("FENCE") != std::string::npos);
+    CHECK(text.find("SYSCALL #44") != std::string::npos);
+    CHECK(text.find("HALT ;") == std::string::npos);
+
+    krc::asmkr32::AssemblyResult assembled;
+    std::string assemble_error;
+    REQUIRE_MESSAGE(krc::asmkr32::assemble(text, assembled, assemble_error),
+                    assemble_error);
+    CHECK_FALSE(assembled.text.empty());
+    CHECK(every_branch_target_has_a_label(text));
+}
