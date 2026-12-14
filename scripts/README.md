@@ -14,8 +14,32 @@ toolchain collections.
 | `parity.ps1` | Compiler byte-parity harness over the frozen corpus. |
 | `kr-mirror.sh` | Refresh `~/mirrors/<repo>` for a Linux build; one mirror, one writer. |
 | `measure-code-size.py` | Measure code size against `code-size-baselines.tsv`. |
+| `measure-kr232-allocator.py` / `.ps1` | Fixed-corpus kr232 allocator measurement: instruction and byte size, emitted frames, VM steps and allocator signals; compare against a saved baseline. |
 | `refresh-canonical-bins.ps1` / `.sh` | Build, collect and verify `<repo>/bin` and `<repo>/bin/debug`; safe while a collection executable runs. |
 | `tests/` | Focused script tests; today the canonical-refresh test pair. |
+
+## kr232 allocator measurement
+
+`measure-kr232-allocator.py` compiles a fixed corpus (BalancedTree and its
+`insert` clones, `<string>`, `<vector>`, StartrekNG, the kernel-blit image and
+the display runtime driver) at `-O2` and `-O1`, and prints instruction count,
+KRO text bytes, emitted frame bytes, VM steps and allocator signal counts. Raw
+assembly, objects, images, `--dump-stats` output, `summary.tsv`, `functions.tsv`,
+`commands.txt` and `toolchain.txt` go under `build/local-alloc-measure/<tag>/`.
+
+The baseline captured at krc revision 45d4f47 is
+`scripts/kr232-allocator-baseline.tsv` (summary rows; the full baseline with
+`functions.tsv` and raw outputs is `build/local-alloc-measure/baseline/`).
+Compare a run against it with:
+
+```powershell
+python scripts/measure-kr232-allocator.py --tag current --compare-to scripts/kr232-allocator-baseline.tsv
+pwsh -File scripts/measure-kr232-allocator.ps1 --tag current --compare-to build/local-alloc-measure/baseline/summary.tsv
+```
+
+The corpus, metric and signal definitions, the `--far-calls` split between the
+static and image builds, and the historical-compiler recipe are documented in
+the script's docstring.
 
 ## Canonical bin collections
 

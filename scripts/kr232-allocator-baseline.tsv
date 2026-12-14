@@ -1,0 +1,37 @@
+opt	group	row	kind	unit	source	symbol	display	scratch	instructions	text_bytes	asm_bytes	frame_bytes	frame_words	saves	restores	home_refs	frame_stores	frame_loads	direct_stores	indirect_stores	threaded_results	alu_fallbacks	eh_functions	vm_steps	vm_status	expected_status	vm_check	check
+-O2	balanced-tree	balanced-tree	file	balanced-tree	vm/kr232/examples/balanced-tree.cpp			r7	2700	7557	92159	1760	440	23	36	59	702	501	12	125	3	26	3	155752	0	0	ok	ok
+-O2	balanced-tree	balanced-tree.insert	function	balanced-tree	vm/kr232/examples/balanced-tree.cpp	BalancedTree_insert	BalancedTree::insert	r7	87	233		72	18	1	2	7	24	20	4	2	0	0	0					ok
+-O2	balanced-tree	balanced-tree.insert.EngineerTree	function	balanced-tree	vm/kr232/examples/balanced-tree.cpp	EngineerTree_insert	BalancedTree::insert (EngineerTree clone)	r7	90	242		76	19	1	2	7	25	22	4	2	0	0	0					ok
+-O2	balanced-tree	balanced-tree.insert.IntegerTree	function	balanced-tree	vm/kr232/examples/balanced-tree.cpp	IntegerTree_insert	BalancedTree::insert (IntegerTree clone)	r7	90	242		76	19	1	2	7	25	22	4	2	0	0	0					ok
+-O2	string	string	file	string	krc/tests/fixtures/c/string_mutation_search.cpp			r7	2958	9344	111694	2004	501	26	165	77	440	421	10	178	0	48	3	27347	42	42	ok	ok
+-O2	vector	vector	file	vector	krc/tests/fixtures/c/vector_insert_erase.cpp			r7	5004	15511	168143	3408	852	44	184	109	627	504	19	448	0	92	7	13242	42	42	ok	ok
+-O2	startrekng	startrekng.console	file	startrekng.console	krc/examples/startrekng/console.cpp			r7	1140	3143	31425	892	223	3	6	30	154	96	5	142	0	24	0					ok
+-O2	startrekng	startrekng.geometry	file	startrekng.geometry	krc/examples/startrekng/geometry.cpp			r7	260	752	7469	264	66	6	30	39	28	45	0	20	2	8	0					ok
+-O2	startrekng	startrekng.galaxy	file	startrekng.galaxy	krc/examples/startrekng/galaxy.cpp			r7	2548	7076	74166	2028	507	11	15	64	512	447	2	205	0	158	0					ok
+-O2	startrekng	startrekng.ship	file	startrekng.ship	krc/examples/startrekng/ship.cpp			r7	365	970	14732	344	86	4	6	31	69	54	13	7	0	15	0					ok
+-O2	startrekng	startrekng.scanner	file	startrekng.scanner	krc/examples/startrekng/scanner.cpp			r7	925	2677	33324	19324	4831	4	8	36	147	53	2	130	0	13	0					ok
+-O2	startrekng	startrekng.weapons	file	startrekng.weapons	krc/examples/startrekng/weapons.cpp			r7	2380	6774	68826	19840	4960	4	18	27	194	168	2	421	0	54	0					ok
+-O2	startrekng	startrekng.computer	file	startrekng.computer	krc/examples/startrekng/computer.cpp			r7	1443	4061	56920	85564	21391	7	10	34	294	189	9	159	0	23	0					ok
+-O2	startrekng	startrekng.game	file	startrekng.game	krc/examples/startrekng/game.cpp			r7	2880	8446	109417	1828	457	47	63	178	462	251	13	341	2	32	8					ok
+-O2	startrekng	startrekng.main_script	file	startrekng.main_script	krc/examples/startrekng/main_script.cpp			r7	35	111	7124	9436	2359	0	0	0	6	2	0	0	0	0	0					ok
+-O2	startrekng	startrekng	group		9 units			r7	11976	34010	403403	139520	34880	86	156	439	1866	1305	46	1425	4	327	8	3246421	0	0	ok	ok
+-O2	kernel-blit	kernel-blit	file	kernel-blit	vm/kr232/tests/fixtures/kernel-blit.c			r7	471	1341	12906	184	46	0	0	0	138	38	0	10	0	14	0	1620	0	0	ok	ok
+-O2	runtime-display	display	file	display	krc/targets/kr232/runtime/display.c			r7	567	1513	27084	624	156	5	9	22	127	76	0	26	0	3	0					ok
+-O1	balanced-tree	balanced-tree	file	balanced-tree	vm/kr232/examples/balanced-tree.cpp			r7	2721	7599	92432	1760	440	23	36	59	702	501	12	125	3	26	3	156371	0	0	ok	ok
+-O1	balanced-tree	balanced-tree.insert	function	balanced-tree	vm/kr232/examples/balanced-tree.cpp	BalancedTree_insert	BalancedTree::insert	r7	88	235		72	18	1	2	7	24	20	4	2	0	0	0					ok
+-O1	balanced-tree	balanced-tree.insert.EngineerTree	function	balanced-tree	vm/kr232/examples/balanced-tree.cpp	EngineerTree_insert	BalancedTree::insert (EngineerTree clone)	r7	91	244		76	19	1	2	7	25	22	4	2	0	0	0					ok
+-O1	balanced-tree	balanced-tree.insert.IntegerTree	function	balanced-tree	vm/kr232/examples/balanced-tree.cpp	IntegerTree_insert	BalancedTree::insert (IntegerTree clone)	r7	91	244		76	19	1	2	7	25	22	4	2	0	0	0					ok
+-O1	string	string	file	string	krc/tests/fixtures/c/string_mutation_search.cpp			r7	2968	9364	111824	2004	501	26	165	77	440	421	10	178	0	48	3	27371	42	42	ok	ok
+-O1	vector	vector	file	vector	krc/tests/fixtures/c/vector_insert_erase.cpp			r7	5007	15517	168182	3408	852	44	184	109	627	504	19	448	0	92	7	13242	42	42	ok	ok
+-O1	startrekng	startrekng.console	file	startrekng.console	krc/examples/startrekng/console.cpp			r7	1140	3143	31425	892	223	3	6	30	154	96	5	142	0	24	0					ok
+-O1	startrekng	startrekng.geometry	file	startrekng.geometry	krc/examples/startrekng/geometry.cpp			r7	260	752	7469	264	66	6	30	39	28	45	0	20	2	8	0					ok
+-O1	startrekng	startrekng.galaxy	file	startrekng.galaxy	krc/examples/startrekng/galaxy.cpp			r7	2548	7076	74166	2028	507	11	15	64	512	447	2	205	0	158	0					ok
+-O1	startrekng	startrekng.ship	file	startrekng.ship	krc/examples/startrekng/ship.cpp			r7	365	970	14732	344	86	4	6	31	69	54	13	7	0	15	0					ok
+-O1	startrekng	startrekng.scanner	file	startrekng.scanner	krc/examples/startrekng/scanner.cpp			r7	927	2681	33350	19324	4831	4	8	36	147	53	2	130	0	13	0					ok
+-O1	startrekng	startrekng.weapons	file	startrekng.weapons	krc/examples/startrekng/weapons.cpp			r7	2382	6778	68852	19840	4960	4	18	27	194	168	2	421	0	54	0					ok
+-O1	startrekng	startrekng.computer	file	startrekng.computer	krc/examples/startrekng/computer.cpp			r7	1444	4063	56933	85564	21391	7	10	34	294	189	9	159	0	23	0					ok
+-O1	startrekng	startrekng.game	file	startrekng.game	krc/examples/startrekng/game.cpp			r7	2880	8446	109417	1828	457	47	63	178	462	251	13	341	2	32	8					ok
+-O1	startrekng	startrekng.main_script	file	startrekng.main_script	krc/examples/startrekng/main_script.cpp			r7	36	113	7137	9436	2359	0	0	0	6	2	0	0	0	0	0					ok
+-O1	startrekng	startrekng	group		9 units			r7	11982	34022	403481	139520	34880	86	156	439	1866	1305	46	1425	4	327	8	3247176	0	0	ok	ok
+-O1	kernel-blit	kernel-blit	file	kernel-blit	vm/kr232/tests/fixtures/kernel-blit.c			r7	482	1366	13370	184	46	0	0	0	138	38	0	10	0	14	0	1631	0	0	ok	ok
+-O1	runtime-display	display	file	display	krc/targets/kr232/runtime/display.c			r7	577	1533	27214	624	156	5	9	22	127	76	0	26	0	3	0					ok
