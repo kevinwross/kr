@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <ios>
 #include <limits>
 #include <map>
 #include <set>
@@ -21,19 +22,43 @@
 namespace krc::linker {
 
 std::string overflow_message(std::uint64_t value, std::uint8_t width, std::size_t offset,
-                             bool pc_relative) {
-    char detail[256] = {};
+                             bool pc_relative, std::string_view section,
+                             std::string_view symbol) {
+    // The value is the unsigned bit pattern the linker would have written. In a
+    // signed PC-relative field a rejected value can therefore look in range in
+    // hex: a rel16 displacement of 0x8000..0xFFFF is a positive value past
+    // +32767, not a negative jump. For that case name the site (section, target
+    // and operand offset) and the signed range that was exceeded; the absolute
+    // case keeps its historical message unchanged.
+    std::ostringstream detail;
+    detail << "link relocation overflows its width (value 0x" << std::hex << std::uppercase
+           << value << std::dec << ", width " << static_cast<unsigned>(width)
+           << ", offset " << offset;
+    if (pc_relative) {
+        if (!section.empty()) {
+            detail << ", section '" << section << "'";
+        }
+        if (!symbol.empty()) {
+            detail << ", target '" << symbol << "'";
+        }
+        if (width > 0 && width < 8) {
+            const auto bits = static_cast<unsigned>(width) * 8u;
+            const auto signed_min = -(1LL << (bits - 1));
+            const auto signed_max = (1LL << (bits - 1)) - 1;
+            detail << "; a PC-relative displacement must be in " << signed_min << ".."
+                   << signed_max;
+        }
+    }
+    detail << ")";
     // Name the remedy for the one case that has one: a call or branch the
     // displacement cannot reach is linked wide with `--far-calls`, and a message
     // that only reports the overflow leaves the reader to discover the flag. Other
     // relocations have no such option, so they say nothing.
-    std::snprintf(detail, sizeof(detail),
-                  "link relocation overflows its width (value 0x%llX, width %u, offset %zu)%s",
-                  static_cast<unsigned long long>(value), static_cast<unsigned>(width), offset,
-                  pc_relative ? "; a call or branch this far from its target needs --far-calls "
-                                "(krc -c --far-calls)"
-                              : "");
-    return detail;
+    if (pc_relative) {
+        detail << "; a call or branch this far from its target needs --far-calls "
+                  "(krc -c --far-calls)";
+    }
+    return detail.str();
 }
 
 namespace {
@@ -62,7 +87,8 @@ void write_u32(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint32
 }
 
 bool write_value(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint64_t value,
-                 std::uint8_t width, bool pc_relative, std::string& error) {
+                 std::uint8_t width, bool pc_relative, std::string_view section,
+                 std::string_view symbol, std::string& error) {
     if (offset + width > bytes.size()) {
         error = "link relocation is outside its section";
         return false;
@@ -72,15 +98,23 @@ bool write_value(std::vector<std::uint8_t>& bytes, std::size_t offset, std::uint
         return false;
     }
     if (width < 8) {
-        // A PC-relative relocation can be negative: the target may sit behind the
-        // instruction that branches to it. Accept a value that fits either as
-        // unsigned or as two's complement, and reject only a genuine overflow.
+        // An absolute field is unsigned, and a wrapped negative two's-complement
+        // value that fits the signed range is accepted as well; reject only a
+        // genuine overflow. A PC-relative field is a signed displacement: the
+        // target may sit behind the instruction that branches to it, so only the
+        // signed range is in range. Testing the unsigned limit for PC-relative
+        // let a forward call past +32767 (rel16 0x8000..0xFFFF) wrap into a
+        // negative displacement and link to a garbage target instead of failing.
         const auto limit = (1ULL << (width * 8)) - 1;
         const auto signed_min = -(1LL << (width * 8 - 1));
         const auto signed_max = (1LL << (width * 8 - 1)) - 1;
         const auto as_signed = static_cast<std::int64_t>(value);
-        if (value > limit && (as_signed < signed_min || as_signed > signed_max)) {
-            error = overflow_message(value, width, offset, pc_relative);
+        const bool overflow =
+            pc_relative ? (as_signed < signed_min || as_signed > signed_max)
+                        : (value > limit &&
+                           (as_signed < signed_min || as_signed > signed_max));
+        if (overflow) {
+            error = overflow_message(value, width, offset, pc_relative, section, symbol);
             return false;
         }
     }
@@ -746,7 +780,7 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
                                      relocation.type == KroRelocationType::PcRel16 ||
                                      relocation.type == KroRelocationType::PcRel8;
             if (!write_value(section.data, offset, value, relocation.width, pc_relative,
-                             error)) {
+                             section.name, object.symbols[relocation.symbol].name, error)) {
                 return false;
             }
         }

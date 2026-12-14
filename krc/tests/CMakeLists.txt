@@ -8191,6 +8191,19 @@ if(TARGET krld)
     add_test(NAME krld_version COMMAND $<TARGET_FILE:krld> --version)
     set_tests_properties(krld_version PROPERTIES PASS_REGULAR_EXPRESSION
     "krld 0\\.2\\.0\nbuild (Debug|Release|RelWithDebInfo|MinSizeRel|unspecified|multi-config [^,]*), revision ")
+
+    # A forward `call` more than 32 KiB from its target does not fit the signed
+    # rel16 displacement. The assembler cannot widen a call into another object,
+    # so the linker must refuse it: truncating 0x8000..0xFFFF to a negative
+    # displacement links a call to a garbage target. The callee fixture places
+    # `far` so the displacement is 0xFFFD; the link must fail and name the signed
+    # range rather than produce an image.
+    add_test(NAME krc_link_kr232_rel16_forward_overflow
+        COMMAND ${CMAKE_COMMAND}
+                "-DEXE=$<TARGET_FILE:krld>"
+                "-DARGS=--target=kr232;--entry=_start;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_rel16_forward_caller.s;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_rel16_forward_callee.s;-o;${KRC_TEST_OUTPUT_DIR}/kr232_rel16_forward_overflow.kr232"
+                "-DEXPECT=PC-relative displacement must be in -32768..32767"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_refusal.cmake")
 endif()
 
 # A record's layout must be one number everywhere it is measured: sizeof of a type

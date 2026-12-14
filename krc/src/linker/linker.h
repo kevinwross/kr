@@ -4,6 +4,7 @@
 #include <map>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "krc/frontend/source_manager.h"
@@ -52,11 +53,15 @@ struct LinkedImage {
 };
 
 // The message for a relocation whose value does not fit its width. Named rather
-// than inlined so a test can assert both halves of it: a PC-relative relocation
-// names `--far-calls`, and any other names nothing, because that flag does not
-// apply to it.
+// than inlined so a test can assert its shape: a PC-relative relocation names
+// the section and target symbol (when the caller passes them), the signed range
+// the displacement must fit, and the `--far-calls` remedy; an absolute
+// relocation keeps the historical value/width/offset message, because that flag
+// does not apply to it and its accepted range is unchanged.
 [[nodiscard]] std::string overflow_message(std::uint64_t value, std::uint8_t width,
-                                           std::size_t offset, bool pc_relative);
+                                           std::size_t offset, bool pc_relative,
+                                           std::string_view section = {},
+                                           std::string_view symbol = {});
 [[nodiscard]] bool link_objects(std::span<const KroObject> objects, const LinkOptions& options,
                                 LinkedImage& image, std::string& error);
 

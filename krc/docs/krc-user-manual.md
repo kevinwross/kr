@@ -471,7 +471,8 @@ enough that a call cannot reach its target. Without the flag the link stops
 with:
 
 ```
-krld: link relocation overflows its width (value 0x2290C, width 2, offset 48);
+krld: link relocation overflows its width (value 0x825C, width 2, offset 26,
+section '.text', target 'printf'; a PC-relative displacement must be in -32768..32767);
 a call or branch this far from its target needs --far-calls (krc -c --far-calls)
 ```
 

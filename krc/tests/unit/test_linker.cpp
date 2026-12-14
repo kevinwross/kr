@@ -86,6 +86,34 @@ krc::linker::KroObject make_text_object(
     return object;
 }
 
+krc::linker::KroRelocation make_relocation(krc::linker::KroRelocationType type,
+                                           std::uint8_t width, std::uint64_t offset,
+                                           std::uint32_t symbol, std::int64_t addend) {
+    krc::linker::KroRelocation relocation;
+    relocation.section = 0;
+    relocation.type = type;
+    relocation.width = width;
+    relocation.offset = offset;
+    relocation.symbol = symbol;
+    relocation.addend = static_cast<std::uint64_t>(addend);
+    return relocation;
+}
+
+// One `.text` object for a PC-relative test: `_start` (symbol 0) at offset 0 and
+// `far` (symbol 1) at `far_offset`, with the caller's relocation placed in the
+// section. A `call` puts its operand at offset 1 and uses addend -2, so its
+// displacement is measured from the next instruction.
+krc::linker::KroObject make_pc_relative_object(std::size_t text_size,
+                                               std::uint64_t far_offset,
+                                               krc::linker::KroRelocation relocation) {
+    std::vector<std::uint8_t> text(text_size, 0);
+    return make_text_object(
+        std::move(text),
+        {make_symbol("_start", krc::linker::KroSymbolBinding::Global, 0, 0),
+         make_symbol("far", krc::linker::KroSymbolBinding::Global, 0, far_offset)},
+        {relocation});
+}
+
 }  // namespace
 
 TEST_CASE("linker resolves symbols and patches absolute relocations") {
@@ -347,14 +375,190 @@ TEST_CASE("linker patches data-section relocations") {
 TEST_CASE("a relocation overflow names the remedy only when one applies") {
     // The hint was added because a link failed with the overflow alone and left the
     // reader to find `--far-calls`; it then had no test, and the only thing that
-    // proved it was an accidental sighting in a link.
-    const std::string branch = krc::linker::overflow_message(0x12345, 2, 7, true);
+    // proved it was an accidental sighting in a link. A PC-relative overflow now
+    // also names the section, the target and the signed range it had to fit, so
+    // the site and the exceeded range are readable together.
+    const std::string branch =
+        krc::linker::overflow_message(0x12345, 2, 7, true, ".text", "callee");
     CHECK(branch.find("--far-calls") != std::string::npos);
     CHECK(branch.find("width 2") != std::string::npos);
     CHECK(branch.find("offset 7") != std::string::npos);
+    CHECK(branch.find("section '.text'") != std::string::npos);
+    CHECK(branch.find("target 'callee'") != std::string::npos);
+    CHECK(branch.find("-32768..32767") != std::string::npos);
     // A data relocation has no such option, so naming the flag there would be
-    // advice that does not apply.
-    const std::string data = krc::linker::overflow_message(0x12345, 2, 7, false);
+    // advice that does not apply; its message keeps its previous shape.
+    const std::string data =
+        krc::linker::overflow_message(0x12345, 2, 7, false, ".data", "table");
     CHECK(data.find("--far-calls") == std::string::npos);
-    CHECK(data.find("width 2") != std::string::npos);
+    CHECK(data == "link relocation overflows its width (value 0x12345, width 2, offset 7)");
+}
+
+TEST_CASE("a forward PC-relative rel16 call past 32767 is rejected, not truncated") {
+    // `far` at 0x8003 is +32768 from the next instruction: the first value the
+    // old unsigned width test accepted. Truncated to 16 bits it reads as -32768,
+    // so the call jumped back to a garbage target instead of failing the link.
+    auto object = make_pc_relative_object(
+        0x8004, 0x8003,
+        make_relocation(krc::linker::KroRelocationType::PcRel16, 2, 1, 1, -2));
+    std::vector<krc::linker::KroObject> objects{std::move(object)};
+    krc::linker::LinkOptions options;
+    options.base = 0;
+    krc::linker::LinkedImage image;
+    std::string error;
+    CHECK_FALSE(krc::linker::link_objects(objects, options, image, error));
+    CHECK(error.find("link relocation overflows its width") != std::string::npos);
+    CHECK(error.find("value 0x8000") != std::string::npos);
+    CHECK(error.find("width 2") != std::string::npos);
+    CHECK(error.find("offset 1") != std::string::npos);
+    CHECK(error.find("section '.text'") != std::string::npos);
+    CHECK(error.find("target 'far'") != std::string::npos);
+    CHECK(error.find("-32768..32767") != std::string::npos);
+    CHECK(error.find("--far-calls") != std::string::npos);
+}
+
+TEST_CASE("the positive limit of a PC-relative rel16 displacement still links") {
+    // `far` at 0x8002 is +32767 from the next instruction, the last forward
+    // displacement a signed 16-bit field holds.
+    auto object = make_pc_relative_object(
+        0x8004, 0x8002,
+        make_relocation(krc::linker::KroRelocationType::PcRel16, 2, 1, 1, -2));
+    std::vector<krc::linker::KroObject> objects{std::move(object)};
+    krc::linker::LinkOptions options;
+    options.base = 0;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    REQUIRE(image.sections.size() == 1);
+    REQUIRE(image.sections[0].data.size() == 0x8004);
+    CHECK(image.sections[0].data[1] == 0xFF);
+    CHECK(image.sections[0].data[2] == 0x7F);
+}
+
+TEST_CASE("the negative limit of a PC-relative rel16 displacement still links") {
+    // A call at 0x7FFD has its operand at 0x7FFE, so reaching `_start` at 0 is
+    // -32768 from the next instruction, the low end of the signed range.
+    auto object = make_pc_relative_object(
+        0x8000, 0x0,
+        make_relocation(krc::linker::KroRelocationType::PcRel16, 2, 0x7FFE, 0, -2));
+    std::vector<krc::linker::KroObject> objects{std::move(object)};
+    krc::linker::LinkOptions options;
+    options.base = 0;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    REQUIRE(image.sections.size() == 1);
+    REQUIRE(image.sections[0].data.size() == 0x8000);
+    CHECK(image.sections[0].data[0x7FFE] == 0x00);
+    CHECK(image.sections[0].data[0x7FFF] == 0x80);
+}
+
+TEST_CASE("a backward PC-relative rel16 call past the signed range is rejected") {
+    // The operand sits at 0x7FFF, so the displacement is -32769 from the next
+    // instruction and no longer fits a signed 16-bit field.
+    auto object = make_pc_relative_object(
+        0x8001, 0x0,
+        make_relocation(krc::linker::KroRelocationType::PcRel16, 2, 0x7FFF, 0, -2));
+    std::vector<krc::linker::KroObject> objects{std::move(object)};
+    krc::linker::LinkOptions options;
+    options.base = 0;
+    krc::linker::LinkedImage image;
+    std::string error;
+    CHECK_FALSE(krc::linker::link_objects(objects, options, image, error));
+    CHECK(error.find("value 0xFFFFFFFFFFFF7FFF") != std::string::npos);
+    CHECK(error.find("width 2") != std::string::npos);
+    CHECK(error.find("target '_start'") != std::string::npos);
+    CHECK(error.find("-32768..32767") != std::string::npos);
+}
+
+TEST_CASE("the signed range applies to PC-relative rel8 as well") {
+    // +127 from the next instruction still fits a signed byte; +128 is the
+    // positive value the old unsigned check accepted and wrapped to -128.
+    auto accepted = make_pc_relative_object(
+        0x83, 0x82,
+        make_relocation(krc::linker::KroRelocationType::PcRel8, 1, 1, 1, -2));
+    std::vector<krc::linker::KroObject> accepted_objects{std::move(accepted)};
+    krc::linker::LinkOptions options;
+    options.base = 0;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(accepted_objects, options, image, error),
+                    error);
+    REQUIRE(image.sections.size() == 1);
+    CHECK(image.sections[0].data[1] == 0x7F);
+
+    auto rejected = make_pc_relative_object(
+        0x84, 0x83,
+        make_relocation(krc::linker::KroRelocationType::PcRel8, 1, 1, 1, -2));
+    std::vector<krc::linker::KroObject> rejected_objects{std::move(rejected)};
+    krc::linker::LinkedImage rejected_image;
+    error.clear();
+    CHECK_FALSE(krc::linker::link_objects(rejected_objects, options, rejected_image, error));
+    CHECK(error.find("value 0x80") != std::string::npos);
+    CHECK(error.find("width 1") != std::string::npos);
+    CHECK(error.find("-128..127") != std::string::npos);
+}
+
+TEST_CASE("absolute rel16 keeps its full unsigned range") {
+    // The PC-relative signed check must not narrow an absolute 16-bit field:
+    // 0xFFFF is a valid address in a 64 KiB image, while 0x10000 overflows.
+    const auto link_data_address = [](std::uint64_t address,
+                                      std::vector<std::uint8_t>& text_bytes,
+                                      std::string& error) -> bool {
+        krc::linker::KroSection text;
+        text.name = ".text";
+        text.type = krc::linker::KroSectionType::Text;
+        text.flags = 0x1 | 0x4;
+        text.alignment = 4;
+        text.size = 4;
+        text.data = {0, 0, 0, 0};
+        krc::linker::KroSection data;
+        data.name = ".data";
+        data.type = krc::linker::KroSectionType::Data;
+        data.flags = 0x1 | 0x2;
+        data.alignment = 1;
+        data.size = 1;
+        data.data = {0};
+
+        krc::linker::KroObject object;
+        object.target_id = 1;
+        object.pointer_width = 32;
+        object.abi_version = 1;
+        object.sections.push_back(std::move(text));
+        object.sections.push_back(std::move(data));
+        object.symbols.push_back(
+            make_symbol("_start", krc::linker::KroSymbolBinding::Global, 0, 0));
+        object.symbols.push_back(
+            make_symbol("far", krc::linker::KroSymbolBinding::Global, 1, 0));
+        krc::linker::KroRelocation relocation;
+        relocation.section = 0;
+        relocation.type = krc::linker::KroRelocationType::Abs16;
+        relocation.width = 2;
+        relocation.offset = 0;
+        relocation.symbol = 1;
+        object.relocations.push_back(relocation);
+
+        std::vector<krc::linker::KroObject> objects{std::move(object)};
+        krc::linker::LinkOptions options;
+        options.base = 0;
+        options.section_addresses[".data"] = address;
+        krc::linker::LinkedImage image;
+        if (!krc::linker::link_objects(objects, options, image, error)) {
+            return false;
+        }
+        text_bytes = image.sections[0].data;
+        return true;
+    };
+
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+    REQUIRE_MESSAGE(link_data_address(0xFFFF, bytes, error), error);
+    REQUIRE(bytes.size() == 4);
+    CHECK(bytes[0] == 0xFF);
+    CHECK(bytes[1] == 0xFF);
+
+    CHECK_FALSE(link_data_address(0x10000, bytes, error));
+    CHECK(error.find("value 0x10000") != std::string::npos);
+    CHECK(error.find("width 2") != std::string::npos);
+    CHECK(error.find("--far-calls") == std::string::npos);
 }

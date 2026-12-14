@@ -107,6 +107,8 @@ Visibility: default `0`, hidden `1`, protected `2`.
 
 Relocation types: absolute 8/16/32/64 = `0..3`, PC-relative 8/16/32/64 =
 `4..7`, KR32 absolute-32 = `8`. Unsupported type/width pairs are errors.
+A PC-relative relocation is a signed displacement and must fit the signed range
+of its width (`-128..127`, `-32768..32767`, or `-2147483648..2147483647`).
 Overflow is an error, never a truncation.
 
 ## String table
