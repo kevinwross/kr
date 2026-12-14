@@ -317,7 +317,9 @@ void keep_local_allocations(const ir::Function& function,
                 }
             }
             bool crosses_call = false;
-            for (std::size_t between = index; between < last_use; ++between) {
+            // A call that *defines* the value is not between the definition
+            // and its uses; start after the defining instruction.
+            for (std::size_t between = index + 1; between < last_use; ++between) {
                 const auto& user = block->instructions[between];
                 if (user && (user->opcode == ir::Opcode::Call ||
                              user->opcode == ir::Opcode::Invoke ||

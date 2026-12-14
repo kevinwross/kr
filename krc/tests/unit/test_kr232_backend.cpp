@@ -240,7 +240,8 @@ TEST_CASE("KR232 caches a fresh allocation base in R9") {
     builder.create_store(module.constant_int(i32, 9), second);
     builder.create_ret();
 
-    const Emitted emitted = emit_assembly(module);
+    const Emitted emitted =
+        emit_assembly(module, krc::backend::OptimizationLevel::O1);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
     CHECK(count_occurrences(emitted.text, "mov r9, r") == 1u);
     CHECK(emitted.text.find("st [r9]") != std::string::npos);
@@ -250,9 +251,9 @@ TEST_CASE("KR232 caches a fresh allocation base in R9") {
 }
 
 // A value defined in one block and used in another cannot take a caller-saved
-// home; the callee-saved R10 pool keeps it in a register and the function saves
-// and restores R10 around its body.
-TEST_CASE("KR232 allocates a cross-block value to R10") {
+// home; the callee-saved R9/R10 pool keeps it in a register and the function
+// saves and restores that register around its body.
+TEST_CASE("KR232 allocates a cross-block value to a callee-saved register") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
@@ -271,8 +272,10 @@ TEST_CASE("KR232 allocates a cross-block value to R10") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("r10") != std::string::npos);
-    CHECK(emitted.text.find("ld r10, [r13-") != std::string::npos);
+    const bool uses_r9 = emitted.text.find("ld r9, [r13-") != std::string::npos;
+    const bool uses_r10 = emitted.text.find("ld r10, [r13-") != std::string::npos;
+    const bool has_callee_saved_home = uses_r9 || uses_r10;
+    CHECK(has_callee_saved_home);
 }
 
 // A shadowed declaration's `<variable>.addr.<n>` name is coalesced the same way

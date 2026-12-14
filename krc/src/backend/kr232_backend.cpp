@@ -704,19 +704,27 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     if (has_eh) {
         return kept;
     }
+    // R10 is the long-range colour: a value there may cross blocks and calls.
+    // R9 is used only for block-local values with no intervening call until the
+    // far-call/runtime preservation audit is complete; this keeps the existing
+    // R9 fast path for straight-line code without risking a call-clobbered home.
     RegisterAllocation allocation;
     std::string error;
     if (!allocate_registers(function, {10}, allocation, error)) {
         return kept;
     }
-    // A value that owns a recorded source variable's home must keep writing
-    // that frame slot: the debugger reads the V record, not the allocator's
-    // register. The SSA-alloca coalescer names those sources.
-    const auto recorded_aliases = ssa_alloca_aliases(function);
+    RegisterAllocation local_allocation;
+    if (!allocate_registers(function, {9}, local_allocation, error)) {
+        return kept;
+    }
+    std::unordered_map<const ir::Value*, std::uint32_t> local_kept;
+    keep_local_allocations(function, local_allocation, {}, local_kept);
+    for (const auto& [value, reg] : local_kept) {
+        allocation.registers.emplace(value, reg);
+    }
     for (const auto& [value, reg] : allocation.registers) {
         const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
         if (instruction == nullptr || instruction->type == nullptr ||
-            recorded_aliases.count(instruction) != 0 ||
             instruction->type->kind == ir::TypeKind::Void ||
             instruction->opcode == ir::Opcode::Alloca ||
             instruction->opcode == ir::Opcode::Phi) {
@@ -749,6 +757,8 @@ struct FunctionFrameLayout {
     std::uint32_t return_pointer_slot = 0;
     std::uint32_t eh_scratch_slot = 0;
     std::unordered_map<const ir::Value*, std::uint32_t> registers;
+    std::unordered_set<const ir::Value*> debug_home_values;
+    bool r9_base_cache = false;
     // R8/R9/R10 indexed by register-8; only the ones set in this mask are
     // callee-saved homes live in the function and need a save slot.
     std::array<std::uint32_t, 3> saved_register_slots{};
@@ -846,6 +856,9 @@ FunctionFrameLayout layout_function(const ir::Function& function,
     // agree between the frame size, the body and the `.debug_var` offset.
     const auto ssa_aliases = ssa_alloca_aliases(function);
     for (const auto& [alloca, alias] : ssa_aliases) {
+        if (alias.source != nullptr) {
+            layout.debug_home_values.insert(alias.source);
+        }
         if (alias.store != nullptr) {
             layout.coalesced_stores.insert(alias.store);
         }
@@ -928,8 +941,11 @@ FunctionFrameLayout layout_function(const ir::Function& function,
                            (callee != nullptr && callee->name == "malloc");
         }
     }
-    if (calls_malloc) {
-        layout.saved_register_mask |= 1u << 1;  // R9 cache
+    if (calls_malloc && (layout.saved_register_mask & (1u << 1)) == 0) {
+        // The allocator left R9 free; keep the fresh-allocation base cache
+        // (and its debug home) without changing the allocated values.
+        layout.r9_base_cache = true;
+        layout.saved_register_mask |= 1u << 1;
     }
     if (has_landing_pad(function)) {
         // The unwinder uses R8/R9 and jumps to the pad with R10; the function
@@ -2828,6 +2844,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     if (allocated->second != reg) {
                         out << "  mov r" << allocated->second << ", r" << reg << "\n";
                     }
+                    if (layout.debug_home_values.count(instruction) != 0) {
+                        const auto slot = slot_of.find(instruction);
+                        if (slot != slot_of.end()) {
+                            frame_store("st", slot->second,
+                                        "r" + std::to_string(allocated->second));
+                        }
+                    }
                     return;
                 }
                 const auto slot = slot_of.find(instruction);
@@ -3016,15 +3039,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         const std::uint32_t element = type_bytes(base_type);
                         const auto* base_instruction =
                             dynamic_cast<const ir::Instruction*>(base_value);
-                        if (is_folded && fresh_allocation(base_value)) {
-                            // The store names this base and its constant offset
-                            // directly. It materialises the base once and reuses
-                            // R9, so no address is formed here.
-                            constexpr unsigned kCachedBaseReg = 9;
-                            if (cached_r9_base != base_value) {
-                                materialize(base_value, kCachedBaseReg);
-                                cached_r9_base = base_value;
-                            }
+                        if (is_folded &&
+                            (layout.registers.count(base_value) != 0 ||
+                             (layout.r9_base_cache &&
+                              fresh_allocation(base_value)))) {
+                            // The base has a register home, or the free R9 cache
+                            // holds it; the following store names the constant
+                            // offset directly.
                             break;
                         } else if (base_instruction != nullptr &&
                                    base_instruction->opcode == ir::Opcode::Alloca) {
@@ -3207,8 +3228,23 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             address != nullptr && folded_geps.count(address) != 0) {
                             const auto folded = folded_geps.find(address);
                             const ir::Value* base = folded->second;
-                            if (fresh_allocation(base)) {
-                                constexpr unsigned kCachedBaseReg = 9;
+                            const auto allocated_base =
+                                layout.registers.find(base);
+                            const bool use_r9_cache =
+                                layout.r9_base_cache &&
+                                fresh_allocation(base);
+                            if (allocated_base != layout.registers.end() ||
+                                use_r9_cache) {
+                                const unsigned base_reg =
+                                    allocated_base != layout.registers.end()
+                                        ? allocated_base->second
+                                        : 9u;
+                                if (use_r9_cache &&
+                                    allocated_base == layout.registers.end() &&
+                                    cached_r9_base != base) {
+                                    materialize(base, 9);
+                                    cached_r9_base = base;
+                                }
                                 const ir::Value* value = instruction->operands[0];
                                 std::string source;
                                 if (value != nullptr &&
@@ -3224,10 +3260,6 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     materialize(value, kValueReg);
                                     source = "r" + std::to_string(kValueReg);
                                 }
-                                if (cached_r9_base != base) {
-                                    materialize(base, kCachedBaseReg);
-                                    cached_r9_base = base;
-                                }
                                 const auto* gep = dynamic_cast<const ir::Instruction*>(
                                     address);
                                 const auto* index =
@@ -3241,7 +3273,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                                           ? "stb"
                                                           : (bytes == 2 ? "sth" : "st");
                                 std::string address_operand =
-                                    "[r" + std::to_string(kCachedBaseReg);
+                                    "[r" + std::to_string(base_reg);
                                 if (offset > 0) {
                                     address_operand += "+" + std::to_string(offset);
                                 } else if (offset < 0) {
