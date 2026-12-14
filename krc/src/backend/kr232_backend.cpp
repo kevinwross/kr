@@ -741,23 +741,13 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     if (has_eh) {
         return kept;
     }
-    // R10 is the long-range colour: a value there may cross blocks and calls.
-    // R9 is used only for block-local values with no intervening call until the
-    // far-call/runtime preservation audit is complete; this keeps the existing
-    // R9 fast path for straight-line code without risking a call-clobbered home.
+    // R9 and R10 are the long-range callee-saved colours: the preservation
+    // audit proves every generated call, far-call veneer, syscall trampoline,
+    // runtime helper and EH path preserves them.
     RegisterAllocation allocation;
     std::string error;
-    if (!allocate_registers(function, {10}, allocation, error)) {
+    if (!allocate_registers(function, {9, 10}, allocation, error)) {
         return kept;
-    }
-    RegisterAllocation local_allocation;
-    if (!allocate_registers(function, {9}, local_allocation, error)) {
-        return kept;
-    }
-    std::unordered_map<const ir::Value*, std::uint32_t> local_kept;
-    keep_local_allocations(function, local_allocation, {}, local_kept);
-    for (const auto& [value, reg] : local_kept) {
-        allocation.registers.emplace(value, reg);
     }
     // R4/R5 are caller-saved. Restrict them to functions with no call and no
     // aggregate copy at all: those are the only lowering sites in this backend

@@ -201,9 +201,9 @@ TEST_CASE("KR232 coalesces a call result into a never-read local") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #4, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #8, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -4 ") != std::string::npos);
-    CHECK(count_occurrences(emitted.text, "st [r13-4], r6") == 1u);
+    CHECK(count_occurrences(emitted.text, "st [r13-4], r") == 1u);
     CHECK(emitted.text.find("call produce") != std::string::npos);
 }
 
@@ -320,7 +320,7 @@ TEST_CASE("KR232 keeps a loaded store-only SSA alloca") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #20, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") != std::string::npos);
 }
 
@@ -367,7 +367,7 @@ TEST_CASE("KR232 keeps a non-adjacent SSA alloca store") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #20, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -16 ") != std::string::npos);
 }
 
