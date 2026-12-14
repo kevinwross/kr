@@ -728,6 +728,10 @@ std::string_view intrinsic_name(Intrinsic intrinsic) {
         return "atomic.fetch_or";
     case Intrinsic::AtomicFetchXor:
         return "atomic.fetch_xor";
+    case Intrinsic::AtomicLock:
+        return "atomic.lock";
+    case Intrinsic::AtomicUnlock:
+        return "atomic.unlock";
     case Intrinsic::Syscall:
         return "kr32.syscall";
     }
@@ -2323,6 +2327,11 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                         record_operands = false;
                         expected = 3;
                         break;
+                    case Intrinsic::AtomicLock:
+                    case Intrinsic::AtomicUnlock:
+                        record_operands = false;
+                        expected = 1;
+                        break;
                     case Intrinsic::Syscall:
                         record_operands = false;
                         expected = 4;
@@ -2420,6 +2429,14 @@ bool Verifier::verify(const Module& module, std::string& error) const {
                         }
                         break;
                     }
+                    case Intrinsic::AtomicLock:
+                    case Intrinsic::AtomicUnlock:
+                        if (!is_pointer(operands[0]->type) ||
+                            !is_void(instruction.type)) {
+                            return function_fail(
+                                "atomic lock/unlock take a pointer and produce void");
+                        }
+                        break;
                     case Intrinsic::Syscall: {
                         for (const auto* value : operands) {
                             if (!is_integer(value->type) || value->type->bits != 32) {

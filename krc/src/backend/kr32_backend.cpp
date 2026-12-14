@@ -74,6 +74,28 @@ bool is_wide(ir::TypePtr type) {
     return type && type->kind == ir::TypeKind::Integer && type->bits > 32;
 }
 
+// Instructions that lower to a call and therefore clobber the caller-saved
+// scratch set. The atomic lock/unlock intrinsics call the runtime hash-lock
+// helpers; wide division and remainder call the __krc_*di3 helpers.
+bool is_call_like(const ir::Instruction& instruction) {
+    if (instruction.opcode == ir::Opcode::Call ||
+        instruction.opcode == ir::Opcode::Invoke) {
+        return true;
+    }
+    if (instruction.opcode == ir::Opcode::Intrinsic &&
+        (instruction.intrinsic == ir::Intrinsic::AtomicLock ||
+         instruction.intrinsic == ir::Intrinsic::AtomicUnlock)) {
+        return true;
+    }
+    if (!is_wide(instruction.type)) {
+        return false;
+    }
+    return instruction.opcode == ir::Opcode::UDiv ||
+           instruction.opcode == ir::Opcode::SDiv ||
+           instruction.opcode == ir::Opcode::URem ||
+           instruction.opcode == ir::Opcode::SRem;
+}
+
 std::string wide_helper_name(ir::Opcode opcode) {
     switch (opcode) {
     case ir::Opcode::UDiv:
@@ -1753,6 +1775,14 @@ void Kr32Backend::emit_intrinsic(std::string& out, const ir::Function& function,
     case ir::Intrinsic::AtomicCompareExchange:
         emit_atomic_compare_exchange(out, function, layout, instruction);
         break;
+    case ir::Intrinsic::AtomicLock:
+        load_value(out, function, layout, instruction.operands[0], "R0");
+        out += "        CALL __krc_atomic_lock\n";
+        break;
+    case ir::Intrinsic::AtomicUnlock:
+        load_value(out, function, layout, instruction.operands[0], "R0");
+        out += "        CALL __krc_atomic_unlock\n";
+        break;
     case ir::Intrinsic::Syscall:
         emit_syscall_intrinsic(out, function, layout, instruction);
         break;
@@ -1785,6 +1815,9 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
     // Emitted only by a landing pad's resume, but declared unconditionally:
     // an unused .extern is harmless and keeps the call site simple.
     out += "        .extern _Unwind_Resume\n";
+    // The runtime lock helpers for wide atomics; unused declarations are harmless.
+    out += "        .extern __krc_atomic_lock\n";
+    out += "        .extern __krc_atomic_unlock\n";
 
     for (const auto& global : module_.globals()) {
         if (global->external) {
@@ -2652,18 +2685,8 @@ void Kr32Backend::compute_allocation(const ir::Function& function) const {
             continue;
         }
         for (const auto& instruction : block->instructions) {
-            if (!instruction || !is_wide(instruction->type)) {
-                continue;
-            }
-            switch (instruction->opcode) {
-            case ir::Opcode::UDiv:
-            case ir::Opcode::SDiv:
-            case ir::Opcode::URem:
-            case ir::Opcode::SRem:
+            if (instruction && is_call_like(*instruction)) {
                 call_like.insert(instruction.get());
-                break;
-            default:
-                break;
             }
         }
     }
@@ -2688,7 +2711,7 @@ void Kr32Backend::allocate_callee_saved(const ir::Function& function) const {
             if (!instruction) {
                 continue;
             }
-            if (instruction->opcode == ir::Opcode::Call) {
+            if (is_call_like(*instruction)) {
                 has_call = true;
             }
             if (instruction->opcode == ir::Opcode::Invoke ||
@@ -2775,9 +2798,7 @@ void Kr32Backend::allocate_callee_saved(const ir::Function& function) const {
                 // callee-saved; a use before any call is a local allocation.
                 for (std::size_t between = order; between < index; ++between) {
                     const auto* candidate_call = entry->instructions[between].get();
-                    if (candidate_call &&
-                        (candidate_call->opcode == ir::Opcode::Call ||
-                         candidate_call->opcode == ir::Opcode::Invoke)) {
+                    if (candidate_call && is_call_like(*candidate_call)) {
                         crosses_call = true;
                         break;
                     }
@@ -3035,16 +3056,9 @@ void Kr32Backend::allocate_loop_local(const ir::Function& function) const {
                     if (!instruction) {
                         continue;
                     }
-                    const bool call = instruction->opcode == ir::Opcode::Call ||
-                                      instruction->opcode == ir::Opcode::Invoke ||
-                                      instruction->opcode == ir::Opcode::LandingPad;
-                    const bool helper =
-                        is_wide(instruction->type) &&
-                        (instruction->opcode == ir::Opcode::UDiv ||
-                         instruction->opcode == ir::Opcode::SDiv ||
-                         instruction->opcode == ir::Opcode::URem ||
-                         instruction->opcode == ir::Opcode::SRem);
-                    calls_inside = calls_inside || call || helper;
+                    const bool call = instruction->opcode == ir::Opcode::LandingPad ||
+                                      is_call_like(*instruction);
+                    calls_inside = calls_inside || call;
                 }
             }
             if (calls_inside) {

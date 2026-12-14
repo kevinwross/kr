@@ -2915,3 +2915,29 @@ void quick_exit(int status) {
 unsigned krc_cycles(void) {
     return *(volatile unsigned int *)(0xFFF00014u);
 }
+/*
+ * Wide atomic objects (8-byte integers and later aggregate atomics) cannot use
+ * the KR32 word LL/SC pair directly. The compiler brackets them with these
+ * helpers; the lock table lives in the runtime so every translation unit in the
+ * image shares it. Collisions serialise unrelated objects but preserve the
+ * sequentially consistent contract.
+ */
+static int __krc_atomic_locks[64];
+
+static int *__krc_atomic_lock_slot(void *address) {
+    int index = (((int)address) >> 2) & 63;
+    return &__krc_atomic_locks[index];
+}
+
+void __krc_atomic_lock(void *address) {
+    int *lock = __krc_atomic_lock_slot(address);
+    int expected = 0;
+    while (!__atomic_compare_exchange_n(lock, &expected, 1, 0, 0, 0)) {
+        expected = 0;
+    }
+}
+
+void __krc_atomic_unlock(void *address) {
+    int *lock = __krc_atomic_lock_slot(address);
+    __atomic_store_n(lock, 0, 0);
+}

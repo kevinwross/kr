@@ -281,6 +281,8 @@ enum class Intrinsic {
     AtomicFetchAnd,
     AtomicFetchOr,
     AtomicFetchXor,
+    AtomicLock,              // (ptr) -> void; runtime hash-lock for wide atomics
+    AtomicUnlock,            // (ptr) -> void
     Syscall,                 // (i32 vector, i32 a0, i32 a1, i32 a2) -> i32
 };
 
