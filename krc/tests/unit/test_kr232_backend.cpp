@@ -287,6 +287,47 @@ TEST_CASE("KR232 allocates a third long-range value to R12") {
     CHECK(emitted.text.find("ld r12, [r13-") != std::string::npos);
 }
 
+// Allocation is active at -O1, and an allocated source variable still writes
+// its frame home so the debugger's frame-based read remains valid.
+TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32}), Linkage::External);
+    auto* seed = probe->add_parameter(i32, "seed");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* status = builder.create_alloca(i32, 0, "status.addr");
+    auto* value = builder.create_add(seed, module.constant_int(i32, 1), "status");
+    builder.create_store(value, status);
+    auto* r1 = builder.create_add(value, value, "r1");
+    auto* r2 = builder.create_add(r1, value, "r2");
+    auto* r3 = builder.create_add(r2, value, "r3");
+    builder.create_ret(r3);
+
+    const Emitted emitted =
+        emit_assembly(module, krc::backend::OptimizationLevel::O1);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const std::string& text = emitted.text;
+    const bool allocated =
+        text.find("ld r8, [r13-") != std::string::npos ||
+        text.find("ld r9, [r13-") != std::string::npos ||
+        text.find("ld r10, [r13-") != std::string::npos ||
+        text.find("ld r12, [r13-") != std::string::npos;
+    CHECK(allocated);
+    const auto debug = text.find(".debug_var probe status -");
+    REQUIRE(debug != std::string::npos);
+    std::size_t at = debug + std::string(".debug_var probe status -").size();
+    std::size_t end = at;
+    while (end < text.size() && text[end] >= '0' && text[end] <= '9') {
+        ++end;
+    }
+    const std::string offset = text.substr(at, end - at);
+    CHECK(text.find("st [r13-" + offset + "]") != std::string::npos);
+}
+
 // A shadowed declaration's `<variable>.addr.<n>` name is coalesced the same way
 // and the record keeps the distinguishing suffix.
 TEST_CASE("KR232 coalesces a shadowed .addr.<n> SSA local") {

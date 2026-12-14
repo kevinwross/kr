@@ -9,8 +9,8 @@
 #
 # Optional: INCLUDE (include directory, e.g. the staged sysroot's kr232/include),
 # LIBC (a C library source compiled in), EXTRA (further sources compiled in),
-# EXTRA_NO_FAR (further sources compiled in WITHOUT --far-calls -- see the
-# comment at that loop), PACKAGES (a directory of .kro package objects),
+# EXTRA_FAR (further sources compiled WITH --far-calls, even when the rest of
+# the link is near; eh.s is the historical case), PACKAGES (a directory of .kro package objects),
 # FAR_CALLS (emit wide calls), LINK_ONLY (stop after the link), EXPECT_STATUS,
 # EXPECT_TRANSCRIPT, EXPECT_FRAME, INPUT, MAX_STEPS, BLANK_IMAGE.
 
@@ -86,21 +86,17 @@ if(DEFINED EXTRA AND NOT EXTRA STREQUAL "")
     endforeach()
 endif()
 
-if(DEFINED EXTRA_NO_FAR AND NOT EXTRA_NO_FAR STREQUAL "")
-    # Further sources that must be assembled WITHOUT --far-calls even when the
-    # rest of the link uses it. `targets/kr232/runtime/eh.s` is the case: its
-    # frame walk keeps the frame pointer and pc in R8/R9 across
-    # `call __krc_eh_lookup`, and far-call relaxation uses R8 as scratch, so a
-    # wide-assembled eh.s resumes through the weak trap stub instead of the
-    # handler. A row that needs wide calls for the program and libc_full passes
-    # eh.s here rather than through EXTRA.
-    foreach(extra IN LISTS EXTRA_NO_FAR)
+if(DEFINED EXTRA_FAR AND NOT EXTRA_FAR STREQUAL "")
+    # Further sources compiled with the row's far-call setting. This is the
+    # historical eh.s slot: far-call relaxation now uses R7 while eh.s keeps its
+    # walk state in R8/R9, so a wide-assembled eh.s is safe.
+    foreach(extra IN LISTS EXTRA_FAR)
         get_filename_component(extra_name "${extra}" NAME_WE)
-        execute_process(COMMAND "${KRC}" -c --target kr232 ${include_args}
+        execute_process(COMMAND "${KRC}" -c --target kr232 ${far_args} ${include_args}
                                 "${extra}" -o "${WORK}/${extra_name}.o"
                         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
         if(NOT result EQUAL 0)
-            message(FATAL_ERROR "compiling ${extra} (no far calls) failed: "
+            message(FATAL_ERROR "compiling ${extra} (far-call setting) failed: "
                                 "${output}${error}")
         endif()
         list(APPEND link_inputs "${WORK}/${extra_name}.o")

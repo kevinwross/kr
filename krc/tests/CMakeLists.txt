@@ -735,10 +735,8 @@ if(TARGET krc)
         # unwinder and leaves a program that never throws on the two-instruction
         # trap stub (ADR 0065 §Runtime).
         #
-        # far-call relaxation now uses R7, while eh.s keeps its walk state in
-        # R8/R9, so the old R8 conflict is gone. The EXTRA_NO_FAR workaround is
-        # retained until these EH rows are re-gated with wide-assembled eh.s;
-        # libc_full still needs wide calls, so the row shape stays as measured.
+        # far-call relaxation uses R7, while eh.s keeps its walk state in R8/R9,
+        # so these rows assemble eh.s with wide calls through EXTRA_FAR.
         set(KR232_EH_RUNTIME ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s)
         set(KR232_EH_FILEIO ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s)
         set(KR232_EH_LIBC ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c)
@@ -757,7 +755,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exceptions.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -784,7 +782,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -811,7 +809,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup_base.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -837,7 +835,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_destructor_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -860,7 +858,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_copy_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1081,7 +1079,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_virtual_destructor_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1104,7 +1102,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/noexcept_function_pointer_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1130,7 +1128,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_noexcept_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1156,7 +1154,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_global_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1182,7 +1180,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_not_enforced.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1208,7 +1206,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_noexcept_terminate.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1234,7 +1232,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/function_pointer_type_not_enforced.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1260,7 +1258,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/goto_cleanup.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DLINK_ONLY=ON
@@ -1286,7 +1284,7 @@ if(TARGET krc)
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_uncaught.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_uncaught_kr232
@@ -1305,7 +1303,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_catch_copy_terminate.cpp
             -DLIBC=${KR232_EH_LIBC}
             -DEXTRA=${KR232_EH_FILEIO}
-            -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+            -DEXTRA_FAR=${KR232_EH_RUNTIME}
             -DINCLUDE=${KR232_EH_INCLUDE}
             -DFAR_CALLS=ON
             -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_catch_copy_terminate_kr232
@@ -1326,7 +1324,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_weak_override.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_weak_override_kr232
@@ -1346,7 +1344,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_stack_restore.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_stack_restore_kr232
@@ -1365,7 +1363,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cross_tu_main.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     "-DEXTRA=${KR232_EH_FILEIO};${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_cross_tu_throw.cpp"
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_cross_tu_kr232
@@ -1385,7 +1383,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_catch_forms.cpp
                     -DLIBC=${KR232_EH_LIBC}
                     -DEXTRA=${KR232_EH_FILEIO}
-                    -DEXTRA_NO_FAR=${KR232_EH_RUNTIME}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_catch_forms_kr232
@@ -9013,7 +9011,7 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_resize_emplace_insert.cpp
                 -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
                 -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
-                -DEXTRA_NO_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DEXTRA_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_resize_emplace_insert_kr232
                 -DEXPECT_EXIT=42
@@ -9054,7 +9052,7 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/vector_at_out_of_range.cpp
                 -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
                 -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
-                -DEXTRA_NO_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DEXTRA_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_vector_at_out_of_range_kr232
                 -DEXPECT_EXIT=42
@@ -9799,7 +9797,7 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_preserve_exception.s
                 -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
                 "-DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_preserve_exception.cpp"
-                -DEXTRA_NO_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DEXTRA_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
                 -DFAR_CALLS=1
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/kr232_preserve_exception
                 -DEXPECT_EXIT=42

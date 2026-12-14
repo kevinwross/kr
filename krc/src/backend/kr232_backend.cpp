@@ -725,10 +725,10 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     const ir::Function& function, OptimizationLevel level) {
     std::unordered_map<const ir::Value*, std::uint32_t> kept;
     const auto protected_bases = store_address_bases(function);
-    // The promoted-variable debugger contract at -O1 expects every source
-    // variable to keep its frame home. Start the allocator at the aggressive
-    // levels, where no such source-variable locations are produced.
-    if (!is_aggressive(level)) {
+    // Allocation starts at -O1. Allocated source variables still write their
+    // frame home (debug_home_values), so the debugger's frame-based reads stay
+    // valid at every optimizing level.
+    if (!optimizes(level)) {
         return kept;
     }
     bool has_eh = false;

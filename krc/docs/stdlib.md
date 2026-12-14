@@ -205,7 +205,7 @@ their argument list, so the `tuple` constructors work; and the `<string>`
 - `vector` and `string` allocate through the runtime's `malloc`, which every
   target's runtime provides; the KR232 link needs `libc_full.c` for it. A KR232
   program that calls `vector::at` also needs the exception runtime (`eh.s`,
-  linked through `EXTRA_NO_FAR`), even when it never throws at run time. A
+  linked through `EXTRA_FAR`), even when it never throws at run time. A
   program that uses `string` does not, because the string slice has no throwing
   member.
 - `vector` and `string` themselves do not throw. The insert/erase fixture and the
