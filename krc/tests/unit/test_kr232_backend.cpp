@@ -63,8 +63,11 @@ Emitted emit_assembly(const Module& module,
     return result;
 }
 
-std::uint32_t frame_bytes_of(const Module& module, const Function& function) {
-    const krc::backend::Kr232Backend backend(module, kr232_profile());
+std::uint32_t frame_bytes_of(
+    const Module& module, const Function& function,
+    krc::backend::OptimizationLevel level =
+        krc::backend::OptimizationLevel::O0) {
+    const krc::backend::Kr232Backend backend(module, kr232_profile(), level);
     return backend.frame_bytes(function);
 }
 
@@ -246,6 +249,32 @@ TEST_CASE("KR232 caches a fresh allocation base in R9") {
     CHECK(emitted.text.find("ld r9, [r13-") != std::string::npos);
 }
 
+// A value defined in one block and used in another cannot take a caller-saved
+// home; the callee-saved R10 pool keeps it in a register and the function saves
+// and restores R10 around its body.
+TEST_CASE("KR232 allocates a cross-block value to R10") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32}), Linkage::External);
+    auto* seed = probe->add_parameter(i32, "seed");
+    BasicBlock* entry = probe->add_block("entry");
+    BasicBlock* tail = probe->add_block("tail");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create_add(seed, module.constant_int(i32, 1), "value");
+    builder.create_br(tail);
+    builder.set_insert_point(tail);
+    auto* result = builder.create_add(value, module.constant_int(i32, 2), "result");
+    builder.create_ret(result);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(emitted.text.find("r10") != std::string::npos);
+    CHECK(emitted.text.find("ld r10, [r13-") != std::string::npos);
+}
+
 // A shadowed declaration's `<variable>.addr.<n>` name is coalesced the same way
 // and the record keeps the distinguishing suffix.
 TEST_CASE("KR232 coalesces a shadowed .addr.<n> SSA local") {
@@ -288,7 +317,7 @@ TEST_CASE("KR232 keeps a loaded store-only SSA alloca") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") != std::string::npos);
 }
 
@@ -386,7 +415,7 @@ TEST_CASE("KR232 refuses an SSA alloca whose colour is reused later") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") != std::string::npos);
 }
 
@@ -585,7 +614,9 @@ TEST_CASE("KR232 frame_bytes is the emitted ENTER") {
     for (std::size_t index = 0; index < definitions.size(); ++index) {
         CAPTURE(index);
         CAPTURE(definitions[index]->name);
-        CHECK(frame_bytes_of(module, *definitions[index]) == enters[index]);
+        CHECK(frame_bytes_of(module, *definitions[index],
+                             krc::backend::OptimizationLevel::O2) ==
+              enters[index]);
         REQUIRE(directives.count(definitions[index]->name) == 1u);
         CHECK(directives.at(definitions[index]->name) == enters[index]);
     }

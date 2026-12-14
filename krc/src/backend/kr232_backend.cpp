@@ -1,8 +1,11 @@
 #include "kr232_backend.h"
 
+#include "backend/register_allocator.h"
+
 #include "kr232_cfg.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstring>
 #include <sstream>
@@ -676,6 +679,61 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
     return aliases;
 }
 
+// A real allocation pass for the kr232 callee-saved pool. R10 is unused by the
+// current emitter and is the first general home; values may cross blocks and
+// calls, which is exactly what a callee-saved home buys. The shared allocator
+// supplies the liveness; this filter keeps only definitions the kr232 emitter
+// can materialise and store through one word. EH functions are excluded until
+// the landing-pad preservation rule is in place.
+std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
+    const ir::Function& function, OptimizationLevel level) {
+    std::unordered_map<const ir::Value*, std::uint32_t> kept;
+    // The promoted-variable debugger contract at -O1 expects every source
+    // variable to keep its frame home. Start the allocator at the aggressive
+    // levels, where no such source-variable locations are produced.
+    if (!is_aggressive(level)) {
+        return kept;
+    }
+    bool has_eh = false;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            has_eh = has_eh || instruction->opcode == ir::Opcode::Invoke ||
+                     instruction->opcode == ir::Opcode::LandingPad;
+        }
+    }
+    if (has_eh) {
+        return kept;
+    }
+    RegisterAllocation allocation;
+    std::string error;
+    if (!allocate_registers(function, {10}, allocation, error)) {
+        return kept;
+    }
+    // A value that owns a recorded source variable's home must keep writing
+    // that frame slot: the debugger reads the V record, not the allocator's
+    // register. The SSA-alloca coalescer names those sources.
+    const auto recorded_aliases = ssa_alloca_aliases(function);
+    for (const auto& [value, reg] : allocation.registers) {
+        const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
+        if (instruction == nullptr || instruction->type == nullptr ||
+            recorded_aliases.count(instruction) != 0 ||
+            instruction->type->kind == ir::TypeKind::Void ||
+            instruction->opcode == ir::Opcode::Alloca ||
+            instruction->opcode == ir::Opcode::Phi) {
+            continue;
+        }
+        if (instruction->type->kind != ir::TypeKind::Integer &&
+            instruction->type->kind != ir::TypeKind::Pointer) {
+            continue;
+        }
+        if (type_bytes(instruction->type) > 4u) {
+            continue;
+        }
+        kept.emplace(value, reg);
+    }
+    return kept;
+}
+
 // The frame layout of one function: the slot every parameter, value and alloca
 // lives in, the destinations a record-returning call copies into, the coalesced
 // stores the body must not repeat, the reserved EH scratch, and the ENTER size.
@@ -690,15 +748,17 @@ struct FunctionFrameLayout {
     std::unordered_set<const ir::Instruction*> coalesced_stores;
     std::uint32_t return_pointer_slot = 0;
     std::uint32_t eh_scratch_slot = 0;
-    // The cached fresh-allocation base register R9 is callee-saved, so a
-    // function that uses the cache saves it in this slot.
-    std::uint32_t saved_r9_slot = 0;
-    bool saves_r9 = false;
+    std::unordered_map<const ir::Value*, std::uint32_t> registers;
+    // R8/R9/R10 indexed by register-8; only the ones set in this mask are
+    // callee-saved homes live in the function and need a save slot.
+    std::array<std::uint32_t, 3> saved_register_slots{};
+    std::uint32_t saved_register_mask = 0;
     std::uint32_t frame = 0;
     bool returns_record = false;
 };
 
-FunctionFrameLayout layout_function(const ir::Function& function) {
+FunctionFrameLayout layout_function(const ir::Function& function,
+                                   OptimizationLevel level) {
     FunctionFrameLayout layout;
     // An f64 takes two slots and starts on an eight-byte boundary, so adjacent
     // doubles cannot overlap.
@@ -848,6 +908,13 @@ FunctionFrameLayout layout_function(const ir::Function& function) {
         layout.eh_scratch_slot = next_slot;
         next_slot += 2u;
     }
+    layout.registers = allocate_kr232_values(function, level);
+    for (const auto& [value, reg] : layout.registers) {
+        (void)value;
+        if (reg >= 8 && reg <= 10) {
+            layout.saved_register_mask |= 1u << (reg - 8);
+        }
+    }
     bool calls_malloc = false;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
@@ -862,8 +929,19 @@ FunctionFrameLayout layout_function(const ir::Function& function) {
         }
     }
     if (calls_malloc) {
-        layout.saved_r9_slot = next_slot++;
-        layout.saves_r9 = true;
+        layout.saved_register_mask |= 1u << 1;  // R9 cache
+    }
+    if (has_landing_pad(function)) {
+        // The unwinder uses R8/R9 and jumps to the pad with R10; the function
+        // owns the pad and must return its caller's callee-saved values.
+        layout.saved_register_mask |= 1u << 0;
+        layout.saved_register_mask |= 1u << 1;
+        layout.saved_register_mask |= 1u << 2;
+    }
+    for (std::uint32_t reg = 8; reg <= 10; ++reg) {
+        if ((layout.saved_register_mask & (1u << (reg - 8))) != 0) {
+            layout.saved_register_slots[reg - 8] = next_slot++;
+        }
     }
     layout.frame = align_frame(next_slot * 4u);
     return layout;
@@ -890,7 +968,7 @@ std::uint32_t Kr232Backend::frame_bytes(const ir::Function& function) const {
     if (function.declaration) {
         return 0;
     }
-    return layout_function(function).frame;
+    return layout_function(function, level_).frame;
 }
 
 std::uint32_t Kr232Backend::inline_slot_bytes(
@@ -2308,7 +2386,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         // uses, so the ENTER operand and the frame reported to the inliner and to
         // `--dump-stats` cannot disagree. The slot map drives every body access,
         // every debug record and the coalesced stores below.
-        const FunctionFrameLayout layout = layout_function(*function);
+        const FunctionFrameLayout layout = layout_function(*function, level_);
         const auto& slot_of = layout.slots;
         const bool returns_record = layout.returns_record;
         const std::uint32_t return_pointer_slot = layout.return_pointer_slot;
@@ -2381,10 +2459,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         out << ".debug_function " << display_name << " " << name << " " << frame
             << " " << result_type << "\n";
         out << "  enter #" << frame << ", #0\n";
-        if (layout.saves_r9) {
+        for (std::uint32_t reg = 8; reg <= 10; ++reg) {
+            if ((layout.saved_register_mask & (1u << (reg - 8))) == 0) {
+                continue;
+            }
             const std::uint32_t saved_offset =
-                4u + 4u * layout.saved_r9_slot;
-            out << "  st [r13-" << saved_offset << "], r9\n";
+                4u + 4u * layout.saved_register_slots[reg - 8];
+            out << "  st [r13-" << saved_offset << "], r" << reg << "\n";
         }
         // Local variables for the debug bridge: a frame offset the debugger adds to
         // the frame base it unwound. Only a source variable is recorded -- the IR
@@ -2670,6 +2751,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     }
                 }
             }
+            const auto allocated = layout.registers.find(value);
+            if (allocated != layout.registers.end()) {
+                if (allocated->second != reg) {
+                    out << "  mov r" << reg << ", r" << allocated->second << "\n";
+                }
+                return;
+            }
             const auto slot = slot_of.find(value);
             if (slot == slot_of.end()) {
                 zero_into(reg);
@@ -2735,6 +2823,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             out << "  fld f" << fregister << ", [r" << kAddressReg << "]\n";
         };        const auto store_result = [&](const ir::Instruction* instruction, unsigned reg) {
             if (instruction->type != nullptr && instruction->type->kind != ir::TypeKind::Void) {
+                const auto allocated = layout.registers.find(instruction);
+                if (allocated != layout.registers.end()) {
+                    if (allocated->second != reg) {
+                        out << "  mov r" << allocated->second << ", r" << reg << "\n";
+                    }
+                    return;
+                }
                 const auto slot = slot_of.find(instruction);
                 if (slot != slot_of.end()) {
                     frame_store("st", slot->second, "r" + std::to_string(reg));
@@ -3769,10 +3864,15 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         } else {
                             materialize(instruction->operands[0], 2);
                         }
-                        if (layout.saves_r9) {
+                        for (std::uint32_t reg = 8; reg <= 10; ++reg) {
+                            if ((layout.saved_register_mask &
+                                 (1u << (reg - 8))) == 0) {
+                                continue;
+                            }
                             const std::uint32_t saved_offset =
-                                4u + 4u * layout.saved_r9_slot;
-                            out << "  ld r9, [r13-" << saved_offset << "]\n";
+                                4u + 4u * layout.saved_register_slots[reg - 8];
+                            out << "  ld r" << reg << ", [r13-" << saved_offset
+                                << "]\n";
                         }
                         out << "  leave #0\n";
                         out << "  ret\n";

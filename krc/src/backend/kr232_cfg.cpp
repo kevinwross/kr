@@ -438,11 +438,11 @@ std::string eliminate_dead_register_definitions(std::string_view assembly) {
             const auto effects = analyze(line);
             int destination = -1;
             if (is_removable_definition(line, destination) &&
-                live.find(destination) == live.end() && destination != 9) {
-                // R9 is callee-saved and a function that uses the fresh-
-                // allocation cache restores it immediately before LEAVE. No
-                // later instruction reads R9, but dropping the restore would
-                // corrupt every caller, so the definition stays.
+                live.find(destination) == live.end() && destination != 9 &&
+                destination != 10) {
+                // R9/R10 are callee-saved and a function restores them
+                // immediately before LEAVE. No later instruction reads them,
+                // but dropping the restore would corrupt every caller.
                 dead[line_index] = true;
                 continue;
             }
