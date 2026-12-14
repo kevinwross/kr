@@ -1087,6 +1087,9 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     if (!profile.base.empty()) {
         link.push_back("--base=" + profile.base);
     }
+    if (options.gc_sections.value_or(options.target == "kr216")) {
+        link.push_back("--gc-sections");
+    }
     if (options.map) {
         link.push_back("--map=" + plan.map.generic_string());
     }

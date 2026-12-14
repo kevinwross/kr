@@ -2,6 +2,7 @@
 
 #include "build_chain.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -75,6 +76,65 @@ krdbg::host::BuildOptions build_options(const std::string& target,
 }
 
 } // namespace
+
+KRDBG_TEST(host_build_chain_defaults_gc_sections_for_kr216) {
+    // The decision table without a toolchain: unset follows the target default
+    // (kr216 on, the others off), and an explicit value, including false for
+    // the opt-out, wins.
+    krdbg::host::BuildOptions options;
+    options.target = "kr216";
+    CHECK(krdbg::host::gc_sections_enabled(options));
+    options.gc_sections = false;
+    CHECK(!krdbg::host::gc_sections_enabled(options));
+    options.gc_sections = true;
+    CHECK(krdbg::host::gc_sections_enabled(options));
+    options.gc_sections.reset();
+    options.target = "kr32";
+    CHECK(!krdbg::host::gc_sections_enabled(options));
+    options.target = "kr232";
+    CHECK(!krdbg::host::gc_sections_enabled(options));
+    options.gc_sections = true;
+    CHECK(krdbg::host::gc_sections_enabled(options));
+
+    // With an installed toolchain the composed link command carries the flag
+    // by default and omits it on the explicit opt-out.
+    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    if (!krdbg::host::discover_toolchain(prefix, paths, error)) {
+        return;
+    }
+    krdbg::host::BuildChain chain(paths);
+    const std::filesystem::path source =
+        source_root() / "tests" / "fixtures" / "kr216" / "host_build.c";
+    krdbg::host::BuildOptions build =
+        build_options("kr216", source_root().string());
+    const auto link_has_gc = [](const krdbg::host::BuildResult& result) {
+        for (const std::vector<std::string>& command : result.commands) {
+            if (command.empty() ||
+                command.front().find("krld") == std::string::npos) {
+                continue;
+            }
+            return std::find(command.begin(), command.end(),
+                             "--gc-sections") != command.end();
+        }
+        return false;
+    };
+    const krdbg::host::BuildResult defaulted = chain.build(source, build);
+    CHECK(defaulted.ok);
+    if (defaulted.ok) {
+        CHECK(link_has_gc(defaulted));
+    }
+    build.gc_sections = false;
+    const krdbg::host::BuildResult opted_out = chain.build(source, build);
+    CHECK(opted_out.ok);
+    if (opted_out.ok) {
+        CHECK(!link_has_gc(opted_out));
+    }
+}
 
 KRDBG_TEST(host_build_chain_builds_c_cpp_and_s) {
     const std::string prefix = env_value("KRDBG_KRC_PREFIX");

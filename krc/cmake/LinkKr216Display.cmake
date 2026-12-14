@@ -6,7 +6,9 @@
 # repository runs the same kind of program under its emulator, so this row stops at the link.
 #
 # Required: KRC, KRLD, RUNTIME, SOURCE, WORK
-# Optional: EXPECT_SYMBOLS (a ;-separated list the symbol dump must contain)
+# Optional: EXPECT_SYMBOLS (a ;-separated list the symbol dump must contain),
+#           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
+#           OFF for a no-GC control)
 
 foreach(required KRC KRLD RUNTIME SOURCE WORK)
     if(NOT DEFINED ${required})
@@ -41,9 +43,17 @@ endforeach()
 compile_object("${SOURCE}" "${WORK}/program.kro")
 list(APPEND objects "${WORK}/program.kro")
 
+if(NOT DEFINED GC_SECTIONS)
+    set(GC_SECTIONS ON)
+endif()
+set(link_args)
+if(GC_SECTIONS)
+    list(APPEND link_args --gc-sections)
+endif()
+
 set(image "${WORK}/display.kr216")
 execute_process(
-    COMMAND "${KRLD}" ${objects} -o "${image}"
+    COMMAND "${KRLD}" ${objects} ${link_args} -o "${image}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output_text ERROR_VARIABLE error_text)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "krld failed (${result}):\n${output_text}${error_text}")

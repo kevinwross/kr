@@ -63,6 +63,25 @@ std::string environment_value(const char* name) {
 #endif
 }
 
+// The linker GC setting for one project build target. It applies to the active
+// target, whose section the user's settings edit names; building another target
+// keeps that target's default (kr216 on, the rest off). An unset value lets the
+// project builder apply the target default, and a user's false is the opt-out.
+std::optional<bool> project_gc_sections_setting(const krdbg::SettingsSnapshot& live,
+                                                const std::string& active_target,
+                                                const std::string& target) {
+    if (target != active_target) {
+        return std::nullopt;
+    }
+    const auto found = live.values.find("ld.gc_sections");
+    if (found != live.values.end()) {
+        if (const auto* flag = std::get_if<bool>(&found->second)) {
+            return *flag;
+        }
+    }
+    return std::nullopt;
+}
+
 // True when `path` lies within `root`, used to add the open project root as a
 // source root for an image loaded from its `.krdbg` build tree.
 bool path_is_within(const std::string& root, const std::string& path) {
@@ -729,6 +748,7 @@ public:
             options.target = target;
             options.config = config;
             options.source_root = location.root;
+            options.gc_sections = project_gc_sections(target);
             options.progress = project_build_progress_;
             const std::string relative_image =
                 krdbg::project::resolve_output(project, target, location.root);
@@ -1021,6 +1041,11 @@ public:
     }
     krdbg::SettingsSnapshot settings_values() const override {
         return aggregator_.values();
+    }
+    // The linker GC setting for one project build target; see the free helper.
+    std::optional<bool> project_gc_sections(const std::string& target) const {
+        return project_gc_sections_setting(settings_values(), active_target_,
+                                           target);
     }
     krdbg::SettingsApplyResult apply_settings(const krdbg::SettingsSnapshot& next,
                                               krdbg::SettingsLayer layer) override {
@@ -2390,6 +2415,8 @@ int run(std::span<const std::string_view> arguments) {
                 krdbg::host::ProjectBuildOptions build_options;
                 build_options.target = candidate;
                 build_options.source_root = location.root;
+                build_options.gc_sections = project_gc_sections_setting(
+                    host.settings_values(), host.active_target(), candidate);
                 build_options.external_command_confirmed = external_confirmed;
                 built = builder.build(*project, location, build_options);
                 if (built.ok) {
@@ -2500,7 +2527,10 @@ int run(std::span<const std::string_view> arguments) {
             build_options.base = setting_string("ld.base", build_options.base);
             build_options.entry = setting_string("ld.entry", build_options.entry);
             build_options.map = setting_bool("ld.map", false);
-            build_options.gc_sections = setting_bool("ld.gc_sections", false);
+            // `ld.gc_sections` is a kr216 target default (on); the setting
+            // value, including a user's false, is the explicit override.
+            build_options.gc_sections =
+                setting_bool("ld.gc_sections", target_name == "kr216");
             build_options.listing = setting_bool("as.listing", false);
             build_options.source_root =
                 options.source_root_set
@@ -2677,6 +2707,8 @@ int run(std::span<const std::string_view> arguments) {
         build_options.source_root = options.source_root_set
                                         ? options.source_root
                                         : project_location.root;
+        build_options.gc_sections = project_gc_sections_setting(
+            host.settings_values(), host.active_target(), options.build_target);
         build_options.external_command_confirmed =
             options.trust_external_build;
         if (options.build) {

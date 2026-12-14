@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -128,6 +129,10 @@ struct ProjectBuildOptions {
     std::string source_root;
     bool listings = true;
     bool map = true;
+    // `--gc-sections` for the link. Unset uses the target default: on for kr216
+    // (its runtime is per-function sections), off for the other targets. An
+    // explicit false is the no-GC opt-out.
+    std::optional<bool> gc_sections;
     // Reuse unchanged objects from the target/config cache. Off forces a full
     // rebuild and drops the stale manifest once the compiles succeed.
     bool cache = true;

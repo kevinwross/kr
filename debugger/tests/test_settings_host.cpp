@@ -645,6 +645,42 @@ KRDBG_TEST(settings_read_only_capabilities_come_from_target_defaults) {
     CHECK(target_defaults("kr16").empty());
 }
 
+KRDBG_TEST(settings_gc_sections_defaults_on_for_kr216_with_opt_out) {
+    LinkerSettingsProvider ld;
+    SettingsAggregator aggregator({&ld});
+    const auto effective = [&aggregator](const std::string& target,
+                                         const SettingsDocument* user) {
+        aggregator.set_active_target(target);
+        CHECK(aggregator.apply_layer_documents(user, nullptr).ok);
+        const auto& values = aggregator.values().values;
+        const auto found = values.find("ld.gc_sections");
+        if (found == values.end()) {
+            return -1;
+        }
+        const auto* flag = std::get_if<bool>(&found->second);
+        return flag == nullptr ? -1 : (*flag ? 1 : 0);
+    };
+    CHECK_EQ(effective("kr216", nullptr), 1);
+    CHECK_EQ(effective("kr32", nullptr), 0);
+    CHECK_EQ(effective("kr232", nullptr), 0);
+    // The user's false is the explicit opt-out for the active target.
+    SettingsDocument user;
+    user.targets["kr216"].values["ld.gc_sections"] = false;
+    user.targets["kr216"].origins["ld.gc_sections"] = SettingOrigin::User;
+    CHECK_EQ(effective("kr216", &user), 0);
+    // The table itself carries the row, with its provenance.
+    const std::optional<SettingValue> row =
+        target_default("kr216", "ld.gc_sections");
+    CHECK(row.has_value());
+    if (row.has_value()) {
+        const auto* flag = std::get_if<bool>(&*row);
+        CHECK(flag != nullptr);
+        if (flag != nullptr) {
+            CHECK(*flag);
+        }
+    }
+}
+
 KRDBG_TEST(settings_presentation_preferences_are_shared) {
     PresentationSettingsProvider presentation;
     SettingsAggregator aggregator({&presentation});

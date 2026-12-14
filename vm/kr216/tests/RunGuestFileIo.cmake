@@ -9,7 +9,9 @@
 # text).
 #
 # Required: KRC, KRLD, EMU, SOURCE_ROOT, SOURCE, WORK, EXPECT_EXIT
-# Optional: EXPECT_DISPLAY (a literal substring of the dumped display text)
+# Optional: EXPECT_DISPLAY (a literal substring of the dumped display text),
+#           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
+#           OFF for the explicit no-GC control)
 
 foreach(required KRC KRLD EMU SOURCE_ROOT SOURCE WORK EXPECT_EXIT)
     if(NOT DEFINED ${required} OR "${${required}}" STREQUAL "")
@@ -42,9 +44,17 @@ endforeach()
 compile_object("${SOURCE}" "${WORK}/program.kro")
 list(APPEND objects "${WORK}/program.kro")
 
+if(NOT DEFINED GC_SECTIONS)
+    set(GC_SECTIONS ON)
+endif()
+set(link_args)
+if(GC_SECTIONS)
+    list(APPEND link_args --gc-sections)
+endif()
+
 set(image "${WORK}/program.kr216")
 execute_process(
-    COMMAND "${KRLD}" ${objects} -o "${image}"
+    COMMAND "${KRLD}" ${objects} ${link_args} -o "${image}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output_text ERROR_VARIABLE error_text)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "krld failed (${result}):\n${output_text}${error_text}")

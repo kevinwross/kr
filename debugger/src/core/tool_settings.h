@@ -55,9 +55,10 @@ private:
 
 // Linker settings the host passes to krld. `base` is honoured only for a kr32
 // image: a kr232 container records its own base and a kr216 image is
-// self-addressed, so the value is inert there. `strip` is not published because
-// krld exposes no way to drop debug sections; a toggle would be a value nothing
-// reads.
+// self-addressed, so the value is inert there. `gc_sections` defaults on for
+// kr216 through its target-default row; a user or project value of false is the
+// explicit opt-out. `strip` is not published because krld exposes no way to drop
+// debug sections; a toggle would be a value nothing reads.
 struct LinkerSettings {
     std::string base = "0x10000";
     std::string entry = "_start";

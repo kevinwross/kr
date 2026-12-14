@@ -251,7 +251,9 @@ SettingsSchema LinkerSettingsProvider::schema() const {
         bool_setting("map", "layout", "Map file", false,
                      "Write a deterministic linker map beside the image."),
         bool_setting("gc_sections", "layout", "GC sections", false,
-                     "Drop unreachable text sections when linking."),
+                     "Drop unreachable sections and prune exception descriptors "
+                     "when linking. Defaults on for kr216; set it false to keep "
+                     "the full runtime."),
     };
     return schema;
 }
@@ -626,6 +628,12 @@ const std::vector<TargetDefaultValue> kKr216Defaults = {
      TargetDefaultClass::Setting,
      "kr216's adapter default base sheet value, 0x200. A kr216 image is "
      "self-addressed, so the linker base is inert for this target."},
+    {"ld.gc_sections",
+     true,
+     TargetDefaultClass::Setting,
+     "kr216's runtime is per-function sections, so GC is the default link: only "
+     "the reached code and data are loaded. A user or project value of false "
+     "opts out and keeps the full runtime."},
     {"vm.pointer_bits",
      std::int64_t{16},
      TargetDefaultClass::Capability,

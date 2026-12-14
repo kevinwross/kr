@@ -273,6 +273,49 @@ KRDBG_TEST(project_plan_orders_units_and_writes_target_isolated_artifacts) {
         CHECK(kr32_paths.count(path) == 0U);
     }
     CHECK(kr32.image != kr216.image);
+
+    // GC defaults on for kr216 (its runtime is per-function sections) and stays
+    // off for kr32; kr216's link command carries the flag.
+    const host::ProjectCommand* kr32_link = command_of_kind(kr32, "link");
+    CHECK(kr32_link != nullptr);
+    if (kr32_link != nullptr) {
+        CHECK(!has_token(kr32_link->argv, "--gc-sections"));
+    }
+    const host::ProjectCommand* kr216_link = command_of_kind(kr216, "link");
+    CHECK(kr216_link != nullptr);
+    if (kr216_link != nullptr) {
+        CHECK(has_token(kr216_link->argv, "--gc-sections"));
+    }
+}
+
+KRDBG_TEST(project_plan_gc_sections_defaults_on_for_kr216_with_opt_out) {
+    TempDir temp;
+    const host::ToolchainPaths paths = write_fake_toolchain(temp);
+    const host::ProjectBuilder builder(paths);
+    pm::Project project = simple_project();
+    project.targets["kr216"] = pm::TargetProfile{};
+    const pm::ProjectLocation location = fake_location(temp);
+
+    const auto link_has_gc = [&builder, &project, &location](
+                                 const std::string& target,
+                                 std::optional<bool> gc_sections) {
+        host::ProjectBuildOptions options;
+        options.target = target;
+        options.gc_sections = gc_sections;
+        const host::ProjectBuildPlan plan =
+            builder.plan(project, location, options);
+        CHECK(plan.ok);
+        const host::ProjectCommand* link = command_of_kind(plan, "link");
+        if (link == nullptr) {
+            return false;
+        }
+        return has_token(link->argv, "--gc-sections");
+    };
+    CHECK(link_has_gc("kr216", std::nullopt));
+    CHECK(!link_has_gc("kr216", false));
+    CHECK(link_has_gc("kr216", true));
+    CHECK(!link_has_gc("kr32", std::nullopt));
+    CHECK(link_has_gc("kr32", true));
 }
 
 KRDBG_TEST(project_plan_passes_profile_flags_and_resolves_project_paths) {

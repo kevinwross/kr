@@ -33,8 +33,10 @@ test harness checks the two streams in separate sections (`console:` and `displa
 
 Each program is a CTest row, not a host build target. `tests/CMakeLists.txt` registers it through
 `cmake/BuildGuestProgram.cmake`, which compiles the program and the runtime with
-`krc --target=kr216`, links the objects with `krld`, and runs the image under `kr216`. The image
-lands in the build tree and is never committed.
+`krc --target=kr216`, links the objects with `krld --gc-sections`, and runs the image under
+`kr216`. GC is the default because the runtime is per-function sections; a row can pass
+`GC_SECTIONS=OFF` to keep the full runtime. The image lands in the build tree and is never
+committed.
 
 The rows are opt-in: `-DKR216_BUILD_GUEST_TESTS=ON` at configure, because `krc` and `krld` come
 from a separate checkout and `cmake/KrGuest.cmake` resolves them. Without the flag the suite is

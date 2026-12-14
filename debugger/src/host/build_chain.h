@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,12 +30,19 @@ struct BuildOptions {
     std::string base = "0x10000";
     std::string entry = "_start";
     bool map = false;
-    bool gc_sections = false;
+    // Unset uses the target default: gc_sections_enabled() turns it on for
+    // kr216 and leaves the other targets off. An explicit true or false is the
+    // caller's (or the user's setting) override, so false is the opt-out.
+    std::optional<bool> gc_sections;
     // Passed to krc as -l on every compile, writing a listing beside each
     // object.
     bool listing = false;
     std::string source_root;
 };
+
+// The effective `--gc-sections` decision for a build: an explicit BuildOptions
+// value wins; otherwise kr216 defaults on and the other targets off.
+[[nodiscard]] bool gc_sections_enabled(const BuildOptions& options);
 
 struct BuildResult {
     bool ok = false;

@@ -2,7 +2,9 @@
 #
 # Required: KRC, KRLD, EMU, SOURCE_ROOT, SOURCE, WORK, EXPECT_EXIT
 # Optional: EXTRA_SOURCE, EXPECT_DISPLAY, EXPECT_CONSOLE_ABSENT, DISPLAY_INPUT, NO_CRT0,
-#           MAX_INSTRUCTIONS, EXPECT_OUTPUT, CHECK_SYMBOLS, EXPECT_TRAP
+#           MAX_INSTRUCTIONS, EXPECT_OUTPUT, CHECK_SYMBOLS, EXPECT_TRAP,
+#           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
+#           OFF for the explicit no-GC control)
 #
 # EXPECT_TRAP is a semicolon-separated list of substrings that must appear in the
 # emulator's stderr trap report. It also generates the symbol listing from the image
@@ -58,9 +60,19 @@ if(DEFINED EXTRA_SOURCE AND NOT EXTRA_SOURCE STREQUAL "")
     list(APPEND objects "${WORK}/extra.kro")
 endif()
 
+# The guest runtime is per-function sections, so GC is the normal link: only
+# what the program reaches is loaded. `GC_SECTIONS=OFF` is the explicit opt-out.
+if(NOT DEFINED GC_SECTIONS)
+    set(GC_SECTIONS ON)
+endif()
+set(link_args)
+if(GC_SECTIONS)
+    list(APPEND link_args --gc-sections)
+endif()
+
 set(image "${WORK}/program.kr216")
 execute_process(
-    COMMAND "${KRLD}" ${objects} -o "${image}"
+    COMMAND "${KRLD}" ${objects} ${link_args} -o "${image}"
     OUTPUT_VARIABLE link_output
     ERROR_VARIABLE link_error
     RESULT_VARIABLE link_result)

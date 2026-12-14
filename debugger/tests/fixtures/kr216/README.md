@@ -13,6 +13,9 @@ not hand-made:
 | `symbols_asm.kr216` | a hand-written `_start` (no KDBG records) calling a C helper with source lines and a parameter |
 | `display.kr216` | DISPLAY stdio and input: display_puts writes the shared text display, display_read_line reads a host-edited line, the key and click queues are polled, and a marker proves COM stays the debug serial |
 
+`host_build.c` is a source file compiled at test time by
+`tests/test_host_build.cpp`; it is not a fixture container.
+
 The sources live in `src/` and the assertions are in
 `tests/test_kr216_adapter.cpp` and `tests/test_kr216_scenarios.cpp`. The minimal
 images link `crt0` plus the runtime's write trampoline and a fixture-only read

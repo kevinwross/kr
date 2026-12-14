@@ -11,7 +11,8 @@
 # Optional: RUNTIME (directory; defaults to the tree's targets/kr216/runtime),
 #           INCLUDE (include directory added to the program compile),
 #           EXTRA (further sources compiled and linked),
-#           GC_SECTIONS (link with --gc-sections; off by default),
+#           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
+#           OFF for the explicit no-GC control),
 #           MAP (link map path), EXPECT_MAP / REJECT_MAP (literals the map must
 #           contain / must not contain; a map is written when either is set),
 #           EXPECT_TRANSCRIPT (a list of substrings the guest's console/display
@@ -64,8 +65,14 @@ if(DEFINED EXTRA AND NOT EXTRA STREQUAL "")
     endforeach()
 endif()
 
+# KR216 links its runtime as per-function sections, so GC is the normal recipe:
+# only what the program reaches is loaded. `GC_SECTIONS=OFF` is the explicit
+# opt-out, used by the no-GC control rows.
+if(NOT DEFINED GC_SECTIONS)
+    set(GC_SECTIONS ON)
+endif()
 set(link_args)
-if(DEFINED GC_SECTIONS AND GC_SECTIONS)
+if(GC_SECTIONS)
     list(APPEND link_args --gc-sections)
 endif()
 set(map_path "")

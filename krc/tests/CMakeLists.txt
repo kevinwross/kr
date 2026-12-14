@@ -1629,15 +1629,18 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
-    # --gc-sections on the KR216 runtime. The unit rows in test_linker.cpp pin
-    # the resolution rules; these rows prove the linked images run: a C program
+    # --gc-sections on the KR216 runtime. BuildAndRunKr216 now defaults GC ON;
+    # the rows without GC_SECTIONS exercise that default, and the no-GC controls
+    # pass GC_SECTIONS=OFF explicitly. The unit rows in test_linker.cpp pin the
+    # resolution rules; these rows prove the linked images run: a C program
     # calling libc's puts, C++ exception cleanup and destructor scopes (the
     # eh.kro local `__krc_eh_terminate` vs libc.kro global collision), a C++
     # program whose unused operator+ carries a descriptor (the `_op_add`
     # failure), the pre-existing object-drop fixtures, `.init_array`/`.fini_array`
-    # roots, and an archive input whose unused member only GC drops. GC stays
-    # opt-in here; no normal recipe passes it yet.
+    # roots, and an archive input whose unused member only GC drops.
     if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
+        # The default: libc's puts is retained, unreachable libc functions such
+        # as rand are not. The no-GC control keeps the whole library.
         add_test(NAME krc_run_kr216_gc_puts
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -1646,9 +1649,22 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_puts
-                    -DGC_SECTIONS=ON
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=hello from puts"
+                    -DREJECT_MAP=rand
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_nogc_puts
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_nogc_puts
+                    -DGC_SECTIONS=OFF
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=hello from puts"
+                    -DEXPECT_MAP=rand
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
         # exception_cleanup.cpp returns 42 only when every cleanup pad and
@@ -1711,6 +1727,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_descriptor.cpp
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_unused_descriptor
+                    -DGC_SECTIONS=OFF
                     -DEXPECT_MAP=_op_add
                     -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
@@ -1778,6 +1795,42 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr216_display_link
                 "-DEXPECT_SYMBOLS=${kr216_display_symbols}"
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkKr216Display.cmake)
+
+    # LinkRuntime.cmake also serves KR216 (TARGET=kr216, or inferred from the
+    # runtime path). Its target default passes --gc-sections, so a program that
+    # uses no runtime function keeps neither libc nor display; the opt-out keeps
+    # both. The KDBG dump proves which functions survived in each image.
+    add_test(NAME krc_link_kr216_linkruntime_gc
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_main.cpp
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/linkruntime_kr216_gc.kr216
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_dump_kr216_linkruntime_gc
+        COMMAND $<TARGET_FILE:krc> --dump-symbols
+                ${KRC_TEST_OUTPUT_DIR}/linkruntime_kr216_gc.kr216)
+    set_tests_properties(krc_dump_kr216_linkruntime_gc PROPERTIES
+        DEPENDS krc_link_kr216_linkruntime_gc
+        PASS_REGULAR_EXPRESSION "function main"
+        FAIL_REGULAR_EXPRESSION "function malloc")
+    add_test(NAME krc_link_kr216_linkruntime_nogc
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_main.cpp
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime/crt0.s
+                -DTARGET=kr216
+                -DGC_SECTIONS=OFF
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/linkruntime_kr216_nogc.kr216
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_dump_kr216_linkruntime_nogc
+        COMMAND $<TARGET_FILE:krc> --dump-symbols
+                ${KRC_TEST_OUTPUT_DIR}/linkruntime_kr216_nogc.kr216)
+    set_tests_properties(krc_dump_kr216_linkruntime_nogc PROPERTIES
+        DEPENDS krc_link_kr216_linkruntime_nogc
+        PASS_REGULAR_EXPRESSION "function malloc")
 
     # The installed package, proved from a separate CMake project: find_package resolves,
     # the imported target carries the headers and archive, and the consumer runs. The outer

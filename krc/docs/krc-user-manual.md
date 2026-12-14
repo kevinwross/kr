@@ -825,6 +825,12 @@ stays one contiguous allocation. An object that keeps a section keeps its debug
 data and one with no reachable section contributes none; debug records are not
 filtered per function inside a kept object.
 
+KR216's guest link recipes (`BuildAndRunKr216`, the VM's `BuildGuestProgram`,
+and `LinkRuntime` when given a kr216 runtime) and the debugger's KR216 builds
+pass `--gc-sections` by default. Pass `GC_SECTIONS=OFF` to a CMake helper or set
+`ld.gc_sections` false in the debugger to keep the full runtime; KR32 and KR232
+links remain opt-in.
+
 Inputs may be KRO objects, `.s` assembly, or archives. Content decides, not the
 suffix: an object named `program.s` still links. Mixing targets in one link is
 refused:

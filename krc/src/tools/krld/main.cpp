@@ -43,7 +43,7 @@ void print_usage(std::ostream& out) {
         << "  --root-map=FROM=TO     Rewrite debug paths under absolute FROM as TO/...\n"
         << "                         (repeatable; the first match wins)\n"
         << "  --print-size           Print section addresses, sizes, and alignment\n"
-        << "  --gc-sections          Drop unreachable .text.<name> sections\n"
+        << "  --gc-sections          Drop unreachable sections (opt-in)\n"
         << "\n"
         << "Inputs are KRO objects, .s assembly, or archives. The objects determine\n"
         << "the image target, so --target is needed only to assemble .s inputs.\n";

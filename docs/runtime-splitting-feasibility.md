@@ -10,6 +10,27 @@ worth breaking them into smaller, individually compiled pieces in a managed libr
 file so the linker includes only what a program uses — especially to help KR216's
 64 KiB address space? What savings are possible on each target?
 
+## Implementation update (2026-12-14)
+
+The §4.2 linker defects are fixed under task-110 / ADR 0080: GC targets resolve
+object-scoped locals, strong-over-weak and first-definition order; `.cpp_except`
+tables are pruned for collected functions with rebased records; `.init_array` and
+`.fini_array` are rooted and traversed; debug records from collected objects are
+skipped; no-GC output is byte-identical. 8 linker unit cases and 11 CTest rows
+cover C, C++ EH/cleanup/destructors, `.init_array`, archives, KR32 `atexit` and
+KR232 weak overrides. The measured KR216 table in §3.2 stands, and `cpp_string`
+now links and runs in native order at 2,190 B loaded (runtime-only 1,074 B; the
+§3.3 estimate was 1,077 B). `cpp_vector` (2,109 B) and `cpp_rtti` (538 B) no
+longer need the libc-before-eh reorder workaround. A GC `min` image now carries
+802 B of debug data instead of 21,349 B because collected objects are filtered.
+The archive claim in `krc/docs/object.md` is corrected to unconditional member
+linkage; no archiver or lazy extraction was added. KR216 now defaults to GC with
+an explicit `GC_SECTIONS=OFF` / `ld.gc_sections=false` opt-out across the build
+recipes and debugger; measured `puts` retains 574 B (heap free 30,584→56,254 B),
+`exception_cleanup` 7,405 B, an `init_array` program 215 B and `min` 63 B. KR232
+GC and its per-function section work follow in task-112; KR32 and the raw
+`krld --gc-sections` flag remain opt-in.
+
 ## Verdict
 
 The premise is true for **KR32** and **KR216** as the tree's normal link recipes run

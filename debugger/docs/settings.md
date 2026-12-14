@@ -227,7 +227,7 @@ The dialog publishes only settings a consumer reads:
 | `ld.base` | `krld --base=...` for a kr32 image only; a kr232 container records its own base and a kr216 image is self-addressed, so the value is inert there. |
 | `ld.entry` | `krld --entry=...`. |
 | `ld.map` | `krld --map=<image>.map`. |
-| `ld.gc_sections` | `krld --gc-sections`. |
+| `ld.gc_sections` | `krld --gc-sections`. Defaults on for `kr216`, whose runtime is per-function sections; set it false to opt out and keep the full runtime. Off by default for `kr32` and `kr232`. |
 | `as.listing` | `krc -l` on every compile, writing a listing beside each object. |
 | `dbg.source_roots` | The extra directories used to resolve recorded source paths. |
 | `dbg.stop_at_main`, `dbg.instruction_limit` | The run-into-main and instruction-budget behaviour of the loaded program. |

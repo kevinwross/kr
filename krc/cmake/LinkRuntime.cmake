@@ -18,10 +18,37 @@ set(libc_level_args ${level_args})
 if(DEFINED LIBC_LEVEL AND NOT LIBC_LEVEL STREQUAL "")
     set(libc_level_args "${LIBC_LEVEL}")
 endif()
-# Optional: GC_SECTIONS passes --gc-sections to the link. Off by default: no
-# normal recipe enables GC yet, so an image without the flag is unchanged.
+# Optional: TARGET selects the target recipe: `kr32` (the default for the
+# historical callers) or `kr216`. When TARGET is omitted, a runtime or libc path
+# under a kr216 runtime selects kr216; everything else keeps the kr32 recipe.
+set(link_target "kr32")
+if(DEFINED TARGET AND NOT "${TARGET}" STREQUAL "")
+    set(link_target "${TARGET}")
+elseif("${RUNTIME}" MATCHES "(^|[/\\\\])kr216([/\\\\]|$)" OR
+       "${LIBC}" MATCHES "(^|[/\\\\])kr216([/\\\\]|$)")
+    set(link_target "kr216")
+endif()
+if(NOT link_target STREQUAL "kr32" AND NOT link_target STREQUAL "kr216")
+    message(FATAL_ERROR
+            "LinkRuntime.cmake supports TARGET kr32 or kr216, not '${link_target}'")
+endif()
+set(target_args)
+if(link_target STREQUAL "kr216")
+    set(target_args --target=kr216)
+endif()
+# Optional: GC_SECTIONS passes --gc-sections to the link. It defaults ON for
+# kr216, whose runtime is per-function sections, and OFF for kr32, whose image
+# stays what the historical recipe produced. An explicit ON or OFF overrides the
+# target default; `-DGC_SECTIONS=OFF` is the no-GC control.
+if(NOT DEFINED GC_SECTIONS)
+    if(link_target STREQUAL "kr216")
+        set(GC_SECTIONS ON)
+    else()
+        set(GC_SECTIONS OFF)
+    endif()
+endif()
 set(gc_args)
-if(DEFINED GC_SECTIONS AND GC_SECTIONS)
+if(GC_SECTIONS)
     set(gc_args --gc-sections)
 endif()
 # Optional: REMAP_ARGS is a list of recorded-path options (ADR 0020) --
@@ -34,7 +61,7 @@ if(DEFINED REMAP_ARGS AND NOT REMAP_ARGS STREQUAL "")
     set(remap_args ${REMAP_ARGS})
 endif()
 file(REMOVE "${object}" "${OUTPUT}")
-execute_process(COMMAND "${KRC}" -c ${level_args} ${remap_args} "${SOURCE}" -o "${object}"
+execute_process(COMMAND "${KRC}" -c ${target_args} ${level_args} ${remap_args} "${SOURCE}" -o "${object}"
                 RESULT_VARIABLE compile_result)
 if(NOT compile_result EQUAL 0)
     message(FATAL_ERROR "krc -c failed with ${compile_result}")
@@ -46,7 +73,7 @@ if(DEFINED EXTRA_SOURCES AND NOT EXTRA_SOURCES STREQUAL "")
     foreach(extra_source IN LISTS EXTRA_SOURCES)
         set(extra_object "${OUTPUT}.${extra_index}.kro")
         file(REMOVE "${extra_object}")
-        execute_process(COMMAND "${KRC}" -c ${level_args} ${remap_args} "${extra_source}"
+        execute_process(COMMAND "${KRC}" -c ${target_args} ${level_args} ${remap_args} "${extra_source}"
                                 -o "${extra_object}"
                         RESULT_VARIABLE extra_result)
         if(NOT extra_result EQUAL 0)
@@ -57,47 +84,100 @@ if(DEFINED EXTRA_SOURCES AND NOT EXTRA_SOURCES STREQUAL "")
     endforeach()
 endif()
 set(extra_objects)
-if(DEFINED LIBC AND NOT LIBC STREQUAL "")
-    if(LIBC MATCHES "\\.kro$")
-        set(libc_object "${LIBC}")
+set(link_objects)
+if(link_target STREQUAL "kr216")
+    # The kr216 runtime is compiled from its five sources like the compiler test
+    # recipe: RUNTIME names the runtime directory or its crt0.s. LIBC replaces
+    # libc.c when given (a source or a prebuilt .kro); IO is not implied.
+    if(IS_DIRECTORY "${RUNTIME}")
+        set(kr216_runtime_dir "${RUNTIME}")
+    else()
+        get_filename_component(kr216_runtime_dir "${RUNTIME}" DIRECTORY)
+    endif()
+    foreach(name IN ITEMS crt0.s syscalls.s eh.s display.c)
+        set(runtime_object "${OUTPUT}.runtime.${name}.kro")
+        file(REMOVE "${runtime_object}")
+        execute_process(COMMAND "${KRC}" -c ${target_args} ${level_args} ${remap_args}
+                                "${kr216_runtime_dir}/${name}" -o "${runtime_object}"
+                        RESULT_VARIABLE runtime_result)
+        if(NOT runtime_result EQUAL 0)
+            message(FATAL_ERROR "krc -c runtime ${name} failed with ${runtime_result}")
+        endif()
+        list(APPEND extra_objects "${runtime_object}")
+    endforeach()
+    if(DEFINED LIBC AND NOT LIBC STREQUAL "")
+        if(LIBC MATCHES "\\.kro$")
+            set(libc_object "${LIBC}")
+        else()
+            set(libc_object "${OUTPUT}.libc.kro")
+            file(REMOVE "${libc_object}")
+            execute_process(COMMAND "${KRC}" -c ${target_args} ${libc_level_args} ${remap_args}
+                                    "${LIBC}" -o "${libc_object}"
+                            RESULT_VARIABLE libc_result)
+            if(NOT libc_result EQUAL 0)
+                message(FATAL_ERROR "krc -c runtime libc failed with ${libc_result}")
+            endif()
+        endif()
+        list(APPEND extra_objects "${libc_object}")
     else()
         set(libc_object "${OUTPUT}.libc.kro")
         file(REMOVE "${libc_object}")
-        execute_process(COMMAND "${KRC}" -c ${libc_level_args} ${remap_args} "${LIBC}"
-                                -o "${libc_object}"
+        execute_process(COMMAND "${KRC}" -c ${target_args} ${libc_level_args} ${remap_args}
+                                "${kr216_runtime_dir}/libc.c" -o "${libc_object}"
                         RESULT_VARIABLE libc_result)
         if(NOT libc_result EQUAL 0)
             message(FATAL_ERROR "krc -c runtime libc failed with ${libc_result}")
         endif()
+        list(APPEND extra_objects "${libc_object}")
     endif()
-    list(APPEND extra_objects "${libc_object}")
-    if(NOT DEFINED IO OR IO STREQUAL "")
-        get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-        set(IO "${root}/targets/kr32/runtime/fileio.s")
+    if(DEFINED IO AND NOT IO STREQUAL "")
+        list(APPEND extra_objects "${IO}")
     endif()
+    set(link_objects ${program_objects} ${extra_objects})
+else()
+    if(DEFINED LIBC AND NOT LIBC STREQUAL "")
+        if(LIBC MATCHES "\\.kro$")
+            set(libc_object "${LIBC}")
+        else()
+            set(libc_object "${OUTPUT}.libc.kro")
+            file(REMOVE "${libc_object}")
+            execute_process(COMMAND "${KRC}" -c ${target_args} ${libc_level_args} ${remap_args} "${LIBC}"
+                                    -o "${libc_object}"
+                            RESULT_VARIABLE libc_result)
+            if(NOT libc_result EQUAL 0)
+                message(FATAL_ERROR "krc -c runtime libc failed with ${libc_result}")
+            endif()
+        endif()
+        list(APPEND extra_objects "${libc_object}")
+        if(NOT DEFINED IO OR IO STREQUAL "")
+            get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+            set(IO "${root}/targets/kr32/runtime/fileio.s")
+        endif()
+    endif()
+    if(DEFINED IO AND NOT IO STREQUAL "")
+        list(APPEND extra_objects "${IO}")
+    endif()
+    # The exception runtime is self-contained assembly (ADR 0026): linking it into
+    # an image that never throws costs a few hundred bytes and keeps the link
+    # recipe uniform.
+    get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+    if(EXISTS "${root}/targets/kr32/runtime/eh.s")
+        list(APPEND extra_objects "${root}/targets/kr32/runtime/eh.s")
+    endif()
+    # The common display device (docs/display-abi.md): a guest that calls display_*
+    # links the staged display object and its SYS 60 trampoline, the same way it links
+    # the C runtime. Older staged runtimes carry neither file, so the check keeps an
+    # install from a previous release linkable.
+    get_filename_component(runtime_dir "${RUNTIME}" DIRECTORY)
+    foreach(display_file IN ITEMS display.kro display_call.s)
+        if(EXISTS "${runtime_dir}/${display_file}")
+            list(APPEND extra_objects "${runtime_dir}/${display_file}")
+        endif()
+    endforeach()
+    set(link_objects ${program_objects} ${extra_objects} "${RUNTIME}")
 endif()
-if(DEFINED IO AND NOT IO STREQUAL "")
-    list(APPEND extra_objects "${IO}")
-endif()
-# The exception runtime is self-contained assembly (ADR 0026): linking it into
-# an image that never throws costs a few hundred bytes and keeps the link
-# recipe uniform.
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-if(EXISTS "${root}/targets/kr32/runtime/eh.s")
-    list(APPEND extra_objects "${root}/targets/kr32/runtime/eh.s")
-endif()
-# The common display device (docs/display-abi.md): a guest that calls display_*
-# links the staged display object and its SYS 60 trampoline, the same way it links
-# the C runtime. Older staged runtimes carry neither file, so the check keeps an
-# install from a previous release linkable.
-get_filename_component(runtime_dir "${RUNTIME}" DIRECTORY)
-foreach(display_file IN ITEMS display.kro display_call.s)
-    if(EXISTS "${runtime_dir}/${display_file}")
-        list(APPEND extra_objects "${runtime_dir}/${display_file}")
-    endif()
-endforeach()
-get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-execute_process(COMMAND "${KRLD}" ${program_objects} ${extra_objects} "${RUNTIME}"
+execute_process(COMMAND "${KRLD}" ${link_objects}
                         "--source-root=${root}" ${remap_args} ${gc_args} -o "${OUTPUT}"
                 RESULT_VARIABLE link_result)
 if(NOT link_result EQUAL 0)

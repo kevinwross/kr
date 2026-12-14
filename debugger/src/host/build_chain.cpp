@@ -73,6 +73,10 @@ bool discover_toolchain(const std::filesystem::path& prefix,
     return true;
 }
 
+bool gc_sections_enabled(const BuildOptions& options) {
+    return options.gc_sections.value_or(options.target == "kr216");
+}
+
 BuildChain::BuildChain(ToolchainPaths paths) : paths_(std::move(paths)) {}
 
 BuildResult BuildChain::build(const std::filesystem::path& source,
@@ -244,7 +248,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         link.push_back("-o");
         link.push_back(image.string());
         link.push_back("--entry=" + options.entry);
-        if (options.gc_sections) {
+        if (gc_sections_enabled(options)) {
             link.push_back("--gc-sections");
         }
         if (options.map) {
@@ -310,7 +314,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             link.push_back("--base=" + options.base);
         }
         link.push_back("--entry=" + options.entry);
-        if (options.gc_sections) {
+        if (gc_sections_enabled(options)) {
             link.push_back("--gc-sections");
         }
         if (options.map) {
@@ -379,7 +383,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                     fallback.push_back("-o");
                     fallback.push_back(image.string());
                     fallback.push_back("--entry=" + options.entry);
-                    if (options.gc_sections) {
+                    if (gc_sections_enabled(options)) {
                         fallback.push_back("--gc-sections");
                     }
                     if (options.map) {
