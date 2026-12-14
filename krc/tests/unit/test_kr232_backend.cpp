@@ -13,6 +13,7 @@
 // bytes, the `.debug_var` offset and the presence or absence of the copy store.
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -20,10 +21,12 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "backend/kr232_backend.h"
 #include "backend/kr232_cfg.h"
+#include "backend/register_allocator.h"
 #include "doctest.h"
 #include "ir/ir.h"
 #include "krc/target/target.h"
@@ -61,6 +64,18 @@ Emitted emit_assembly(const Module& module,
         result.ok = true;
     }
     return result;
+}
+
+// The caller colours the raw allocator proposes, before the backend's fixed
+// clobber filter decides which of them the emitter can honour.
+std::unordered_map<const krc::ir::Value*, std::uint32_t>
+proposed_caller_colours(const Function& function) {
+    krc::backend::RegisterAllocation allocation;
+    std::string error;
+    REQUIRE_MESSAGE(krc::backend::allocate_registers(function, {2, 4, 5},
+                                                     allocation, error),
+                    error);
+    return allocation.registers;
 }
 
 std::uint32_t frame_bytes_of(
@@ -296,6 +311,377 @@ TEST_CASE("KR232 allocates a third long-range value to R12") {
     CHECK(emitted.text.find("r12") != std::string::npos);
     CHECK(emitted.text.find("ld r8, [r13-") != std::string::npos);
     CHECK(emitted.text.find("ld r12, [r13-") != std::string::npos);
+}
+
+// A value defined in the entry block and read in the arm that does not call may
+// keep a caller-saved home: the call in the other arm lies on no path from the
+// definition to the use. The function contains a call, so a function-wide
+// rejection would leave this value in a frame slot or pay for a callee-saved
+// register.
+TEST_CASE("KR232 keeps a caller home across blocks when the call is on another path") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32, i32}), Linkage::External);
+    Function* barrier = module.add_function(
+        "barrier", types.function_type(types.void_type(), {}), Linkage::External);
+    barrier->declaration = true;
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    BasicBlock* entry = probe->add_block("entry");
+    BasicBlock* call_block = probe->add_block("call");
+    BasicBlock* use_block = probe->add_block("use");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create_add(a, b, "value");
+    auto* condition = builder.create_icmp(krc::ir::ICmpPredicate::Ne, a, b);
+    builder.create_cond_br(condition, call_block, use_block);
+    builder.set_insert_point(call_block);
+    builder.create_call(barrier, {}, types.void_type(), "barrier");
+    builder.create_ret(module.constant_int(i32, 0));
+    builder.set_insert_point(use_block);
+    auto* result = builder.create_mul(value, value, "result");
+    builder.create_ret(result);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    // The threaded add writes the caller home in the entry block and the use
+    // block reads it from there; the call arm never saves or reloads it.
+    CHECK(emitted.text.find("add " + home + ", r3") != std::string::npos);
+    CHECK(emitted.text.find("mov r3, " + home) != std::string::npos);
+    CHECK(emitted.text.find("call barrier") != std::string::npos);
+}
+
+// The call is on every path from the definition to the use, so its caller-saved
+// clobber makes a caller home unsafe even though the definition and use are in
+// one block and the value is threaded and profitable.
+TEST_CASE("KR232 refuses a caller home when every path to a use crosses a call") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32, i32}), Linkage::External);
+    Function* barrier = module.add_function(
+        "barrier", types.function_type(types.void_type(), {}), Linkage::External);
+    barrier->declaration = true;
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create_add(a, b, "value");
+    builder.create_call(barrier, {}, types.void_type(), "barrier");
+    auto* result = builder.create_mul(value, value, "result");
+    builder.create_ret(result);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto call = emitted.text.find("call barrier");
+    REQUIRE(call != std::string::npos);
+    const std::string before_call = emitted.text.substr(0, call);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    // The value stays in its frame slot across the call: its definition writes
+    // the scratch register instead of the caller home, and the use reloads it.
+    CHECK(before_call.find("add r6, r3") != std::string::npos);
+    CHECK(before_call.find("add " + home + ", r3") == std::string::npos);
+    CHECK(before_call.find("add r2, r3") == std::string::npos);
+    CHECK(before_call.find("add r4, r3") == std::string::npos);
+    CHECK(before_call.find("add r5, r3") == std::string::npos);
+}
+
+// The emitter fuses a single-use ICmp into the CondBr that consumes it: the ICmp
+// is skipped and its operands are read at the branch. A call between the ICmp
+// and the branch therefore still clobbers a caller home the compare operand
+// needs, so the deferred read extends the value's live range to the branch.
+TEST_CASE("KR232 refuses a caller home when a fused compare reads it after a call") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32, i32}), Linkage::External);
+    Function* barrier = module.add_function(
+        "barrier", types.function_type(types.void_type(), {}), Linkage::External);
+    barrier->declaration = true;
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    BasicBlock* entry = probe->add_block("entry");
+    BasicBlock* when_true = probe->add_block("true");
+    BasicBlock* when_false = probe->add_block("false");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create_add(a, b, "value");
+    auto* condition = builder.create_icmp(
+        krc::ir::ICmpPredicate::Ne, value, module.constant_int(i32, 0));
+    builder.create_call(barrier, {}, types.void_type(), "barrier");
+    builder.create_cond_br(condition, when_true, when_false);
+    builder.set_insert_point(when_true);
+    builder.create_ret(module.constant_int(i32, 1));
+    builder.set_insert_point(when_false);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto call = emitted.text.find("call barrier");
+    REQUIRE(call != std::string::npos);
+    const std::string before_call = emitted.text.substr(0, call);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    // The compare is fused into the branch, so no compare is emitted before the
+    // call; the value must stay in its frame slot until the branch reads it.
+    CHECK(before_call.find("cmp ") == std::string::npos);
+    CHECK(before_call.find("add r6, r3") != std::string::npos);
+    CHECK(before_call.find("add " + home + ", r3") == std::string::npos);
+    CHECK(emitted.text.find("cmp ") != std::string::npos);
+}
+
+// A value live across an aggregate Store must not sit in R5: the copy loop uses
+// R5 as its word counter. Values in R2 and R4 are not written by the copy; the
+// emitter audit records R3/R6/R7 as the copy pointers and R5 as the counter.
+TEST_CASE("KR232 refuses R5 across an aggregate store") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr record = types.struct_type("S", {i32, i32}, {"x", "y"});
+    const TypePtr record_pointer = types.pointer_type(record);
+    Function* probe = module.add_function(
+        "probe",
+        types.function_type(i32, {i32, i32, record_pointer, record_pointer}),
+        Linkage::External);
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    auto* source = probe->add_parameter(record_pointer, "source");
+    auto* destination = probe->add_parameter(record_pointer, "destination");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* first = builder.create_add(a, module.constant_int(i32, 1), "first");
+    auto* second = builder.create_sub(b, module.constant_int(i32, 2), "second");
+    auto* third = builder.create_mul(a, b, "third");
+    auto* copy = builder.create_load(record, source, false, 0, "copy");
+    builder.create_store(copy, destination);
+    auto* sum = builder.create_add(first, second, "sum");
+    auto* total = builder.create_add(sum, third, "total");
+    builder.create_ret(total);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    // Every candidate feeds a use after the copy, so each one is live across
+    // the aggregate Store. Check the definition each raw caller colour would
+    // produce: the value proposed R5 must not be written there; R2 and R4 are
+    // untouched by the copy and may survive.
+    const std::string before_copy =
+        emitted.text.substr(0, emitted.text.find("stb ["));
+    const auto proposed = proposed_caller_colours(*probe);
+    const std::array<std::pair<const krc::ir::Value*, const char*>, 3> candidates = {{
+        {first, "add"}, {second, "sub"}, {third, "mul"}}};
+    bool proposed_r5 = false;
+    for (const auto& [value, mnemonic] : candidates) {
+        const auto colour = proposed.find(value);
+        if (colour == proposed.end()) {
+            continue;
+        }
+        const std::string r5_definition = std::string(mnemonic) + " r5, r3";
+        if (colour->second == 5) {
+            proposed_r5 = true;
+            CHECK(before_copy.find(r5_definition) == std::string::npos);
+        }
+        if (colour->second == 4) {
+            CHECK(before_copy.find(std::string(mnemonic) + " r4, r3") !=
+                  std::string::npos);
+        }
+        if (colour->second == 2) {
+            CHECK(before_copy.find(std::string(mnemonic) + " r2, r3") !=
+                  std::string::npos);
+        }
+    }
+    CHECK(proposed_r5);
+}
+
+// A record-returning call is an aggregate operation whose call clobbers R2, R4
+// and R5; a live value may only survive in a callee-saved register or the frame.
+TEST_CASE("KR232 refuses R4 and R5 across a record-returning call") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr record = types.struct_type("S", {i32, i32}, {"x", "y"});
+    Function* produce = module.add_function(
+        "produce", types.function_type(record, {}), Linkage::External);
+    produce->declaration = true;
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32, i32}), Linkage::External);
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* first = builder.create_add(a, module.constant_int(i32, 1), "first");
+    auto* second = builder.create_sub(b, module.constant_int(i32, 2), "second");
+    auto* third = builder.create_mul(a, b, "third");
+    builder.create_call(produce, {}, record, "record");
+    auto* sum = builder.create_add(first, second, "sum");
+    auto* total = builder.create_add(sum, third, "total");
+    builder.create_ret(total);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto call = emitted.text.find("call produce");
+    REQUIRE(call != std::string::npos);
+    const std::string before_call = emitted.text.substr(0, call);
+    const auto proposed = proposed_caller_colours(*probe);
+    const std::array<std::pair<const krc::ir::Value*, const char*>, 3> candidates = {{
+        {first, "add"}, {second, "sub"}, {third, "mul"}}};
+    bool proposed_caller = false;
+    for (const auto& [value, mnemonic] : candidates) {
+        const auto colour = proposed.find(value);
+        if (colour == proposed.end() || colour->second < 2 ||
+            colour->second > 5) {
+            continue;
+        }
+        proposed_caller = true;
+        // The record-returning call clobbers R2, R4 and R5, so the value may
+        // not be homed in any caller register.
+        for (const char* reg : {"r2", "r4", "r5"}) {
+            CHECK(before_call.find(std::string(mnemonic) + " " + reg + ", r3") ==
+                  std::string::npos);
+        }
+    }
+    CHECK(proposed_caller);
+}
+
+// R5 is a caller-saved colour like R2 and R4: a block-local threaded binary
+// result assigned R5 is computed directly into R5 and read from there, with no
+// frame store or reload between the definition and the use.
+TEST_CASE("KR232 threads a block-local result into R5") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32, i32, i32}), Linkage::External);
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    auto* c = probe->add_parameter(i32, "c");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* first = builder.create_add(a, module.constant_int(i32, 1), "first");
+    auto* second = builder.create_add(b, module.constant_int(i32, 2), "second");
+    auto* third = builder.create_add(c, module.constant_int(i32, 3), "third");
+    auto* sum = builder.create_add(first, second, "sum");
+    auto* total = builder.create_add(sum, third, "total");
+    builder.create_ret(total);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto proposed = proposed_caller_colours(*probe);
+    bool threaded_r5 = false;
+    for (const krc::ir::Value* value : {first, second, third}) {
+        const auto colour = proposed.find(value);
+        if (colour == proposed.end() || colour->second != 5) {
+            continue;
+        }
+        threaded_r5 = true;
+        CHECK(emitted.text.find("add r5, r3") != std::string::npos);
+        CHECK(emitted.text.find("mov r3, r5") != std::string::npos);
+    }
+    CHECK(threaded_r5);
+}
+
+// The emitter fills R2, R3, R4 and R5 in integer argument order. A value homed
+// in a register that an earlier argument overwrites would be read as the wrong
+// word; the clobber model refuses that home even though the call is the value's
+// only use. This is the argument-setup half of the use-instruction rule.
+TEST_CASE("KR232 does not keep an argument value in a register an earlier argument overwrites") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* consume = module.add_function(
+        "consume", types.function_type(i32, {i32, i32}), Linkage::External);
+    consume->declaration = true;
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32, i32}), Linkage::External);
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create_add(a, b, "value");
+    auto* result = builder.create_call(
+        consume, {module.constant_int(i32, 0), value}, i32, "result");
+    builder.create_ret(result);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    // The raw allocator proposes R2 (the first argument register) for the
+    // value; the earlier constant argument overwrites R2 before the value's
+    // second-argument read, so that home must be refused.
+    REQUIRE(colour->second == 2);
+    CHECK(emitted.text.find("call consume") != std::string::npos);
+    CHECK(emitted.text.find("add r6, r3") != std::string::npos);
+    CHECK(emitted.text.find("add r2, r3") == std::string::npos);
+    CHECK(emitted.text.find("mov r2, r0") != std::string::npos);
+    CHECK(emitted.text.find("mov r3, r6") != std::string::npos);
+}
+
+// An indirect call materialises its callee pointer into R7 after every argument
+// is in place. With four integer arguments that fills R2-R5, so a callee pointer
+// homed in any caller register would already have been overwritten by the time
+// it is read; the callee home must fall back to the frame/scratch path.
+TEST_CASE("KR232 does not keep an indirect callee in a register an argument overwrites") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr function_type =
+        types.function_type(i32, {i32, i32, i32, i32});
+    const TypePtr function_pointer = types.pointer_type(function_type);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {function_pointer}), Linkage::External);
+    auto* pointer = probe->add_parameter(function_pointer, "pointer");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* callee = builder.create_add(pointer, pointer, "callee");
+    auto* result = builder.create_call(
+        callee,
+        {module.constant_int(i32, 0), module.constant_int(i32, 1),
+         module.constant_int(i32, 2), module.constant_int(i32, 3)},
+        i32, "result");
+    builder.create_ret(result);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto call = emitted.text.find("call r7");
+    REQUIRE(call != std::string::npos);
+    const std::string before_call = emitted.text.substr(0, call);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(callee);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    // The four integer arguments fill R2, R3, R4 and R5 before the callee is
+    // read, so the callee pointer must come from the scratch/frame path.
+    CHECK(before_call.find("mov r2, r0") != std::string::npos);
+    CHECK(before_call.find("mov r3, r1") != std::string::npos);
+    CHECK(before_call.find("ld r4, #2") != std::string::npos);
+    CHECK(before_call.find("ld r5, #3") != std::string::npos);
+    CHECK(before_call.find("add r6, r3") != std::string::npos);
+    CHECK(before_call.find("add " + home + ", r3") == std::string::npos);
+    CHECK(before_call.find("mov r7, r6") != std::string::npos);
 }
 
 // Allocation is active at -O1, and an allocated source variable still writes

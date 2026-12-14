@@ -1,11 +1,12 @@
 #pragma once
 
 // The shared value allocator. KR32 uses it for caller-saved homes; KR232 uses it
-// for its long-range callee-saved pool (R8/R9/R10/R12), block-local caller homes
-// (R2/R4/R5), and a use-count profitability floor. KR216 remains frame-per-value:
-// its two-operand lowering and scratch budget make a register home neutral there.
-// The liveness model is the same for every caller; each backend decides which
-// values it can honour and how it saves the chosen colours.
+// for its long-range callee-saved pool (R8/R9/R10/R12), caller homes (R2/R4/R5;
+// its backend filters those through a per-instruction CFG clobber model), and a
+// weighted profitability model. KR216 remains frame-per-value: its two-operand
+// lowering and scratch budget make a register home neutral there. The liveness
+// model is the same for every caller; each backend decides which values it can
+// honour and how it saves the chosen colours.
 
 #include <cstdint>
 #include <string>
@@ -43,7 +44,8 @@ struct RegisterAllocation {
 // than guessed.
 //
 // The KR32 backend derives its candidate set this way, so the safety argument
-// lives here rather than being restated in an emitter. KR216 does not use it: that
+// lives here rather than being restated in an emitter. KR232 applies its own
+// per-instruction clobber filter in its backend instead. KR216 does not use it: that
 // target has one spare register, a two-operand ALU and four scratch registers
 // already spoken for, so an allocated value cannot be written in place without
 // first reloading its operands through scratch registers — four instructions

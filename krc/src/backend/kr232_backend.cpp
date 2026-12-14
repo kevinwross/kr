@@ -11,6 +11,7 @@
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace krc::backend {
@@ -163,6 +164,15 @@ bool has_landing_pad(const ir::Function& function) {
         }
     }
     return false;
+}
+
+// A record return is copied out through R2/R4/R5; the Ret lowering and the
+// caller-clobber model both need the same answer.
+bool returns_record_value(const ir::Function& function) {
+    return function.type != nullptr && function.type->return_type != nullptr &&
+           (function.type->return_type->kind == ir::TypeKind::Struct ||
+            function.type->return_type->kind == ir::TypeKind::Union ||
+            function.type->return_type->kind == ir::TypeKind::Array);
 }
 
 // A parameter that CIRGen lowers to a store-only alloca can use its ABI
@@ -794,6 +804,328 @@ bool threaded_binary_opcode(ir::Opcode opcode) {
     }
 }
 
+// The fixed writes the emitter performs on the caller-saved homes, audited
+// against its lowering. R3 is the second-operand scratch and R6/R7 are the
+// value/address scratch, so none of them is a caller colour.
+//  - Call/Invoke fill R2-R5 for integer arguments and the callee clobbers the
+//    caller-saved set. The stack-argument form still calls a callee that may.
+//  - Resume moves its exception operand to R2 and calls _Unwind_Resume.
+//  - Ret materialises an integer result in R2; a record return copies through
+//    R2, R4 and R5; a floating-point return uses F0 and leaves R2-R5 alone.
+//  - An aggregate Store copies bytes with R5 as its word counter and R3/R6/R7
+//    as the pointers; R4 is not written. An aggregate Load only materialises an
+//    address in R6/R7.
+// Every other instruction writes R2/R4/R5 only as its own allocated home, which
+// the interference graph already keeps distinct from another value's live range.
+bool instruction_clobbers_caller_register(const ir::Instruction& instruction,
+                                          unsigned reg, bool returns_record,
+                                          bool returns_float) {
+    switch (instruction.opcode) {
+        case ir::Opcode::Call:
+        case ir::Opcode::Invoke:
+        case ir::Opcode::Resume:
+            return reg == 2 || reg == 4 || reg == 5;
+        case ir::Opcode::Ret:
+            if (instruction.operands.empty()) {
+                return reg == 2;
+            }
+            if (returns_float) {
+                return false;
+            }
+            if (returns_record) {
+                return reg == 2 || reg == 4 || reg == 5;
+            }
+            return reg == 2;
+        case ir::Opcode::Store: {
+            if (instruction.operands.empty() ||
+                instruction.operands[0] == nullptr ||
+                instruction.operands[0]->type == nullptr) {
+                return false;
+            }
+            const auto kind = instruction.operands[0]->type->kind;
+            return (kind == ir::TypeKind::Struct ||
+                    kind == ir::TypeKind::Union ||
+                    kind == ir::TypeKind::Array) &&
+                   reg == 5;
+        }
+        default:
+            return false;
+    }
+}
+
+// True when a call reads `value` from its caller home before the argument setup
+// can overwrite that home. Integer arguments fill R2, R3, R4 and R5 in operand
+// order; an indirect callee pointer is materialised after every argument. A
+// value read after a different argument has filled its register would see the
+// wrong word even though the overwrite is "at the use". The stack form pushes
+// every argument through R6/F0 and R3/R7 padding, so it writes no caller-saved
+// integer register before the call.
+bool call_reads_before_clobber(const ir::Instruction& call,
+                               const ir::Value* value, unsigned reg) {
+    if (call.operands.empty()) {
+        return true;
+    }
+    const auto* callee = dynamic_cast<const ir::Function*>(call.operands[0]);
+    const bool indirect = callee == nullptr;
+    const bool stack_call =
+        !indirect && callee->type != nullptr &&
+        (callee->type->variadic || callee->type->unprototyped ||
+         callee->type->parameters.size() > 4);
+    if (stack_call) {
+        return true;
+    }
+    unsigned integer_arguments = 0;
+    bool home_overwritten = false;
+    for (std::size_t index = 1; index < call.operands.size(); ++index) {
+        const ir::Value* operand = call.operands[index];
+        const bool is_float = operand != nullptr && operand->type != nullptr &&
+                              operand->type->kind == ir::TypeKind::Float;
+        const unsigned target = is_float ? 0u : 2u + integer_arguments++;
+        if (operand == value) {
+            if (home_overwritten) {
+                return false;
+            }
+            continue;
+        }
+        if (!is_float && target == reg) {
+            home_overwritten = true;
+        }
+    }
+    // The callee pointer is read after all arguments are materialised.
+    if (indirect && call.operands[0] == value && home_overwritten) {
+        return false;
+    }
+    return true;
+}
+
+// Values live immediately after each instruction, over the CFG with each
+// definition killing its value. This is the same liveness the shared allocator
+// builds interference from; the clobber filter uses it to ask whether a value is
+// live across a fixed-register write, which is exactly "some path from the
+// definition to a use passes that write".
+struct CallerLiveness {
+    std::unordered_map<const ir::Instruction*,
+                       std::unordered_set<const ir::Value*>>
+        live_after;
+};
+
+CallerLiveness compute_caller_liveness(const ir::Function& function) {
+    CallerLiveness liveness;
+    if (function.blocks.empty()) {
+        return liveness;
+    }
+    const auto tracked = [](const ir::Value* value) {
+        if (value == nullptr || value->type == nullptr ||
+            ir::is_void(value->type)) {
+            return false;
+        }
+        return value->kind == ir::ValueKind::Parameter ||
+               value->kind == ir::ValueKind::Instruction;
+    };
+    // The emitter fuses a single-use ICmp into the CondBr that consumes it: the
+    // ICmp is not emitted and its operands are read at the branch. Liveness must
+    // extend those operands to the branch so a clobber between the two cannot be
+    // missed.
+    std::unordered_map<const ir::Instruction*, std::vector<const ir::Value*>>
+        deferred_uses;
+    {
+        std::unordered_map<const ir::Value*, std::size_t> use_count;
+        for (const auto& block : function.blocks) {
+            if (block == nullptr) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (instruction == nullptr) {
+                    continue;
+                }
+                for (const auto* operand : instruction->operands) {
+                    if (operand != nullptr) {
+                        ++use_count[operand];
+                    }
+                }
+            }
+        }
+        for (const auto& block : function.blocks) {
+            if (block == nullptr) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (instruction == nullptr ||
+                    instruction->opcode != ir::Opcode::CondBr ||
+                    instruction->operands.empty()) {
+                    continue;
+                }
+                const auto* condition = dynamic_cast<const ir::Instruction*>(
+                    instruction->operands[0]);
+                if (condition != nullptr &&
+                    condition->opcode == ir::Opcode::ICmp &&
+                    condition->operands.size() >= 2 &&
+                    use_count[condition] == 1) {
+                    deferred_uses.emplace(
+                        instruction.get(),
+                        std::vector<const ir::Value*>(
+                            condition->operands.begin(),
+                            condition->operands.end()));
+                }
+            }
+        }
+    }
+    std::unordered_map<const ir::BasicBlock*, std::size_t> block_index;
+    for (std::size_t index = 0; index < function.blocks.size(); ++index) {
+        if (function.blocks[index] != nullptr) {
+            block_index.emplace(function.blocks[index].get(), index);
+        }
+    }
+    const std::size_t block_count = function.blocks.size();
+    std::vector<std::unordered_set<const ir::Value*>> uses(block_count);
+    std::vector<std::unordered_set<const ir::Value*>> defs(block_count);
+    for (std::size_t index = 0; index < block_count; ++index) {
+        const auto* block = function.blocks[index].get();
+        if (block == nullptr) {
+            continue;
+        }
+        std::unordered_set<const ir::Value*> defined_so_far;
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr) {
+                continue;
+            }
+            for (const auto* operand : instruction->operands) {
+                if (tracked(operand) &&
+                    defined_so_far.count(operand) == 0) {
+                    uses[index].insert(operand);
+                }
+            }
+            const auto deferred = deferred_uses.find(instruction.get());
+            if (deferred != deferred_uses.end()) {
+                for (const auto* operand : deferred->second) {
+                    if (tracked(operand) &&
+                        defined_so_far.count(operand) == 0) {
+                        uses[index].insert(operand);
+                    }
+                }
+            }
+            if (tracked(instruction.get())) {
+                defs[index].insert(instruction.get());
+                defined_so_far.insert(instruction.get());
+            }
+        }
+    }
+    std::vector<std::unordered_set<const ir::Value*>> live_in(block_count);
+    std::vector<std::unordered_set<const ir::Value*>> live_out(block_count);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t reverse = 0; reverse < block_count; ++reverse) {
+            const auto index = block_count - 1 - reverse;
+            const auto* block = function.blocks[index].get();
+            if (block == nullptr) {
+                continue;
+            }
+            std::unordered_set<const ir::Value*> outgoing;
+            if (const auto* terminator = block->terminator()) {
+                for (const auto* successor : terminator->successors) {
+                    const auto found = block_index.find(successor);
+                    if (found != block_index.end()) {
+                        outgoing.insert(live_in[found->second].begin(),
+                                        live_in[found->second].end());
+                    }
+                }
+            }
+            auto incoming = uses[index];
+            for (const auto* value : outgoing) {
+                if (defs[index].count(value) == 0) {
+                    incoming.insert(value);
+                }
+            }
+            if (outgoing != live_out[index]) {
+                live_out[index] = std::move(outgoing);
+                changed = true;
+            }
+            if (incoming != live_in[index]) {
+                live_in[index] = std::move(incoming);
+                changed = true;
+            }
+        }
+    }
+    for (std::size_t index = 0; index < block_count; ++index) {
+        const auto* block = function.blocks[index].get();
+        if (block == nullptr) {
+            continue;
+        }
+        std::unordered_set<const ir::Value*> live = live_out[index];
+        for (auto iterator = block->instructions.rbegin();
+             iterator != block->instructions.rend(); ++iterator) {
+            const auto& instruction = *iterator;
+            if (instruction == nullptr) {
+                continue;
+            }
+            liveness.live_after.emplace(instruction.get(), live);
+            if (tracked(instruction.get())) {
+                live.erase(instruction.get());
+            }
+            for (const auto* operand : instruction->operands) {
+                if (tracked(operand)) {
+                    live.insert(operand);
+                }
+            }
+            const auto deferred = deferred_uses.find(instruction.get());
+            if (deferred != deferred_uses.end()) {
+                for (const auto* operand : deferred->second) {
+                    if (tracked(operand)) {
+                        live.insert(operand);
+                    }
+                }
+            }
+        }
+    }
+    return liveness;
+}
+
+// A caller-saved home is safe when no instruction writes its register while the
+// value is still live, and a clobbering use reads the value before the write.
+// The definition is exempt: its own lowering writes the result into the home
+// after any argument setup or copy loop it performs.
+bool caller_home_is_safe(const ir::Function& function, const ir::Value* value,
+                         unsigned reg, const CallerLiveness& liveness,
+                         bool returns_record, bool returns_float) {
+    const auto* definition = dynamic_cast<const ir::Instruction*>(value);
+    if (definition == nullptr) {
+        return false;
+    }
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (const auto& member : block->instructions) {
+            if (member == nullptr || member.get() == definition) {
+                continue;
+            }
+            if (!instruction_clobbers_caller_register(
+                    *member, reg, returns_record, returns_float)) {
+                continue;
+            }
+            const auto live = liveness.live_after.find(member.get());
+            if (live != liveness.live_after.end() &&
+                live->second.count(value) != 0) {
+                return false;
+            }
+            if (member->opcode != ir::Opcode::Call &&
+                member->opcode != ir::Opcode::Invoke) {
+                // Ret, Resume and aggregate Store read their operands before
+                // they write R2/R4/R5.
+                continue;
+            }
+            const bool used = std::find(member->operands.begin(),
+                                        member->operands.end(),
+                                        value) != member->operands.end();
+            if (used && !call_reads_before_clobber(*member, value, reg)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     const ir::Function& function, OptimizationLevel level) {
     std::unordered_map<const ir::Value*, std::uint32_t> kept;
@@ -822,94 +1154,22 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     if (!allocate_registers(function, {8, 9, 10, 12}, allocation, error)) {
         return kept;
     }
-    // Caller-saved colours are block-local and may not cross a call. R4/R5 are
-    // also written by aggregate copies and record returns; reject a live range
-    // that crosses one of those rather than excluding the whole function. R3 is
-    // the second-operand scratch and is not a caller-saved colour.
+    // Caller-saved colours: R2/R4/R5 cost no save/restore pair or frame slot, so
+    // a value that can keep one across the blocks and calls on its path should
+    // take it instead of a callee-saved colour. A value may cross ordinary blocks
+    // and calls when no path from its definition to a use overwrites its home;
+    // the clobber model below decides that per value. R3 is the second-operand
+    // scratch and is not a caller-saved colour.
     RegisterAllocation caller_allocation;
     if (!allocate_registers(function, {2, 4, 5}, caller_allocation, error)) {
         return kept;
     }
-    bool caller_function_safe = true;
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block->instructions) {
-            if (is_call_opcode(instruction->opcode) ||
-                instruction->opcode == ir::Opcode::Invoke ||
-                instruction->opcode == ir::Opcode::LandingPad) {
-                caller_function_safe = false;
-            }
-            if (instruction->opcode == ir::Opcode::Load &&
-                instruction->type != nullptr && type_bytes(instruction->type) > 4u) {
-                caller_function_safe = false;
-            }
-            if (instruction->opcode == ir::Opcode::Store &&
-                !instruction->operands.empty() && instruction->operands[0] != nullptr &&
-                instruction->operands[0]->type != nullptr &&
-                type_bytes(instruction->operands[0]->type) > 4u) {
-                caller_function_safe = false;
-            }
-        }
-    }
-    std::unordered_map<const ir::Value*, std::uint32_t> caller_kept;
-    if (caller_function_safe) {
-        // A call/aggregate-free function can keep a caller-saved value across
-        // ordinary blocks: only R2/R4/R5 argument setup at calls or aggregate
-        // copies can write those registers, and none occurs here.
-        caller_kept = caller_allocation.registers;
-    } else {
-        keep_local_allocations(function, caller_allocation, {}, caller_kept);
-    }
-    std::unordered_map<const ir::Instruction*, std::size_t> caller_position;
-    std::size_t next_caller_position = 0;
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block->instructions) {
-            caller_position.emplace(instruction.get(), next_caller_position++);
-        }
-    }
-    const auto caller_range_is_safe = [&](const ir::Value* value,
-                                          std::uint32_t reg) {
-        const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
-        const auto definition = caller_position.find(instruction);
-        if (instruction == nullptr || definition == caller_position.end()) {
-            return false;
-        }
-        std::size_t last = definition->second;
-        for (const auto& block : function.blocks) {
-            for (const auto& user : block->instructions) {
-                for (const auto* operand : user->operands) {
-                    if (operand == value) {
-                        const auto at = caller_position.find(user.get());
-                        if (at != caller_position.end() && at->second > last) {
-                            last = at->second;
-                        }
-                    }
-                }
-            }
-        }
-        if (reg != 4 && reg != 5) {
-            return true;
-        }
-        for (const auto& block : function.blocks) {
-            for (const auto& member : block->instructions) {
-                const auto at = caller_position.find(member.get());
-                if (at == caller_position.end() || at->second < definition->second ||
-                    at->second > last) {
-                    continue;
-                }
-                if (member->opcode == ir::Opcode::Load &&
-                    member->type != nullptr && type_bytes(member->type) > 4u) {
-                    return false;
-                }
-                if (member->opcode == ir::Opcode::Store &&
-                    !member->operands.empty() && member->operands[0] != nullptr &&
-                    member->operands[0]->type != nullptr &&
-                    type_bytes(member->operands[0]->type) > 4u) {
-                    return false;
-                }
-            }
-        }
-        return true;
-    };
+    const ir::Type* return_type =
+        function.type != nullptr ? function.type->return_type : nullptr;
+    const bool returns_record = returns_record_value(function);
+    const bool returns_float =
+        return_type != nullptr && return_type->kind == ir::TypeKind::Float;
+    const CallerLiveness caller_liveness = compute_caller_liveness(function);
     std::unordered_map<const ir::Value*, std::size_t> use_count;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
@@ -978,12 +1238,15 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
         return type_bytes(instruction->type) <= 4u;
     };
     // Caller-saved homes win over callee-saved ones for values that fit them:
-    // R2/R4/R5 cost no save/restore pair or frame slot, so a block-local value
-    // that would otherwise take R8/R9/R10/R12 should not pay that overhead.
-    for (const auto& [value, reg] : caller_kept) {
+    // R2/R4/R5 cost no save/restore pair or frame slot, so a value that would
+    // otherwise take R8/R9/R10/R12 should not pay that overhead. A caller home
+    // is kept only when the emitter's fixed writes cannot overwrite it while the
+    // value is live and every clobbering use reads the value before its write.
+    for (const auto& [value, reg] : caller_allocation.registers) {
         if (structurally_eligible(value) &&
-            caller_range_is_safe(value, reg) &&
-            benefit_of(value) > debug_cost_of(value)) {
+            benefit_of(value) > debug_cost_of(value) &&
+            caller_home_is_safe(function, value, reg, caller_liveness,
+                                returns_record, returns_float)) {
             kept.emplace(value, reg);
         }
     }
@@ -1068,12 +1331,7 @@ FunctionFrameLayout layout_function(const ir::Function& function,
     }
     std::uint32_t next_slot = holds_eight_bytes ? 1u : 0u;
     // A function that returns a record receives its destination in R6.
-    layout.returns_record =
-        function.type != nullptr && function.type->return_type != nullptr &&
-        function.type->return_type->kind != ir::TypeKind::Void &&
-        (function.type->return_type->kind == ir::TypeKind::Struct ||
-         function.type->return_type->kind == ir::TypeKind::Union ||
-         function.type->return_type->kind == ir::TypeKind::Array);
+    layout.returns_record = returns_record_value(function);
     bool return_pointer_low = false;
     bool first_parameter_low = false;
     if (holds_eight_bytes && layout.returns_record) {
