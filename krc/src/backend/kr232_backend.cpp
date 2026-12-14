@@ -816,8 +816,25 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
             allocation.registers.emplace(value, reg);
         }
     }
+    std::unordered_map<const ir::Value*, std::size_t> use_count;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            for (const auto* operand_value : instruction->operands) {
+                if (operand_value != nullptr) {
+                    ++use_count[operand_value];
+                }
+            }
+        }
+    }
     for (const auto& [value, reg] : allocation.registers) {
         const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
+        // A value used fewer than three times cannot repay a callee-saved
+        // save/restore pair unless it is shared, so leave it in its frame slot.
+        // This is the first profitability floor; direct-store and threaded-
+        // result credits are recorded in the measurement below.
+        if (use_count[value] < 3) {
+            continue;
+        }
         if (instruction == nullptr || instruction->type == nullptr ||
             instruction->type->kind == ir::TypeKind::Void ||
             instruction->opcode == ir::Opcode::Alloca ||

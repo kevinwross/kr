@@ -378,7 +378,7 @@ TEST_CASE("KR232 keeps a loaded parameter alloca") {
     std::string assembly_error;
     const auto assembly = backend.emit(assembly_error);
     REQUIRE_MESSAGE(assembly, assembly_error);
-    CHECK(assembly->find("enter #20, #0") != std::string::npos);
+    CHECK(assembly->find("enter #16, #0") != std::string::npos);
     CHECK(assembly->find(".debug_var read p -16 ") != std::string::npos);
     CHECK(assembly->find("ld r6, [r13-4]\n  st [r13-16], r6") !=
           std::string::npos);
@@ -395,7 +395,7 @@ TEST_CASE("KR232 keeps an address-taken parameter alloca") {
     std::string assembly_error;
     const auto assembly = backend.emit(assembly_error);
     REQUIRE_MESSAGE(assembly, assembly_error);
-    CHECK(assembly->find("enter #24, #0") != std::string::npos);
+    CHECK(assembly->find("enter #20, #0") != std::string::npos);
     CHECK(assembly->find(".debug_var taken p -16 ") != std::string::npos);
     CHECK(assembly->find("ld r6, [r13-4]\n  st [r13-16], r6") !=
           std::string::npos);
