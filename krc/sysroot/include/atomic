@@ -8,38 +8,40 @@
 // std::atomic for KR32. Every operation lowers to the front end's __atomic_*
 // builtins: the KR32 backend turns 1-, 2- and 4-byte integer and pointer
 // operations into LL/SC (plain loads and stores for the load and store forms),
-// a 4-byte float into the 32-bit bitcast word path, and 8-byte integers and
-// doubles into the runtime lock (__krc_atomic_lock/__krc_atomic_unlock) around
-// ordinary loads, stores and arithmetic. The VM is sequentially consistent, so
-// the memory_order arguments are accepted and ignored; every operation is
-// seq_cst.
+// a 4-byte float into the 32-bit bitcast word path, and 8-byte integers,
+// doubles and long doubles into the runtime lock
+// (__krc_atomic_lock/__krc_atomic_unlock) around ordinary loads, stores and
+// arithmetic. A trivially copyable struct or union is an atomic byte image:
+// load, store, exchange and compare-exchange call the runtime byte helpers
+// (__krc_atomic_*_bytes) under the same hash lock. The VM is sequentially
+// consistent, so the memory_order arguments are accepted and ignored; every
+// operation is seq_cst.
 //
-// The supported value types are the 1-, 2-, 4- and 8-byte integers, 4-byte
-// pointers, and the explicit specializations float and double. An 8-byte
-// atomic (long long, double) is not lock-free on KR32: is_lock_free() is false
-// for those and true for the 1/2/4-byte integer, pointer and float instances,
-// which use the LL/SC word path. Other scalar pointees are diagnosed by the
-// front end; atomic<long double> is absent for the reason below.
+// The primary template covers a trivially copyable aggregate (or enum) value
+// type: its load, store, exchange, compare-exchange, assignment and conversion
+// to T, with no arithmetic fetch operations (the standard gives aggregates
+// none). Explicit specializations cover bool, all integral types, float, double
+// and long double, and add the fetch family those types have; the pointer
+// partial specialization atomic<T*> covers every pointer type and adds the
+// pointer fetch operations. Specializations match by the type their argument
+// resolves to, not by its spelling, so a typedef such as size_t or int64_t
+// reaches the same instance as the type it aliases.
 //
-// `atomic<T>` is one primary template for the integer and pointer value types,
-// with explicit specializations for bool, float and double. krc cannot match a
-// full specialization whose argument takes more than one token
-// (`atomic<unsigned int>` and `atomic<unsigned char>` do not match
-// specializations written with those spellings), so a fixed per-type set would
-// miss those spellings; the primary template covers them. Pointer template
-// arguments keep their indirection, so `std::atomic<int*>` binds T to `int*`
-// and is a distinct instance from `std::atomic<int>`; a pointer typedef such
-// as `typedef int* intptr; std::atomic<intptr>` names the same instance.
+// `atomic<T>` is not copyable: the copy constructor and copy assignment are
+// deleted, and the value constructor `atomic(T)` and the value assignment
+// `operator=(T)` are the only construction and assignment forms (selected over
+// the deleted copy operations by overload ranking, so `atomic<int> a(5)` still
+// constructs from a value). A conversion operator to T lets `T x = a;` read the
+// value. `is_lock_free()` is true for the 1/2/4-byte integer, pointer and float
+// instances, which use the LL/SC word path, and false for the 8-byte integer and
+// floating instances and for every aggregate, which use the runtime lock.
 //
-// The generic conversion operator is `operator int` because krc parses only a
-// single-keyword type in a conversion operator; on KR32's ILP32 model that
-// preserves the value of every 1-, 2- and 4-byte integral type and of a 32-bit
-// pointer. A 64-bit instance's conversion truncates to int, so use `load()`
-// for long long; float and double have their own operator float and operator
-// double. `atomic<long double>` is absent: krc cannot match a multi-word
-// specialization for it, and the primary template's bitwise fetch operations
-// are rejected for a floating type; long double is 8 bytes on KR32, the same
-// width as double.
+// The non-member operations (atomic_load/store/exchange/compare_exchange_*/
+// fetch_*/is_lock_free and the atomic_flag_* helpers, with their _explicit
+// forms) delegate to the member functions; atomic_init is the standard
+// two-argument template. The atomic_flag members are emitted under
+// class-qualified symbols (atomic_flag__test etc.) and the free helpers under
+// their own names, so emission order is not load-bearing.
 //
 // The 64-bit aliases (atomic_llong, atomic_ullong, atomic_int64_t,
 // atomic_uint64_t, atomic_intmax_t, atomic_uintmax_t) and the least/fast
@@ -47,16 +49,10 @@
 // int_fast64_t, so those aliases name long long directly; on ILP32 the fast
 // 8/16/32 types are int, as in <stdatomic.h>.
 //
-// The non-member operations (atomic_load/store/exchange/compare_exchange_*/
-// fetch_*/is_lock_free and the atomic_flag_* helpers, with their _explicit
-// forms) delegate to the member functions; atomic_init is the standard
-// two-argument template. The ATOMIC_*_LOCK_FREE macros are 2 for the lock-free
-// 1/2/4-byte integer, pointer and float instances and 0 for the lock-based
-// 8-byte long long and double instances.
-//
-// The implicit copy constructor still copies the representation non-atomically,
-// because deleting it makes `atomic<T> a(value)` select the deleted copy
-// constructor in krc's overload resolution; copy assignment is deleted.
+// The ATOMIC_*_LOCK_FREE macros are 2 for the lock-free 1/2/4-byte integer,
+// pointer and float instances and 0 for the lock-based 8-byte integer and
+// floating instances; char8_t, char16_t, char32_t and long double atomics are
+// unsupported or lock-based and their macros are 0.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -76,10 +72,16 @@ enum memory_order {
     memory_order_seq_cst = 5
 };
 
+// The primary template: a trivially copyable aggregate (or enum) value type.
+// The value is copied as bytes under the runtime hash lock; there are no
+// arithmetic fetch operations because the standard does not define any for a
+// non-specialized value type. `operator T()` is the standard conversion to the
+// value type.
 template <typename T>
 struct atomic {
-    atomic() : value(0) {}
+    atomic() : value() {}
     atomic(T initial) : value(initial) {}
+    atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
 
     T load(memory_order order = memory_order_seq_cst) const {
@@ -94,10 +96,10 @@ struct atomic {
         return __atomic_exchange_n(&value, desired, order);
     }
 
-    // The weak form is implemented by the same LL/SC retry loop as the strong
-    // form, so it behaves strongly and writes the observed value through
-    // `expected` on failure. That is a stronger guarantee than the standard
-    // requires, not a weaker one.
+    // The weak form is implemented by the same compare-exchange as the strong
+    // form (a lock-held byte compare for an aggregate), so it behaves strongly
+    // and writes the observed image through `expected` on failure. That is a
+    // stronger guarantee than the standard requires, not a weaker one.
     bool compare_exchange_weak(T& expected, T desired,
                                memory_order success = memory_order_seq_cst,
                                memory_order failure = memory_order_seq_cst) {
@@ -112,93 +114,66 @@ struct atomic {
                                            failure);
     }
 
-    // The add and subtract forms take `long long` so the same template serves
-    // 64-bit integers and pointer atomics: the builtin treats an integer delta
-    // as a pointer step for a pointer value, and narrows it for a 1-, 2- or
-    // 4-byte integer value.
-    T fetch_add(long long delta, memory_order order = memory_order_seq_cst) {
-        return __atomic_fetch_add(&value, delta, order);
-    }
-
-    T fetch_sub(long long delta, memory_order order = memory_order_seq_cst) {
-        return __atomic_fetch_sub(&value, delta, order);
-    }
-
-    T fetch_and(T operand, memory_order order = memory_order_seq_cst) {
-        return __atomic_fetch_and(&value, operand, order);
-    }
-
-    T fetch_or(T operand, memory_order order = memory_order_seq_cst) {
-        return __atomic_fetch_or(&value, operand, order);
-    }
-
-    T fetch_xor(T operand, memory_order order = memory_order_seq_cst) {
-        return __atomic_fetch_xor(&value, operand, order);
-    }
-
-    // The assignment returns the stored value, as the standard's operator=(T)
-    // does. The copy assignment above stays deleted so `a = b` cannot silently
-    // copy the representation.
     T operator=(T desired) {
         __atomic_store_n(&value, desired, memory_order_seq_cst);
         return desired;
     }
 
-    operator int() const {
-        return (int)__atomic_load_n(&value, memory_order_seq_cst);
+    operator T() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
     }
 
+    // An aggregate atomic is a byte image under the runtime hash lock whatever
+    // its width.
     bool is_lock_free() const {
-        return __atomic_always_lock_free(sizeof(T), 0);
+        return false;
     }
 
 private:
     mutable T value;
 };
 
-// The bool specialization exists for the bool conversion operator, and because
-// the standard's atomic<bool> has no fetch_add/fetch_sub/bitwise family.
+// Every scalar specialization below has the same shape: value construction and
+// assignment, deleted copy operations, load/store/exchange/compare-exchange,
+// assignment from and conversion to the value type, and an is_lock_free() query
+// that folds from the object width. The integral specializations add the
+// arithmetic fetch family; the floating ones add fetch_add/fetch_sub.
+
 template <>
 struct atomic<bool> {
     atomic() : value(false) {}
     atomic(bool initial) : value(initial) {}
+    atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
 
     bool load(memory_order order = memory_order_seq_cst) const {
         return __atomic_load_n(&value, order);
     }
-
     void store(bool desired, memory_order order = memory_order_seq_cst) {
         __atomic_store_n(&value, desired, order);
     }
-
     bool exchange(bool desired, memory_order order = memory_order_seq_cst) {
         return __atomic_exchange_n(&value, desired, order);
     }
-
     bool compare_exchange_weak(bool& expected, bool desired,
                                memory_order success = memory_order_seq_cst,
                                memory_order failure = memory_order_seq_cst) {
         return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
                                            failure);
     }
-
     bool compare_exchange_strong(bool& expected, bool desired,
                                  memory_order success = memory_order_seq_cst,
                                  memory_order failure = memory_order_seq_cst) {
         return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
                                            failure);
     }
-
     bool operator=(bool desired) {
         __atomic_store_n(&value, desired, memory_order_seq_cst);
         return desired;
     }
-
     operator bool() const {
         return __atomic_load_n(&value, memory_order_seq_cst);
     }
-
     bool is_lock_free() const {
         return __atomic_always_lock_free(sizeof(bool), 0);
     }
@@ -207,60 +182,669 @@ private:
     mutable bool value;
 };
 
-// float and double are explicit specializations because krc rejects bitwise
-// fetch operations on a floating type and a floating instance needs its own
-// conversion operator. The 4-byte float uses the word path; the 8-byte double
-// uses the runtime lock. fetch_add and fetch_sub carry the floating delta and
-// return the old value.
+template <>
+struct atomic<char> {
+    atomic() : value(0) {}
+    atomic(char initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    char load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(char desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    char exchange(char desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(char& expected, char desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(char& expected, char desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    char fetch_add(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    char fetch_sub(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    char fetch_and(char operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    char fetch_or(char operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    char fetch_xor(char operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    char operator=(char desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator char() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(char), 0);
+    }
+
+private:
+    mutable char value;
+};
+
+template <>
+struct atomic<unsigned char> {
+    atomic() : value(0) {}
+    atomic(unsigned char initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    unsigned char load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(unsigned char desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    unsigned char exchange(unsigned char desired,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(unsigned char& expected, unsigned char desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(unsigned char& expected, unsigned char desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    unsigned char fetch_add(long long delta,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    unsigned char fetch_sub(long long delta,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    unsigned char fetch_and(unsigned char operand,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    unsigned char fetch_or(unsigned char operand,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    unsigned char fetch_xor(unsigned char operand,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    unsigned char operator=(unsigned char desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator unsigned char() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(unsigned char), 0);
+    }
+
+private:
+    mutable unsigned char value;
+};
+
+template <>
+struct atomic<short> {
+    atomic() : value(0) {}
+    atomic(short initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    short load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(short desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    short exchange(short desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(short& expected, short desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(short& expected, short desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    short fetch_add(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    short fetch_sub(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    short fetch_and(short operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    short fetch_or(short operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    short fetch_xor(short operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    short operator=(short desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator short() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(short), 0);
+    }
+
+private:
+    mutable short value;
+};
+
+template <>
+struct atomic<unsigned short> {
+    atomic() : value(0) {}
+    atomic(unsigned short initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    unsigned short load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(unsigned short desired,
+               memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    unsigned short exchange(unsigned short desired,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(unsigned short& expected,
+                               unsigned short desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(unsigned short& expected,
+                                 unsigned short desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    unsigned short fetch_add(long long delta,
+                             memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    unsigned short fetch_sub(long long delta,
+                             memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    unsigned short fetch_and(unsigned short operand,
+                             memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    unsigned short fetch_or(unsigned short operand,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    unsigned short fetch_xor(unsigned short operand,
+                             memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    unsigned short operator=(unsigned short desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator unsigned short() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(unsigned short), 0);
+    }
+
+private:
+    mutable unsigned short value;
+};
+
+template <>
+struct atomic<int> {
+    atomic() : value(0) {}
+    atomic(int initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    int load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(int desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    int exchange(int desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(int& expected, int desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(int& expected, int desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    int fetch_add(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    int fetch_sub(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    int fetch_and(int operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    int fetch_or(int operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    int fetch_xor(int operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    int operator=(int desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator int() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(int), 0);
+    }
+
+private:
+    mutable int value;
+};
+
+template <>
+struct atomic<unsigned int> {
+    atomic() : value(0) {}
+    atomic(unsigned int initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    unsigned int load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(unsigned int desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    unsigned int exchange(unsigned int desired,
+                          memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(unsigned int& expected, unsigned int desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(unsigned int& expected, unsigned int desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    unsigned int fetch_add(long long delta,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    unsigned int fetch_sub(long long delta,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    unsigned int fetch_and(unsigned int operand,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    unsigned int fetch_or(unsigned int operand,
+                          memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    unsigned int fetch_xor(unsigned int operand,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    unsigned int operator=(unsigned int desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator unsigned int() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(unsigned int), 0);
+    }
+
+private:
+    mutable unsigned int value;
+};
+
+template <>
+struct atomic<long> {
+    atomic() : value(0) {}
+    atomic(long initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    long load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(long desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    long exchange(long desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(long& expected, long desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(long& expected, long desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    long fetch_add(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    long fetch_sub(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    long fetch_and(long operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    long fetch_or(long operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    long fetch_xor(long operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    long operator=(long desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator long() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(long), 0);
+    }
+
+private:
+    mutable long value;
+};
+
+template <>
+struct atomic<unsigned long> {
+    atomic() : value(0) {}
+    atomic(unsigned long initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    unsigned long load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(unsigned long desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    unsigned long exchange(unsigned long desired,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(unsigned long& expected, unsigned long desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(unsigned long& expected, unsigned long desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    unsigned long fetch_add(long long delta,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    unsigned long fetch_sub(long long delta,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    unsigned long fetch_and(unsigned long operand,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    unsigned long fetch_or(unsigned long operand,
+                           memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    unsigned long fetch_xor(unsigned long operand,
+                            memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    unsigned long operator=(unsigned long desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator unsigned long() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(unsigned long), 0);
+    }
+
+private:
+    mutable unsigned long value;
+};
+
+template <>
+struct atomic<long long> {
+    atomic() : value(0) {}
+    atomic(long long initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    long long load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(long long desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    long long exchange(long long desired,
+                       memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(long long& expected, long long desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(long long& expected, long long desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    long long fetch_add(long long delta,
+                        memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    long long fetch_sub(long long delta,
+                        memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    long long fetch_and(long long operand,
+                        memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    long long fetch_or(long long operand,
+                       memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    long long fetch_xor(long long operand,
+                        memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    long long operator=(long long desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator long long() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(long long), 0);
+    }
+
+private:
+    mutable long long value;
+};
+
+template <>
+struct atomic<unsigned long long> {
+    atomic() : value(0) {}
+    atomic(unsigned long long initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    unsigned long long load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(unsigned long long desired,
+               memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    unsigned long long exchange(unsigned long long desired,
+                                memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(unsigned long long& expected,
+                               unsigned long long desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(unsigned long long& expected,
+                                 unsigned long long desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    unsigned long long fetch_add(long long delta,
+                                 memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    unsigned long long fetch_sub(long long delta,
+                                 memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    unsigned long long fetch_and(unsigned long long operand,
+                                 memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    unsigned long long fetch_or(unsigned long long operand,
+                                memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    unsigned long long fetch_xor(unsigned long long operand,
+                                 memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    unsigned long long operator=(unsigned long long desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator unsigned long long() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(unsigned long long), 0);
+    }
+
+private:
+    mutable unsigned long long value;
+};
+
 template <>
 struct atomic<float> {
     atomic() : value(0.0f) {}
     atomic(float initial) : value(initial) {}
+    atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
 
     float load(memory_order order = memory_order_seq_cst) const {
         return __atomic_load_n(&value, order);
     }
-
     void store(float desired, memory_order order = memory_order_seq_cst) {
         __atomic_store_n(&value, desired, order);
     }
-
     float exchange(float desired, memory_order order = memory_order_seq_cst) {
         return __atomic_exchange_n(&value, desired, order);
     }
-
     bool compare_exchange_weak(float& expected, float desired,
                                memory_order success = memory_order_seq_cst,
                                memory_order failure = memory_order_seq_cst) {
         return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
                                            failure);
     }
-
     bool compare_exchange_strong(float& expected, float desired,
                                  memory_order success = memory_order_seq_cst,
                                  memory_order failure = memory_order_seq_cst) {
         return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
                                            failure);
     }
-
     float fetch_add(float delta, memory_order order = memory_order_seq_cst) {
         return __atomic_fetch_add(&value, delta, order);
     }
-
     float fetch_sub(float delta, memory_order order = memory_order_seq_cst) {
         return __atomic_fetch_sub(&value, delta, order);
     }
-
     float operator=(float desired) {
         __atomic_store_n(&value, desired, memory_order_seq_cst);
         return desired;
     }
-
     operator float() const {
         return __atomic_load_n(&value, memory_order_seq_cst);
     }
-
     bool is_lock_free() const {
         return __atomic_always_lock_free(sizeof(float), 0);
     }
@@ -273,51 +857,43 @@ template <>
 struct atomic<double> {
     atomic() : value(0.0) {}
     atomic(double initial) : value(initial) {}
+    atomic(const atomic&) = delete;
     atomic& operator=(const atomic&) = delete;
 
     double load(memory_order order = memory_order_seq_cst) const {
         return __atomic_load_n(&value, order);
     }
-
     void store(double desired, memory_order order = memory_order_seq_cst) {
         __atomic_store_n(&value, desired, order);
     }
-
     double exchange(double desired, memory_order order = memory_order_seq_cst) {
         return __atomic_exchange_n(&value, desired, order);
     }
-
     bool compare_exchange_weak(double& expected, double desired,
                                memory_order success = memory_order_seq_cst,
                                memory_order failure = memory_order_seq_cst) {
         return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
                                            failure);
     }
-
     bool compare_exchange_strong(double& expected, double desired,
                                  memory_order success = memory_order_seq_cst,
                                  memory_order failure = memory_order_seq_cst) {
         return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
                                            failure);
     }
-
     double fetch_add(double delta, memory_order order = memory_order_seq_cst) {
         return __atomic_fetch_add(&value, delta, order);
     }
-
     double fetch_sub(double delta, memory_order order = memory_order_seq_cst) {
         return __atomic_fetch_sub(&value, delta, order);
     }
-
     double operator=(double desired) {
         __atomic_store_n(&value, desired, memory_order_seq_cst);
         return desired;
     }
-
     operator double() const {
         return __atomic_load_n(&value, memory_order_seq_cst);
     }
-
     bool is_lock_free() const {
         return __atomic_always_lock_free(sizeof(double), 0);
     }
@@ -326,12 +902,135 @@ private:
     mutable double value;
 };
 
+// long double is 8 bytes on KR32, the same width as double, but it is a
+// distinct type and needs its own specialization: the value type, the
+// conversion operator to long double, and the floating fetch operations all
+// name long double. The multi-word specialization head now matches because a
+// class template's argument spelling keeps its tokens apart.
+template <>
+struct atomic<long double> {
+    atomic() : value(0.0) {}
+    atomic(long double initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    long double load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(long double desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    long double exchange(long double desired,
+                         memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(long double& expected, long double desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(long double& expected, long double desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    long double fetch_add(long double delta,
+                          memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    long double fetch_sub(long double delta,
+                          memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    long double operator=(long double desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator long double() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(long double), 0);
+    }
+
+private:
+    mutable long double value;
+};
+
+// A pointer specialization covers every `T*` without enumerating pointees.
+// `T*` is the pointer value type: `atomic<int*>` binds T to int, and a pointer
+// typedef such as intptr reaches the same instance as int*. The fetch
+// operations treat an integer delta as a byte step scaled by sizeof(T) and
+// return the old pointer; the bitwise operations work on the pointer bits as
+// the earlier generic template allowed.
+template <typename T>
+struct atomic<T*> {
+    atomic() : value(0) {}
+    atomic(T* initial) : value(initial) {}
+    atomic(const atomic&) = delete;
+    atomic& operator=(const atomic&) = delete;
+
+    T* load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+    void store(T* desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+    T* exchange(T* desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+    bool compare_exchange_weak(T*& expected, T* desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+    bool compare_exchange_strong(T*& expected, T* desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+    T* fetch_add(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+    T* fetch_sub(long long delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+    T* fetch_and(T* operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+    T* fetch_or(T* operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+    T* fetch_xor(T* operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+    T* operator=(T* desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+    operator T*() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(T*), 0);
+    }
+
+private:
+    mutable T* value;
+};
+
 // A flag is one byte: __atomic_test_and_set and __atomic_clear take a pointer
 // to a 1-byte integer. The default constructor clears it; ATOMIC_FLAG_INIT
-// also clears it for the standard brace initializer.
+// also clears it for the standard brace initializer. A flag is not copyable.
 struct atomic_flag {
     atomic_flag() : value(0) {}
     atomic_flag(unsigned char initial) : value(initial) {}
+    atomic_flag(const atomic_flag&) = delete;
+    atomic_flag& operator=(const atomic_flag&) = delete;
 
     bool test_and_set(memory_order order = memory_order_seq_cst) {
         return __atomic_test_and_set(&value, order);
@@ -349,13 +1048,10 @@ private:
     mutable unsigned char value;
 };
 
-// Keep these helpers after struct atomic_flag. krc mangles the members `test`,
-// `test_and_set` and `clear` to atomic_flag_test, atomic_flag_test_and_set and
-// atomic_flag_clear, the same symbols as these free helpers, and the assembler
-// binds a symbol to its first definition (the member above). A call to either
-// spelling then reaches the member body; a free call's missing order argument
-// is ignored because every order is seq_cst. Moving these helpers above the
-// struct would make member calls land on the thin free bodies and recurse.
+// The free helpers delegate to the members. The member functions carry
+// class-qualified symbols (atomic_flag__test, atomic_flag__test_and_set and
+// atomic_flag__clear), so these free names cannot collide with them and the
+// order of the two definitions does not matter.
 inline bool atomic_flag_test(const atomic_flag* object) {
     return object->test();
 }
@@ -389,7 +1085,9 @@ inline void atomic_flag_clear_explicit(atomic_flag* object, memory_order order) 
 // repeated-T deduction fall back to the all-int pattern. The _explicit forms
 // pass the order through (all orders are seq_cst on KR32); the compare-exchange
 // failure order reaches the member as well, and the expected pointer of a
-// compare-exchange must point to T.
+// compare-exchange must point to T. A trivially copyable aggregate T travels
+// through these templates exactly as a scalar does: by value, with the byte
+// image written under the runtime lock.
 template <typename T, typename D>
 void atomic_init(atomic<T>* object, D desired) {
     object->store(desired, memory_order_seq_cst);
@@ -514,10 +1212,11 @@ inline void atomic_signal_fence(memory_order order) {
     __atomic_signal_fence(order);
 }
 
-// The aliases. The bool one names the specialization; the rest instantiate the
-// primary template. atomic_int is skipped when <kr32/thread.hpp> was included
-// first, because that header declares its own kr32::atomic_int (the flattened
-// namespace would otherwise make the two names collide); see thread.hpp.
+// The aliases. Each names the specialization or the pointer partial
+// specialization its argument type selects; atomic_int is skipped when
+// <kr32/thread.hpp> was included first, because that header declares its own
+// kr32::atomic_int (the flattened namespace would otherwise make the two names
+// collide); see thread.hpp.
 typedef atomic<bool> atomic_bool;
 typedef atomic<char> atomic_char;
 typedef atomic<signed char> atomic_schar;
@@ -579,9 +1278,9 @@ typedef atomic<unsigned long long> atomic_uint_fast64_t;
 // Lock-free property of each atomic type: 2 = always lock-free, 1 = sometimes
 // (runtime), 0 = never. On KR32 the 1-, 2- and 4-byte integer, pointer and
 // float instances use the LL/SC word path and are always lock-free; the 8-byte
-// long long and double instances are bracketed by the runtime lock and are
-// never lock-free. char8_t, char16_t, char32_t and long double atomics are not
-// supported, so their macros are 0.
+// long long, double and long double instances and every aggregate are
+// bracketed by the runtime lock and are never lock-free. char8_t, char16_t and
+// char32_t atomics are not provided, so their macros are 0.
 #define ATOMIC_BOOL_LOCK_FREE 2
 #define ATOMIC_CHAR_LOCK_FREE 2
 #define ATOMIC_CHAR8_T_LOCK_FREE 0
@@ -593,7 +1292,8 @@ typedef atomic<unsigned long long> atomic_uint_fast64_t;
 #define ATOMIC_LONG_LOCK_FREE 2
 #define ATOMIC_LLONG_LOCK_FREE 0
 #define ATOMIC_POINTER_LOCK_FREE 2
-// The floating macros are extensions for the float/double specializations.
+// The floating macros are extensions for the float/double/long double
+// specializations.
 #define ATOMIC_FLOAT_LOCK_FREE 2
 #define ATOMIC_DOUBLE_LOCK_FREE 0
 #define ATOMIC_LONG_DOUBLE_LOCK_FREE 0

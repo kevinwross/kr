@@ -12,8 +12,10 @@
 
 // The lock-free macros describe the KR32 paths: 2 = always lock-free (the LL/SC
 // word path: 1/2/4-byte integers, pointers and float), 0 = never (the
-// runtime-lock 8-byte long long and double, and the unsupported char8_t,
-// char16_t, char32_t and long double types).
+// runtime-lock 8-byte long long, double and long double, and the unsupported
+// char8_t, char16_t and char32_t types). std::atomic<long double> and the
+// aggregate instances are exercised by cxx_atomic_long_double.cpp and
+// cxx_atomic_aggregate.cpp.
 #if !defined(ATOMIC_BOOL_LOCK_FREE) || ATOMIC_BOOL_LOCK_FREE != 2
 #error "ATOMIC_BOOL_LOCK_FREE must be 2"
 #endif
@@ -341,7 +343,8 @@ int main() {
 
     // Pointer atomics through a pointer typedef: load, store, exchange and a
     // compare_exchange whose failure writes the observed pointer through the
-    // expected pointer. There is no conversion operator for a pointer instance.
+    // expected pointer. The pointer partial specialization also converts to
+    // and assigns from T* like the standard's atomic<T*>.
     int target = 77;
     std::atomic<intptr> slot;
     if (slot.load() != 0) {
@@ -350,6 +353,14 @@ int main() {
     slot.store(&target);
     if (slot.load() != &target) {
         return 56;
+    }
+    slot = &target;
+    if (slot.load() != &target) {
+        return 266;
+    }
+    int* converted_pointer = slot;
+    if (converted_pointer != &target) {
+        return 267;
     }
     int* old_pointer = slot.exchange(&target);
     if (old_pointer != &target) {

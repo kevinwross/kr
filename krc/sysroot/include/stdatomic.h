@@ -15,8 +15,10 @@
  *
  * 1-, 2- and 4-byte integer objects, 4-byte pointers and 4-byte floats are
  * lock-free. 8-byte integers and doubles remain atomic but are lock-based, so
- * atomic_is_lock_free reports false for them. Atomic aggregates are absent:
- * only scalar objects have an atomic representation.
+ * atomic_is_lock_free reports false for them. A trivially copyable struct or
+ * union is an atomic byte image: its whole object is loaded, stored, exchanged
+ * or compared under the runtime hash lock (__krc_atomic_*_bytes), so it is
+ * lock-based whatever its width and atomic_is_lock_free reports false for it.
  */
 
 #if !defined(__kr32__)

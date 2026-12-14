@@ -131,6 +131,12 @@ public:
     // plain spelling lookup would answer with the unparameterised record. Callers
     // that have a node rather than a string must use this, not type_named.
     [[nodiscard]] TypePtr type_of_name(const AstNode& node);
+    // Resolves a type spelling such as `long double`, `unsigned int` or
+    // `int *` to a type. A conversion operator repeats its target type as
+    // text, and the IR generator needs the type that name denotes.
+    [[nodiscard]] TypePtr type_from_spelling(const std::string& spelling) {
+        return template_argument_type(spelling);
+    }
     [[nodiscard]] TypePtr type_named(std::string_view name) {
         if (name == "bool" || name == "_Bool") {
             return bool_type_;
@@ -259,6 +265,12 @@ private:
     void collect_declarator(const AstNode& declarator,
                             std::vector<const AstNode*>& operations, std::string& name) const;
     [[nodiscard]] TypePtr build_declarator_type(const AstNode& declarator, TypePtr base);
+    // A conversion operator declares its return type by naming it after
+    // `operator`; the declaration specifiers are empty (void), so replace the
+    // return type with the named type. `operator T` in a class template is
+    // resolved here too, while its parameter binding is active.
+    [[nodiscard]] TypePtr adjust_conversion_return_type(TypePtr type,
+                                                        const std::string& name);
     [[nodiscard]] TypePtr apply_declarator_operations(
         const std::vector<const AstNode*>& operations, TypePtr base);
     [[nodiscard]] TypePtr parameter_type(const AstNode& parameter);
@@ -289,6 +301,21 @@ private:
     // else, leaving the ordinary call path in charge.
     [[nodiscard]] std::optional<TypePtr> analyze_builtin_call(const AstNode& expression);
     TypePtr analyze_initializer(const AstNode& initializer, TypePtr target);
+    // The constructor an initializer's argument list selects among a record's
+    // declared constructors, ranked by argument type and value category. An
+    // unresolved or ambiguous result means the syntax here cannot decide, so a
+    // deleted-constructor diagnostic is not reported on a guess.
+    struct ConstructorChoice {
+        const RecordMethod* method = nullptr;
+        bool resolved = false;
+        bool ambiguous = false;
+    };
+    [[nodiscard]] ConstructorChoice choose_constructor(
+        const RecordInfo& record, const std::vector<const AstNode*>& arguments);
+    // A best-effort type for one constructor argument from its syntax and the
+    // names in scope; null when it cannot be known at declaration analysis.
+    [[nodiscard]] TypePtr argument_type(const AstNode& argument);
+    [[nodiscard]] bool argument_is_rvalue(const AstNode& argument);
     // Resolves a call whose callee is a member expression when the name denotes
     // more than one member overload. Returns false for a call the ordinary
     // member-expression path still owns (a data member, a lone method, or a

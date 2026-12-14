@@ -2941,3 +2941,73 @@ void __krc_atomic_unlock(void *address) {
     int *lock = __krc_atomic_lock_slot(address);
     __atomic_store_n(lock, 0, 0);
 }
+
+/*
+ * Aggregate atomic operations. An atomic struct or union is a byte image of
+ * the value type; the compiler allocates a temporary of the value and calls
+ * these helpers with the object's address and the image's size. The hash lock
+ * is held across the whole copy or compare, so the operation is atomic with
+ * respect to every other atomic access to the same object (and to other
+ * objects that hash to the same slot). Compare-exchange compares the complete
+ * representation, padding included, as GCC's libatomic does.
+ */
+static void __krc_atomic_copy_bytes(unsigned char *to, const unsigned char *from,
+                                    unsigned size) {
+    unsigned index = 0;
+    while (index < size) {
+        to[index] = from[index];
+        index++;
+    }
+}
+
+void __krc_atomic_load_bytes(void *object, void *out, unsigned size) {
+    __krc_atomic_lock(object);
+    __krc_atomic_copy_bytes((unsigned char *)out, (const unsigned char *)object,
+                            size);
+    __krc_atomic_unlock(object);
+}
+
+void __krc_atomic_store_bytes(void *object, const void *value, unsigned size) {
+    __krc_atomic_lock(object);
+    __krc_atomic_copy_bytes((unsigned char *)object, (const unsigned char *)value,
+                            size);
+    __krc_atomic_unlock(object);
+}
+
+void __krc_atomic_exchange_bytes(void *object, void *inout, unsigned size) {
+    __krc_atomic_lock(object);
+    unsigned char *object_bytes = (unsigned char *)object;
+    unsigned char *value_bytes = (unsigned char *)inout;
+    unsigned index = 0;
+    while (index < size) {
+        unsigned char saved = object_bytes[index];
+        object_bytes[index] = value_bytes[index];
+        value_bytes[index] = saved;
+        index++;
+    }
+    __krc_atomic_unlock(object);
+}
+
+int __krc_atomic_compare_exchange_bytes(void *object, void *expected,
+                                        const void *desired, unsigned size) {
+    __krc_atomic_lock(object);
+    unsigned char *object_bytes = (unsigned char *)object;
+    unsigned char *expected_bytes = (unsigned char *)expected;
+    const unsigned char *desired_bytes = (const unsigned char *)desired;
+    unsigned index = 0;
+    int equal = 1;
+    while (index < size) {
+        if (object_bytes[index] != expected_bytes[index]) {
+            equal = 0;
+            break;
+        }
+        index++;
+    }
+    if (equal) {
+        __krc_atomic_copy_bytes(object_bytes, desired_bytes, size);
+    } else {
+        __krc_atomic_copy_bytes(expected_bytes, object_bytes, size);
+    }
+    __krc_atomic_unlock(object);
+    return equal;
+}

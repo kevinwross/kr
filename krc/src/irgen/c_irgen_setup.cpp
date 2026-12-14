@@ -481,9 +481,13 @@ ir::Function* CIRGen::ensure_member_destructor(
         create_call_instruction(own_destructor, {self}, nullptr, "own.dtor");
     }
     const auto field_offset =
-        type->fields.size() - record->members.size();
+        type->fields.size() >= record->members.size()
+            ? type->fields.size() - record->members.size()
+            : 0;
+    // A union has one coverage field and no member subobjects at sequential
+    // offsets; its active member's destructor is not tracked through this path.
     for (auto entry_it = member_destructors.rbegin();
-         entry_it != member_destructors.rend(); ++entry_it) {
+         !record->is_union && entry_it != member_destructors.rend(); ++entry_it) {
         const auto position = field_offset + entry_it->position;
         if (position >= type->fields.size()) {
             continue;
@@ -663,8 +667,11 @@ void CIRGen::generate_global_constructors() {
                 }
             }
             const auto field_offset =
-                type->fields.size() - info.record->members.size();
+                type->fields.size() >= info.record->members.size()
+                    ? type->fields.size() - info.record->members.size()
+                    : 0;
             for (std::size_t member_index = 0;
+                 !info.record->is_union &&
                  member_index < info.record->members.size() &&
                  member_index < type->fields.size();
                  ++member_index) {
@@ -912,9 +919,11 @@ void CIRGen::generate_global_constructors() {
         }
         const auto type = info.global->element_type;
         const auto field_offset =
-            type->fields.size() - info.record->members.size();
+            type->fields.size() >= info.record->members.size()
+                ? type->fields.size() - info.record->members.size()
+                : 0;
         for (std::size_t member_index = info.record->members.size();
-             member_index > 0; --member_index) {
+             !info.record->is_union && member_index > 0; --member_index) {
             const auto& member = info.record->members[member_index - 1];
             if (member.type &&
                 member.type->kind == frontend::TypeKind::Array &&
@@ -1330,6 +1339,50 @@ ir::TypePtr CIRGen::map_record(const frontend::RecordInfo& record) {
 
     std::vector<ir::TypePtr> fields;
     std::vector<std::string> field_names;
+    if (record.is_union && !record.base && !record.polymorphic) {
+        // A union's IR type is one coverage field spanning the union's true size
+        // with its strictest alignment. Member access addresses a member through
+        // Sema's byte offset into the object, so the IR layout only has to carry
+        // the object's bytes -- and a member may be the whole object, not a
+        // field at a sequential offset. Keeping the size and alignment exact also
+        // keeps an enclosing struct's layout in step with Sema.
+        std::uint64_t size = 0;
+        std::uint64_t alignment = 1;
+        for (const auto& member : record.members) {
+            if (!member.type) {
+                continue;
+            }
+            const auto mapped = map_type(member.type);
+            size = std::max(size, ir_size_of(mapped));
+            alignment = std::max(alignment, ir_align_of(mapped));
+            alignment = std::max<std::uint64_t>(alignment, member.alignment);
+        }
+        if (alignment == 0) {
+            alignment = 1;
+        }
+        if (size == 0) {
+            size = alignment;
+        }
+        size = (size + alignment - 1) / alignment * alignment;
+        // Integer array elements carry 1, 2, 4 or 8 bytes; a stricter alignment
+        // keeps its rounded size but the coverage array's element alignment is
+        // capped at eight bytes (the widest scalar the backend lays out).
+        const auto element_alignment =
+            alignment == 1 || alignment == 2 || alignment == 4 || alignment == 8
+                ? alignment
+                : 8;
+        size = (size + element_alignment - 1) / element_alignment * element_alignment;
+        const auto element = module_->types().int_type(
+            static_cast<unsigned>(element_alignment * 8), false);
+        const auto count = std::max<std::uint64_t>(1, size / element_alignment);
+        fields.push_back(module_->types().array_type(element, count));
+        field_names.push_back("bytes");
+        if (!module_->types().complete_struct(forward, std::move(fields),
+                                              std::move(field_names), false)) {
+            error(frontend::SourceLocation{}, "cannot complete union type '" + name + "'");
+        }
+        return forward;
+    }
     const bool base_polymorphic =
         record.base && record.base->kind == frontend::TypeKind::Record &&
         record.base->record && record.base->record->polymorphic;
@@ -1724,10 +1777,7 @@ void CIRGen::collect_out_of_line_method(const frontend::AstNode& definition) {
         return;
     }
     if (method_name.starts_with("operator ")) {
-        const auto conversion =
-            method_name.substr(9) == "bool"
-                ? sema_.bool_type()
-                : sema_.type_named(method_name.substr(9));
+        const auto conversion = sema_.type_from_spelling(method_name.substr(9));
         if (conversion) {
             auto adjusted = std::make_shared<frontend::Type>(*frontend_type);
             adjusted->return_type = conversion;
@@ -2134,9 +2184,7 @@ void CIRGen::collect_class_methods(const frontend::AstNode& specifiers) {
             }
             if (method_name.starts_with("operator ")) {
                 const auto conversion =
-                    method_name.substr(9) == "bool"
-                        ? sema_.bool_type()
-                        : sema_.type_named(method_name.substr(9));
+                    sema_.type_from_spelling(method_name.substr(9));
                 if (conversion) {
                     auto adjusted =
                         std::make_shared<frontend::Type>(*frontend_type);

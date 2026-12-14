@@ -1135,30 +1135,20 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
             builder_.create_store(condition.value, storage);
             const auto record = ir_records_.find(condition.type);
             if (record != ir_records_.end() && record->second) {
-                const auto methods =
-                    class_methods_.find(record->second->tag);
-                if (methods != class_methods_.end()) {
-                    auto method = methods->second.find("operator int");
-                    if (method == methods->second.end()) {
-                        method = methods->second.find("operator bool");
+                if (auto* method = find_conversion_method(record->second->tag,
+                                                          int_type())) {
+                    auto* self = storage;
+                    if (self->type != method->type->parameters[0]) {
+                        self = builder_.create(
+                            ir::Opcode::BitCast,
+                            method->type->parameters[0],
+                            {self}, "switch.this");
                     }
-                    if (method != methods->second.end()) {
-                        auto* self = storage;
-                        if (self->type !=
-                            method->second->type->parameters[0]) {
-                            self = builder_.create(
-                                ir::Opcode::BitCast,
-                                method->second->type->parameters[0],
-                                {self}, "switch.this");
-                        }
-                        auto* call = create_call_instruction(
-                            method->second, {self},
-                            method->second->type->return_type,
-                            "switch.conversion");
-                        condition.value = call;
-                        condition.type =
-                            method->second->type->return_type;
-                    }
+                    auto* call = create_call_instruction(
+                        method, {self}, method->type->return_type,
+                        "switch.conversion");
+                    condition.value = call;
+                    condition.type = method->type->return_type;
                 }
             }
         }
@@ -1587,7 +1577,9 @@ void CIRGen::emit_copy_assign(ir::Value* destination, ir::Value* source,
             ir::Value* base_source = source;
             if (record->base && record->base->kind == frontend::TypeKind::Record &&
                 record->base->record) {
-                field_offset = type->fields.size() - record->members.size();
+                field_offset = type->fields.size() >= record->members.size()
+                                   ? type->fields.size() - record->members.size()
+                                   : 0;
                 const std::size_t base_fields =
                     type->base_type ? type->base_type->fields.size() : 0;
                 const std::size_t base_start =
@@ -3165,15 +3157,41 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                  move_source)) {
                 const auto record = ir_records_.find(type);
                 if (record != ir_records_.end()) {
-                    auto* copy_constructor = select_constructor(
-                        record->second->tag, 1, move_source ? 2 : 1);
+                    // The source's record type decides whether this is a copy
+                    // (`atomic<Pair> b(a)`) or a conversion (`atomic<Pair> a =
+                    // pair`, where the value constructor takes the Pair).
+                    const frontend::AstNode* source_node = init->children[1].get();
+                    if (move_source && is_move_call(*init->children[1]) &&
+                        init->children[1]->children.size() > 1 &&
+                        init->children[1]->children[1] &&
+                        !init->children[1]->children[1]->children.empty()) {
+                        source_node =
+                            init->children[1]->children[1]->children.front().get();
+                    } else if (move_source &&
+                               init->children[1]->kind ==
+                                   frontend::AstKind::CastExpression &&
+                               init->children[1]->children.size() > 1) {
+                        source_node = init->children[1]->children[1].get();
+                    }
+                    auto source_frontend = expression_frontend_type(*source_node);
+                    while (source_frontend && source_frontend->is_reference &&
+                           source_frontend->element) {
+                        source_frontend = source_frontend->element;
+                    }
+                    const bool same_record_source =
+                        !source_frontend ||
+                        source_frontend->kind != frontend::TypeKind::Record ||
+                        !source_frontend->record ||
+                        source_frontend->record->tag == record->second->tag;
                     auto source = emit_lvalue(
                         move_source
                             ? (is_move_call(*init->children[1])
                                    ? *init->children[1]->children[1]->children.front()
                                    : *init->children[1]->children[1])
                             : *init->children[1]);
-                    if (copy_constructor && source.value) {
+                    auto* copy_constructor = select_constructor(
+                        record->second->tag, 1, move_source ? 2 : 1);
+                    if (same_record_source && copy_constructor && source.value) {
                         std::vector<ir::Value*> arguments{address,
                                                           source.value};
                         if (arguments[0]->type !=
@@ -3186,6 +3204,35 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                         create_call_instruction(copy_constructor, std::move(arguments),
                                              nullptr, "copy.ctor");
                         copied = true;
+                    } else if (!same_record_source && source.value) {
+                        // A different record source selects a converting
+                        // constructor, not the copy constructor.
+                        auto* converting =
+                            select_constructor(record->second->tag, 1, 0);
+                        if (converting && converting->type &&
+                            converting->type->parameters.size() > 1) {
+                            auto argument = emit_by_value_argument(
+                                *init->children[1],
+                                frontend_parameter_type(converting, 0),
+                                converting->type->parameters[1]);
+                            if (argument.value) {
+                                argument.value = promote(
+                                    argument.value, argument.type,
+                                    converting->type->parameters[1]);
+                                auto* self = address;
+                                if (self->type !=
+                                    converting->type->parameters[0]) {
+                                    self = builder_.create(
+                                        ir::Opcode::BitCast,
+                                        converting->type->parameters[0],
+                                        {self}, "ctor.this");
+                                }
+                                create_call_instruction(
+                                    converting, {self, argument.value},
+                                    nullptr, "converting.ctor");
+                                copied = true;
+                            }
+                        }
                     }
                 }
             }
@@ -3719,6 +3766,46 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             return false;
         }
         const frontend::RecordInfo& record = *found->second;
+        if (record.is_union) {
+            // A union image initialises one member at offset 0; the rest of
+            // the image stays zero. The IR type carries the bytes in one
+            // coverage field, so the member's mapped type gives its width.
+            if (node->kind != frontend::AstKind::InitializerList) {
+                return false;
+            }
+            std::size_t index = 0;
+            const frontend::AstNode* value = nullptr;
+            if (!node->children.empty() && node->children.front()) {
+                const auto& element = *node->children.front();
+                value = &element;
+                if (element.kind == frontend::AstKind::DesignatedInitializer) {
+                    if (element.children.size() != 2 ||
+                        element.children.front()->kind !=
+                            frontend::AstKind::Identifier) {
+                        return false;
+                    }
+                    for (std::size_t member = 0;
+                         member < record.members.size(); ++member) {
+                        if (record.members[member].name ==
+                            element.children.front()->text) {
+                            index = member;
+                            break;
+                        }
+                    }
+                    value = element.children.back().get();
+                }
+            }
+            if (value == nullptr) {
+                return true;
+            }
+            if (index >= record.members.size() ||
+                !record.members[index].type) {
+                return false;
+            }
+            const auto member_type = map_type(record.members[index].type);
+            return member_type &&
+                   fold_constant_initializer(*value, member_type, offset, bytes);
+        }
         // A base subobject puts fields in front of the members, and a member
         // default initialiser is written by the constructor path this image
         // would bypass; both keep the run-time lowering.
@@ -3885,7 +3972,12 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             : nullptr;
     const bool conversion_call =
         initializer.kind == frontend::AstKind::CallExpression;
-    if (type && (ir::is_integer(type) || ir::is_float(type)) &&
+    // A record initialising a scalar, pointer or another record through a
+    // conversion operator: `std::atomic<Pair>` converts to `Pair`,
+    // `std::atomic<int*>` to `int*`, and a scalar atomic to its value type.
+    if (type && (ir::is_integer(type) || ir::is_float(type) ||
+                 type->kind == ir::TypeKind::Pointer ||
+                 type->kind == ir::TypeKind::Struct) &&
         (conversion_call ||
          (conversion_local && conversion_local->frontend_type &&
           conversion_local->frontend_type->kind ==
@@ -3895,15 +3987,25 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             auto value = emit_expression(initializer);
             if (value.value && value.type &&
                 value.type->kind == ir::TypeKind::Struct) {
+                // The call was emitted once; store its value directly when it
+                // already has the target type, so an atomic `exchange` or a
+                // converting call is not run a second time by the struct path.
+                if (type->kind == ir::TypeKind::Struct &&
+                    ir::same_type(value.type, type)) {
+                    builder_.create_store(value.value, address);
+                    return;
+                }
                 auto* storage = builder_.create_alloca(
                     value.type, 0, "init.temp");
                 builder_.create_store(value.value, storage);
                 source.value = storage;
                 source.type = value.type;
             } else if (value.value) {
-                builder_.create_store(
-                    promote(value.value, value.type, type), address);
-                return;
+                auto* converted = promote(value.value, value.type, type);
+                if (converted) {
+                    builder_.create_store(converted, address);
+                    return;
+                }
             }
         } else {
             source = emit_lvalue(initializer);
@@ -3912,37 +4014,35 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             source.type->kind == ir::TypeKind::Struct) {
             const auto record = ir_records_.find(source.type);
             if (record != ir_records_.end() && record->second) {
-                const auto methods = class_methods_.find(record->second->tag);
-                if (methods != class_methods_.end()) {
-                    const char* conversion = nullptr;
-                    if (ir::is_integer(type)) {
-                        conversion =
-                            type->bits == 1 ? "operator bool" : "operator int";
-                    } else {
-                        conversion = type->bits == 64 ? "operator double"
-                                                      : "operator float";
+                if (auto* method =
+                        find_conversion_method(record->second->tag, type)) {
+                    auto self = source;
+                    if (self.value->type != method->type->parameters[0]) {
+                        self.value = builder_.create(
+                            ir::Opcode::BitCast,
+                            method->type->parameters[0],
+                            {self.value}, "init.this");
                     }
-                    const auto method = methods->second.find(conversion);
-                    if (method != methods->second.end()) {
-                        auto self = source;
-                        if (self.value->type !=
-                            method->second->type->parameters[0]) {
-                            self.value = builder_.create(
-                                ir::Opcode::BitCast,
-                                method->second->type->parameters[0],
-                                {self.value}, "init.this");
-                        }
-                        auto* call = create_call_instruction(
-                            method->second, {self.value},
-                            method->second->type->return_type,
-                            "init.conversion");
-                        auto* converted =
-                            promote(call, method->second->type->return_type, type);
+                    auto* call = create_call_instruction(
+                        method, {self.value}, method->type->return_type,
+                        "init.conversion");
+                    auto* converted =
+                        promote(call, method->type->return_type, type);
+                    if (converted) {
                         builder_.create_store(converted, address);
                         return;
                     }
                 }
             }
+        }
+        if (source.value && source.type &&
+            source.type->kind == ir::TypeKind::Struct &&
+            type->kind == ir::TypeKind::Struct) {
+            // No conversion operator: copy-initialise the target record from
+            // the source image. This is the struct path below without emitting
+            // the call a second time.
+            emit_copy(address, source.value, type);
+            return;
         }
     }
 
@@ -4031,6 +4131,50 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                 ir_records_.find(type) == ir_records_.end()
                     ? nullptr
                     : ir_records_.find(type)->second;
+            if (init_record && init_record->is_union) {
+                // The union's IR type carries its bytes in one coverage field;
+                // a member initialiser writes the selected member at offset 0
+                // over a zeroed image, and every other member reads those bytes.
+                emit_zero_initializer(address, type);
+                const frontend::AstNode* value = nullptr;
+                std::size_t index = 0;
+                if (!initializer.children.empty() && initializer.children.front()) {
+                    const auto& element = *initializer.children.front();
+                    value = &element;
+                    if (element.kind == frontend::AstKind::DesignatedInitializer &&
+                        element.children.size() >= 2 && element.children.front() &&
+                        element.children.front()->kind == frontend::AstKind::Identifier) {
+                        value = element.children.back().get();
+                        for (std::size_t member = 0;
+                             member < init_record->members.size(); ++member) {
+                            if (init_record->members[member].name ==
+                                element.children.front()->text) {
+                                index = member;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (value != nullptr && index < init_record->members.size() &&
+                    init_record->members[index].type) {
+                    const auto member_type =
+                        map_type(init_record->members[index].type);
+                    if (member_type) {
+                        auto* byte_type = module_->types().int_type(8, false);
+                        auto* byte_pointer = builder_.create(
+                            ir::Opcode::BitCast,
+                            module_->types().pointer_type(byte_type), {address},
+                            "init.union.byte");
+                        auto* member = builder_.create_gep(
+                            byte_type, byte_pointer,
+                            {module_->constant_int(int_type(), 0)}, false,
+                            "init.union.member");
+                        member->type = module_->types().pointer_type(member_type);
+                        emit_initializer(*value, member, member_type);
+                    }
+                }
+                return;
+            }
             const auto store_member =
                 [&](ir::Value* base, ir::TypePtr struct_type,
                     std::size_t index, const frontend::AstNode& value) {
@@ -4355,38 +4499,25 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
             builder_.create_store(value.value, storage);
             const auto record = ir_records_.find(value.type);
             if (record != ir_records_.end() && record->second) {
-                const auto methods =
-                    class_methods_.find(record->second->tag);
-                if (methods != class_methods_.end()) {
-                    const auto& return_type =
-                        current_function_->type->return_type;
-                    const char* conversion = nullptr;
-                    if (ir::is_integer(return_type)) {
-                        conversion = return_type->bits == 1
-                                         ? "operator bool"
-                                         : "operator int";
-                    } else {
-                        conversion = return_type->bits == 64
-                                         ? "operator double"
-                                         : "operator float";
+                const auto& return_type =
+                    current_function_->type->return_type;
+                if (auto* method =
+                        find_conversion_method(record->second->tag, return_type)) {
+                    auto* self = storage;
+                    if (self->type != method->type->parameters[0]) {
+                        self = builder_.create(
+                            ir::Opcode::BitCast,
+                            method->type->parameters[0],
+                            {self}, "return.this");
                     }
-                    const auto method = methods->second.find(conversion);
-                    if (method != methods->second.end()) {
-                        auto* self = storage;
-                        if (self->type !=
-                            method->second->type->parameters[0]) {
-                            self = builder_.create(
-                                ir::Opcode::BitCast,
-                                method->second->type->parameters[0],
-                                {self}, "return.this");
-                        }
-                        auto* call = create_call_instruction(
-                            method->second, {self},
-                            method->second->type->return_type,
-                            "return.conversion");
-                        auto* converted = promote(
-                            call, method->second->type->return_type,
-                            return_type);
+                    auto* call = create_call_instruction(
+                        method, {self},
+                        method->type->return_type,
+                        "return.conversion");
+                    auto* converted = promote(
+                        call, method->type->return_type,
+                        return_type);
+                    if (converted) {
                         emit_return_cleanups();
                         builder_.create_ret(converted);
                         return;
@@ -4414,39 +4545,26 @@ void CIRGen::emit_return(const frontend::AstNode& statement) {
             const auto object_type = record_object_type(local->frontend_type);
             if (object_type && object_type->kind == frontend::TypeKind::Record &&
                 object_type->record) {
-                const auto methods = class_methods_.find(object_type->record->tag);
-                if (methods != class_methods_.end()) {
-                    const char* conversion = nullptr;
-                    if (ir::is_integer(
-                            current_function_->type->return_type)) {
-                        conversion =
-                            current_function_->type->return_type->bits == 1
-                                ? "operator bool"
-                                : "operator int";
-                    } else {
-                        conversion =
-                            current_function_->type->return_type->bits == 64
-                                ? "operator double"
-                                : "operator float";
-                    }
-                    const auto method = methods->second.find(conversion);
-                    if (method != methods->second.end()) {
-                        auto self = emit_lvalue(*statement.children.front());
-                        if (self.value) {
-                            if (self.value->type !=
-                                method->second->type->parameters[0]) {
-                                self.value = builder_.create(
-                                    ir::Opcode::BitCast,
-                                    method->second->type->parameters[0],
-                                    {self.value}, "return.this");
-                            }
-                            auto* call = create_call_instruction(
-                                method->second, {self.value},
-                                method->second->type->return_type,
-                                "return.conversion");
-                            auto* converted = promote(
-                                call, method->second->type->return_type,
-                                current_function_->type->return_type);
+                if (auto* method = find_conversion_method(
+                        object_type->record->tag,
+                        current_function_->type->return_type)) {
+                    auto self = emit_lvalue(*statement.children.front());
+                    if (self.value) {
+                        if (self.value->type !=
+                            method->type->parameters[0]) {
+                            self.value = builder_.create(
+                                ir::Opcode::BitCast,
+                                method->type->parameters[0],
+                                {self.value}, "return.this");
+                        }
+                        auto* call = create_call_instruction(
+                            method, {self.value},
+                            method->type->return_type,
+                            "return.conversion");
+                        auto* converted = promote(
+                            call, method->type->return_type,
+                            current_function_->type->return_type);
+                        if (converted) {
                             emit_return_cleanups();
                             builder_.create_ret(converted);
                             return;
@@ -4532,50 +4650,42 @@ ir::Value* CIRGen::emit_condition(const frontend::AstNode& expression) {
     if (value.type->kind == ir::TypeKind::Struct) {
         const auto record = ir_records_.find(value.type);
         if (record != ir_records_.end() && record->second) {
-            const auto methods = class_methods_.find(record->second->tag);
-            if (methods != class_methods_.end()) {
-                auto method = methods->second.find("operator bool");
-                bool from_integer = false;
-                if (method == methods->second.end()) {
-                    method = methods->second.find("operator int");
-                    from_integer = method != methods->second.end();
+            if (auto* method = find_conversion_method(record->second->tag,
+                                                      module_->types().bool_type())) {
+                const bool from_integer =
+                    !ir::same_type(method->type->return_type,
+                                   module_->types().bool_type());
+                Expression self;
+                if (expression.kind == frontend::AstKind::CallExpression) {
+                    auto record_value = emit_expression(expression);
+                    if (record_value.value && record_value.type &&
+                        record_value.type->kind == ir::TypeKind::Struct) {
+                        auto* storage = builder_.create_alloca(
+                            record_value.type, 0, "tobool.temp");
+                        builder_.create_store(record_value.value, storage);
+                        self.value = storage;
+                        self.type = record_value.type;
+                    }
+                } else {
+                    self = emit_lvalue(expression);
                 }
-                if (method != methods->second.end() && method->second) {
-                    Expression self;
-                    if (expression.kind ==
-                        frontend::AstKind::CallExpression) {
-                        auto record_value = emit_expression(expression);
-                        if (record_value.value && record_value.type &&
-                            record_value.type->kind ==
-                                ir::TypeKind::Struct) {
-                            auto* storage = builder_.create_alloca(
-                                record_value.type, 0, "tobool.temp");
-                            builder_.create_store(record_value.value, storage);
-                            self.value = storage;
-                            self.type = record_value.type;
-                        }
-                    } else {
-                        self = emit_lvalue(expression);
+                if (self.value) {
+                    if (self.value->type != method->type->parameters[0]) {
+                        self.value = builder_.create(
+                            ir::Opcode::BitCast,
+                            method->type->parameters[0],
+                            {self.value}, "tobool.this");
                     }
-                    if (self.value) {
-                        if (self.value->type !=
-                            method->second->type->parameters[0]) {
-                            self.value = builder_.create(
-                                ir::Opcode::BitCast,
-                                method->second->type->parameters[0],
-                                {self.value}, "tobool.this");
-                        }
-                        auto* call = create_call_instruction(
-                            method->second, {self.value},
-                            method->second->type->return_type, "tobool.call");
-                        if (from_integer) {
-                            auto* zero = module_->constant_int(
-                                method->second->type->return_type, 0);
-                            return builder_.create_icmp(
-                                ir::ICmpPredicate::Ne, call, zero, "tobool.int");
-                        }
-                        return call;
+                    auto* call = create_call_instruction(
+                        method, {self.value},
+                        method->type->return_type, "tobool.call");
+                    if (from_integer) {
+                        auto* zero = module_->constant_int(
+                            method->type->return_type, 0);
+                        return builder_.create_icmp(
+                            ir::ICmpPredicate::Ne, call, zero, "tobool.int");
                     }
+                    return call;
                 }
             }
         }
@@ -5878,15 +5988,9 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
                 if (record == ir_records_.end() || !record->second) {
                     return nullptr;
                 }
-                const auto methods = class_methods_.find(record->second->tag);
-                if (methods == class_methods_.end()) {
-                    return nullptr;
-                }
-                auto method = methods->second.find("operator bool");
-                if (method == methods->second.end()) {
-                    method = methods->second.find("operator int");
-                }
-                if (method == methods->second.end()) {
+                auto* method = find_conversion_method(
+                    record->second->tag, module_->types().bool_type());
+                if (method == nullptr) {
                     return nullptr;
                 }
                 Expression self;
@@ -5906,18 +6010,17 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
                 if (!self.value) {
                     return nullptr;
                 }
-                if (self.value->type !=
-                    method->second->type->parameters[0]) {
+                if (self.value->type != method->type->parameters[0]) {
                     self.value = builder_.create(
                         ir::Opcode::BitCast,
-                        method->second->type->parameters[0],
+                        method->type->parameters[0],
                         {self.value}, "logical.this");
                 }
                 auto* call = create_call_instruction(
-                    method->second, {self.value},
-                    method->second->type->return_type, "logical.conversion");
+                    method, {self.value},
+                    method->type->return_type, "logical.conversion");
                 const Expression converted{call,
-                                           method->second->type->return_type};
+                                           method->type->return_type};
                 return truth(converted, node);
             }
             if (ir::is_integer(value.type) && value.type->bits == 1) {
@@ -5982,37 +6085,25 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
             if (record == ir_records_.end() || !record->second) {
                 return;
             }
-            const auto methods = class_methods_.find(record->second->tag);
-            if (methods == class_methods_.end()) {
-                return;
-            }
-            const char* conversion = nullptr;
-            if (ir::is_integer(target)) {
-                conversion =
-                    target->bits == 1 ? "operator bool" : "operator int";
-            } else {
-                conversion =
-                    target->bits == 64 ? "operator double" : "operator float";
-            }
-            const auto method = methods->second.find(conversion);
-            if (method == methods->second.end()) {
+            auto* method = find_conversion_method(record->second->tag, target);
+            if (method == nullptr) {
                 return;
             }
             auto* storage = builder_.create_alloca(value.type, 0,
                                                        "compare.temp");
             builder_.create_store(value.value, storage);
             auto* self = storage;
-            if (self->type != method->second->type->parameters[0]) {
+            if (self->type != method->type->parameters[0]) {
                 self = builder_.create(
                     ir::Opcode::BitCast,
-                    method->second->type->parameters[0], {self},
+                    method->type->parameters[0], {self},
                     "compare.this");
             }
             auto* call = create_call_instruction(
-                method->second, {self},
-                method->second->type->return_type, "compare.conversion");
+                method, {self},
+                method->type->return_type, "compare.conversion");
             value.value = call;
-            value.type = method->second->type->return_type;
+            value.type = method->type->return_type;
             static_cast<void>(node);
         };
         if ((ir::is_integer(left.type) || ir::is_float(left.type)) &&
@@ -6071,41 +6162,25 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
         if (target && (ir::is_integer(target) || ir::is_float(target))) {
             const auto record = ir_records_.find(converted.type);
             if (record != ir_records_.end() && record->second) {
-                const auto methods =
-                    class_methods_.find(record->second->tag);
-                if (methods != class_methods_.end()) {
-                    const char* conversion = nullptr;
-                    if (ir::is_integer(target)) {
-                        conversion = target->bits == 1 ? "operator bool"
-                                                      : "operator int";
-                    } else {
-                        conversion = target->bits == 64
-                                         ? "operator double"
-                                         : "operator float";
+                if (auto* method =
+                        find_conversion_method(record->second->tag, target)) {
+                    auto* storage = builder_.create_alloca(
+                        converted.type, 0, "arith.temp");
+                    builder_.create_store(converted.value, storage);
+                    auto* self = storage;
+                    if (self->type != method->type->parameters[0]) {
+                        self = builder_.create(
+                            ir::Opcode::BitCast,
+                            method->type->parameters[0],
+                            {self}, "arith.this");
                     }
-                    const auto method =
-                        methods->second.find(conversion);
-                    if (method != methods->second.end()) {
-                        auto* storage = builder_.create_alloca(
-                            converted.type, 0, "arith.temp");
-                        builder_.create_store(converted.value, storage);
-                        auto* self = storage;
-                        if (self->type !=
-                            method->second->type->parameters[0]) {
-                            self = builder_.create(
-                                ir::Opcode::BitCast,
-                                method->second->type->parameters[0],
-                                {self}, "arith.this");
-                        }
-                        auto* call = create_call_instruction(
-                            method->second, {self},
-                            method->second->type->return_type,
-                            "arith.conversion");
-                        converted.value = call;
-                        converted.type =
-                            method->second->type->return_type;
-                        static_cast<void>(node);
-                    }
+                    auto* call = create_call_instruction(
+                        method, {self},
+                        method->type->return_type,
+                        "arith.conversion");
+                    converted.value = call;
+                    converted.type = method->type->return_type;
+                    static_cast<void>(node);
                 }
             }
         }

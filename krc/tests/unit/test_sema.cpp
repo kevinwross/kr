@@ -209,12 +209,29 @@ TEST_CASE("Sema accepts _Atomic on KR32 and rejects it where atomics are unavail
                   krc::target::TargetId::Kr232)
               .had_errors);
 
-    // Aggregate atomic objects, and bitwise fetches on floating types, are
-    // rejected with a clear diagnostic.
-    CHECK(analyze("struct S { int x; }; _Atomic struct S value;\n").had_errors);
+    // A trivially copyable struct or union is an atomic byte image. A record
+    // with a user-declared special member is not trivially copyable and is
+    // rejected, as is an arithmetic fetch on an aggregate, and a bitwise fetch
+    // on a floating type.
+    CHECK_FALSE(analyze("struct S { int x; }; _Atomic struct S value;\n").had_errors);
+    CHECK_FALSE(analyze("union U { int x; unsigned char b[4]; }; _Atomic union U value;\n")
+                    .had_errors);
+    CHECK_FALSE(analyze("struct Big { int a; int b; int c; }; _Atomic struct Big value;\n")
+                    .had_errors);
+    CHECK(analyze("struct S { int x; }; int f(struct S *p) { return __atomic_fetch_add(p, 1, 0); }\n")
+              .had_errors);
+    CHECK(analyze("struct S { int x; }; int f(struct S *p) { return __atomic_fetch_and(p, 1, 0); }\n")
+              .had_errors);
     CHECK(analyze("int f(double *p) { return __atomic_fetch_and(p, 1, 0); }\n").had_errors);
     CHECK_FALSE(
         analyze("int f(long long *p) { return __atomic_load_n(p, 0); }\n").had_errors);
+    // In C++ a destructor, copy constructor or assignment operator declaration
+    // makes the record non-trivially-copyable.
+    CHECK_FALSE(analyze_cpp("struct Pair { int a; int b; }; _Atomic struct Pair value;\n")
+                    .had_errors);
+    CHECK(analyze_cpp("struct N { int a; ~N() {} }; _Atomic struct N value;\n").had_errors);
+    CHECK(analyze_cpp("struct N { int a; N(const N&) = delete; }; _Atomic struct N value;\n")
+              .had_errors);
 }
 
 TEST_CASE("Sema types the atomic and target builtins") {

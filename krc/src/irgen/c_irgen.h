@@ -122,6 +122,23 @@ private:
     // names an atomic object, either because the declared pointee is atomic or
     // because the expression is an array/pointer with an atomic element.
     [[nodiscard]] bool dereference_is_atomic(const frontend::AstNode& operand);
+    // The declared type of an expression, recovered from the bindings and
+    // declarations IRGen already holds. The AST carries no types and IRGen runs
+    // after Sema has dropped the scopes, so atomic-access detection asks these
+    // instead of re-analysing: a call through a function pointer or a member
+    // call on a call-result base needs the callee's return type.
+    [[nodiscard]] frontend::TypePtr expression_frontend_type(
+        const frontend::AstNode& expression);
+    [[nodiscard]] frontend::TypePtr call_result_frontend_type(
+        const frontend::AstNode& call);
+    // The return type of a callable type: a function, a pointer to function,
+    // or a reference to either.
+    [[nodiscard]] frontend::TypePtr function_return_type(
+        frontend::TypePtr callee_type) const;
+    // The record a member access or member call is based on, resolved through
+    // declared bindings, call results, casts, dereferences and `this`.
+    [[nodiscard]] const frontend::RecordInfo* record_of_expression(
+        const frontend::AstNode* base_node, bool arrow);
     [[nodiscard]] ir::Function* lookup_function(std::string_view name) const;
     [[nodiscard]] ir::GlobalVariable* lookup_global(std::string_view name) const;
     void declare_local(std::string name, LocalBinding binding);
@@ -470,6 +487,20 @@ private:
     // LL/SC path, and a 4-byte float is bitcast to i32 and uses that path too.
     [[nodiscard]] bool atomic_uses_lock(ir::TypePtr type) const;
     [[nodiscard]] bool is_float_atomic_ir_type(ir::TypePtr type) const;
+    // An aggregate atomic (a record or union) is a byte image: load, store,
+    // exchange and compare-exchange lower to the runtime byte helpers under the
+    // shared hash lock, and the width is the record's true object size.
+    [[nodiscard]] bool is_aggregate_atomic_ir_type(ir::TypePtr type) const;
+    // Calls one of the `__krc_atomic_*_bytes` runtime helpers with the given
+    // object pointers (bitcast to byte pointers) and the object's size.
+    [[nodiscard]] ir::Value* emit_atomic_byte_call(
+        std::string_view helper, const std::vector<ir::Value*>& pointers,
+        std::uint64_t size, ir::TypePtr result, std::string_view name);
+    // Materialises a record value (or copies a record address) into a frame
+    // slot so a byte helper can read the image.
+    [[nodiscard]] ir::Value* atomic_value_address(ir::Value* value,
+                                                  ir::TypePtr type,
+                                                  std::string_view name);
     // Reinterpret a float value as its integer bit pattern through a frame slot:
     // the KR32 backend materialises a constant float to zero when it is the
     // operand of an integer BitCast, and a load can be folded to a constant.
@@ -545,6 +576,13 @@ private:
     std::vector<std::pair<ir::Function*, const frontend::AstNode*>> pending_bodies_;
     std::unordered_set<ir::Function*> generated_pending_;
     [[nodiscard]] bool is_referenced(ir::Function* target) const;
+    // The conversion operator of a record whose return type best matches the
+    // target: an exact type first, then a compatible scalar, pointer or record.
+    // The operator's return type is the one recorded for the member, so an
+    // instance's `operator T` is selected without knowing T's name, and a
+    // multi-word target such as `long double` is not looked up by spelling.
+    [[nodiscard]] ir::Function* find_conversion_method(const std::string& tag,
+                                                       ir::TypePtr target) const;
     // A method by name, preferring the const overload when asked. A class that
     // declares the name once resolves either way.
     [[nodiscard]] ir::Function* find_method(const std::string& tag,

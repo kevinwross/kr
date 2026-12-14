@@ -9,10 +9,12 @@
 > KR32 under D-061 / ADR 0079. `krc` now assembles `LL`/`SC`/`FENCE`, lowers
 > `__builtin_ll`/`__builtin_sc`/`__builtin_fence` and the GCC `__atomic_*` surface,
 > supports `_Atomic`/`<stdatomic.h>` and C++ `<atomic>` for 1/2/4/8-byte integers,
-> 4/8-byte floating types and 4-byte pointers, and ships a krc-compatible
-> `kr32/thread.hpp` copied byte-identically into the sysroot. Aggregate `_Atomic`
-> types remain rejected and are tracked as G-221; the original investigation text below
-> is retained as history.
+> 4/8-byte floating types, 4-byte pointers and trivially copyable structs and unions,
+> and ships a krc-compatible `kr32/thread.hpp` copied byte-identically into the sysroot.
+> The amendment also closes G-222..G-224: `std::atomic<long double>`, deleted atomic
+> copy operations, class-qualified `atomic_flag` members, call-result access detection,
+> and the failed-template-instantiation `Type`/`RecordInfo` leak. The original
+> investigation text below is retained as history.
 
 ## 1. Verdict
 

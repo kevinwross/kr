@@ -922,6 +922,34 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
         is_rvalue_reference = true;
     }
 
+    // A conversion operator names a type, and the name may take more than one
+    // token: `operator int`, `operator long double`, `operator T` or
+    // `operator T *`. The declaration and a class template's full
+    // specialization both read the name, so record the whole spelling rather
+    // than the first keyword.
+    const auto append_conversion_type = [&](std::string& name) {
+        bool consumed = false;
+        for (;;) {
+            const bool keyword_type =
+                peek().kind == TokenKind::Keyword &&
+                (is_type_specifier(peek().text) || is_qualifier(peek().text));
+            const bool named_type =
+                peek().kind == TokenKind::Identifier && is_typedef_name(peek().text);
+            if (!keyword_type && !named_type) {
+                break;
+            }
+            name += " " + peek().text;
+            ++position_;
+            consumed = true;
+        }
+        while (check("*")) {
+            name += " *";
+            ++position_;
+            consumed = true;
+        }
+        return consumed;
+    };
+
     std::unique_ptr<AstNode> direct;
     if (peek().kind == TokenKind::Identifier && peek().text == "operator") {
         const auto location = peek().location;
@@ -936,10 +964,8 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
         } else if (peek().kind == TokenKind::Punctuator) {
             name += peek().text;
             ++position_;
-        } else if (peek().kind == TokenKind::Keyword &&
-                   is_type_specifier(peek().text)) {
-            name += " " + peek().text;
-            ++position_;
+        } else {
+            append_conversion_type(name);
         }
         direct = make_ast(AstKind::Declarator, location, std::move(name));
     } else if (peek().kind == TokenKind::Identifier) {
@@ -969,10 +995,8 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
                     } else if (peek().kind == TokenKind::Punctuator) {
                         name += peek().text;
                         ++position_;
-                    } else if (peek().kind == TokenKind::Keyword &&
-                               is_type_specifier(peek().text)) {
-                        name += " " + peek().text;
-                        ++position_;
+                    } else {
+                        append_conversion_type(name);
                     }
                 } else {
                     name += peek().text;
@@ -1054,14 +1078,12 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
         break;
     }
 
-    for (int index = 0; index < pointer_count; ++index) {
-        auto pointer = make_ast(AstKind::PointerDeclarator, direct->location);
-        if (pointer_atomic[static_cast<std::size_t>(index)]) {
-            pointer->labels.emplace_back("_Atomic");
-        }
-        pointer->children.push_back(std::move(direct));
-        direct = std::move(pointer);
-    }
+    // Prefix modifiers wrap the direct declarator in source order: the first
+    // token is the outermost declarator node and the last is the innermost.
+    // `int *&f()` is `*` before `&`, so the AST is Pointer(Reference(f)) and
+    // the reference is the return type's outer wrapper. Wrapping the other way
+    // round put `is_reference` on the inner pointer, which hid the reference
+    // from return-type inspection while still mapping to the same IR type.
     if (is_reference) {
         auto reference = make_ast(AstKind::ReferenceDeclarator, direct->location);
         if (is_rvalue_reference) {
@@ -1069,6 +1091,14 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
         }
         reference->children.push_back(std::move(direct));
         direct = std::move(reference);
+    }
+    for (int index = pointer_count - 1; index >= 0; --index) {
+        auto pointer = make_ast(AstKind::PointerDeclarator, direct->location);
+        if (pointer_atomic[static_cast<std::size_t>(index)]) {
+            pointer->labels.emplace_back("_Atomic");
+        }
+        pointer->children.push_back(std::move(direct));
+        direct = std::move(pointer);
     }
     return direct;
 }
@@ -1098,18 +1128,36 @@ std::unique_ptr<AstNode> Parser::parse_struct_specifier(bool is_union) {
         // from the primary template.
         if (cxx_mode_ && check("<")) {
             ++position_;
-            while (!check(">") && !at_end()) {
-                std::string argument;
-                while (!check(",") && !check(">") && !at_end()) {
-                    argument += peek().text;
+            int depth = 1;
+            std::string argument;
+            while (!at_end() && depth > 0) {
+                if (check("<")) {
+                    ++depth;
+                } else if (check(">")) {
+                    --depth;
+                    if (depth == 0) {
+                        break;
+                    }
+                } else if (check(",") && depth == 1) {
+                    if (!argument.empty()) {
+                        node->labels.push_back("template-arg:" + argument);
+                    }
+                    argument.clear();
                     ++position_;
+                    continue;
                 }
-                if (!argument.empty()) {
-                    node->labels.push_back("template-arg:" + argument);
+                // Join tokens the way the template-id parser does: a
+                // multi-token argument (`long double`, `T *`) is one spelling
+                // with spaces between its tokens, so a specialization written
+                // `struct atomic<long double>` matches `atomic<long double>`.
+                if (!argument.empty() && !(peek().is("...") && depth == 1)) {
+                    argument += " ";
                 }
-                if (!match(",")) {
-                    break;
-                }
+                argument += peek().text;
+                ++position_;
+            }
+            if (!argument.empty()) {
+                node->labels.push_back("template-arg:" + argument);
             }
             expect(">", "after a specialization's argument list");
             node->labels.push_back("specialization");

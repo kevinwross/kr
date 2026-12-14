@@ -212,6 +212,14 @@ inline std::string method_symbol(std::string_view tag, std::string_view name,
     return symbol;
 }
 inline std::string mangle_method(std::string_view tag, std::string_view name) {
+    // The `<atomic>` free helpers (`atomic_flag_test`, `atomic_flag_test_and_set`,
+    // `atomic_flag_clear`) are ordinary functions whose names already say
+    // `atomic_flag_`; the member functions of the same names take a
+    // class-qualified symbol so the two sets cannot collide and neither one's
+    // emission order decides which body a call reaches.
+    if (tag == "atomic_flag") {
+        return std::string(tag) + "__" + std::string(name);
+    }
     if (name.starts_with("operator")) {
         std::string suffix;
         for (const char character : name.substr(8)) {

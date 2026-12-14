@@ -10254,7 +10254,7 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         DEPENDS krc_asm_kr32_atomics)
 endif()
 
-foreach(atomic_fixture atomic_builtins atomic_llsc_loop atomic_qualifiers atomic_header atomic_pointer atomic_llong atomic_wide_builtins atomic_float atomic_wide_live)
+foreach(atomic_fixture atomic_builtins atomic_llsc_loop atomic_qualifiers atomic_header atomic_pointer atomic_llong atomic_wide_builtins atomic_float atomic_wide_live atomic_aggregate)
     add_test(NAME krc_link_${atomic_fixture}_kr32
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -10298,7 +10298,7 @@ foreach(atomic_fixture atomic_syscall_compile)
     endif()
 endforeach()
 
-foreach(atomic_fixture cxx_atomic kr32_thread atomic_reference)
+foreach(atomic_fixture cxx_atomic cxx_atomic_aggregate cxx_atomic_long_double kr32_thread atomic_reference)
     add_test(NAME krc_link_${atomic_fixture}_kr32
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -10319,3 +10319,57 @@ foreach(atomic_fixture cxx_atomic kr32_thread atomic_reference)
             DEPENDS krc_link_${atomic_fixture}_kr32)
     endif()
 endforeach()
+
+# The aggregate atomic surface's rejections. Copy construction and copy
+# assignment of std::atomic are deleted for scalar and aggregate instances (the
+# copy is selected over the value constructor/assignment by exact type match);
+# a fetch operation has no meaning for an aggregate representation; and a
+# non-trivially-copyable record is not an atomic value type. The last fixture
+# also pins G-224: it instantiates std::atomic<Owned> inside a function, and the
+# failed instance's Type/RecordInfo graph is released at teardown (the
+# sanitize suite runs this compiler under ASan and would report the leak).
+add_test(NAME krc_cxx_atomic_copy_ctor_deleted
+    COMMAND ${CMAKE_COMMAND}
+            -DEXE=$<TARGET_FILE:krc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_copy_ctor_deleted.cpp
+            "-DEXPECT=call to deleted constructor 'atomic__int::atomic__int'"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+add_test(NAME krc_cxx_atomic_aggregate_copy_ctor_deleted
+    COMMAND ${CMAKE_COMMAND}
+            -DEXE=$<TARGET_FILE:krc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_aggregate_copy_ctor_deleted.cpp
+            "-DEXPECT=call to deleted constructor 'atomic__Pair::atomic__Pair'"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+# Copy assignment is diagnosed by code generation, which is why these checks
+# compile to objects.
+add_test(NAME krc_cxx_atomic_copy_assign_deleted
+    COMMAND ${CMAKE_COMMAND}
+            -DEXE=$<TARGET_FILE:krc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_copy_assign_deleted.cpp
+            -DOBJECT=${KRC_TEST_OUTPUT_DIR}/atomic_copy_assign_deleted.kro
+            "-DEXPECT=call to deleted assignment operator 'atomic__int::operator='"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+add_test(NAME krc_cxx_atomic_aggregate_copy_assign_deleted
+    COMMAND ${CMAKE_COMMAND}
+            -DEXE=$<TARGET_FILE:krc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_aggregate_copy_assign_deleted.cpp
+            -DOBJECT=${KRC_TEST_OUTPUT_DIR}/atomic_aggregate_copy_assign_deleted.kro
+            "-DEXPECT=call to deleted assignment operator 'atomic__Pair::operator='"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+add_test(NAME krc_c_atomic_aggregate_fetch_rejected
+    COMMAND ${CMAKE_COMMAND}
+            -DEXE=$<TARGET_FILE:krc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_aggregate_fetch.c
+            "-DEXPECT=atomic fetch builtin '__atomic_fetch_add' requires an integer, floating or pointer pointee"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+add_test(NAME krc_cxx_atomic_nontrivial_aggregate_rejected
+    COMMAND ${CMAKE_COMMAND}
+            -DEXE=$<TARGET_FILE:krc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_nontrivial_aggregate.cpp
+            "-DEXPECT=atomic builtin '__atomic_load_n' does not support 'struct Owned'"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)

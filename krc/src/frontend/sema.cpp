@@ -197,11 +197,19 @@ Sema::Sema(DiagnosticEngine& diagnostics, const target::TargetProfile& profile,
 }
 
 Sema::~Sema() {
-    // Record members can point back to their own record type. Break those
-    // shared_ptr cycles once the Sema (and all types it owns) is being dropped.
+    // Record members and methods point back to their own record type: a member
+    // `Node *next` names Node through its pointer element, and every method's
+    // `this` parameter names the record. Break those shared_ptr cycles once the
+    // Sema (and all types it owns) is being dropped. break_cycles() normally
+    // clears the method types when code generation finishes; doing it here too
+    // covers a record whose tag was declared in a scope that has since been
+    // popped (a function-local failed template instantiation), which the live
+    // scopes can no longer reach.
     for (const auto& weak : record_infos_) {
         if (auto record = weak.lock()) {
             record->members.clear();
+            record->methods.clear();
+            record->base.reset();
         }
     }
 }
@@ -252,11 +260,70 @@ TypePtr Sema::qualify(TypePtr type, bool is_const, bool is_volatile,
     return qualified;
 }
 
+namespace {
+
+// A record is trivially copyable when it declares no destructor, copy/move
+// constructor or assignment operator of its own and every base and member is
+// trivially copyable. krc records only user-declared special members, so the
+// absence of those declarations is the test; a defaulted member is treated as
+// declared (stricter, never more permissive). Aggregate atomics copy bytes, so
+// only trivially copyable records have a representation that may be exchanged.
+bool record_is_trivially_copyable(const RecordInfo& record) {
+    if (!record.complete) {
+        return false;
+    }
+    for (const auto& method : record.methods) {
+        if (method.name == "~" + record.tag) {
+            return false;
+        }
+        if (method.name == record.tag ||
+            method.name.rfind(record.tag + "#", 0) == 0) {
+            if (method.type && method.type->kind == TypeKind::Function &&
+                method.type->parameters.size() == 1 && method.type->parameters[0] &&
+                method.type->parameters[0]->is_reference &&
+                method.type->parameters[0]->element &&
+                method.type->parameters[0]->element->kind == TypeKind::Record) {
+                return false;
+            }
+        }
+        if (method.name == "operator=" ||
+            method.name.rfind("operator=#", 0) == 0) {
+            return false;
+        }
+    }
+    if (record.base && record.base->kind == TypeKind::Record &&
+        record.base->record && !record_is_trivially_copyable(*record.base->record)) {
+        return false;
+    }
+    for (const auto& member : record.members) {
+        if (!member.type) {
+            continue;
+        }
+        const Type* element = nullptr;
+        if (member.type->kind == TypeKind::Record) {
+            element = member.type.get();
+        } else if (member.type->kind == TypeKind::Array) {
+            element = member.type->element.get();
+        }
+        if (element && element->kind == TypeKind::Record && element->record &&
+            !record_is_trivially_copyable(*element->record)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 bool Sema::is_supported_atomic_type(const Type& type) const {
     if (type.kind == TypeKind::Pointer) {
         return true;
     }
     switch (type.kind) {
+    case TypeKind::Record:
+        // `_Atomic struct`/`union` and a C++ template's aggregate value type:
+        // the object is copied as a byte image under the runtime hash lock.
+        return type.record && record_is_trivially_copyable(*type.record);
     case TypeKind::Bool:
     case TypeKind::Char:
     case TypeKind::Short:
@@ -821,7 +888,7 @@ TypePtr Sema::base_type_from_specifiers(const AstNode& specifiers, bool& is_type
     if (is_atomic && base && !is_supported_atomic_type(*base)) {
         error(specifiers.location,
               "'_Atomic' requires a 1-, 2-, 4- or 8-byte integer, a 4- or 8-byte "
-              "floating type, or a pointer; '" +
+              "floating type, a pointer, or a trivially copyable struct or union; '" +
                   type_name(*base) + "' is not supported");
     }
     if (is_const || is_volatile || is_atomic) {
@@ -1442,7 +1509,8 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
                 } else if (type && !is_supported_atomic_type(*type)) {
                     error(node.location,
                           "'_Atomic' requires a 1-, 2-, 4- or 8-byte integer, a 4- or "
-                          "8-byte floating type, or a pointer");
+                          "8-byte floating type, a pointer, or a trivially copyable "
+                          "struct or union");
                 } else {
                     type = qualify(std::move(type), false, false, true);
                 }
@@ -1521,17 +1589,46 @@ TypePtr Sema::build_declarator_type(const AstNode& declarator, TypePtr base) {
     std::vector<const AstNode*> operations;
     std::string name;
     collect_declarator(declarator, operations, name);
-    return apply_declarator_operations(operations, std::move(base));
+    return adjust_conversion_return_type(
+        apply_declarator_operations(operations, std::move(base)), name);
+}
+
+TypePtr Sema::adjust_conversion_return_type(TypePtr type, const std::string& name) {
+    if (!type || type->kind != TypeKind::Function || !type->return_type ||
+        type->return_type->kind != TypeKind::Void) {
+        return type;
+    }
+    // An out-of-line definition spells the class before the operator:
+    // `Box<T>::operator T`. `operator+` (no space) is a symbol operator, not
+    // a conversion.
+    auto conversion_name = name;
+    const auto separator = conversion_name.rfind("::");
+    if (separator != std::string::npos) {
+        conversion_name = conversion_name.substr(separator + 2);
+    }
+    if (conversion_name.rfind("operator ", 0) != 0) {
+        return type;
+    }
+    const auto conversion = template_argument_type(conversion_name.substr(9));
+    if (!conversion) {
+        return type;
+    }
+    auto adjusted = std::make_shared<Type>(*type);
+    adjusted->return_type = conversion;
+    return adjusted;
 }
 
 void Sema::break_cycles() {
-    for (auto& scope : scopes_) {
-        for (auto& [name, symbol] : scope.tags) {
-            static_cast<void>(name);
-            if (!symbol.type || !symbol.type->record) {
-                continue;
-            }
-            for (auto& method : symbol.type->record->methods) {
+    // A record's methods hold function types that name the record back through
+    // their `this` parameter and value returns. Walk every record that is still
+    // alive, not only the tags in the scopes: a record declared in a function
+    // or block scope (a local template instantiation, and the failed
+    // instantiation that never became usable) has no surviving tag symbol once
+    // that scope is popped, but its record and method types are still linked in
+    // a cycle that would otherwise leak.
+    for (const auto& weak : record_infos_) {
+        if (auto record = weak.lock()) {
+            for (auto& method : record->methods) {
                 method.type.reset();
             }
         }
@@ -1705,6 +1802,49 @@ std::string template_type_tag(const TypePtr& type) {
         return "function";
     }
     return "unknown";
+}
+
+// The source spelling of a type, so a conversion operator written against a
+// template parameter (`operator T`) can be renamed to the bound type
+// (`operator int`, `operator long double`, `operator Pair *`). The spelling is
+// one the parser's type-name path resolves again.
+std::string template_type_spelling(const TypePtr& type) {
+    if (!type) {
+        return "void";
+    }
+    switch (type->kind) {
+    case TypeKind::Void:
+        return "void";
+    case TypeKind::Bool:
+        return "bool";
+    case TypeKind::Char:
+        return type->is_unsigned ? "unsigned char" : "char";
+    case TypeKind::Short:
+        return type->is_unsigned ? "unsigned short" : "short";
+    case TypeKind::Int:
+        return type->is_unsigned ? "unsigned int" : "int";
+    case TypeKind::Long:
+        return type->is_unsigned ? "unsigned long" : "long";
+    case TypeKind::LongLong:
+        return type->is_unsigned ? "unsigned long long" : "long long";
+    case TypeKind::Float:
+        return "float";
+    case TypeKind::Double:
+        return "double";
+    case TypeKind::LongDouble:
+        return "long double";
+    case TypeKind::Pointer:
+        return template_type_spelling(type->element) + " *";
+    case TypeKind::Record:
+        return type->record ? type->record->tag : "record";
+    case TypeKind::Enum:
+        return type->enum_info ? type->enum_info->tag : "enum";
+    case TypeKind::Array:
+        return template_type_spelling(type->element) + " *";
+    case TypeKind::Function:
+        return "void *";
+    }
+    return "int";
 }
 
 // True when the declarator wraps its named type in a pointer or reference.
@@ -2029,44 +2169,187 @@ TypePtr Sema::instantiate_class_template(const std::string& tag,
     // parameters fit the argument list: Tuple<T, Rest...> fixes one, so it takes
     // every arity of at least one and the primary keeps the empty case. That is the
     // whole ordering this slice supports -- argument count, not a partial order.
+    // A specialization whose arguments spell a pattern (`atomic<T*>`) matches
+    // structurally instead: its parameter binds to the pointer's pointee, not to
+    // the whole pointer argument.
+    const auto spelled_arguments_of = [](const TemplateInfo& info) {
+        std::vector<std::string> spelled;
+        if (!info.definition) {
+            return spelled;
+        }
+        constexpr std::string_view prefix = "template-arg:";
+        for (const auto& label : info.definition->labels) {
+            if (label.rfind(prefix, 0) == 0) {
+                spelled.push_back(label.substr(prefix.size()));
+            }
+        }
+        if (spelled.empty() && !info.definition->children.empty() &&
+            info.definition->children.front()) {
+            for (const auto& label : info.definition->children.front()->labels) {
+                if (label.rfind(prefix, 0) == 0) {
+                    spelled.push_back(label.substr(prefix.size()));
+                }
+            }
+        }
+        return spelled;
+    };
+    const auto normalized_argument = [](std::string text) {
+        std::string result;
+        for (const char character : text) {
+            if (character != ' ' && character != '\t') {
+                result += character;
+            }
+        }
+        return result;
+    };
+    const auto is_template_parameter = [](const std::vector<std::string>& parameters,
+                                          const std::string& name) {
+        return std::find(parameters.begin(), parameters.end(), name) != parameters.end();
+    };
+    // A full specialization matches by the types its arguments resolve to, so
+    // `atomic<size_t>` reaches the `atomic<unsigned long>` specialization and
+    // `atomic<long double>` matches a specialization written with the same two
+    // words. Value arguments compare by their spelling.
+    const auto same_specialization_argument = [&](const std::string& left,
+                                                  const std::string& right) {
+        if (left == right) {
+            return true;
+        }
+        const auto left_type = template_argument_type(left);
+        const auto right_type = template_argument_type(right);
+        return left_type && right_type && same_declared_type(left_type, right_type);
+    };
+    const auto match_class_pattern = [&](const TemplateInfo& candidate,
+                                         std::unordered_map<std::string, TypePtr>& found) {
+        const auto spelled = spelled_arguments_of(candidate);
+        if (spelled.empty() || spelled.size() != arguments.size()) {
+            return false;
+        }
+        found.clear();
+        for (std::size_t index = 0; index < spelled.size(); ++index) {
+            const auto pattern = normalized_argument(spelled[index]);
+            const auto argument_type = template_argument_type(arguments[index]);
+            if (pattern.empty() || !argument_type) {
+                return false;
+            }
+            std::size_t stars = 0;
+            while (stars < pattern.size() &&
+                   pattern[pattern.size() - 1 - stars] == '*') {
+                ++stars;
+            }
+            if (stars > 0) {
+                const auto name = pattern.substr(0, pattern.size() - stars);
+                if (!is_template_parameter(candidate.parameters, name)) {
+                    return false;
+                }
+                auto bound = argument_type;
+                for (std::size_t level = 0; level < stars; ++level) {
+                    if (!bound || bound->kind != TypeKind::Pointer || !bound->element) {
+                        return false;
+                    }
+                    bound = bound->element;
+                }
+                if (const auto existing = found.find(name); existing != found.end()) {
+                    if (!same_declared_type(existing->second, bound)) {
+                        return false;
+                    }
+                } else {
+                    found.emplace(name, bound);
+                }
+                continue;
+            }
+            if (is_template_parameter(candidate.parameters, pattern)) {
+                if (const auto existing = found.find(pattern); existing != found.end()) {
+                    if (!same_declared_type(existing->second, argument_type)) {
+                        return false;
+                    }
+                } else {
+                    found.emplace(pattern, argument_type);
+                }
+                continue;
+            }
+            const auto concrete = template_argument_type(pattern);
+            if (!concrete || !same_declared_type(concrete, argument_type)) {
+                return false;
+            }
+        }
+        for (const auto& parameter : candidate.parameters) {
+            if (candidate.value_parameters.count(parameter) != 0) {
+                continue;
+            }
+            if (!found.contains(parameter)) {
+                return false;
+            }
+        }
+        return true;
+    };
     const TemplateInfo* selected = &pattern->second;
+    std::unordered_map<std::string, TypePtr> pattern_bindings;
+    bool pattern_matched = false;
     if (const auto found = specializations_.find(tag);
         found != specializations_.end()) {
         for (const auto& candidate : found->second) {
             if (candidate.parameters.empty()) {
-                std::vector<std::string> spelled;
-                if (candidate.definition) {
-                    constexpr std::string_view prefix = "template-arg:";
-                    for (const auto& label : candidate.definition->labels) {
-                        if (label.rfind(prefix, 0) == 0) {
-                            spelled.push_back(label.substr(prefix.size()));
+                const auto spelled = spelled_arguments_of(candidate);
+                if (!spelled.empty() && spelled.size() == arguments.size()) {
+                    bool same = true;
+                    for (std::size_t index = 0; index < spelled.size(); ++index) {
+                        if (!same_specialization_argument(spelled[index], arguments[index])) {
+                            same = false;
+                            break;
                         }
                     }
-                }
-                if (!spelled.empty() && spelled == arguments) {
-                    selected = &candidate;
-                    break;
+                    if (same) {
+                        selected = &candidate;
+                        break;
+                    }
                 }
                 continue;
             }
             const auto pack =
                 pack_parameter_index(candidate.parameters, candidate.definition);
-            // The pack absorbs whatever the fixed parameters leave, which may be
-            // nothing: `Tup<char>` matches `Tup<T, Rest...>` with an empty Rest, so
-            // arity equal to the fixed count belongs to the specialization. Asking
-            // for one argument per pack instead gave that arity to the primary, whose
-            // members differ -- which is why `Tup<int, char>::tail` had no size.
-            const bool matches =
-                pack != candidate.parameters.size()
-                    ? arguments.size() >= pack
-                    : arguments.size() == candidate.parameters.size();
-            if (matches) {
+            if (pack != candidate.parameters.size()) {
+                // The pack absorbs whatever the fixed parameters leave, which may
+                // be nothing: `Tup<char>` matches `Tup<T, Rest...>` with an empty
+                // Rest, so arity equal to the fixed count belongs to the
+                // specialization. Asking for one argument per pack instead gave
+                // that arity to the primary, whose members differ -- which is why
+                // `Tup<int, char>::tail` had no size.
+                if (arguments.size() >= pack) {
+                    selected = &candidate;
+                    break;
+                }
+                continue;
+            }
+            // No pack: a plain parameter list matches by arity (a redundant
+            // partial specialization), while spelled patterns match structurally.
+            const auto spelled = spelled_arguments_of(candidate);
+            bool plain_parameters = !spelled.empty();
+            for (const auto& spelling : spelled) {
+                if (!is_template_parameter(candidate.parameters,
+                                           normalized_argument(spelling))) {
+                    plain_parameters = false;
+                    break;
+                }
+            }
+            if (!plain_parameters) {
+                std::unordered_map<std::string, TypePtr> matched;
+                if (match_class_pattern(candidate, matched)) {
+                    selected = &candidate;
+                    pattern_bindings = std::move(matched);
+                    pattern_matched = true;
+                    break;
+                }
+                continue;
+            }
+            if (arguments.size() == candidate.parameters.size()) {
                 selected = &candidate;
                 break;
             }
         }
     }
     const TemplateInfo& pattern_info = *selected;
+    const bool pattern_specialization = pattern_matched && !pattern_info.parameters.empty();
     std::unordered_map<std::string, TypePtr> bindings;
     std::unordered_map<std::string, long long> value_bindings;
     // A pack's arity, keyed by the pack's name, so the instance's signature can
@@ -2078,8 +2361,11 @@ TypePtr Sema::instantiate_class_template(const std::string& tag,
     // records on the pattern's specifier.
     const auto pack_index =
         pack_parameter_index(pattern_info.parameters, pattern_info.definition);
-    if (!pattern_info.parameters.empty() &&
-        pack_index == pattern_info.parameters.size()) {
+    if (pattern_specialization) {
+        // The pattern already supplied every binding; the parameter count need
+        // not equal the argument count because a pattern may fix a concrete type.
+    } else if (!pattern_info.parameters.empty() &&
+               pack_index == pattern_info.parameters.size()) {
         if (arguments.size() != pattern_info.parameters.size()) {
             return nullptr;
         }
@@ -2103,12 +2389,32 @@ TypePtr Sema::instantiate_class_template(const std::string& tag,
     // positions, so an instance built with one records nothing.
     std::vector<TypePtr> argument_types;
     bool has_value_argument = false;
+    if (pattern_specialization) {
+        // A pattern specialization's parameters were bound from the pattern
+        // (`T*` binds T to the pointee), not positionally from the arguments.
+        bindings = std::move(pattern_bindings);
+        std::vector<TypePtr> resolved;
+        bool all_types = true;
+        for (const auto& argument : arguments) {
+            auto type = template_argument_type(argument);
+            if (!type) {
+                all_types = false;
+                break;
+            }
+            resolved.push_back(std::move(type));
+        }
+        if (all_types) {
+            argument_types = std::move(resolved);
+        }
+    }
     // A specialization binds no parameters: it names its arguments in its specifier and
     // its body is used verbatim. This loop walks the arguments and indexes the parameter
     // list at the same position, so entering it with no parameters indexed
     // `parameters[0]` out of range and crashed the compiler.
     for (std::size_t index = 0;
-         index < arguments.size() && !pattern_info.parameters.empty(); ++index) {
+         index < arguments.size() && !pattern_info.parameters.empty() &&
+         !pattern_specialization;
+         ++index) {
         if (pack_index != pattern_info.parameters.size() && index >= pack_index) {
             // Every remaining argument belongs to the pack. Each element is bound
             // under its own name so a body can refer to them without expanding the
@@ -2189,13 +2495,31 @@ TypePtr Sema::instantiate_class_template(const std::string& tag,
     // The cache is keyed by the instance's tag, not the spelled arguments: a
     // reference through a template parameter (Box<T>) and one through the
     // type (Box<int>) name the same instance.
+    // The instance's tag names the types the arguments resolve to, so a
+    // typedef spelling and the type it aliases share one instance
+    // (`atomic<size_t>` and `atomic<unsigned long>`) and a multi-word
+    // specialization (`atomic<long double>`) gets an assembler-safe tag.
+    const auto specialization_argument_tag = [&](const std::string& argument) {
+        if (const auto type = template_argument_type(argument)) {
+            return template_type_tag(type);
+        }
+        std::string raw;
+        for (const char character : argument) {
+            raw += (std::isalnum(static_cast<unsigned char>(character)) ||
+                    character == '_')
+                       ? character
+                       : '_';
+        }
+        return raw;
+    };
     auto instance_tag =
         class_instance_tag(tag, pattern_info.parameters, bindings, value_bindings,
                           pack_arities);
-    if (pattern_info.parameters.empty() && !arguments.empty()) {
+    if ((pattern_info.parameters.empty() || pattern_specialization) &&
+        !arguments.empty()) {
         instance_tag = tag;
         for (const auto& argument : arguments) {
-            instance_tag += "__" + argument;
+            instance_tag += "__" + specialization_argument_tag(argument);
         }
     }
     if (!has_value_argument) {
@@ -2244,6 +2568,29 @@ TypePtr Sema::instantiate_class_template(const std::string& tag,
             named->text = instance_tag;
         } else if (named->text == "~" + tag) {
             named->text = "~" + instance_tag;
+        } else if (named->text.rfind("operator ", 0) == 0) {
+            // A conversion operator names its target through a parameter
+            // (`operator T`); give the instance the concrete spelling so code
+            // generation can recover the target type from the name.
+            std::string rewritten = "operator";
+            std::string current;
+            const auto tokens = named->text.substr(9);
+            for (std::size_t index = 0; index <= tokens.size(); ++index) {
+                const char character = index < tokens.size() ? tokens[index] : ' ';
+                if (character == ' ' || character == '\t') {
+                    if (!current.empty()) {
+                        const auto binding = bindings.find(current);
+                        rewritten += " " +
+                                     (binding != bindings.end() && binding->second
+                                          ? template_type_spelling(binding->second)
+                                          : current);
+                        current.clear();
+                    }
+                    continue;
+                }
+                current += character;
+            }
+            named->text = rewritten;
         }
     }
     // A member whose signature carries the pack takes one parameter per element, and
@@ -3253,62 +3600,24 @@ void Sema::analyze_declaration(const AstNode& declaration) {
         if (has_initializer) {
             if (init->children[1] &&
                 init->children[1]->kind == AstKind::ExpressionStatement) {
-                // `T x(a, b)` calls the constructor whose arity matches, so a
-                // deleted one of that arity is refused here. One arity can hold
-                // several constructors, so the argument's shape narrows it:
-                // `unique_ptr<T> p(new T)` passes a fresh allocation and
-                // `T y(static_cast<T&&>(x))` an rvalue, and neither is the
-                // deleted copy constructor of the same arity. The argument is
-                // classified by its node kind only, because analysing it here
-                // re-enters declaration analysis.
-                const auto& arguments = init->children[1]->children;
-                bool selects_the_record = true;
-                bool argument_rvalue = false;
-                if (arguments.size() == 1 && arguments.front()) {
-                    const auto* argument = arguments.front().get();
-                    if (argument->kind == AstKind::UnaryExpression &&
-                        (argument->text == "new" || argument->text == "&")) {
-                        selects_the_record = false;
-                    } else if (argument->kind == AstKind::CastExpression &&
-                               argument->children.size() > 1 &&
-                               argument->children[0]) {
-                        const auto cast_type =
-                            type_from_type_name(*argument->children[0]);
-                        argument_rvalue =
-                            cast_type && cast_type->is_rvalue_reference;
+                // `T x(a, b)` calls one of the record's constructors, so a
+                // deleted one is refused only when the argument list selects it.
+                std::vector<const AstNode*> arguments;
+                for (const auto& argument : init->children[1]->children) {
+                    if (argument) {
+                        arguments.push_back(argument.get());
                     }
                 }
-                if (selects_the_record && type && type->kind == TypeKind::Record &&
-                    type->record) {
-                    const auto key = type->record->tag + "#" +
-                                     std::to_string(arguments.size());
-                    for (const auto& constructor : type->record->methods) {
-                        if (constructor.name != key || !constructor.is_deleted) {
-                            continue;
-                        }
-                        // A deleted move constructor is chosen for an rvalue and
-                        // a deleted copy constructor for an lvalue. The recorded
-                        // type carries the parameter, so the categories must
-                        // agree before this is the constructor being called.
-                        const auto& parameters = constructor.type
-                                                     ? constructor.type->parameters
-                                                     : std::vector<TypePtr>{};
-                        const TypePtr* reference_parameter = nullptr;
-                        for (const auto& parameter : parameters) {
-                            if (parameter && parameter->is_reference) {
-                                reference_parameter = &parameter;
-                                break;
-                            }
-                        }
-                        // A deleted constructor whose type was not recorded
-                        // is treated as a copy, which is what = delete on a
-                        // reference parameter nearly always is.
-                        const bool parameter_rvalue =
-                            reference_parameter != nullptr &&
-                            (*reference_parameter)->is_rvalue_reference;
-                        if (parameter_rvalue != argument_rvalue) {
-                            continue;
-                        }
+                if (type && type->kind == TypeKind::Record && type->record) {
+                    // Rank the record's constructors against the argument list:
+                    // a deleted one is reported only when it is the selected
+                    // constructor, so `unique_ptr<T> p(new T)`,
+                    // `T y(static_cast<T&&>(x))` and `C c(5)` beside a deleted
+                    // copy constructor are not refused. An argument whose type
+                    // the syntax does not name leaves the choice unresolved.
+                    const auto choice = choose_constructor(*type->record, arguments);
+                    if (choice.resolved && choice.method &&
+                        choice.method->is_deleted) {
                         error(declarator->location,
                               "call to deleted constructor '" +
                                   type->record->tag + "::" + type->record->tag + "'");
@@ -3336,14 +3645,36 @@ void Sema::analyze_declaration(const AstNode& declaration) {
                                       type->record &&
                                       (scalar_initializer || list_initializer);
                 if (converts) {
-                    const auto key = type->record->tag + "#1";
-                    for (const auto& constructor : type->record->methods) {
-                        if (constructor.name == key && constructor.is_deleted) {
+                    // The initializer converts into the record through a
+                    // constructor; report a deleted or explicit one only when
+                    // the argument list actually selects it. A literal beside a
+                    // deleted copy constructor selects the value constructor,
+                    // and a record beside a deleted copy constructor selects
+                    // the copy constructor.
+                    std::vector<const AstNode*> arguments;
+                    const auto* initializer = init->children[1].get();
+                    if (initializer->kind == AstKind::InitializerList) {
+                        for (const auto& element : initializer->children) {
+                            if (!element) {
+                                continue;
+                            }
+                            const auto* value = element.get();
+                            if (value->kind == AstKind::DesignatedInitializer &&
+                                !value->children.empty()) {
+                                value = value->children.back().get();
+                            }
+                            arguments.push_back(value);
+                        }
+                    } else {
+                        arguments.push_back(initializer);
+                    }
+                    const auto choice = choose_constructor(*type->record, arguments);
+                    if (choice.resolved && choice.method) {
+                        if (choice.method->is_deleted) {
                             error(declarator->location,
                                   "call to deleted constructor '" + type->record->tag +
                                       "::" + type->record->tag + "'");
-                        }
-                        if (constructor.name == key + ":explicit") {
+                        } else if (choice.method->name.ends_with(":explicit")) {
                             error(declarator->location,
                                   "constructor '" + type->record->tag + "::" +
                                       type->record->tag +
@@ -4059,6 +4390,34 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter) co
         if (is_integer(*from)) {
             return 3;
         }
+        if (from->kind == TypeKind::Record) {
+            // A record with a conversion operator to a pointer: `int* p =
+            // std::atomic<int*>`. The conversion is user-defined, so rank 4.
+            for (const auto* record = from->record.get(); record != nullptr;
+                 record = record->base && record->base->record
+                              ? record->base->record.get()
+                              : nullptr) {
+                for (const auto& method : record->methods) {
+                    if (method.name.rfind("operator ", 0) != 0 || !method.type ||
+                        method.type->kind != TypeKind::Function ||
+                        !method.type->return_type ||
+                        method.type->return_type->kind != TypeKind::Pointer) {
+                        continue;
+                    }
+                    const auto& result = method.type->return_type;
+                    const auto& want = to->element;
+                    if (!result->element || !want) {
+                        continue;
+                    }
+                    if (same_declared_type(without_top_qualifiers(result->element),
+                                           without_top_qualifiers(want)) ||
+                        result->element->kind == TypeKind::Void ||
+                        want->kind == TypeKind::Void) {
+                        return 4;
+                    }
+                }
+            }
+        }
         return std::nullopt;
     }
     if (to->kind == TypeKind::Record) {
@@ -4083,20 +4442,40 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter) co
         return std::nullopt;
     }
     if (from->kind == TypeKind::Record) {
-        // A record converts to a scalar through a matching conversion operator;
-        // that is the user-defined rank and must lose to an exact match.
-        const auto wanted = to->kind == TypeKind::Bool
-                                ? "operator bool"
-                                : is_integer(*to) ? "operator int"
-                                                  : (to->kind == TypeKind::Float
-                                                         ? "operator float"
-                                                         : "operator double");
+        // A record converts to a scalar through a conversion operator whose
+        // result is the target type or a type that converts to it; that is the
+        // user-defined rank and must lose to an exact match. The operator is
+        // identified by the return type its declaration was given, not by a
+        // spelling, so `operator long double` and a template instance's
+        // `operator T` both match.
+        const auto compatible = [&](const TypePtr& result) {
+            if (!result) {
+                return false;
+            }
+            if (same_declared_type(result, to)) {
+                return true;
+            }
+            if (to->kind == TypeKind::Bool) {
+                return is_integer(*result);
+            }
+            if (is_integer(*to)) {
+                return is_integer(*result);
+            }
+            if (is_arithmetic(*to)) {
+                return is_arithmetic(*result);
+            }
+            return false;
+        };
         for (const auto* record = from->record.get(); record != nullptr;
              record = record->base && record->base->record
                           ? record->base->record.get()
                           : nullptr) {
             for (const auto& method : record->methods) {
-                if (method.name == wanted) {
+                if (method.name.rfind("operator ", 0) != 0 || !method.type ||
+                    method.type->kind != TypeKind::Function) {
+                    continue;
+                }
+                if (compatible(method.type->return_type)) {
                     return 4;
                 }
             }
@@ -4305,6 +4684,218 @@ TypePtr Sema::resolve_member_operator(const AstNode& expression, TypePtr object,
     return nullptr;
 }
 
+TypePtr Sema::argument_type(const AstNode& argument) {
+    switch (argument.kind) {
+    case AstKind::IntegerLiteral: {
+        const auto& text = argument.text;
+        const bool unsigned_suffix = text.find('u') != std::string::npos ||
+                                     text.find('U') != std::string::npos;
+        const bool long_long_suffix =
+            text.size() >= 2 &&
+            (text.compare(text.size() - 2, 2, "LL") == 0 ||
+             text.compare(text.size() - 2, 2, "ll") == 0);
+        const bool long_suffix =
+            !long_long_suffix && !text.empty() &&
+            (text.back() == 'l' || text.back() == 'L');
+        if (long_long_suffix) {
+            return make_builtin(TypeKind::LongLong, unsigned_suffix);
+        }
+        if (long_suffix) {
+            return make_builtin(TypeKind::Long, unsigned_suffix);
+        }
+        return make_builtin(TypeKind::Int, unsigned_suffix);
+    }
+    case AstKind::FloatLiteral: {
+        const bool is_float = !argument.text.empty() &&
+                              (argument.text.back() == 'f' ||
+                               argument.text.back() == 'F');
+        return is_float ? float_type_ : double_type_;
+    }
+    case AstKind::CharLiteral:
+        return int_type_;
+    case AstKind::StringLiteral:
+        return pointer_to(char_type_);
+    case AstKind::Identifier: {
+        if (argument.text == "this") {
+            return nullptr;
+        }
+        if (auto* symbol = lookup_ordinary(argument.text);
+            symbol != nullptr &&
+            (symbol->kind == SymbolKind::Variable ||
+             symbol->kind == SymbolKind::Function)) {
+            return symbol->type;
+        }
+        return nullptr;
+    }
+    case AstKind::CastExpression: {
+        if (!argument.children.empty() && argument.children.front()) {
+            return analyze_type_name(*argument.children.front());
+        }
+        return nullptr;
+    }
+    case AstKind::UnaryExpression: {
+        if (argument.children.empty() || !argument.children.front()) {
+            return nullptr;
+        }
+        if (argument.text == "&") {
+            const auto inner = argument_type(*argument.children.front());
+            return inner ? pointer_to(inner) : nullptr;
+        }
+        if (argument.text == "*") {
+            auto inner = decay(argument_type(*argument.children.front()));
+            return inner && inner->kind == TypeKind::Pointer ? inner->element : nullptr;
+        }
+        if (argument.text == "+" || argument.text == "-" || argument.text == "~") {
+            return argument_type(*argument.children.front());
+        }
+        if (argument.text == "!") {
+            return bool_type_;
+        }
+        return nullptr;
+    }
+    case AstKind::CallExpression: {
+        if (argument.children.empty() || !argument.children.front()) {
+            return nullptr;
+        }
+        const auto& callee = *argument.children.front();
+        if (callee.kind != AstKind::Identifier) {
+            return nullptr;
+        }
+        const auto& name = callee.text;
+        if (name == "std::move" || name == "move" || name == "std::forward" ||
+            name == "forward") {
+            if (argument.children.size() > 1 && argument.children[1] &&
+                !argument.children[1]->children.empty() &&
+                argument.children[1]->children.front()) {
+                return argument_type(*argument.children[1]->children.front());
+            }
+            return nullptr;
+        }
+        if (auto* symbol = lookup_ordinary(name); symbol != nullptr) {
+            if (symbol->kind == SymbolKind::Function && symbol->type &&
+                symbol->type->kind == TypeKind::Function) {
+                return symbol->type->return_type;
+            }
+            if (symbol->kind == SymbolKind::Variable && symbol->type) {
+                auto type = symbol->type;
+                while (type && type->is_reference && type->element) {
+                    type = type->element;
+                }
+                if (type && type->kind == TypeKind::Pointer && type->element &&
+                    type->element->kind == TypeKind::Function) {
+                    return type->element->return_type;
+                }
+            }
+        }
+        return nullptr;
+    }
+    default:
+        return nullptr;
+    }
+}
+
+bool Sema::argument_is_rvalue(const AstNode& argument) {
+    if (argument.kind == AstKind::CastExpression &&
+        argument.children.size() > 1 && argument.children.front()) {
+        const auto target = type_from_type_name(*argument.children.front());
+        return target && target->is_rvalue_reference;
+    }
+    if (argument.kind == AstKind::CallExpression && !argument.children.empty() &&
+        argument.children.front() &&
+        argument.children.front()->kind == AstKind::Identifier) {
+        const auto& name = argument.children.front()->text;
+        return name == "std::move" || name == "move" || name == "std::forward" ||
+               name == "forward";
+    }
+    return false;
+}
+
+Sema::ConstructorChoice Sema::choose_constructor(
+    const RecordInfo& record, const std::vector<const AstNode*>& arguments) {
+    ConstructorChoice choice;
+    if (record.methods.empty()) {
+        return choice;
+    }
+    struct Candidate {
+        const RecordMethod* method;
+        int rank;
+        int preference;
+    };
+    std::vector<Candidate> candidates;
+    for (const auto& method : record.methods) {
+        if (!method.type || method.type->kind != TypeKind::Function) {
+            continue;
+        }
+        const bool is_constructor =
+            method.name == record.tag ||
+            method.name.rfind(record.tag + "#", 0) == 0;
+        if (!is_constructor ||
+            method.type->parameters.size() != arguments.size()) {
+            continue;
+        }
+        int rank = 0;
+        int preference = 0;
+        bool viable = true;
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            const auto& parameter = method.type->parameters[index];
+            if (!parameter) {
+                viable = false;
+                break;
+            }
+            if (!arguments[index]) {
+                continue;
+            }
+            const auto type = argument_type(*arguments[index]);
+            if (!type) {
+                // The syntax does not name the argument's type; keep the
+                // candidate but let no candidate win on an unknown argument.
+                rank += 5;
+                continue;
+            }
+            const auto converted = conversion_rank(type, parameter);
+            if (!converted) {
+                viable = false;
+                break;
+            }
+            rank += *converted;
+            const bool argument_rvalue = argument_is_rvalue(*arguments[index]);
+            const bool parameter_reference = parameter->is_reference;
+            const bool parameter_rvalue =
+                parameter_reference && parameter->is_rvalue_reference;
+            if (argument_rvalue) {
+                preference += parameter_rvalue ? 0 : (parameter_reference ? 2 : 1);
+            } else {
+                preference += parameter_reference ? 0 : 1;
+            }
+        }
+        if (viable) {
+            candidates.push_back({&method, rank, preference});
+        }
+    }
+    if (candidates.empty()) {
+        return choice;
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& left, const Candidate& right) {
+                  if (left.rank != right.rank) {
+                      return left.rank < right.rank;
+                  }
+                  return left.preference < right.preference;
+              });
+    const auto& best = candidates.front();
+    for (std::size_t index = 1; index < candidates.size(); ++index) {
+        if (candidates[index].rank == best.rank &&
+            candidates[index].preference == best.preference &&
+            candidates[index].method != best.method) {
+            choice.ambiguous = true;
+            return choice;
+        }
+    }
+    choice.method = best.method;
+    choice.resolved = true;
+    return choice;
+}
+
 bool Sema::analyze_member_call(const AstNode& call, const AstNode& member,
                                TypePtr& result) {
     if (member.children.empty() || !member.children.front() ||
@@ -4488,7 +5079,8 @@ std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
             error(expression.location, "atomic builtin '" + name +
                                            "' does not support '" + type_name(*element) +
                                            "'; only 1-, 2-, 4- and 8-byte integers, 4/8-byte "
-                                           "floating types and pointers are supported");
+                                           "floating types, pointers and trivially copyable "
+                                           "structs or unions are supported");
             return nullptr;
         }
         return element;
@@ -4551,6 +5143,15 @@ std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
         }
         const bool bitwise = fetch_op == "and" || fetch_op == "or" ||
                              fetch_op == "xor" || fetch_op == "nand";
+        if (element->kind == TypeKind::Record) {
+            // A trivially copyable aggregate has load/store/exchange/CAS only;
+            // there is no arithmetic fetch operation on its representation.
+            error(expression.location, "atomic fetch builtin '" + name +
+                                           "' requires an integer, floating or pointer "
+                                           "pointee; aggregate '" +
+                                           type_name(*element) + "' is not supported");
+            return failure_type();
+        }
         if (bitwise && (element->kind == TypeKind::Float ||
                         element->kind == TypeKind::Double ||
                         element->kind == TypeKind::LongDouble)) {

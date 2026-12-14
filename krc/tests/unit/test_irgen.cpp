@@ -5223,6 +5223,86 @@ int main() {
     CHECK(text.find("atomic.load") != std::string::npos);
 }
 
+TEST_CASE("Atomic access follows function pointers, call-result bases and overloaded returns") {
+    // G-223: the pointee type of a call result, not the callee's spelling,
+    // decides atomicity. Each case below returns from a different shape:
+    // a function-pointer variable, a member call on a call-result base, an
+    // overloaded member whose constness changes the return type, and a
+    // reference-to-pointer return. The plain pointer functions are the
+    // negative control: their dereferences stay ordinary loads and stores.
+    const auto generated = generate_cxx(R"SRC(
+_Atomic int *(*fp)(void);
+int use_fp() { return *fp(); }
+void set_fp() { *fp() = 5; }
+struct Cell { _Atomic int *get(); };
+Cell make_cell();
+int use_call_base() { return *make_cell().get(); }
+struct Box {
+    _Atomic int *get();
+    int *get() const;
+};
+int use_overload(Box *box) { return *box->get(); }
+int use_overload_const(const Box *box) { return *box->get(); }
+_Atomic int *& ref_pointer(_Atomic int *&slot);
+int use_ref(_Atomic int *&slot) { return *ref_pointer(slot); }
+int *plain_pointer();
+int use_plain() { return *plain_pointer(); }
+void set_plain() { *plain_pointer() = 5; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto body_of = [&text](std::string_view name) {
+        const auto begin = text.find("define " + std::string(name));
+        REQUIRE(begin != std::string::npos);
+        const auto end = text.find("\ndefine ", begin + 1);
+        return text.substr(begin, end == std::string::npos ? end : end - begin);
+    };
+    // A call through a function pointer: the loaded callee's call result is an
+    // atomic pointer, so both the read and the write are atomic.
+    const auto fp_body = body_of("i32 @use_fp()");
+    CHECK(fp_body.find("call ptr<i32> %fp.load()") != std::string::npos);
+    CHECK(fp_body.find("atomic.load(ptr<i32> %call)") != std::string::npos);
+    const auto set_fp_body = body_of("void @set_fp()");
+    CHECK(set_fp_body.find("atomic.store(ptr<i32> %call, i32 5)") != std::string::npos);
+    // A member call on a call-result base: the temporary object is the receiver
+    // and the returned atomic pointer is still recognised.
+    const auto call_base_body = body_of("i32 @use_call_base()");
+    CHECK(call_base_body.find("call ptr<i32> @Cell_get") != std::string::npos);
+    CHECK(call_base_body.find("atomic.load(ptr<i32> %method.call)") != std::string::npos);
+    // Overloaded members with differing return types: the non-const overload
+    // returns an atomic pointer, the const overload a plain one.
+    CHECK(text.find("declare ptr<i32> @Box_get(ptr<%Box>)") != std::string::npos);
+    CHECK(text.find("declare ptr<i32> @Box_get__const(ptr<%Box>)") != std::string::npos);
+    const auto overload_body = body_of("i32 @use_overload(ptr<%Box> %box)");
+    CHECK(overload_body.find("call ptr<i32> @Box_get(ptr<%Box> %box.load)") !=
+          std::string::npos);
+    CHECK(overload_body.find("atomic.load(ptr<i32> %method.call)") != std::string::npos);
+    const auto const_overload_body =
+        body_of("i32 @use_overload_const(ptr<%Box> %box)");
+    CHECK(const_overload_body.find("call ptr<i32> @Box_get__const(ptr<%Box> %box.load)") !=
+          std::string::npos);
+    CHECK(const_overload_body.find("deref = load i32, %method.call") != std::string::npos);
+    CHECK(const_overload_body.find("atomic.load") == std::string::npos);
+    // A reference-to-pointer return: the reference result is an atomic pointer
+    // object, so its referent is accessed atomically.
+    const auto ref_body = body_of("i32 @use_ref(ptr<ptr<i32>> %slot)");
+    CHECK(ref_body.find("call ptr<ptr<i32>> @ref_pointer") != std::string::npos);
+    CHECK(ref_body.find("atomic.load(ptr<i32> %reference.result)") != std::string::npos);
+    // Negative control: a plain pointer call result stays an ordinary load and
+    // an ordinary store, with no atomic intrinsic in either function.
+    const auto plain_body = body_of("i32 @use_plain()");
+    CHECK(plain_body.find("call ptr<i32> @plain_pointer()") != std::string::npos);
+    CHECK(plain_body.find("deref = load i32, %call") != std::string::npos);
+    CHECK(plain_body.find("atomic.") == std::string::npos);
+    const auto set_plain_body = body_of("void @set_plain()");
+    CHECK(set_plain_body.find("store i32 5, %call") != std::string::npos);
+    CHECK(set_plain_body.find("atomic.") == std::string::npos);
+}
+
 TEST_CASE("A lock-free query on a local atomic object folds from the emitted size") {
     const auto generated = generate(R"SRC(
 int use(void) {
@@ -5486,31 +5566,149 @@ int use() {
     CHECK(thread_first.verifier_error.empty());
 }
 
-TEST_CASE("KR32 rejects an aggregate atomic value type") {
-    // An aggregate is not a supported atomic scalar (only 1/2/4/8-byte
-    // integers, 4-byte pointers and float/double are). The direct builtin and
-    // the C _Atomic declaration both diagnose it. The C++ std::atomic<Pair>
-    // path reaches the same builtin, but instantiating a self-referential
-    // template record on an error path is covered by the failed-template leak
-    // tracked as G-224, so the rejection is pinned through the builtin here.
-    const auto cxx = generate_cxx(R"SRC(
-struct Pair {
-    int first;
-    int second;
-};
-int use(Pair* pointer) {
-    return __atomic_load_n(pointer, 0).first;
+TEST_CASE("KR32 supports aggregate atomic value types and rejects non-trivial ones") {
+    // A trivially copyable aggregate is an atomic byte image: `_Atomic struct`,
+    // `_Atomic union` and C++ `std::atomic<aggregate>` load, store, exchange and
+    // compare-exchange through the runtime byte helpers under the hash lock.
+    const auto c = generate(R"SRC(
+struct Pair { int first; int second; };
+struct Big { int a; int b; int c; };
+union Bits { unsigned int word; unsigned char bytes[4]; };
+_Atomic struct Pair gp;
+_Atomic union Bits gb;
+int use(struct Pair *out, struct Big *big_out) {
+    struct Pair value = {1, 2};
+    _Atomic struct Pair object;
+    __atomic_store_n(&object, value, 0);
+    struct Pair loaded = __atomic_load_n(&object, 0);
+    struct Pair next = {3, 4};
+    struct Pair old = __atomic_exchange_n(&object, next, 0);
+    struct Pair expected = {3, 4};
+    struct Pair desired = {5, 6};
+    if (__atomic_compare_exchange_n(&object, &expected, desired, 0, 0, 0)) {
+        *out = loaded;
+    }
+    struct Big big = {7, 8, 9};
+    _Atomic struct Big blob;
+    __atomic_store(&blob, &big, 0);
+    struct Big back;
+    __atomic_load(&blob, &back, 0);
+    *big_out = back;
+    return old.first;
 }
 )SRC");
-    CHECK(cxx.had_errors);
-    const auto c = generate(R"SRC(
-struct Pair {
-    int first;
-    int second;
-};
-_Atomic struct Pair value;
+    CHECK_FALSE(c.had_errors);
+    REQUIRE(c.module);
+    CHECK(c.verifier_error.empty());
+    std::ostringstream c_out;
+    krc::ir::print_module(*c.module, c_out);
+    const auto c_text = c_out.str();
+    CHECK(c_text.find("__krc_atomic_load_bytes") != std::string::npos);
+    CHECK(c_text.find("__krc_atomic_store_bytes") != std::string::npos);
+    CHECK(c_text.find("__krc_atomic_exchange_bytes") != std::string::npos);
+    CHECK(c_text.find("__krc_atomic_compare_exchange_bytes") != std::string::npos);
+    // The scalar atomic intrinsics are not used for the aggregate image; the
+    // runtime helpers hold the hash lock themselves.
+    CHECK(c_text.find("atomic.load(") == std::string::npos);
+    CHECK(c_text.find("intrinsic void atomic.lock") == std::string::npos);
+
+    // C++: std::atomic<Pair> and std::atomic<Big> instantiate the aggregate
+    // primary, and a conversion reads the value. This is the compile test the
+    // failed-instantiation leak (G-224) had to keep out of the suite.
+    const auto cxx = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+struct Pair { int first; int second; };
+struct Big { int a; int b; int c; };
+Pair use_pair(Pair initial) {
+    std::atomic<Pair> slot(initial);
+    if (slot.is_lock_free()) {
+        initial.first = -1;
+    }
+    Pair loaded = slot.load();
+    Pair next;
+    next.first = loaded.first + 1;
+    next.second = loaded.second + 2;
+    slot.store(next);
+    Pair expected = next;
+    Pair desired;
+    desired.first = 9;
+    desired.second = 10;
+    if (!slot.compare_exchange_strong(expected, desired)) {
+        return expected;
+    }
+    Pair old = slot.exchange(initial);
+    Pair converted = slot;
+    return old.first == 9 ? converted : old;
+}
+Big use_big(Big initial) {
+    std::atomic<Big> slot(initial);
+    Big loaded = slot.load();
+    slot.store(loaded);
+    return slot.exchange(initial);
+}
+int main() {
+    Pair pair;
+    pair.first = 1;
+    pair.second = 2;
+    Pair out = use_pair(pair);
+    Big big;
+    big.a = 3;
+    big.b = 4;
+    big.c = 5;
+    Big big_out = use_big(big);
+    return (out.first == 1 && out.second == 2 && big_out.a == 3) ? 42 : 1;
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(cxx.had_errors);
+    REQUIRE(cxx.module);
+    CHECK(cxx.verifier_error.empty());
+    std::ostringstream cxx_out;
+    krc::ir::print_module(*cxx.module, cxx_out);
+    const auto cxx_text = cxx_out.str();
+    CHECK(cxx_text.find("%atomic__Pair = type {%Pair}") != std::string::npos);
+    CHECK(cxx_text.find("%atomic__Big = type {%Big}") != std::string::npos);
+    CHECK(cxx_text.find("call %Pair @atomic__Pair_load") != std::string::npos);
+    CHECK(cxx_text.find("call void @atomic__Pair_store") != std::string::npos);
+    CHECK(cxx_text.find("call %Pair @atomic__Pair_exchange") != std::string::npos);
+    CHECK(cxx_text.find("call i1 @atomic__Pair_compare_exchange_strong") !=
+          std::string::npos);
+    CHECK(cxx_text.find("call %Pair @atomic__Pair_op_Pair") != std::string::npos);
+    CHECK(cxx_text.find("define weak i1 @atomic__Pair_is_lock_free") != std::string::npos);
+    CHECK(cxx_text.find("__krc_atomic_load_bytes") != std::string::npos);
+    CHECK(cxx_text.find("__krc_atomic_store_bytes") != std::string::npos);
+    CHECK(cxx_text.find("__krc_atomic_exchange_bytes") != std::string::npos);
+    CHECK(cxx_text.find("__krc_atomic_compare_exchange_bytes") != std::string::npos);
+
+    // A record that is not trivially copyable is rejected by `_Atomic`, and a
+    // fetch operation has no meaning for an aggregate.
+    const auto nontrivial = generate_cxx(R"SRC(
+struct Owned { int value; ~Owned() {} };
+_Atomic struct Owned value;
 )SRC");
-    CHECK(c.had_errors);
+    CHECK(nontrivial.had_errors);
+    // G-224: a class-template instantiation that fails inside a function scope
+    // (here std::atomic<Owned> rejects the non-trivially-copyable member's
+    // builtin) leaves a partially built record whose tag lives in a popped
+    // scope. The failed instantiation must still be diagnosed and release its
+    // Type/RecordInfo graph at teardown (the sanitize run checks the leak).
+    const auto failed_template = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+struct Owned { int value; ~Owned() {} };
+int use() {
+    std::atomic<Owned>* pointer = 0;
+    return pointer == 0 ? 0 : 1;
+}
+)SRC",
+                                                         krc::target::TargetId::Kr32);
+    CHECK(failed_template.had_errors);
+    const auto fetch = generate(R"SRC(
+struct Pair { int first; int second; };
+int use(struct Pair *pointer) {
+    return __atomic_fetch_add(pointer, 1, 0);
+}
+)SRC");
+    CHECK(fetch.had_errors);
 }
 
 TEST_CASE("64-bit std::atomic values lower through the runtime lock and 64-bit operations") {
@@ -5980,12 +6178,10 @@ int use_flag() {
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
     const auto text = out.str();
-    // The free helpers are defined with the one-argument object signatures. The
-    // member bodies with the same names share the symbols (the assembler binds
-    // the member, which is emitted first), so both spellings are present.
+    // The free helpers keep their one-argument object signatures; the members
+    // carry class-qualified symbols (atomic_flag__test etc.), so the two sets
+    // are distinct and neither definition's emission order decides a call.
     CHECK(text.find("define weak i1 @atomic_flag_test(ptr<%atomic_flag> %object)") !=
-          std::string::npos);
-    CHECK(text.find("define weak i1 @atomic_flag_test(ptr<%atomic_flag> %this, i32 %order)") !=
           std::string::npos);
     CHECK(text.find("define weak i1 @atomic_flag_test_explicit(ptr<%atomic_flag> %object, i32 %order)") !=
           std::string::npos);
@@ -5997,7 +6193,16 @@ int use_flag() {
           std::string::npos);
     CHECK(text.find("define weak void @atomic_flag_clear_explicit(ptr<%atomic_flag> %object, i32 %order)") !=
           std::string::npos);
-    // The calls reach the free helpers, with the order argument where given.
+    // The members are emitted under the class-qualified names, so a free helper
+    // can call the member without aliasing it.
+    CHECK(text.find("define weak i1 @atomic_flag__test(ptr<%atomic_flag> %this, i32 %order)") !=
+          std::string::npos);
+    CHECK(text.find("define weak i1 @atomic_flag__test_and_set(ptr<%atomic_flag> %this, i32 %order)") !=
+          std::string::npos);
+    CHECK(text.find("define weak void @atomic_flag__clear(ptr<%atomic_flag> %this, i32 %order)") !=
+          std::string::npos);
+    // The calls reach the free helpers, with the order argument where given;
+    // the free bodies delegate to the members.
     CHECK(text.find("call i1 @atomic_flag_test(ptr<%atomic_flag> %flag.addr)") !=
           std::string::npos);
     CHECK(text.find("call i1 @atomic_flag_test_explicit(ptr<%atomic_flag> %flag.addr, i32 2)") !=
@@ -6009,6 +6214,11 @@ int use_flag() {
     CHECK(text.find("call void @atomic_flag_clear(ptr<%atomic_flag> %flag.addr)") !=
           std::string::npos);
     CHECK(text.find("call void @atomic_flag_clear_explicit(ptr<%atomic_flag> %flag.addr, i32 3)") !=
+          std::string::npos);
+    CHECK(text.find("call i1 @atomic_flag__test(ptr<%atomic_flag>") != std::string::npos);
+    CHECK(text.find("call i1 @atomic_flag__test_and_set(ptr<%atomic_flag>") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_flag__clear(ptr<%atomic_flag>") !=
           std::string::npos);
     // Underneath, test is a 1-byte load, test_and_set a 1-byte exchange and
     // clear a 1-byte store.
