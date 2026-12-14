@@ -438,8 +438,8 @@ std::string eliminate_dead_register_definitions(std::string_view assembly) {
             const auto effects = analyze(line);
             int destination = -1;
             if (is_removable_definition(line, destination) &&
-                live.find(destination) == live.end() && destination != 9 &&
-                destination != 10 && destination != 12) {
+                live.find(destination) == live.end() && destination != 8 &&
+                destination != 9 && destination != 10 && destination != 12) {
                 // R9/R10 are callee-saved and a function restores them
                 // immediately before LEAVE. No later instruction reads them,
                 // but dropping the restore would corrupt every caller.
@@ -884,7 +884,7 @@ std::string reuse_frame_addresses_across_blocks(std::string_view assembly) {
             const auto mnemonic = mnemonic_of(line);
             const auto operands = operands_of(line);
             if (mnemonic == "mov" && operands.size() > 1 &&
-                operands[0] == "r8" && operands[1] == "r13") {
+                operands[0] == "r7" && operands[1] == "r13") {
                 if (position + 1 < block.instructions.size()) {
                     const auto next_index = block.instructions[position + 1];
                     const auto next_line =
@@ -894,7 +894,7 @@ std::string reuse_frame_addresses_across_blocks(std::string_view assembly) {
                     int value = 0;
                     if ((next_mnemonic == "sub" || next_mnemonic == "add") &&
                         next_operands.size() > 1 &&
-                        next_operands[0] == "r8" &&
+                        next_operands[0] == "r7" &&
                         parse_immediate_operand(next_operands[1], value)) {
                         const int offset =
                             next_mnemonic == "sub" ? -value : value;
@@ -911,8 +911,8 @@ std::string reuse_frame_addresses_across_blocks(std::string_view assembly) {
                                 (*dead)[line_index] = true;
                                 (*replacements)[next_index] =
                                     delta > 0
-                                        ? "  add r8, #" + std::to_string(delta)
-                                        : "  sub r8, #" +
+                                        ? "  add r7, #" + std::to_string(delta)
+                                        : "  sub r7, #" +
                                               std::to_string(-delta);
                             }
                             state.offset = offset;
@@ -934,7 +934,7 @@ std::string reuse_frame_addresses_across_blocks(std::string_view assembly) {
                 continue;
             }
             int destination = 0;
-            if (!register_destination(line, destination) || destination != 8) {
+            if (!register_destination(line, destination) || destination != 7) {
                 continue;
             }
             if ((mnemonic == "add" || mnemonic == "sub") &&
@@ -1098,7 +1098,7 @@ std::string fold_frame_addresses_to_lea(std::string_view assembly) {
                 continue;
             }
             if (mnemonic == "mov" && operands.size() > 1 &&
-                operands[0] == "r8" && operands[1] == "r13" &&
+                operands[0] == "r7" && operands[1] == "r13" &&
                 position + 1 < block.instructions.size()) {
                 const auto next_index = block.instructions[position + 1];
                 const auto next_line = trim(without_comment(lines[next_index]));
@@ -1106,7 +1106,7 @@ std::string fold_frame_addresses_to_lea(std::string_view assembly) {
                 const auto next_operands = operands_of(next_line);
                 int value = 0;
                 if ((next_mnemonic == "sub" || next_mnemonic == "add") &&
-                    next_operands.size() > 1 && next_operands[0] == "r8" &&
+                    next_operands.size() > 1 && next_operands[0] == "r7" &&
                     parse_immediate_operand(next_operands[1], value) && delta) {
                     const int offset = next_mnemonic == "sub" ? -value : value;
                     const int relative = offset - *delta;
@@ -1116,7 +1116,7 @@ std::string fold_frame_addresses_to_lea(std::string_view assembly) {
                         address += std::to_string(relative);
                     }
                     address += "]";
-                    replacements[line_index] = "  lea r8, " + address;
+                    replacements[line_index] = "  lea r7, " + address;
                     if (dead != nullptr) {
                         (*dead)[next_index] = true;
                     }

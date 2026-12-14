@@ -37,8 +37,8 @@ TEST_CASE("KR232 descriptor pins each register's role and index") {
     }
     CHECK(reg(6).role == Kr232RegisterRole::CallerSaved);
     CHECK(reg(7).role == Kr232RegisterRole::CallerSaved);
-    CHECK(reg(8).role == Kr232RegisterRole::CallerSaved);
-    CHECK_FALSE(reg(8).callee_saved);
+    CHECK(reg(8).role == Kr232RegisterRole::CalleeSaved);
+    CHECK(reg(8).callee_saved);
     CHECK(reg(9).role == Kr232RegisterRole::CalleeSaved);
     CHECK(reg(9).callee_saved);
     CHECK(reg(10).role == Kr232RegisterRole::CalleeSaved);
@@ -52,9 +52,9 @@ TEST_CASE("KR232 descriptor pins each register's role and index") {
     for (unsigned index = 0; index < 16; ++index) {
         CHECK(!reg(index).name.empty());
     }
-    // R9, R10 and R12 survive a call.
+    // R8, R9, R10 and R12 survive a call.
     for (unsigned index = 0; index < 16; ++index) {
-        if (index != 9 && index != 10 && index != 12) {
+        if (index != 8 && index != 9 && index != 10 && index != 12) {
             CHECK_FALSE(reg(index).callee_saved);
         }
     }

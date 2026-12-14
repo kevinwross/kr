@@ -93,8 +93,8 @@ LoadOutcome load_k232(Machine& machine, std::span<const std::uint8_t> image) {
         outcome.error = "the target id is not 5 (kr232)";
         return outcome;
     }
-    if (read16(image, 20) != 2) {
-        outcome.error = "the ABI version is not 2";
+    if (read16(image, 20) != 3) {
+        outcome.error = "the ABI version is not 3";
         return outcome;
     }
     if (read32(image, 44) != image.size()) {

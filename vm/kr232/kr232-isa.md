@@ -34,6 +34,7 @@ and the `fb`/`gfx`/`cons`/`input` guest packages that sit on them.
 | 0.3 | 2026-11-22 | Protection: `K` in R11, 256 MiB of RAM split 128 MiB kernel / 128 MiB user, a two-range protection fault (vector 8), `SYSCALL` at `0x79` (vector 9), and a 16-byte trap frame that switches to the kernel stack. Devices become kernel-only. |
 | 0.4 | 2026-11-22 | Approved as the implementation basis for M0–M3, against `kr232-devices.md` 0.4 and `kr232-plan.md` 0.17; the Authority row names the plan. No encoding changed. |
 | 0.5 | 2026-12-13 | The trap-frame pointer moves from R12 to the kernel-RAM word at `0x140`; the frame becomes 24 bytes and saves the user's R12 for IRET. R12 becomes an ordinary callee-saved register. |
+| 0.6 | 2026-12-13 | R8 becomes an ordinary callee-saved register; the compiler moves its address scratch to R7 and R3 becomes the second-operand scratch. Far calls relax through R7; indirect calls use `call r7`. |
 
 ## 1. Notation
 
@@ -62,7 +63,7 @@ and the `fb`/`gfx`/`cons`/`input` guest packages that sit on them.
 | R2–R5 | general; ABI argument/return registers |
 | R6, R7 | general; scratch under the ABI |
 | R8, R9 | general; callee-saved under the ABI |
-| R10 | general; C++ `this` under the ABI |
+| R10 | general; callee-saved under the ABI |
 | R11 | flags |
 | R12 | general; callee-saved under the ABI |
 | R13 | frame pointer (`FP`) |

@@ -78,7 +78,7 @@ bool is_register_operand(const std::string& operand) {
 namespace {
 
 // Far calls. `call rel16` reaches ±32 KiB and the C runtime's object is larger, so
-// a site that lands out of range is emitted as `ld r8, #symbol; call r8` -- the
+// a site that lands out of range is emitted as `ld r7, #symbol; call r7` -- the
 // ISA's indirect call has no range limit -- and the object is laid out again,
 // because the wider form moves everything after it. Sites are identified by their
 // ordinal: the instruction sequence is the same on every pass, only the widths
@@ -465,9 +465,9 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                         static_cast<std::uint32_t>(out.program.sections[0].bytes.size());
                     const std::size_t site = relaxation.next_site++;
                     if (mnemonic == "call" && far.count(site) != 0) {
-                        // ld r8, #symbol  then  call r8: the address is absolute, so
+                        // ld r7, #symbol  then  call r7: the address is absolute, so
                         // no distance is involved.
-                        out.program.sections[0].bytes.push_back(0x58);
+                        out.program.sections[0].bytes.push_back(0x57);
                         for (int byte = 0; byte < 4; ++byte) {
                             out.program.sections[0].bytes.push_back(0);
                         }
@@ -477,7 +477,7 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                         wide.absolute = true;
                         wide.local_only = false;
                         out.program.relocations.push_back(std::move(wide));
-                        out.program.sections[0].bytes.push_back(0x48);  // call r8
+                        out.program.sections[0].bytes.push_back(0x47);  // call r7
                         relaxation.site_of_offset[offset + 1] = site;
                         record_line(offset);
                         continue;

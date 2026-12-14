@@ -15,7 +15,7 @@ constexpr std::uint32_t kKernelLimit = 0x08000000u;
 constexpr std::uint32_t kUserLimit = 0x10000000u;
 constexpr std::uint16_t kKindExecutable = 2;
 constexpr std::uint16_t kTargetId = 5;
-constexpr std::uint16_t kAbiVersion = 2;
+constexpr std::uint16_t kAbiVersion = 3;
 constexpr std::uint32_t kFlagDebug = 1;
 
 void put32(std::vector<std::uint8_t>& out, std::size_t at, std::uint32_t value) {

@@ -54,8 +54,8 @@ anything that needs one are a diagnostic, not a pair of registers.
 | `R4` | argument 2 |
 | `R5` | argument 3 |
 | `R6` | scratch; aggregate-return destination, loaded just before `CALL` |
-| `R7` | scratch; indirect-call target, and the `SYS` call number |
-| `R8` | scratch (address register); caller-saved |
+| `R7` | scratch; address/relaxation register, indirect-call target, and the `SYS` call number |
+| `R8` | callee-saved general register |
 | `R9` | callee-saved general register |
 | `R10` | callee-saved general register; `this` travels as argument 0 |
 | `R11` | flags: Z, N, C, V, I, T, K; `K` and `I` are hardware-owned |
@@ -64,11 +64,11 @@ anything that needs one are a diagnostic, not a pair of registers.
 | `R14` | program counter (`PC`) |
 | `R15` | stack pointer (`SP`), full-descending, 4-byte aligned, 8 recommended |
 
-R2–R10 and R12 are allocatable. A member function's `this` is its first integer
-argument, in R2, so no register is reserved for it; a member that calls another
-member and still needs its own `this` keeps it in a frame slot unless it is in a
-callee-saved register. R9, R10 and R12 are callee-saved; R2–R8 are caller-saved or
-scratch.
+The allocator uses R8, R9, R10 and R12 as long-range callee-saved homes, and R2
+and R4 as leaf caller-saved homes. R3 is the second-operand scratch, R5 is
+reserved by the current lowerer, and R6/R7 are the value and address scratches. A
+member function's `this` is its first integer argument, in R2, so no register is
+reserved for it. Callee-saved registers are R8, R9, R10 and R12.
 
 K and I are not ordinary flag bits. Only trap entry sets K, only `IRET` clears
 it, and only `EI`/`DI` change I; no ordinary instruction or register write
@@ -93,17 +93,16 @@ save F0–F3, so a handler that uses floating point saves them itself.
    pushed in an eight-byte slot at the next stack argument position. The two
    argument files are independent, so a function may take four integers and four
    doubles without conflict.
-4. A direct call is `call rel16`, widened to `ld r8,#symbol; call r8` when the
-   target is out of range. An indirect call puts the target in R8 and the return
-   address in R7 (`ld r7,#back; push r7; jmp r8`); the ISA has no call through a
-   register.
+4. A direct call is `call rel16`, widened to `ld r7,#symbol; call r7` when the
+   target is out of range. An indirect call materialises the target in R7 and uses
+   `call r7`; the ISA's register call pushes the return address.
 5. The prologue is `ENTER #frame, #mask`; the epilogue is `LEAVE #mask; RET`, and
    a tail call is `LEAVE #mask; JMP target`. A leaf with no locals and no saved
    registers may use `push fp; mov fp, sp` and `pop fp; ret`.
 6. The result is in R2 for a scalar or pointer, in F0 for floating point, and for
    a memory-class aggregate through the destination the caller loaded into R6.
-7. Caller-saved: R2–R8 and F0–F3. Callee-saved: R9, R10, R12, FP and SP. Flags
-   are not preserved.
+7. Caller-saved: R2–R7 and F0–F3. Callee-saved: R8, R9, R10, R12, FP and SP.
+   Flags are not preserved.
 8. SP is 4-byte aligned and SHOULD be 8-byte aligned at a call, so an 8-byte
    `double` pushed for a variadic call stays aligned (ISA §15.38).
 
@@ -400,8 +399,8 @@ inside kernel RAM):
 - The image is a `.kr232` container per [ADR 0058](decisions/0058-kr232-image-container.md):
   magic, container and ABI version, target id 5, sections, entry, image base and
   the embedded KDBG payload. `image_base` is 0 for a kernel image and
-  `0x08000000` for a user image. The current ABI version is **2**: version 1 used
-  R12 as the hardware trap-frame pointer.
+  `0x08000000` for a user image. The current ABI version is **3**: version 1 used
+  R12 as the hardware trap-frame pointer; version 2 used R8 as address scratch.
 - KDBG carries target id 5 and its payload's `image_base` matches the container;
   krdbg rejects a mismatch rather than pairing a stale payload with a new image.
 - The debugger's frame record is `frame = 0`, the return PC at `FP + 4`, and

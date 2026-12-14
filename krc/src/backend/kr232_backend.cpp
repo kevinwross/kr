@@ -128,8 +128,8 @@ std::uint32_t field_offset(const ir::Type* record, std::size_t index) {
 // purpose: materialising an address is `ld`, which overwrites its register, and a
 // shared pool let that overwrite a value four times.
 constexpr unsigned kValueReg = 6;
-constexpr unsigned kSecondReg = 7;
-constexpr unsigned kAddressReg = 8;
+constexpr unsigned kSecondReg = 3;
+constexpr unsigned kAddressReg = 7;
 
 bool takes_two_slots(const ir::Type* type) {
     return type != nullptr && type->kind == ir::TypeKind::Float &&
@@ -746,7 +746,7 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     // runtime helper and EH path preserves them.
     RegisterAllocation allocation;
     std::string error;
-    if (!allocate_registers(function, {9, 10, 12}, allocation, error)) {
+    if (!allocate_registers(function, {8, 9, 10, 12}, allocation, error)) {
         return kept;
     }
     // R4/R5 are caller-saved. Restrict them to functions with no call and no
@@ -786,7 +786,7 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
         // lowering writes it in paths this whole-function filter does not model.
         // R2/R3/R4 were verified against string/startrek/far-call guests.
         RegisterAllocation caller_allocation;
-        if (!allocate_registers(function, {2, 3, 4}, caller_allocation, error)) {
+        if (!allocate_registers(function, {2, 4}, caller_allocation, error)) {
             return kept;
         }
         std::unordered_map<const ir::Value*, std::uint32_t> caller_kept;
@@ -1028,6 +1028,7 @@ FunctionFrameLayout layout_function(const ir::Function& function,
         layout.saved_register_mask |= 1u << 0;
         layout.saved_register_mask |= 1u << 1;
         layout.saved_register_mask |= 1u << 2;
+        layout.saved_register_mask |= 1u << 4;
     }
     for (std::uint32_t reg = 8; reg <= 12; ++reg) {
         if (reg != 11 && (layout.saved_register_mask & (1u << (reg - 8))) != 0) {
@@ -1539,7 +1540,7 @@ std::string reuse_frame_addresses(std::string_view assembly) {
         }
         return at;
     };
-    const auto writes_r8 = [](std::string_view candidate) {
+    const auto writes_r7 = [](std::string_view candidate) {
         const auto space = candidate.find_first_of(" \t");
         if (space == std::string_view::npos) {
             return false;
@@ -1558,7 +1559,7 @@ std::string reuse_frame_addresses(std::string_view assembly) {
             mnemonic.size(), comma == std::string_view::npos
                                   ? std::string_view::npos
                                   : comma - mnemonic.size()));
-        return first == "r8";
+        return first == "r7";
     };
     std::vector<bool> dead(lines.size(), false);
     std::vector<std::string> replacements(lines.size());
@@ -1586,7 +1587,7 @@ std::string reuse_frame_addresses(std::string_view assembly) {
             expected_arithmetic = lines.size();
             continue;
         }
-        if (text == "mov r8, r13") {
+        if (text == "mov r7, r13") {
             const auto arithmetic = next_instruction(index + 1);
             if (arithmetic >= lines.size()) {
                 valid = false;
@@ -1630,8 +1631,8 @@ std::string reuse_frame_addresses(std::string_view assembly) {
                 const long delta = offset - current_offset;
                 dead[index] = true;
                 replacements[arithmetic] =
-                    delta > 0 ? "  add r8, #" + std::to_string(delta)
-                              : "  sub r8, #" + std::to_string(-delta);
+                    delta > 0 ? "  add r7, #" + std::to_string(delta)
+                              : "  sub r7, #" + std::to_string(-delta);
                 current_offset = offset;
                 valid = true;
                 expected_arithmetic = arithmetic;
@@ -1642,7 +1643,7 @@ std::string reuse_frame_addresses(std::string_view assembly) {
             }
             continue;
         }
-        if (writes_r8(text)) {
+        if (writes_r7(text)) {
             valid = false;
         }
     }
@@ -2505,9 +2506,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     const std::string& target) {
             const std::uint32_t offset = 4u + 4u * slot;
             if (offset > 128u) {
-                out << "  mov r8, r13\n";
-                out << "  sub r8, #" << offset << "\n";
-                out << "  " << opcode << " " << target << ", [r8]\n";
+                out << "  mov r7, r13\n";
+                out << "  sub r7, #" << offset << "\n";
+                out << "  " << opcode << " " << target << ", [r7]\n";
                 return;
             }
             out << "  " << opcode << " " << target << ", [r13-" << offset << "]\n";
@@ -2517,9 +2518,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         const auto frame_store_float = [&](const std::string& source, std::uint32_t slot) {
             const std::uint32_t offset = 4u + 4u * slot;
             if (offset > 128u) {
-                out << "  mov r8, r13\n";
-                out << "  sub r8, #" << offset << "\n";
-                out << "  fst " << source << ", [r8]\n";
+                out << "  mov r7, r13\n";
+                out << "  sub r7, #" << offset << "\n";
+                out << "  fst " << source << ", [r7]\n";
                 return;
             }
             out << "  fst " << source << ", [r13-" << offset << "]\n";
@@ -2528,9 +2529,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                      const std::string& source) {
             const std::uint32_t offset = 4u + 4u * slot;
             if (offset > 128u) {
-                out << "  mov r8, r13\n";
-                out << "  sub r8, #" << offset << "\n";
-                out << "  " << opcode << " [r8], " << source << "\n";
+                out << "  mov r7, r13\n";
+                out << "  sub r7, #" << offset << "\n";
+                out << "  " << opcode << " [r7], " << source << "\n";
                 return;
             }
             out << "  " << opcode << " [r13-" << offset << "], " << source << "\n";
@@ -2687,7 +2688,6 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         }
 
         std::uint32_t next_compare = 0;
-        std::uint32_t next_indirect = 0;
         std::uint32_t next_copy = 0;
         std::unordered_map<const ir::BasicBlock*, std::size_t> block_index;
         for (std::size_t i = 0; i < function->blocks.size(); ++i) {
@@ -2883,16 +2883,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             // A d8 displacement cannot reach a slot this deep: form the
                             // address in R8, the register the backend keeps as its
                             // address scratch.
-                            out << "  mov r8, r13\n";
-                            out << "  sub r8, #" << offset << "\n";
-                            return "[r8]";
+                            out << "  mov r7, r13\n";
+                            out << "  sub r7, #" << offset << "\n";
+                            return "[r7]";
                         }
                         return "[r13-" + std::to_string(offset) + "]";
                     }
                 }
             }
             materialize(value, kAddressReg);
-            return "[r8]";
+            return "[r7]";
         };
         // A floating-point value is two words in a slot; a constant is loaded from
         // its own .data entry, emitted in `fp_constants`.
@@ -3215,12 +3215,12 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         if (instruction->type != nullptr &&
                             instruction->type->kind == ir::TypeKind::Float) {
                             materialize(instruction->operands[0], kAddressReg);
-                            out << "  fld f0, [r8]\n";
+                            out << "  fld f0, [r7]\n";
                             const auto slot = slot_of.find(instruction.get());
                             if (slot != slot_of.end()) {
-                                out << "  mov r8, r13\n";
-                                out << "  sub r8, #" << (4u + 4u * slot->second) << "\n";
-                                out << "  fst f0, [r8]\n";
+                                out << "  mov r7, r13\n";
+                                out << "  sub r7, #" << (4u + 4u * slot->second) << "\n";
+                                out << "  fst f0, [r7]\n";
                             }
                             break;
                         }
@@ -3265,7 +3265,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             instruction->operands[0]->type->kind == ir::TypeKind::Float) {
                             materialize_float(instruction->operands[0], 0);
                             materialize(instruction->operands[1], kAddressReg);
-                            out << "  fst f0, [r8]\n";
+                            out << "  fst f0, [r7]\n";
                             break;
                         }
                         // A record store copies its bytes: the value is an address
@@ -3395,9 +3395,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         materialize_float(instruction->operands[0], 0);
                         const std::uint32_t offset = 4u + 4u * slot_of.at(instruction.get());
                         if (offset > 128u) {
-                            out << "  mov r8, r13\n";
-                            out << "  sub r8, #" << offset << "\n";
-                            out << "  fst f0, [r8]\n";
+                            out << "  mov r7, r13\n";
+                            out << "  sub r7, #" << offset << "\n";
+                            out << "  fst f0, [r7]\n";
                         } else {
                             out << "  fst f0, [r13-" << offset << "]\n";
                         }
@@ -3425,9 +3425,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         materialize_float(instruction->operands[0], 0);
                         const std::uint32_t offset = 4u + 4u * slot_of.at(instruction.get());
                         if (offset > 128u) {
-                            out << "  mov r8, r13\n";
-                            out << "  sub r8, #" << offset << "\n";
-                            out << "  fst f0, [r8]\n";
+                            out << "  mov r7, r13\n";
+                            out << "  sub r7, #" << offset << "\n";
+                            out << "  fst f0, [r7]\n";
                         } else {
                             out << "  fst f0, [r13-" << offset << "]\n";
                         }
@@ -3446,9 +3446,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         {
                             const std::uint32_t offset = 4u + 4u * slot_of.at(instruction.get());
                             if (offset > 128u) {
-                                out << "  mov r8, r13\n";
-                                out << "  sub r8, #" << offset << "\n";
-                                out << "  fst f0, [r8]\n";
+                                out << "  mov r7, r13\n";
+                                out << "  sub r7, #" << offset << "\n";
+                                out << "  fst f0, [r7]\n";
                             } else {
                                 out << "  fst f0, [r13-" << offset << "]\n";
                             }
@@ -3477,10 +3477,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         out << "  " << (instruction->opcode == ir::Opcode::SIToFP ? "i2f" : "u2f")
                             << " f0, r6\n";
                         // The FP store forms take a base register, not a frame offset.
-                        out << "  mov r8, r13\n";
-                        out << "  sub r8, #" << (4u + 4u * slot_of.at(instruction.get()))
+                        out << "  mov r7, r13\n";
+                        out << "  sub r7, #" << (4u + 4u * slot_of.at(instruction.get()))
                             << "\n";
-                        out << "  fst f0, [r8]\n";
+                        out << "  fst f0, [r7]\n";
                         break;
                     }
                     case ir::Opcode::Add:
@@ -3778,15 +3778,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     materialize(argument, 2u + integer_arguments++);
                                 }
                             }
-                            const std::string back = label_tag + "call" + std::to_string(next_indirect++);
                             materialize(instruction->operands[0], kAddressReg);
                             if (invoke) {
                                 out << region_start << ":\n";
                             }
-                            out << "  ld r" << kSecondReg << ", #" << back << "\n";
-                            out << "  push r" << kSecondReg << "\n";
-                            out << "  jmp r" << kAddressReg << "\n";
-                            out << back << ":\n";
+                            out << "  call r" << kAddressReg << "\n";
                             if (invoke) {
                                 out << region_start << ".end:\n";
                             }
@@ -3810,19 +3806,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             callee_variadic ||
                             (callee->type != nullptr &&
                              callee->type->parameters.size() > 4);
-                        if (!stack_call) {
-                            for (std::size_t i = 1; i < instruction->operands.size(); ++i) {
-                                const ir::Value* argument = instruction->operands[i];
-                                if (argument->type != nullptr &&
-                                    argument->type->kind == ir::TypeKind::Float) {
-                                    materialize_float(argument, float_arguments++);
-                                } else {
-                                    materialize(argument, 2u + integer_arguments++);
-                                }
-                            }
-                        }
                         // Every stack argument is an eight-byte slot, pushed last
-                        // first so the first sits at [FP+8] in the callee.
+                        // first so the first sits at [FP+8] in the callee. Fill the
+                        // stack form before R2-R5: its padding uses the second
+                        // scratch, which is an argument register (R3).
                         if (stack_call) {
                             for (std::size_t i = instruction->operands.size(); i-- > 1;) {
                                 const ir::Value* argument = instruction->operands[i];
@@ -3841,6 +3828,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     out << "  st [r15], r" << kValueReg << "\n";
                                     zero_into(kSecondReg);
                                     out << "  st [r15+4], r" << kSecondReg << "\n";
+                                }
+                            }
+                        } else {
+                            for (std::size_t i = 1; i < instruction->operands.size(); ++i) {
+                                const ir::Value* argument = instruction->operands[i];
+                                if (argument->type != nullptr &&
+                                    argument->type->kind == ir::TypeKind::Float) {
+                                    materialize_float(argument, float_arguments++);
+                                } else {
+                                    materialize(argument, 2u + integer_arguments++);
                                 }
                             }
                         }
@@ -3870,10 +3867,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         if (instruction->type != nullptr &&
                             instruction->type->kind == ir::TypeKind::Float) {
                             // A floating-point result comes back in F0.
-                            out << "  mov r8, r13\n";
-                            out << "  sub r8, #" << (4u + 4u * slot_of.at(instruction.get()))
+                            out << "  mov r7, r13\n";
+                            out << "  sub r7, #" << (4u + 4u * slot_of.at(instruction.get()))
                                 << "\n";
-                            out << "  fst f0, [r8]\n";
+                            out << "  fst f0, [r7]\n";
                         } else if (instruction->type != nullptr &&
                                    instruction->type->kind != ir::TypeKind::Void) {
                             out << "  mov r" << kValueReg << ", r2\n";
@@ -3906,11 +3903,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         // whose second is the typeinfo, which is the shape the IR
                         // generation reads with a GEP +0 / +4.
                         const std::uint32_t scratch_offset = 8u + 4u * eh_scratch_slot;
-                        out << "  mov r8, r13\n";
-                        out << "  sub r8, #" << scratch_offset << "\n";
-                        out << "  st [r8], r2\n";
-                        out << "  st [r8+4], r3\n";
-                        out << "  mov r" << kValueReg << ", r8\n";
+                        out << "  mov r7, r13\n";
+                        out << "  sub r7, #" << scratch_offset << "\n";
+                        out << "  st [r7], r2\n";
+                        out << "  st [r7+4], r3\n";
+                        out << "  mov r" << kValueReg << ", r7\n";
                         store_result(instruction.get(), kValueReg);
                         break;
                     }

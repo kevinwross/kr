@@ -272,9 +272,11 @@ TEST_CASE("KR232 allocates a cross-block value to a callee-saved register") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    const bool uses_r9 = emitted.text.find("ld r9, [r13-") != std::string::npos;
-    const bool uses_r10 = emitted.text.find("ld r10, [r13-") != std::string::npos;
-    const bool has_callee_saved_home = uses_r9 || uses_r10;
+    const bool has_callee_saved_home =
+        emitted.text.find("ld r8, [r13-") != std::string::npos ||
+        emitted.text.find("ld r9, [r13-") != std::string::npos ||
+        emitted.text.find("ld r10, [r13-") != std::string::npos ||
+        emitted.text.find("ld r12, [r13-") != std::string::npos;
     CHECK(has_callee_saved_home);
 }
 
@@ -285,10 +287,11 @@ TEST_CASE("KR232 allocates a third long-range value to R12") {
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
     Function* probe = module.add_function(
-        "probe", types.function_type(i32, {i32, i32, i32}), Linkage::External);
+        "probe", types.function_type(i32, {i32, i32, i32, i32}), Linkage::External);
     auto* a = probe->add_parameter(i32, "a");
     auto* b = probe->add_parameter(i32, "b");
     auto* c = probe->add_parameter(i32, "c");
+    auto* d = probe->add_parameter(i32, "d");
     BasicBlock* entry = probe->add_block("entry");
     BasicBlock* tail = probe->add_block("tail");
     IRBuilder builder(types);
@@ -296,15 +299,18 @@ TEST_CASE("KR232 allocates a third long-range value to R12") {
     auto* x = builder.create_add(a, module.constant_int(i32, 1), "x");
     auto* y = builder.create_add(b, module.constant_int(i32, 2), "y");
     auto* z = builder.create_add(c, module.constant_int(i32, 3), "z");
+    auto* w = builder.create_add(d, module.constant_int(i32, 4), "w");
     builder.create_br(tail);
     builder.set_insert_point(tail);
     auto* xy = builder.create_add(x, y, "xy");
     auto* xyz = builder.create_add(xy, z, "xyz");
-    builder.create_ret(xyz);
+    auto* xyzw = builder.create_add(xyz, w, "xyzw");
+    builder.create_ret(xyzw);
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
     CHECK(emitted.text.find("r12") != std::string::npos);
+    CHECK(emitted.text.find("ld r8, [r13-") != std::string::npos);
     CHECK(emitted.text.find("ld r12, [r13-") != std::string::npos);
 }
 

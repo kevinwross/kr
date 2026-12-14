@@ -735,14 +735,10 @@ if(TARGET krc)
         # unwinder and leaves a program that never throws on the two-instruction
         # trap stub (ADR 0065 §Runtime).
         #
-        # DO NOT ADD FAR_CALLS=ON TO A ROW THAT PASSES eh.s THROUGH EXTRA.
-        # far-call relaxation uses R8 as scratch, and eh.s's walk keeps the
-        # frame pointer in R8 across `call __krc_eh_lookup`; a wide-assembled
-        # eh.s therefore resumes through the weak trap stub instead of the
-        # handler (measured: exit 1 where 42 was expected). libc_full is larger
-        # than rel16 reaches, so these rows do need wide calls: they pass eh.s
-        # through EXTRA_NO_FAR, which BuildAndRunKr232.cmake assembles without
-        # --far-calls. Any row that must turn FAR_CALLS on does the same.
+        # far-call relaxation now uses R7, while eh.s keeps its walk state in
+        # R8/R9, so the old R8 conflict is gone. The EXTRA_NO_FAR workaround is
+        # retained until these EH rows are re-gated with wide-assembled eh.s;
+        # libc_full still needs wide calls, so the row shape stays as measured.
         set(KR232_EH_RUNTIME ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s)
         set(KR232_EH_FILEIO ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s)
         set(KR232_EH_LIBC ${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c)
@@ -9710,7 +9706,8 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
 endif()
 
 # Register-preservation audit for kr232. The compiler keeps its callee-saved
-# homes in R9/R10, and the runtime treats R8-R10 as the set a call must preserve,
+# homes in R8/R9/R10/R12, and the runtime treats R9/R10 as the set a call must
+# preserve,
 # so which registers survive each call form is an executed contract rather than a
 # comment. Each assembly `main` puts sentinels in those registers, crosses one
 # boundary, and compares them afterwards, exiting 42 only when they came back
@@ -9719,7 +9716,7 @@ endif()
 # One row per form, because each is a different mechanism:
 #   direct_call  generated `call rel16` into another translation unit (leaf and
 #                nested callee, the external boundary)
-#   far_call     the `ld r8,#target; call r8` relaxation and its ownership of R8
+#   far_call     the `ld r7,#target; call r7` relaxation and its ownership of R7
 #   syscall      the SYS trap frame and the user-mode `__kr232_syscall`
 #                trampoline over it, with a trap-9 handler that clobbers R8-R10
 #   runtime      fileio/display entries, which push nothing and must not clobber
