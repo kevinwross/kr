@@ -63,6 +63,11 @@ int main() {
     if (loaded.first != 3 || loaded.second != 4) {
         return 4;
     }
+    // Member access on the record returned by the member call reads the
+    // returned value's temporary (G-227), not its first word as an address.
+    if (slot.load().first != 3 || slot.load().second != 4) {
+        return 39;
+    }
     if (slot.is_lock_free()) {
         return 5;
     }
@@ -73,6 +78,9 @@ int main() {
     loaded = slot.load(std::memory_order_acquire);
     if (loaded.first != 5 || loaded.second != 6) {
         return 6;
+    }
+    if (slot.load().second != 6) {
+        return 40;
     }
     Pair converted = slot;
     if (converted.first != 5 || converted.second != 6) {
@@ -211,6 +219,11 @@ int main() {
     big_loaded = blob.load();
     if (big_loaded.a != 41 || big_loaded.b != 42 || big_loaded.c != 43) {
         return 29;
+    }
+    // Member access on the returned 12-byte image: a memory-class aggregate is
+    // materialised before its member is addressed (G-227).
+    if (blob.load().a != 41 || blob.load().c != 43) {
+        return 41;
     }
     Big big_converted = blob;
     if (big_converted.c != 43 || blob.is_lock_free()) {

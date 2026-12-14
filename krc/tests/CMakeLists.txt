@@ -10373,3 +10373,49 @@ add_test(NAME krc_cxx_atomic_nontrivial_aggregate_rejected
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_nontrivial_aggregate.cpp
             "-DEXPECT=atomic builtin '__atomic_load_n' does not support 'struct Owned'"
             -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+# G-227: data member access on a record returned by a call reads the returned
+# value's temporary. The C fixture covers a direct call, a nested member and
+# the C11 atomic_load macro (a call returning the aggregate image); the C++
+# fixture adds a member call, a member call on a call-result base, a
+# reference-returning call (read and write reach the referent) and a member
+# store through a returned temporary.
+add_test(NAME krc_link_record_return_member_kr32
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/record_return_member.c
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/record_return_member_kr32.kr32
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    add_test(NAME krc_run_record_return_member_kr32
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/record_return_member_kr32.kr32
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_record_return_member_kr32 PROPERTIES
+        DEPENDS krc_link_record_return_member_kr32)
+endif()
+
+add_test(NAME krc_link_cxx_record_return_member_kr32
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cxx_record_return_member.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/cxx_record_return_member_kr32.kr32
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    add_test(NAME krc_run_cxx_record_return_member_kr32
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/cxx_record_return_member_kr32.kr32
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_cxx_record_return_member_kr32 PROPERTIES
+        DEPENDS krc_link_cxx_record_return_member_kr32)
+endif()

@@ -3723,6 +3723,110 @@ int main() {
     CHECK(text.find("call.temp") == std::string::npos);
 }
 
+TEST_CASE("Member access on a call-returned record reads the value's temporary") {
+    const auto generated = generate_cxx(R"SRC(
+struct Pair { int first; int second; };
+struct Inner { int x; int y; };
+struct Outer { Inner inner; Pair pair; };
+struct Big { int a; int b; int c; };
+struct Box { Pair get(); int value(); };
+typedef Pair (*Maker)();
+typedef Pair& (*RefMaker)();
+Pair make_pair() { Pair p; p.first = 5; p.second = 6; return p; }
+Big make_big();
+Box make_box();
+Pair& pair_ref();
+Outer make_outer();
+int use_direct() { return make_pair().second; }
+int use_member() { return make_box().get().second; }
+int use_scalar() { return make_box().value(); }
+int use_ref() { return pair_ref().second; }
+int use_ref_assign() { pair_ref().second = 9; return pair_ref().second; }
+int use_nested() { return make_outer().pair.second; }
+int use_big() { return make_big().c; }
+int use_fp() { Maker maker = make_pair; return maker().second; }
+int use_fp_ref() { RefMaker maker = pair_ref; return maker().second; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto body_of = [&text](std::string_view name) {
+        const auto begin = text.find("define " + std::string(name));
+        REQUIRE(begin != std::string::npos);
+        const auto end = text.find("\ndefine ", begin + 1);
+        return text.substr(begin, end == std::string::npos ? end : end - begin);
+    };
+    // A direct call returning a record by value materialises the result in a
+    // frame slot and addresses the member inside that slot. Treating the
+    // returned struct value as an address cast its first word to a pointer and
+    // read the member through that word (G-227).
+    const auto direct = body_of("i32 @use_direct()");
+    CHECK(direct.find("call %Pair @make_pair()") != std::string::npos);
+    CHECK(direct.find("call.temp = alloca %Pair") != std::string::npos);
+    CHECK(direct.find("store %Pair %call, %call.temp") != std::string::npos);
+    CHECK(direct.find("bitcast ptr<%Pair> %call.temp to ptr<i8>") != std::string::npos);
+    CHECK(direct.find("getelementptr i8, %member.byte, 4") != std::string::npos);
+    CHECK(direct.find("bitcast %Pair") == std::string::npos);
+    // A member call returning a record, on a call-result base: the base is
+    // materialised for the receiver and the returned record is materialised
+    // again for its member address.
+    const auto member = body_of("i32 @use_member()");
+    CHECK(member.find("temporary.this = alloca %Box") != std::string::npos);
+    CHECK(member.find("call %Pair @Box_get(ptr<%Box> %temporary.this)") !=
+          std::string::npos);
+    CHECK(member.find("store %Pair %method.call, %call.temp") != std::string::npos);
+    CHECK(member.find("bitcast ptr<%Pair> %call.temp to ptr<i8>") != std::string::npos);
+    CHECK(member.find("bitcast %Pair") == std::string::npos);
+    // A member call returning a scalar on a call-result base still works.
+    const auto scalar = body_of("i32 @use_scalar()");
+    CHECK(scalar.find("call i32 @Box_value(ptr<%Box> %temporary.this)") !=
+          std::string::npos);
+    CHECK(scalar.find("bitcast %Box") == std::string::npos);
+    // A reference-returning call names its referent: reading and writing a
+    // member go through the returned pointer, with no temporary copy.
+    const auto ref = body_of("i32 @use_ref()");
+    CHECK(ref.find("call ptr<%Pair> @pair_ref()") != std::string::npos);
+    CHECK(ref.find("bitcast ptr<%Pair> %call to ptr<i8>") != std::string::npos);
+    CHECK(ref.find("call.temp") == std::string::npos);
+    const auto ref_assign = body_of("i32 @use_ref_assign()");
+    CHECK(ref_assign.find("store i32 9, %member") != std::string::npos);
+    CHECK(ref_assign.find("call.temp") == std::string::npos);
+    // A nested record member of a call-returned aggregate addresses the outer
+    // temporary and then the inner member's offset.
+    const auto nested = body_of("i32 @use_nested()");
+    CHECK(nested.find("call %Outer @make_outer()") != std::string::npos);
+    CHECK(nested.find("call.temp = alloca %Outer") != std::string::npos);
+    CHECK(nested.find("store %Outer %call, %call.temp") != std::string::npos);
+    CHECK(nested.find("getelementptr i8, %member.byte, 8") != std::string::npos);
+    CHECK(nested.find("bitcast %Outer") == std::string::npos);
+    // A record wider than eight bytes is returned through the memory-class
+    // path; its member still reads from the materialised temporary.
+    const auto big = body_of("i32 @use_big()");
+    CHECK(big.find("call %Big @make_big()") != std::string::npos);
+    CHECK(big.find("call.temp = alloca %Big") != std::string::npos);
+    CHECK(big.find("store %Big %call, %call.temp") != std::string::npos);
+    CHECK(big.find("bitcast ptr<%Big> %call.temp to ptr<i8>") != std::string::npos);
+    CHECK(big.find("getelementptr i8, %member.byte, 8") != std::string::npos);
+    CHECK(big.find("bitcast %Big") == std::string::npos);
+    // A call through a function pointer returning a record by value uses the
+    // same materialised temporary as a direct call. A function-pointer call
+    // returning a record reference names the referent, so its result is the
+    // returned pointer and no pointer-valued temporary is materialised.
+    const auto fp = body_of("i32 @use_fp()");
+    CHECK(fp.find("call %Pair %maker.load()") != std::string::npos);
+    CHECK(fp.find("call.temp = alloca %Pair") != std::string::npos);
+    CHECK(fp.find("store %Pair %call, %call.temp") != std::string::npos);
+    CHECK(fp.find("bitcast ptr<%Pair> %call.temp to ptr<i8>") != std::string::npos);
+    CHECK(fp.find("bitcast %Pair") == std::string::npos);
+    const auto fp_ref = body_of("i32 @use_fp_ref()");
+    CHECK(fp_ref.find("call ptr<%Pair> %maker.load()") != std::string::npos);
+    CHECK(fp_ref.find("bitcast ptr<%Pair> %call to ptr<i8>") != std::string::npos);
+    CHECK(fp_ref.find("call.temp") == std::string::npos);
+}
+
 TEST_CASE("An out-of-line move assignment is selected for an rvalue") {
     const auto generated = generate_cxx(R"SRC(
 struct S {
@@ -5624,6 +5728,12 @@ Pair use_pair(Pair initial) {
     if (slot.is_lock_free()) {
         initial.first = -1;
     }
+    // Member access on the record returned by the atomic load: the call result
+    // is a value in a temporary, not a pointer (G-227).
+    if (slot.load().first != initial.first ||
+        slot.load().second != initial.second) {
+        return initial;
+    }
     Pair loaded = slot.load();
     Pair next;
     next.first = loaded.first + 1;
@@ -5679,6 +5789,11 @@ int main() {
     CHECK(cxx_text.find("__krc_atomic_store_bytes") != std::string::npos);
     CHECK(cxx_text.find("__krc_atomic_exchange_bytes") != std::string::npos);
     CHECK(cxx_text.find("__krc_atomic_compare_exchange_bytes") != std::string::npos);
+    // G-227 regression: after `slot.load()` the member read goes through the
+    // returned Pair's temporary, not through a pointer cast of the struct value.
+    CHECK(cxx_text.find("store %Pair %method.call") != std::string::npos);
+    CHECK(cxx_text.find("bitcast ptr<%Pair> %call.temp") != std::string::npos);
+    CHECK(cxx_text.find("bitcast %Pair") == std::string::npos);
 
     // A record that is not trivially copyable is rejected by `_Atomic`, and a
     // fetch operation has no meaning for an aggregate.

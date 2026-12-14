@@ -1623,6 +1623,7 @@ CIRGen::Expression CIRGen::emit_lvalue(const frontend::AstNode& expression) {
         // call has no address of its own, so callers that need one for the
         // value it returns get a temporary. `reference_result` records the
         // address it answered with, which is the lvalue for `front() = 11`.
+        const auto frontend_result = call_result_frontend_type(expression);
         last_reference_address_ = nullptr;
         last_reference_atomic_ = false;
         auto value = emit_expression(expression);
@@ -1639,7 +1640,24 @@ CIRGen::Expression CIRGen::emit_lvalue(const frontend::AstNode& expression) {
             result.is_atomic = atomic_referent;
             return result;
         }
+        // A call through a callee with no AST binding (a function pointer)
+        // answers with the referent's address too, but `reference_result`
+        // cannot recognise the reference from the IR function type alone. The
+        // frontend result type says it is a reference, so the returned pointer
+        // is the lvalue and its element is the value type.
+        if (frontend_result && frontend_result->is_reference &&
+            frontend_result->element && value.value && value.type &&
+            value.type->kind == ir::TypeKind::Pointer && value.type->element) {
+            Expression result;
+            result.value = value.value;
+            result.type = value.type->element;
+            result.is_atomic = frontend_result->element->is_atomic;
+            return result;
+        }
         if (value.value && value.type) {
+            // A by-value call result (or a record-returning overloaded
+            // operator) has no address until it is stored; the temporary is the
+            // lvalue a member access or a record assignment addresses (G-227).
             auto* storage = builder_.create_alloca(value.type, 0, "call.temp");
             builder_.create_store(value.value, storage);
             return {storage, value.type};
@@ -4530,22 +4548,15 @@ CIRGen::Expression CIRGen::emit_member_lvalue(const frontend::AstNode& expressio
             source_record = source->second;
         }
     } else {
-        if (expression.children.front()->kind ==
-            frontend::AstKind::CallExpression) {
-            // A record value is its address here, and a reference-returning
-            // call answers with one, so the member is read through the object
-            // the call named (ADR 0036).
-            auto value = emit_expression(*expression.children.front());
-            if (value.value && value.type) {
-                base.value = value.value;
-                base.type = value.type->kind == ir::TypeKind::Pointer &&
-                                    value.type->element
-                                ? value.type->element
-                                : value.type;
-            }
-        } else {
-            base = emit_lvalue(*expression.children.front());
-        }
+        // The base needs an address, and `emit_lvalue` answers one for every
+        // record shape: a declared object is its address, a reference-returning
+        // call is the referent's address (ADR 0036), and a call (or overloaded
+        // operator) that returns a record by value is materialised into a
+        // temporary whose address is that value's home. Treating a by-value
+        // call result as an address read the member through the first word of
+        // the returned record -- `make().b` and `slot.load().first` read the
+        // wrong word or faulted (G-227).
+        base = emit_lvalue(*expression.children.front());
         if (!base.value || !base.type || base.type->kind != ir::TypeKind::Struct) {
             error(expression.location, "member access on a non-record value");
             return {};

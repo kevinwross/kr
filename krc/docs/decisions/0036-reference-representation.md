@@ -1,6 +1,6 @@
 # 0036 — How a reference is represented
 
-- Status: accepted
+- Status: accepted (amended 2026-12-14 for by-value call results; G-227)
 - Date: 2026-11-14
 - Decision: what a record value is in IR, what a reference slot holds, and what a
   reference-returning call answers with
@@ -67,3 +67,33 @@ record the call already answered with.
   `REFBIND addr=1 addr_kind=3 slot_is_ptr=1 value_kind=3 value_is_slot=0`, which
   says the slot is a pointer, the value is a pointer, and only the pointer
   comparison against the slot type failed.
+
+## Amendment 2026-12-14 (G-227)
+
+Decision 1 describes the addressable case: a declared object, member, subscript,
+dereference and a reference-returning call all name an object, so the record is
+its address. IR generation now also returns a by-value record as an SSA
+`Struct`-typed value, which names no object until it is stored somewhere. The
+rule is therefore:
+
+- An expression that has an address (an lvalue, or a reference-returning call)
+  answers with it as before.
+- An expression that produces a record **value** (a call or overloaded operator
+  returning a record by value) is materialised into a frame slot when an address
+  is needed: `emit_lvalue` stores the value into `call.temp` (or
+  `operator.temp`) and returns that slot's address.
+- Member access addresses the member inside that slot. A reference-returning
+  call still answers with the referent's address (decision 3), so a member read
+  or write through it reaches the named object without a copy.
+
+The record member path had kept the assumption that every record-valued
+expression is already an address: it cast the returned struct value to a pointer
+and read the member through its first word. That miscompiled `make().b`,
+`slot.load().first` and the C11 `atomic_load(...).member` shape -- reading the
+wrong word or faulting -- while member calls on call-result bases, which used a
+separate receiver path, worked. `emit_member_lvalue` now obtains its base address
+through `emit_lvalue`, which covers all the shapes above (G-227). A
+reference-returning call through a function pointer has no AST binding for
+`reference_result` to inspect, so `emit_lvalue` also unwraps it from the
+frontend result type; a value-returning function-pointer call is materialised
+like a direct call.
