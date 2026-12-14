@@ -84,23 +84,21 @@ cast is unavailable.
 
 ## 5. `std::thread` / `std::thread::id` in the guest thread header
 
-`include/kr32/thread.hpp` compiles under the built-in front end but not under
-krc:
+The guest header now compiles under krc. `krc/sysroot/kr32/include/kr32/thread.hpp`
+and `vm/kr32/include/kr32/thread.hpp` are byte-identical krc-compatible copies of the
+`kr32` surface (`thread`, `atomic_int`, `mutex`, `recursive_mutex`,
+`condition_variable`, `this_thread`, the `thread_*`/futex helpers and
+`sleep_for`/`sleep_until`).
 
-```text
-C:/Users/kevin/source/repos/KR32/include/kr32/thread.hpp:262:24:
-error: expected ';' after declaration
-    inline std::thread::id get_id() { return (std::thread::id)kr32::thread_self(); }
-```
-
-**Control:** `kr32::thread_create`, `thread_join`, `thread_yield`,
-`thread_exit`, `thread_self` and `sleep_for` are plain functions and are
-available.
-
-**Why permanent (proposed):** the krc C++ front end does not support the
-`std::thread` surface. Accepting it means guest C++ uses the `kr32::thread_*`
-functions, not `std::thread`; `include/kr32/thread.hpp` should not be offered as
-a krc header until this is implemented.
+krc flattens namespaces, so the legacy `namespace std` block and the duplicate
+`this_thread::sleep_for/until` wrappers are removed; qualified `std::thread`,
+`std::mutex`, `std::this_thread`, `std::atomic_int` and the other aliases resolve to
+the same declarations through flattening. `std::thread::id` and
+`std::thread::hardware_concurrency()` are not spellable (the nested member typedef
+and qualified member call are not modelled); use `this_thread::get_id()` (returns
+`int`) and `thread::hardware_concurrency()` or the instance form. There is still no
+`std::thread` implementation beyond the `kr32` class. `std::atomic<T>` and
+`std::atomic_flag` come from the separate `<atomic>` header.
 
 ## 6. `<fstream>` is absent from the installed sysroot
 

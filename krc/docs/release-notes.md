@@ -58,8 +58,10 @@ produced.
   images, which the test suite checks by building twice.
 - A profile the back end cannot honestly represent is a diagnostic, not a
   silent miscompile: `long long` and floating point are rejected on KR16, a
-  64-bit integer type is rejected on KR232, and `_Atomic` is rejected
-  everywhere.
+  64-bit integer type is rejected on KR232, and `_Atomic` is rejected outside
+  KR32. KR32 supports LL/SC/FENCE, `_Atomic`/`<stdatomic.h>`, `__atomic_*` and
+  C++ `<atomic>` for scalar and pointer types (aggregate atomic objects remain
+  rejected; ADR 0079).
 
 ## Optimisation levels
 

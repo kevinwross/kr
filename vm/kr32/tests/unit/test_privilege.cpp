@@ -418,6 +418,26 @@ TEST_CASE("LL and SC fault on unaligned and non-RAM addresses") {
     const auto rom_result = rom.step();
     CHECK(rom_result.kind == kr32::core::StepResult::Kind::Raised);
     CHECK(rom_result.fault.kind == kr32::core::FaultKind::GeneralProtection);
+
+    // SC applies the same alignment and address-space checks before it consults
+    // the reservation, so a bad store-conditional faults rather than failing quietly.
+    Machine sc_unaligned = make_fault_machine();
+    sc_unaligned.reset(kBase);
+    put(sc_unaligned, kBase, make(0x47, 1, 2, 2, true, 0));
+    sc_unaligned.set_pc(kBase);
+    sc_unaligned.set_reg(2, kStack + 1);
+    const auto sc_align = sc_unaligned.step();
+    CHECK(sc_align.kind == kr32::core::StepResult::Kind::Raised);
+    CHECK(sc_align.fault.kind == kr32::core::FaultKind::Alignment);
+
+    Machine sc_rom = make_fault_machine();
+    sc_rom.reset(kBase);
+    put(sc_rom, kBase, make(0x47, 1, 2, 2, true, 0));
+    sc_rom.set_pc(kBase);
+    sc_rom.set_reg(2, kr32::core::kRomBase);
+    const auto sc_rom_result = sc_rom.step();
+    CHECK(sc_rom_result.kind == kr32::core::StepResult::Kind::Raised);
+    CHECK(sc_rom_result.fault.kind == kr32::core::FaultKind::GeneralProtection);
 }
 
 TEST_CASE("two cores report distinct COREID values") {

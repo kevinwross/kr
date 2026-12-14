@@ -81,6 +81,19 @@ typedef _Atomic uintmax_t atomic_uintmax_t;
 typedef _Atomic int64_t atomic_int64_t;
 typedef _Atomic uint64_t atomic_uint64_t;
 
+/* C11 7.17.1 lock-free macros. 8-byte integers use the runtime lock, so their
+   macro is 0; the 1/2/4-byte objects and pointers use LL/SC directly. */
+#define ATOMIC_BOOL_LOCK_FREE 2
+#define ATOMIC_CHAR_LOCK_FREE 2
+#define ATOMIC_CHAR16_T_LOCK_FREE 0
+#define ATOMIC_CHAR32_T_LOCK_FREE 0
+#define ATOMIC_WCHAR_T_LOCK_FREE 2
+#define ATOMIC_SHORT_LOCK_FREE 2
+#define ATOMIC_INT_LOCK_FREE 2
+#define ATOMIC_LONG_LOCK_FREE 2
+#define ATOMIC_LLONG_LOCK_FREE 0
+#define ATOMIC_POINTER_LOCK_FREE 2
+
 #define ATOMIC_VAR_INIT(value) (value)
 
 /* atomic_flag is a one-byte atomic object; test-and-set and clear are the two

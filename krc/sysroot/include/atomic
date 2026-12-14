@@ -42,12 +42,21 @@
 // width as double.
 //
 // The 64-bit aliases (atomic_llong, atomic_ullong, atomic_int64_t,
-// atomic_uint64_t, atomic_intmax_t, atomic_uintmax_t) are declared; the
-// least/fast 64-bit spellings are absent because krc's <stdint.h> defines no
-// int_least64_t or int_fast64_t. The implicit copy constructor still copies
-// the representation non-atomically, because deleting it makes
-// `atomic<T> a(value)` select the deleted copy constructor in krc's overload
-// resolution; copy assignment is deleted.
+// atomic_uint64_t, atomic_intmax_t, atomic_uintmax_t) and the least/fast
+// aliases are declared. krc's <stdint.h> defines no int_least64_t or
+// int_fast64_t, so those aliases name long long directly; on ILP32 the fast
+// 8/16/32 types are int, as in <stdatomic.h>.
+//
+// The non-member operations (atomic_load/store/exchange/compare_exchange_*/
+// fetch_*/is_lock_free and the atomic_flag_* helpers, with their _explicit
+// forms) delegate to the member functions; atomic_init is the standard
+// two-argument template. The ATOMIC_*_LOCK_FREE macros are 2 for the lock-free
+// 1/2/4-byte integer, pointer and float instances and 0 for the lock-based
+// 8-byte long long and double instances.
+//
+// The implicit copy constructor still copies the representation non-atomically,
+// because deleting it makes `atomic<T> a(value)` select the deleted copy
+// constructor in krc's overload resolution; copy assignment is deleted.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -340,23 +349,161 @@ private:
     mutable unsigned char value;
 };
 
-inline bool atomic_flag_test_and_set(atomic_flag* object,
-                                     memory_order order = memory_order_seq_cst) {
+// Keep these helpers after struct atomic_flag. krc mangles the members `test`,
+// `test_and_set` and `clear` to atomic_flag_test, atomic_flag_test_and_set and
+// atomic_flag_clear, the same symbols as these free helpers, and the assembler
+// binds a symbol to its first definition (the member above). A call to either
+// spelling then reaches the member body; a free call's missing order argument
+// is ignored because every order is seq_cst. Moving these helpers above the
+// struct would make member calls land on the thin free bodies and recurse.
+inline bool atomic_flag_test(const atomic_flag* object) {
+    return object->test();
+}
+
+inline bool atomic_flag_test_explicit(const atomic_flag* object, memory_order order) {
+    return object->test(order);
+}
+
+inline bool atomic_flag_test_and_set(atomic_flag* object) {
+    return object->test_and_set();
+}
+
+inline bool atomic_flag_test_and_set_explicit(atomic_flag* object,
+                                              memory_order order) {
     return object->test_and_set(order);
 }
 
-inline void atomic_flag_clear(atomic_flag* object,
-                              memory_order order = memory_order_seq_cst) {
+inline void atomic_flag_clear(atomic_flag* object) {
+    object->clear();
+}
+
+inline void atomic_flag_clear_explicit(atomic_flag* object, memory_order order) {
     object->clear(order);
 }
 
-// atomic_init deduces T from the object and the value, as the standard template
-// does, so the value must have the atomic's own type (pass `(short)5`, not `5`).
-// krc does not diagnose a deduction mismatch: it falls back to the all-int
-// pattern, which would treat the object as atomic<int>.
-template <typename T>
-void atomic_init(atomic<T>* object, T desired) {
+// atomic_init, the non-member operations and the lock-free query delegate to
+// the member functions. The value-taking forms take the value as a separate
+// template parameter D and convert it in the member call, so a value of a
+// different but convertible type (an int for atomic<short>, a null constant for
+// a pointer atomic, a double for atomic<float>) converts instead of making a
+// repeated-T deduction fall back to the all-int pattern. The _explicit forms
+// pass the order through (all orders are seq_cst on KR32); the compare-exchange
+// failure order reaches the member as well, and the expected pointer of a
+// compare-exchange must point to T.
+template <typename T, typename D>
+void atomic_init(atomic<T>* object, D desired) {
     object->store(desired, memory_order_seq_cst);
+}
+
+template <typename T>
+T atomic_load(const atomic<T>* object) {
+    return object->load(memory_order_seq_cst);
+}
+
+template <typename T>
+T atomic_load_explicit(const atomic<T>* object, memory_order order) {
+    return object->load(order);
+}
+
+template <typename T, typename D>
+void atomic_store(atomic<T>* object, D desired) {
+    object->store(desired, memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+void atomic_store_explicit(atomic<T>* object, D desired, memory_order order) {
+    object->store(desired, order);
+}
+
+template <typename T, typename D>
+T atomic_exchange(atomic<T>* object, D desired) {
+    return object->exchange(desired, memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+T atomic_exchange_explicit(atomic<T>* object, D desired, memory_order order) {
+    return object->exchange(desired, order);
+}
+
+template <typename T, typename D>
+bool atomic_compare_exchange_weak(atomic<T>* object, T* expected, D desired) {
+    return object->compare_exchange_weak(*expected, desired, memory_order_seq_cst,
+                                         memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+bool atomic_compare_exchange_weak_explicit(atomic<T>* object, T* expected, D desired,
+                                           memory_order success,
+                                           memory_order failure) {
+    return object->compare_exchange_weak(*expected, desired, success, failure);
+}
+
+template <typename T, typename D>
+bool atomic_compare_exchange_strong(atomic<T>* object, T* expected, D desired) {
+    return object->compare_exchange_strong(*expected, desired, memory_order_seq_cst,
+                                           memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+bool atomic_compare_exchange_strong_explicit(atomic<T>* object, T* expected,
+                                             D desired, memory_order success,
+                                             memory_order failure) {
+    return object->compare_exchange_strong(*expected, desired, success, failure);
+}
+
+template <typename T, typename D>
+T atomic_fetch_add(atomic<T>* object, D arg) {
+    return object->fetch_add(arg, memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+T atomic_fetch_add_explicit(atomic<T>* object, D arg, memory_order order) {
+    return object->fetch_add(arg, order);
+}
+
+template <typename T, typename D>
+T atomic_fetch_sub(atomic<T>* object, D arg) {
+    return object->fetch_sub(arg, memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+T atomic_fetch_sub_explicit(atomic<T>* object, D arg, memory_order order) {
+    return object->fetch_sub(arg, order);
+}
+
+template <typename T, typename D>
+T atomic_fetch_and(atomic<T>* object, D arg) {
+    return object->fetch_and(arg, memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+T atomic_fetch_and_explicit(atomic<T>* object, D arg, memory_order order) {
+    return object->fetch_and(arg, order);
+}
+
+template <typename T, typename D>
+T atomic_fetch_or(atomic<T>* object, D arg) {
+    return object->fetch_or(arg, memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+T atomic_fetch_or_explicit(atomic<T>* object, D arg, memory_order order) {
+    return object->fetch_or(arg, order);
+}
+
+template <typename T, typename D>
+T atomic_fetch_xor(atomic<T>* object, D arg) {
+    return object->fetch_xor(arg, memory_order_seq_cst);
+}
+
+template <typename T, typename D>
+T atomic_fetch_xor_explicit(atomic<T>* object, D arg, memory_order order) {
+    return object->fetch_xor(arg, order);
+}
+
+template <typename T>
+bool atomic_is_lock_free(const atomic<T>* object) {
+    return object->is_lock_free();
 }
 
 inline void atomic_thread_fence(memory_order order) {
@@ -403,7 +550,50 @@ typedef atomic<wchar_t> atomic_wchar_t;
 typedef atomic<intmax_t> atomic_intmax_t;
 typedef atomic<uintmax_t> atomic_uintmax_t;
 
+// Least-width and fast aliases. KR32's <stdint.h> defines no int_least64_t or
+// int_fast64_t, so these name the fundamental types directly, mirroring
+// <stdatomic.h>: least8/16/32 are signed/unsigned char, short and int, the
+// fast 8/16/32 types are int on ILP32, and least64/fast64 are long long.
+typedef atomic<signed char> atomic_int_least8_t;
+typedef atomic<unsigned char> atomic_uint_least8_t;
+typedef atomic<short> atomic_int_least16_t;
+typedef atomic<unsigned short> atomic_uint_least16_t;
+typedef atomic<int> atomic_int_least32_t;
+typedef atomic<unsigned int> atomic_uint_least32_t;
+typedef atomic<long long> atomic_int_least64_t;
+typedef atomic<unsigned long long> atomic_uint_least64_t;
+typedef atomic<int> atomic_int_fast8_t;
+typedef atomic<unsigned int> atomic_uint_fast8_t;
+typedef atomic<int> atomic_int_fast16_t;
+typedef atomic<unsigned int> atomic_uint_fast16_t;
+typedef atomic<int> atomic_int_fast32_t;
+typedef atomic<unsigned int> atomic_uint_fast32_t;
+typedef atomic<long long> atomic_int_fast64_t;
+typedef atomic<unsigned long long> atomic_uint_fast64_t;
+
 }  // namespace std
 
 #define ATOMIC_FLAG_INIT { 0 }
 #define ATOMIC_VAR_INIT(value) (value)
+
+// Lock-free property of each atomic type: 2 = always lock-free, 1 = sometimes
+// (runtime), 0 = never. On KR32 the 1-, 2- and 4-byte integer, pointer and
+// float instances use the LL/SC word path and are always lock-free; the 8-byte
+// long long and double instances are bracketed by the runtime lock and are
+// never lock-free. char8_t, char16_t, char32_t and long double atomics are not
+// supported, so their macros are 0.
+#define ATOMIC_BOOL_LOCK_FREE 2
+#define ATOMIC_CHAR_LOCK_FREE 2
+#define ATOMIC_CHAR8_T_LOCK_FREE 0
+#define ATOMIC_CHAR16_T_LOCK_FREE 0
+#define ATOMIC_CHAR32_T_LOCK_FREE 0
+#define ATOMIC_WCHAR_T_LOCK_FREE 2
+#define ATOMIC_SHORT_LOCK_FREE 2
+#define ATOMIC_INT_LOCK_FREE 2
+#define ATOMIC_LONG_LOCK_FREE 2
+#define ATOMIC_LLONG_LOCK_FREE 0
+#define ATOMIC_POINTER_LOCK_FREE 2
+// The floating macros are extensions for the float/double specializations.
+#define ATOMIC_FLOAT_LOCK_FREE 2
+#define ATOMIC_DOUBLE_LOCK_FREE 0
+#define ATOMIC_LONG_DOUBLE_LOCK_FREE 0

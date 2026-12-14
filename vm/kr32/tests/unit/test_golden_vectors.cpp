@@ -125,6 +125,7 @@ TEST_CASE("the golden table matches the documented layout") {
         {0x04CE'4800, 0, "STORE [R7], R6"},
         {0x8C24'4800, 0, "LL R1, [R2]"},
         {0x8E24'4800, 0, "SC [R2], R1"},
+        {0x9000'0000, 0, "FENCE"},
         {0x7000'1800, 0x0040'0000, "JMP 0x0040_0000"},
         {0x7400'1800, 0x0040'0000, "CALL 0x0040_0000"},
         {0x720E'0000, 0, "JZ R7"},

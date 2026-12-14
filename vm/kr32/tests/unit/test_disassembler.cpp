@@ -103,6 +103,7 @@ TEST_CASE("indexed stores and the atomic store-conditional are destination-first
 
     // Loads keep the destination register first, including the load-linked pair.
     CHECK(text_of(make(0x46, 1, 2, 2)) == "LL R1, [R2]");
+    CHECK(text_of(make(0x48, 0, 0, 0)) == "FENCE");
     CHECK(text_of(make(0x01, 4, 5, 3, false, false, 8)) ==
           "LOAD R4, [R5 + 8]");
 }

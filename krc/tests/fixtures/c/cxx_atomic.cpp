@@ -1,13 +1,61 @@
 // <atomic> on KR32: std::atomic<T> load, store, exchange, compare_exchange and
 // the fetch family for the 1/2/4-byte integer, 64-bit integer, pointer and
-// floating instances; atomic_flag and its free helpers; the aliases (including
-// the 64-bit ones) with assignment and conversion; is_lock_free; the fences;
+// floating instances; atomic_flag and its member/free helpers; the non-member
+// operations (with _explicit forms) and lock-free queries; the aliases
+// (including 64-bit, least and fast); assignment and conversion; the fences;
 // atomic_init; pointer atomics through a pointer typedef and directly as
-// std::atomic<int*>; and spinlock/refcount patterns. 8-byte atomics use the
-// runtime lock and are not lock-free. Returns 42 when every check holds and a
-// distinct nonzero code for the first failure.
+// std::atomic<int*>; spinlock/refcount patterns; and the ATOMIC_*_LOCK_FREE
+// macros. 8-byte atomics use the runtime lock and are not lock-free. Returns 42
+// when every check holds and a distinct nonzero code for the first failure.
 
 #include <atomic>
+
+// The lock-free macros describe the KR32 paths: 2 = always lock-free (the LL/SC
+// word path: 1/2/4-byte integers, pointers and float), 0 = never (the
+// runtime-lock 8-byte long long and double, and the unsupported char8_t,
+// char16_t, char32_t and long double types).
+#if !defined(ATOMIC_BOOL_LOCK_FREE) || ATOMIC_BOOL_LOCK_FREE != 2
+#error "ATOMIC_BOOL_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_CHAR_LOCK_FREE) || ATOMIC_CHAR_LOCK_FREE != 2
+#error "ATOMIC_CHAR_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_WCHAR_T_LOCK_FREE) || ATOMIC_WCHAR_T_LOCK_FREE != 2
+#error "ATOMIC_WCHAR_T_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_SHORT_LOCK_FREE) || ATOMIC_SHORT_LOCK_FREE != 2
+#error "ATOMIC_SHORT_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_INT_LOCK_FREE) || ATOMIC_INT_LOCK_FREE != 2
+#error "ATOMIC_INT_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_LONG_LOCK_FREE) || ATOMIC_LONG_LOCK_FREE != 2
+#error "ATOMIC_LONG_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_LLONG_LOCK_FREE) || ATOMIC_LLONG_LOCK_FREE != 0
+#error "ATOMIC_LLONG_LOCK_FREE must be 0"
+#endif
+#if !defined(ATOMIC_POINTER_LOCK_FREE) || ATOMIC_POINTER_LOCK_FREE != 2
+#error "ATOMIC_POINTER_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_FLOAT_LOCK_FREE) || ATOMIC_FLOAT_LOCK_FREE != 2
+#error "ATOMIC_FLOAT_LOCK_FREE must be 2"
+#endif
+#if !defined(ATOMIC_DOUBLE_LOCK_FREE) || ATOMIC_DOUBLE_LOCK_FREE != 0
+#error "ATOMIC_DOUBLE_LOCK_FREE must be 0"
+#endif
+#if !defined(ATOMIC_LONG_DOUBLE_LOCK_FREE) || ATOMIC_LONG_DOUBLE_LOCK_FREE != 0
+#error "ATOMIC_LONG_DOUBLE_LOCK_FREE must be 0"
+#endif
+#if !defined(ATOMIC_CHAR8_T_LOCK_FREE) || ATOMIC_CHAR8_T_LOCK_FREE != 0
+#error "ATOMIC_CHAR8_T_LOCK_FREE must be 0"
+#endif
+#if !defined(ATOMIC_CHAR16_T_LOCK_FREE) || ATOMIC_CHAR16_T_LOCK_FREE != 0
+#error "ATOMIC_CHAR16_T_LOCK_FREE must be 0"
+#endif
+#if !defined(ATOMIC_CHAR32_T_LOCK_FREE) || ATOMIC_CHAR32_T_LOCK_FREE != 0
+#error "ATOMIC_CHAR32_T_LOCK_FREE must be 0"
+#endif
 
 typedef int* intptr;
 
@@ -589,6 +637,423 @@ int main() {
     }
     if (!tiny.is_lock_free()) {
         return 140;
+    }
+
+    // The non-member operations on atomic<int>, both the plain and the _explicit
+    // forms: each delegates to the member and returns what the member returns.
+    // The compare-exchanges report the observed value through expected on
+    // failure, and the fetch forms return the value they replaced.
+    std::atomic<int> free_int(10);
+    if (std::atomic_load(&free_int) != 10) {
+        return 160;
+    }
+    if (std::atomic_load_explicit(&free_int, std::memory_order_acquire) != 10) {
+        return 161;
+    }
+    std::atomic_store(&free_int, 11);
+    if (std::atomic_load(&free_int) != 11) {
+        return 162;
+    }
+    std::atomic_store_explicit(&free_int, 12, std::memory_order_release);
+    if (std::atomic_load(&free_int) != 12) {
+        return 163;
+    }
+    if (std::atomic_exchange(&free_int, 13) != 12) {
+        return 164;
+    }
+    if (std::atomic_exchange_explicit(&free_int, 14, std::memory_order_acq_rel) != 13) {
+        return 165;
+    }
+    int free_expected = 14;
+    if (!std::atomic_compare_exchange_strong(&free_int, &free_expected, 15)) {
+        return 166;
+    }
+    free_expected = 100;
+    if (std::atomic_compare_exchange_strong(&free_int, &free_expected, 200)) {
+        return 167;
+    }
+    if (free_expected != 15) {
+        return 168;
+    }
+    if (std::atomic_load(&free_int) != 15) {
+        return 169;
+    }
+    free_expected = 100;
+    if (std::atomic_compare_exchange_strong_explicit(
+            &free_int, &free_expected, 16, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        return 170;
+    }
+    if (free_expected != 15) {
+        return 171;
+    }
+    free_expected = 15;
+    if (!std::atomic_compare_exchange_strong_explicit(
+            &free_int, &free_expected, 16, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        return 172;
+    }
+    if (std::atomic_load(&free_int) != 16) {
+        return 173;
+    }
+    free_expected = 16;
+    if (!std::atomic_compare_exchange_weak(&free_int, &free_expected, 17)) {
+        return 174;
+    }
+    free_expected = 100;
+    if (std::atomic_compare_exchange_weak(&free_int, &free_expected, 200)) {
+        return 175;
+    }
+    if (free_expected != 17) {
+        return 176;
+    }
+    free_expected = 100;
+    if (std::atomic_compare_exchange_weak_explicit(
+            &free_int, &free_expected, 18, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        return 177;
+    }
+    if (free_expected != 17) {
+        return 178;
+    }
+    free_expected = 17;
+    if (!std::atomic_compare_exchange_weak_explicit(
+            &free_int, &free_expected, 18, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        return 179;
+    }
+    if (std::atomic_fetch_add(&free_int, 2) != 18) {
+        return 180;
+    }
+    if (std::atomic_load(&free_int) != 20) {
+        return 181;
+    }
+    if (std::atomic_fetch_sub(&free_int, 4) != 20) {
+        return 182;
+    }
+    if (std::atomic_load(&free_int) != 16) {
+        return 183;
+    }
+    if (std::atomic_fetch_or(&free_int, 3) != 16) {
+        return 184;
+    }
+    if (std::atomic_load(&free_int) != 19) {
+        return 185;
+    }
+    if (std::atomic_fetch_and(&free_int, 17) != 19) {
+        return 186;
+    }
+    if (std::atomic_load(&free_int) != 17) {
+        return 187;
+    }
+    if (std::atomic_fetch_xor(&free_int, 5) != 17) {
+        return 188;
+    }
+    if (std::atomic_load(&free_int) != 20) {
+        return 189;
+    }
+    if (std::atomic_fetch_add_explicit(&free_int, 1, std::memory_order_relaxed) != 20) {
+        return 190;
+    }
+    if (std::atomic_fetch_sub_explicit(&free_int, 1, std::memory_order_relaxed) != 21) {
+        return 191;
+    }
+    if (std::atomic_fetch_or_explicit(&free_int, 1, std::memory_order_relaxed) != 20) {
+        return 192;
+    }
+    if (std::atomic_fetch_and_explicit(&free_int, 21, std::memory_order_relaxed) != 21) {
+        return 193;
+    }
+    if (std::atomic_fetch_xor_explicit(&free_int, 7, std::memory_order_relaxed) != 21) {
+        return 194;
+    }
+    if (std::atomic_load(&free_int) != 18) {
+        return 195;
+    }
+    if (!std::atomic_is_lock_free(&free_int)) {
+        return 196;
+    }
+
+    // The free forms on a 64-bit instance: the runtime-lock path, a 64-bit
+    // fetch_add delta and expected writeback on a failed compare-exchange.
+    std::atomic<long long> free_wide(1LL);
+    std::atomic_store(&free_wide, 0x100000001LL);
+    if (std::atomic_load(&free_wide) != 0x100000001LL) {
+        return 197;
+    }
+    long long free_wide_expected = 0x100000001LL;
+    if (!std::atomic_compare_exchange_strong(&free_wide, &free_wide_expected,
+                                             0x200000002LL)) {
+        return 198;
+    }
+    free_wide_expected = 5LL;
+    if (std::atomic_compare_exchange_strong(&free_wide, &free_wide_expected, 6LL)) {
+        return 199;
+    }
+    if (free_wide_expected != 0x200000002LL) {
+        return 200;
+    }
+    if (std::atomic_exchange(&free_wide, 0xFFFFFFFFLL) != 0x200000002LL) {
+        return 201;
+    }
+    if (std::atomic_fetch_add(&free_wide, 0x100000000LL) != 0xFFFFFFFFLL) {
+        return 202;
+    }
+    if (std::atomic_load(&free_wide) != 0x1FFFFFFFFLL) {
+        return 203;
+    }
+    if (std::atomic_fetch_sub(&free_wide, 0x100000000LL) != 0x1FFFFFFFFLL) {
+        return 204;
+    }
+    if (std::atomic_load(&free_wide) != 0xFFFFFFFFLL) {
+        return 205;
+    }
+    free_wide_expected = 0xFFFFFFFFLL;
+    if (!std::atomic_compare_exchange_weak(&free_wide, &free_wide_expected, 7LL)) {
+        return 206;
+    }
+    if (free_wide_expected != 0xFFFFFFFFLL) {
+        return 207;
+    }
+    if (std::atomic_load(&free_wide) != 7LL) {
+        return 208;
+    }
+    if (std::atomic_is_lock_free(&free_wide)) {
+        return 209;
+    }
+
+    // The free forms on a direct pointer atomic: fetch_add/fetch_sub step by
+    // sizeof(int), the failed compare-exchange writes the observed pointer, and
+    // the 4-byte pointer instance is lock-free.
+    int free_cells[3];
+    free_cells[0] = 1;
+    free_cells[1] = 2;
+    free_cells[2] = 3;
+    std::atomic<int*> free_pointer(&free_cells[0]);
+    if (std::atomic_load(&free_pointer) != &free_cells[0]) {
+        return 210;
+    }
+    std::atomic_store(&free_pointer, &free_cells[1]);
+    if (std::atomic_load_explicit(&free_pointer, std::memory_order_acquire) !=
+        &free_cells[1]) {
+        return 211;
+    }
+    if (std::atomic_exchange(&free_pointer, &free_cells[0]) != &free_cells[1]) {
+        return 212;
+    }
+    int* free_expected_pointer = 0;
+    if (std::atomic_compare_exchange_strong(&free_pointer, &free_expected_pointer,
+                                            &free_cells[1])) {
+        return 213;
+    }
+    if (free_expected_pointer != &free_cells[0]) {
+        return 214;
+    }
+    free_expected_pointer = &free_cells[0];
+    if (!std::atomic_compare_exchange_strong(&free_pointer, &free_expected_pointer,
+                                             &free_cells[1])) {
+        return 215;
+    }
+    if (std::atomic_fetch_add(&free_pointer, 1) != &free_cells[1]) {
+        return 216;
+    }
+    if (std::atomic_load(&free_pointer) != &free_cells[2]) {
+        return 217;
+    }
+    if (std::atomic_fetch_sub(&free_pointer, 1) != &free_cells[2]) {
+        return 218;
+    }
+    if (std::atomic_load(&free_pointer) != &free_cells[1]) {
+        return 219;
+    }
+    if (!std::atomic_is_lock_free(&free_pointer)) {
+        return 220;
+    }
+    if (std::atomic_fetch_add_explicit(&free_pointer, 1, std::memory_order_relaxed) !=
+        &free_cells[1]) {
+        return 221;
+    }
+    if (std::atomic_fetch_sub_explicit(&free_pointer, 2, std::memory_order_relaxed) !=
+        &free_cells[2]) {
+        return 222;
+    }
+    if (std::atomic_load(&free_pointer) != &free_cells[0]) {
+        return 223;
+    }
+
+    // The free forms on the floating specializations: a floating fetch_add and
+    // fetch_sub, not an integer delta; float is lock-free and double is not.
+    std::atomic<float> free_float(0.5f);
+    std::atomic_store(&free_float, 1.5f);
+    if (std::atomic_load(&free_float) != 1.5f) {
+        return 224;
+    }
+    float free_expected_float = 1.5f;
+    if (!std::atomic_compare_exchange_strong(&free_float, &free_expected_float,
+                                             2.5f)) {
+        return 225;
+    }
+    if (std::atomic_fetch_add(&free_float, 0.5f) != 2.5f) {
+        return 226;
+    }
+    if (std::atomic_load(&free_float) != 3.0f) {
+        return 227;
+    }
+    if (std::atomic_fetch_sub(&free_float, 0.25f) != 3.0f) {
+        return 228;
+    }
+    if (std::atomic_load(&free_float) != 2.75f) {
+        return 229;
+    }
+    float free_expected_small = 2.75f;
+    if (!std::atomic_compare_exchange_weak(&free_float, &free_expected_small,
+                                           4.0f)) {
+        return 230;
+    }
+    if (!std::atomic_is_lock_free(&free_float)) {
+        return 231;
+    }
+    std::atomic<double> free_double(0.5);
+    std::atomic_store_explicit(&free_double, 1.5, std::memory_order_release);
+    if (std::atomic_load(&free_double) != 1.5) {
+        return 232;
+    }
+    double free_expected_double = 1.5;
+    if (!std::atomic_compare_exchange_strong_explicit(
+            &free_double, &free_expected_double, 2.5, std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
+        return 233;
+    }
+    if (std::atomic_fetch_add(&free_double, 0.5) != 2.5) {
+        return 234;
+    }
+    if (std::atomic_load(&free_double) != 3.0) {
+        return 235;
+    }
+    if (std::atomic_fetch_sub(&free_double, 0.25) != 3.0) {
+        return 236;
+    }
+    if (std::atomic_load(&free_double) != 2.75) {
+        return 237;
+    }
+    if (std::atomic_exchange(&free_double, 1.5) != 2.75) {
+        return 238;
+    }
+    if (std::atomic_is_lock_free(&free_double)) {
+        return 239;
+    }
+
+    // The free forms on atomic<bool>.
+    std::atomic<bool> free_bool;
+    std::atomic_store(&free_bool, true);
+    if (!std::atomic_load(&free_bool)) {
+        return 240;
+    }
+    bool free_expected_bool = true;
+    if (!std::atomic_compare_exchange_strong(&free_bool, &free_expected_bool, false)) {
+        return 241;
+    }
+    if (std::atomic_load(&free_bool)) {
+        return 242;
+    }
+    if (!std::atomic_is_lock_free(&free_bool)) {
+        return 243;
+    }
+
+    // The free flag helpers, non-explicit and _explicit: test is a plain
+    // load, test_and_set sets the flag and returns the old state, clear resets.
+    std::atomic_flag free_flag = ATOMIC_FLAG_INIT;
+    if (atomic_flag_test(&free_flag)) {
+        return 244;
+    }
+    if (atomic_flag_test_explicit(&free_flag, std::memory_order_acquire)) {
+        return 245;
+    }
+    if (atomic_flag_test_and_set(&free_flag)) {
+        return 246;
+    }
+    if (!atomic_flag_test(&free_flag)) {
+        return 247;
+    }
+    if (!atomic_flag_test_and_set_explicit(&free_flag, std::memory_order_acq_rel)) {
+        return 248;
+    }
+    if (!atomic_flag_test_explicit(&free_flag, std::memory_order_relaxed)) {
+        return 249;
+    }
+    atomic_flag_clear(&free_flag);
+    if (atomic_flag_test(&free_flag)) {
+        return 250;
+    }
+    atomic_flag_test_and_set(&free_flag);
+    atomic_flag_clear_explicit(&free_flag, std::memory_order_release);
+    if (atomic_flag_test_explicit(&free_flag, std::memory_order_acquire)) {
+        return 251;
+    }
+
+    // The least-width and fast aliases: 64-bit ones name long long/unsigned long
+    // long; the fast 8/16/32 ones name int and the least ones the narrow type.
+    std::atomic_int_least64_t least_wide(0xFFFFFFFFLL);
+    if (least_wide.fetch_add(1LL) != 0xFFFFFFFFLL) {
+        return 252;
+    }
+    if (least_wide.load() != 0x100000000LL) {
+        return 253;
+    }
+    std::atomic_uint_least64_t uleast_wide(0xFFFFFFFF00000000ULL);
+    if (uleast_wide.load() != 0xFFFFFFFF00000000ULL) {
+        return 254;
+    }
+    std::atomic_int_fast64_t fast_wide(1LL);
+    if (std::atomic_fetch_add(&fast_wide, 0x100000000LL) != 1LL) {
+        return 255;
+    }
+    if (fast_wide.load() != 0x100000001LL) {
+        return 256;
+    }
+    std::atomic_uint_fast64_t ufast_wide(5ULL);
+    if (std::atomic_load(&ufast_wide) != 5ULL) {
+        return 257;
+    }
+    std::atomic_int_least8_t least_byte((signed char)1);
+    if (least_byte.load() != 1) {
+        return 258;
+    }
+    std::atomic_int_fast16_t fast_half(2);
+    if (fast_half.load() != 2) {
+        return 259;
+    }
+    std::atomic_uint_least32_t uleast32(3U);
+    if (uleast32.load() != 3U) {
+        return 260;
+    }
+
+    // The value-taking free forms convert a different but convertible value in
+    // the member call: an int for atomic<short> or atomic<bool>, a null constant
+    // for a pointer atomic. A repeated-T deduction would have fallen back to the
+    // all-int instance and stored the wrong width.
+    std::atomic<short> converted_short;
+    std::atomic_init(&converted_short, 5);
+    if (converted_short.load() != 5) {
+        return 261;
+    }
+    std::atomic_store(&converted_short, 7);
+    short converted_expected = 7;
+    if (!std::atomic_compare_exchange_strong(&converted_short, &converted_expected,
+                                             9)) {
+        return 262;
+    }
+    if (converted_short.load() != 9) {
+        return 263;
+    }
+    std::atomic<int*> null_pointer;
+    std::atomic_init(&null_pointer, 0);
+    if (null_pointer.load() != 0) {
+        return 264;
+    }
+    std::atomic_store(&null_pointer, &free_cells[0]);
+    if (std::atomic_load(&null_pointer) != &free_cells[0]) {
+        return 265;
     }
 
     return 42;

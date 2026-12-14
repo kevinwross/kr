@@ -5772,35 +5772,340 @@ long long initialize() {
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
     const auto text = out.str();
-    // The instance is chosen by the object's own type: the all-int pattern is
-    // used only for atomic<int>, and every other type reaches its own
-    // atomic_init instance with the matching pointer and value types. A
-    // deduction fallback would instead bitcast the object to atomic<int> and
-    // narrow the value.
-    CHECK(text.find("call void @atomic_init(ptr<%atomic__int> %plain.addr, i32 7)") !=
+    // atomic_init takes the value as its own template parameter (T, D): the
+    // object's type picks the instance and the value converts in the member
+    // call. Every instantiation carries its object's pointer type and value
+    // type, and nothing is bitcast to atomic<int>.
+    CHECK(text.find("call void @atomic_init__bool__bool(ptr<%atomic__bool> %flag.addr, i1 1)") !=
           std::string::npos);
-    CHECK(text.find("call void @atomic_init__bool(ptr<%atomic__bool> %flag.addr, i1 1)") !=
+    CHECK(text.find("call void @atomic_init__short__short(ptr<%atomic__short> %small.addr") !=
           std::string::npos);
-    CHECK(text.find("call void @atomic_init__short(ptr<%atomic__short> %small.addr") !=
+    CHECK(text.find("call void @atomic_init__int__int(ptr<%atomic__int> %plain.addr, i32 7)") !=
           std::string::npos);
-    CHECK(text.find("call void @atomic_init__llong(ptr<%atomic__llong> %wide.addr, i64 ") !=
+    CHECK(text.find("call void @atomic_init__llong__llong(ptr<%atomic__llong> %wide.addr, i64 ") !=
           std::string::npos);
-    CHECK(text.find("call void @atomic_init__ullong(ptr<%atomic__ullong> %uwide.addr, i64 ") !=
+    CHECK(text.find("call void @atomic_init__ullong__ullong(ptr<%atomic__ullong> %uwide.addr, i64 ") !=
           std::string::npos);
-    CHECK(text.find("call void @atomic_init__float(ptr<%atomic__float> %f.addr, f32 1.5)") !=
+    CHECK(text.find("call void @atomic_init__float__float(ptr<%atomic__float> %f.addr, f32 1.5)") !=
           std::string::npos);
-    CHECK(text.find("call void @atomic_init__double(ptr<%atomic__double> %d.addr, f64 2.5)") !=
+    CHECK(text.find("call void @atomic_init__double__double(ptr<%atomic__double> %d.addr, f64 2.5)") !=
           std::string::npos);
-    CHECK(text.find("call void @atomic_init__ptr_int(ptr<%atomic__ptr_int> %pointer.addr, ptr<i32> %target.addr)") !=
+    CHECK(text.find("call void @atomic_init__ptr_int__ptr_int(ptr<%atomic__ptr_int> %pointer.addr, ptr<i32> %target.addr)") !=
           std::string::npos);
     CHECK(text.find("to ptr<%atomic__int>") == std::string::npos);
     // The instantiations carry the pointer and value types of their own T.
-    CHECK(text.find("define void @atomic_init__bool(ptr<%atomic__bool> %object, i1 %desired)") !=
+    CHECK(text.find("define void @atomic_init__bool__bool(ptr<%atomic__bool> %object, i1 %desired)") !=
           std::string::npos);
-    CHECK(text.find("define void @atomic_init__llong(ptr<%atomic__llong> %object, i64 %desired)") !=
+    CHECK(text.find("define void @atomic_init__llong__llong(ptr<%atomic__llong> %object, i64 %desired)") !=
           std::string::npos);
-    CHECK(text.find("define void @atomic_init__float(ptr<%atomic__float> %object, f32 %desired)") !=
+    CHECK(text.find("define void @atomic_init__float__float(ptr<%atomic__float> %object, f32 %desired)") !=
           std::string::npos);
-    CHECK(text.find("define void @atomic_init__ptr_int(ptr<%atomic__ptr_int> %object, ptr<i32> %desired)") !=
+    CHECK(text.find("define void @atomic_init__ptr_int__ptr_int(ptr<%atomic__ptr_int> %object, ptr<i32> %desired)") !=
           std::string::npos);
+}
+
+TEST_CASE("The non-member atomic operations delegate to the member functions") {
+    // Every free operation delegates to the matching member, and the value-taking
+    // forms take the value as a separate template parameter so a convertible
+    // value is converted in the member call rather than falling back to the
+    // all-int instance. _explicit forms pass the order through.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+long long use_free() {
+    std::atomic<int> a(1);
+    std::atomic_store(&a, 2);
+    int v = std::atomic_load(&a);
+    int old = std::atomic_exchange(&a, 3);
+    int expected = 3;
+    bool strong = std::atomic_compare_exchange_strong(&a, &expected, 4);
+    bool weak = std::atomic_compare_exchange_weak(&a, &expected, 5);
+    std::atomic_compare_exchange_strong_explicit(&a, &expected, 6,
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_acquire);
+    std::atomic_compare_exchange_weak_explicit(&a, &expected, 7,
+                                               std::memory_order_acq_rel,
+                                               std::memory_order_acquire);
+    int added = std::atomic_fetch_add(&a, 2);
+    int subbed = std::atomic_fetch_sub(&a, 1);
+    int anded = std::atomic_fetch_and(&a, 15);
+    int ored = std::atomic_fetch_or(&a, 16);
+    int xored = std::atomic_fetch_xor(&a, 3);
+    std::atomic_fetch_add_explicit(&a, 1, std::memory_order_relaxed);
+    std::atomic_fetch_sub_explicit(&a, 1, std::memory_order_relaxed);
+    std::atomic_fetch_and_explicit(&a, 7, std::memory_order_relaxed);
+    std::atomic_fetch_or_explicit(&a, 8, std::memory_order_relaxed);
+    std::atomic_fetch_xor_explicit(&a, 1, std::memory_order_relaxed);
+    bool lock_free = std::atomic_is_lock_free(&a);
+    std::atomic<short> small;
+    std::atomic_init(&small, 5);
+    std::atomic_store(&small, 7);
+    short expected_short = 7;
+    bool converted = std::atomic_compare_exchange_strong(&small, &expected_short, 9);
+    std::atomic<long long> wide(1LL);
+    std::atomic_store(&wide, 0x100000001LL);
+    long long wide_old = std::atomic_fetch_add(&wide, 0x100000000LL);
+    bool wide_lock_free = std::atomic_is_lock_free(&wide);
+    std::atomic<int*> pointer;
+    std::atomic_init(&pointer, 0);
+    int* pointer_added = std::atomic_fetch_add(&pointer, 1);
+    int* pointer_loaded = std::atomic_load(&pointer);
+    std::atomic<float> f(1.5f);
+    float float_old = std::atomic_fetch_add(&f, 0.5f);
+    float float_loaded = std::atomic_load(&f);
+    std::atomic<double> d(1.5);
+    double double_old = std::atomic_fetch_sub(&d, 0.25);
+    double double_loaded = std::atomic_load(&d);
+    std::atomic<bool> b;
+    std::atomic_store(&b, true);
+    bool bool_loaded = std::atomic_load(&b);
+    return (long long)v + old + (strong ? 1 : 0) + (weak ? 1 : 0) + added +
+           subbed + anded + ored + xored + (lock_free ? 1 : 0) +
+           (long long)expected_short + (converted ? 1 : 0) + wide_old +
+           (wide_lock_free ? 1 : 0) + (pointer_added == pointer_loaded ? 1 : 0) +
+           (long long)float_old + (long long)float_loaded +
+           (long long)double_old + (long long)double_loaded +
+           (bool_loaded ? 1 : 0);
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // The int instance keeps the all-int pattern names for the one-parameter
+    // forms and the T__D names for the value-taking forms.
+    CHECK(text.find("define weak i32 @atomic_load(ptr<%atomic__int> %object)") !=
+          std::string::npos);
+    CHECK(text.find("define void @atomic_store__int__int(ptr<%atomic__int> %object, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_exchange__int__int(ptr<%atomic__int> %object, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define i1 @atomic_compare_exchange_strong__int__int(ptr<%atomic__int> %object, ptr<i32> %expected, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define i1 @atomic_compare_exchange_weak__int__int(ptr<%atomic__int> %object, ptr<i32> %expected, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define i1 @atomic_compare_exchange_strong_explicit__int__int(ptr<%atomic__int> %object, ptr<i32> %expected, i32 %desired, i32 %success, i32 %failure)") !=
+          std::string::npos);
+    CHECK(text.find("define i1 @atomic_compare_exchange_weak_explicit__int__int(ptr<%atomic__int> %object, ptr<i32> %expected, i32 %desired, i32 %success, i32 %failure)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_fetch_add__int__int(ptr<%atomic__int> %object, i32 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_fetch_sub__int__int(ptr<%atomic__int> %object, i32 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_fetch_and__int__int(ptr<%atomic__int> %object, i32 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_fetch_or__int__int(ptr<%atomic__int> %object, i32 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_fetch_xor__int__int(ptr<%atomic__int> %object, i32 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_fetch_add_explicit__int__int(ptr<%atomic__int> %object, i32 %arg, i32 %order)") !=
+          std::string::npos);
+    CHECK(text.find("define i32 @atomic_fetch_xor_explicit__int__int(ptr<%atomic__int> %object, i32 %arg, i32 %order)") !=
+          std::string::npos);
+    CHECK(text.find("define weak i1 @atomic_is_lock_free(ptr<%atomic__int> %object)") !=
+          std::string::npos);
+    // 64-bit, pointer, float, double and bool instances each get their own
+    // free-function instance with their own value type.
+    CHECK(text.find("define i64 @atomic_fetch_add__llong__llong(ptr<%atomic__llong> %object, i64 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define i1 @atomic_is_lock_free__llong(ptr<%atomic__llong> %object)") !=
+          std::string::npos);
+    CHECK(text.find("define ptr<i32> @atomic_fetch_add__ptr_int__int(ptr<%atomic__ptr_int> %object, i32 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define ptr<i32> @atomic_load__ptr_int(ptr<%atomic__ptr_int> %object)") !=
+          std::string::npos);
+    CHECK(text.find("define f32 @atomic_fetch_add__float__float(ptr<%atomic__float> %object, f32 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define f64 @atomic_fetch_sub__double__double(ptr<%atomic__double> %object, f64 %arg)") !=
+          std::string::npos);
+    CHECK(text.find("define f64 @atomic_load__double(ptr<%atomic__double> %object)") !=
+          std::string::npos);
+    CHECK(text.find("define void @atomic_store__bool__bool(ptr<%atomic__bool> %object, i1 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define i1 @atomic_load__bool(ptr<%atomic__bool> %object)") !=
+          std::string::npos);
+    // A convertible value is converted in the member call: an int for
+    // atomic<short> and a null int for a pointer atomic reach the right instance
+    // with no bitcast to atomic<int>.
+    CHECK(text.find("define void @atomic_init__short__int(ptr<%atomic__short> %object, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define void @atomic_store__short__int(ptr<%atomic__short> %object, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define i1 @atomic_compare_exchange_strong__short__int(ptr<%atomic__short> %object, ptr<i16> %expected, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define void @atomic_init__ptr_int__int(ptr<%atomic__ptr_int> %object, i32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("to ptr<%atomic__int>") == std::string::npos);
+    // The calls in the user function reach the free functions.
+    CHECK(text.find("call i64 @atomic_fetch_add__llong__llong") != std::string::npos);
+    CHECK(text.find("call ptr<i32> @atomic_fetch_add__ptr_int__int") != std::string::npos);
+    CHECK(text.find("call f32 @atomic_fetch_add__float__float") != std::string::npos);
+    CHECK(text.find("call i1 @atomic_is_lock_free(ptr<%atomic__int> %a.addr)") !=
+          std::string::npos);
+}
+
+TEST_CASE("The free atomic_flag helpers and _explicit forms lower to flag operations") {
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+int use_flag() {
+    std::atomic_flag flag = ATOMIC_FLAG_INIT;
+    bool a = atomic_flag_test(&flag);
+    bool b = atomic_flag_test_explicit(&flag, std::memory_order_acquire);
+    bool c = atomic_flag_test_and_set(&flag);
+    bool d = atomic_flag_test_and_set_explicit(&flag, std::memory_order_acq_rel);
+    bool e = atomic_flag_test(&flag);
+    atomic_flag_clear(&flag);
+    atomic_flag_clear_explicit(&flag, std::memory_order_release);
+    bool f = atomic_flag_test_explicit(&flag, std::memory_order_relaxed);
+    return (a ? 1 : 0) + (b ? 2 : 0) + (c ? 4 : 0) + (d ? 8 : 0) +
+           (e ? 16 : 0) + (f ? 32 : 0);
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // The free helpers are defined with the one-argument object signatures. The
+    // member bodies with the same names share the symbols (the assembler binds
+    // the member, which is emitted first), so both spellings are present.
+    CHECK(text.find("define weak i1 @atomic_flag_test(ptr<%atomic_flag> %object)") !=
+          std::string::npos);
+    CHECK(text.find("define weak i1 @atomic_flag_test(ptr<%atomic_flag> %this, i32 %order)") !=
+          std::string::npos);
+    CHECK(text.find("define weak i1 @atomic_flag_test_explicit(ptr<%atomic_flag> %object, i32 %order)") !=
+          std::string::npos);
+    CHECK(text.find("define weak i1 @atomic_flag_test_and_set(ptr<%atomic_flag> %object)") !=
+          std::string::npos);
+    CHECK(text.find("define weak i1 @atomic_flag_test_and_set_explicit(ptr<%atomic_flag> %object, i32 %order)") !=
+          std::string::npos);
+    CHECK(text.find("define weak void @atomic_flag_clear(ptr<%atomic_flag> %object)") !=
+          std::string::npos);
+    CHECK(text.find("define weak void @atomic_flag_clear_explicit(ptr<%atomic_flag> %object, i32 %order)") !=
+          std::string::npos);
+    // The calls reach the free helpers, with the order argument where given.
+    CHECK(text.find("call i1 @atomic_flag_test(ptr<%atomic_flag> %flag.addr)") !=
+          std::string::npos);
+    CHECK(text.find("call i1 @atomic_flag_test_explicit(ptr<%atomic_flag> %flag.addr, i32 2)") !=
+          std::string::npos);
+    CHECK(text.find("call i1 @atomic_flag_test_and_set(ptr<%atomic_flag> %flag.addr)") !=
+          std::string::npos);
+    CHECK(text.find("call i1 @atomic_flag_test_and_set_explicit(ptr<%atomic_flag> %flag.addr, i32 4)") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_flag_clear(ptr<%atomic_flag> %flag.addr)") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_flag_clear_explicit(ptr<%atomic_flag> %flag.addr, i32 3)") !=
+          std::string::npos);
+    // Underneath, test is a 1-byte load, test_and_set a 1-byte exchange and
+    // clear a 1-byte store.
+    CHECK(text.find("atomic.load(ptr<i8>") != std::string::npos);
+    CHECK(text.find("atomic.exchange(ptr<i8>") != std::string::npos);
+    CHECK(text.find("atomic.store(ptr<i8>") != std::string::npos);
+}
+
+TEST_CASE("The lock-free macros and least/fast aliases describe the supported types") {
+    // The macros are checked by the preprocessor, so a wrong value fails the
+    // compile. The least/fast aliases mirror <stdatomic.h>: 64-bit names are
+    // long long, the fast 8/16/32 names are int, and no separate instance is
+    // created for any of them.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+#if !defined(ATOMIC_BOOL_LOCK_FREE) || ATOMIC_BOOL_LOCK_FREE != 2
+#error "ATOMIC_BOOL_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_CHAR_LOCK_FREE) || ATOMIC_CHAR_LOCK_FREE != 2
+#error "ATOMIC_CHAR_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_WCHAR_T_LOCK_FREE) || ATOMIC_WCHAR_T_LOCK_FREE != 2
+#error "ATOMIC_WCHAR_T_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_SHORT_LOCK_FREE) || ATOMIC_SHORT_LOCK_FREE != 2
+#error "ATOMIC_SHORT_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_INT_LOCK_FREE) || ATOMIC_INT_LOCK_FREE != 2
+#error "ATOMIC_INT_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_LONG_LOCK_FREE) || ATOMIC_LONG_LOCK_FREE != 2
+#error "ATOMIC_LONG_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_LLONG_LOCK_FREE) || ATOMIC_LLONG_LOCK_FREE != 0
+#error "ATOMIC_LLONG_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_POINTER_LOCK_FREE) || ATOMIC_POINTER_LOCK_FREE != 2
+#error "ATOMIC_POINTER_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_FLOAT_LOCK_FREE) || ATOMIC_FLOAT_LOCK_FREE != 2
+#error "ATOMIC_FLOAT_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_DOUBLE_LOCK_FREE) || ATOMIC_DOUBLE_LOCK_FREE != 0
+#error "ATOMIC_DOUBLE_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_LONG_DOUBLE_LOCK_FREE) || ATOMIC_LONG_DOUBLE_LOCK_FREE != 0
+#error "ATOMIC_LONG_DOUBLE_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_CHAR8_T_LOCK_FREE) || ATOMIC_CHAR8_T_LOCK_FREE != 0
+#error "ATOMIC_CHAR8_T_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_CHAR16_T_LOCK_FREE) || ATOMIC_CHAR16_T_LOCK_FREE != 0
+#error "ATOMIC_CHAR16_T_LOCK_FREE"
+#endif
+#if !defined(ATOMIC_CHAR32_T_LOCK_FREE) || ATOMIC_CHAR32_T_LOCK_FREE != 0
+#error "ATOMIC_CHAR32_T_LOCK_FREE"
+#endif
+long long use_aliases() {
+    std::atomic_int_least8_t a((signed char)1);
+    std::atomic_uint_least8_t b((unsigned char)2);
+    std::atomic_int_least16_t c((short)3);
+    std::atomic_uint_least16_t d((unsigned short)4);
+    std::atomic_int_least32_t e(5);
+    std::atomic_uint_least32_t f(6U);
+    std::atomic_int_least64_t g(7LL);
+    std::atomic_uint_least64_t h(8ULL);
+    std::atomic_int_fast8_t i(9);
+    std::atomic_uint_fast8_t j(10U);
+    std::atomic_int_fast16_t k(11);
+    std::atomic_uint_fast16_t l(12U);
+    std::atomic_int_fast32_t m(13);
+    std::atomic_uint_fast32_t n(14U);
+    std::atomic_int_fast64_t o(15LL);
+    std::atomic_uint_fast64_t p(16ULL);
+    return (long long)a.load() + (long long)b.load() + (long long)c.load() +
+           (long long)d.load() + (long long)e.load() + (long long)f.load() +
+           g.load() + (long long)h.load() + (long long)i.load() +
+           (long long)j.load() + (long long)k.load() + (long long)l.load() +
+           (long long)m.load() + (long long)n.load() + o.load() +
+           (long long)p.load();
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("define i64 @use_aliases()") != std::string::npos);
+    // Each alias reaches the instance of the fundamental type it names.
+    CHECK(text.find("call i8 @atomic__char_load") != std::string::npos);
+    CHECK(text.find("call i8 @atomic__uchar_load") != std::string::npos);
+    CHECK(text.find("call i16 @atomic__short_load") != std::string::npos);
+    CHECK(text.find("call i16 @atomic__ushort_load") != std::string::npos);
+    CHECK(text.find("call i32 @atomic__int_load") != std::string::npos);
+    CHECK(text.find("call i32 @atomic__uint_load") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_load") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__ullong_load") != std::string::npos);
+    // No separate least/fast/fixed-width instance was created.
+    CHECK(text.find("atomic__int_least") == std::string::npos);
+    CHECK(text.find("atomic__uint_least") == std::string::npos);
+    CHECK(text.find("atomic__int_fast") == std::string::npos);
+    CHECK(text.find("atomic__uint_fast") == std::string::npos);
+    CHECK(text.find("atomic__int64") == std::string::npos);
+    CHECK(text.find("atomic__uint64") == std::string::npos);
 }
