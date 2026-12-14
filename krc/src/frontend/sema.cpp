@@ -47,6 +47,7 @@ bool same_declared_type(const TypePtr& left, const TypePtr& right) {
     if (left->is_unsigned != right->is_unsigned ||
         left->is_const != right->is_const ||
         left->is_volatile != right->is_volatile ||
+        left->is_atomic != right->is_atomic ||
         left->is_reference != right->is_reference ||
         left->is_rvalue_reference != right->is_rvalue_reference ||
         left->variadic != right->variadic ||
@@ -80,16 +81,17 @@ bool same_declared_type(const TypePtr& left, const TypePtr& right) {
     return true;
 }
 
-// The same type with its top-level const and volatile qualifiers removed, for
-// deciding whether one pointer type is related to another by a qualification
-// conversion. The element type keeps its own qualifiers.
+// The same type with its top-level const, volatile and atomic qualifiers
+// removed, for deciding whether one pointer type is related to another by a
+// qualification conversion. The element type keeps its own qualifiers.
 TypePtr without_top_qualifiers(const TypePtr& type) {
-    if (!type || (!type->is_const && !type->is_volatile)) {
+    if (!type || (!type->is_const && !type->is_volatile && !type->is_atomic)) {
         return type;
     }
     auto copy = std::make_shared<Type>(*type);
     copy->is_const = false;
     copy->is_volatile = false;
+    copy->is_atomic = false;
     return copy;
 }
 
@@ -238,14 +240,35 @@ TypePtr Sema::function_of(TypePtr result, std::vector<TypePtr> parameters, bool 
     return type;
 }
 
-TypePtr Sema::qualify(TypePtr type, bool is_const, bool is_volatile) const {
+TypePtr Sema::qualify(TypePtr type, bool is_const, bool is_volatile,
+                      bool is_atomic) const {
     if (!type) {
         return type;
     }
     auto qualified = std::make_shared<Type>(*type);
     qualified->is_const = qualified->is_const || is_const;
     qualified->is_volatile = qualified->is_volatile || is_volatile;
+    qualified->is_atomic = qualified->is_atomic || is_atomic;
     return qualified;
+}
+
+bool Sema::is_supported_atomic_type(const Type& type) const {
+    if (type.kind == TypeKind::Pointer) {
+        return true;
+    }
+    switch (type.kind) {
+    case TypeKind::Bool:
+    case TypeKind::Char:
+    case TypeKind::Short:
+    case TypeKind::Int:
+    case TypeKind::Long:
+    case TypeKind::Enum: {
+        const auto bytes = size_of(type);
+        return bytes == 1 || bytes == 2 || bytes == 4;
+    }
+    default:
+        return false;
+    }
 }
 
 TypePtr Sema::decay(TypePtr type) const {
@@ -575,6 +598,7 @@ TypePtr Sema::base_type_from_specifiers(const AstNode& specifiers, bool& is_type
     bool saw_imaginary = false;
     bool is_const = false;
     bool is_volatile = false;
+    bool is_atomic = false;
     int long_count = 0;
     TypePtr typedef_type;
     TypePtr base;
@@ -615,7 +639,12 @@ TypePtr Sema::base_type_from_specifiers(const AstNode& specifiers, bool& is_type
         } else if (label == "_Imaginary") {
             saw_imaginary = true;
         } else if (label == "_Atomic") {
-            error(specifiers.location, "_Atomic is not supported");
+            if (profile_.has_atomics) {
+                is_atomic = true;
+            } else {
+                error(specifiers.location, "_Atomic is not supported for target '" +
+                                               std::string(profile_.name) + "'");
+            }
         } else if (label == "_Thread_local" || label == "thread_local") {
             // Thread storage duration is static storage on this single-threaded
             // VM. C++ spells the specifier thread_local and C11 spells it
@@ -782,8 +811,13 @@ TypePtr Sema::base_type_from_specifiers(const AstNode& specifiers, bool& is_type
                                            std::string(profile_.name) + " profile");
         }
     }
-    if (is_const || is_volatile) {
-        base = qualify(base, is_const, is_volatile);
+    if (is_atomic && base && !is_supported_atomic_type(*base)) {
+        error(specifiers.location,
+              "'_Atomic' requires a 1-, 2- or 4-byte integer or pointer type; '" +
+                  type_name(*base) + "' is not supported");
+    }
+    if (is_const || is_volatile || is_atomic) {
+        base = qualify(base, is_const, is_volatile, is_atomic);
     }
     return base;
 }
@@ -1224,6 +1258,9 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
                 error(child->location, "duplicate member '" + name + "'");
             }
         }
+        if (bit_width && type && type->is_atomic) {
+            error(child->location, "'_Atomic' cannot be applied to a bit-field");
+        }
         RecordMember member_info;
         member_info.name = name;
         member_info.type = std::move(type);
@@ -1382,9 +1419,27 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
     for (auto operation = operations.rbegin(); operation != operations.rend(); ++operation) {
         const auto& node = **operation;
         switch (node.kind) {
-        case AstKind::PointerDeclarator:
+        case AstKind::PointerDeclarator: {
             type = pointer_to(std::move(type));
+            // `int * _Atomic p` makes the pointer object atomic; the qualifier
+            // after `*` names the pointer, not the pointee. `_Atomic int *p`
+            // arrives on the base type instead and never reaches this branch.
+            const bool pointer_atomic =
+                std::find(node.labels.begin(), node.labels.end(), "_Atomic") !=
+                node.labels.end();
+            if (pointer_atomic) {
+                if (!profile_.has_atomics) {
+                    error(node.location, "_Atomic pointer is not supported for target '" +
+                                             std::string(profile_.name) + "'");
+                } else if (type && !is_supported_atomic_type(*type)) {
+                    error(node.location,
+                          "'_Atomic' requires a 1-, 2- or 4-byte integer or pointer type");
+                } else {
+                    type = qualify(std::move(type), false, false, true);
+                }
+            }
             break;
+        }
         case AstKind::ReferenceDeclarator: {
             auto reference = std::make_shared<Type>(*pointer_to(std::move(type)));
             reference->is_reference = true;
@@ -3881,13 +3936,14 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter) co
             if (same_declared_type(from_element, to_element)) {
                 return 0;
             }
-            // A qualification conversion only adds const or volatile to the
-            // pointee; removing one is not a valid implicit conversion.
+            // A qualification conversion only adds const, volatile or atomic
+            // to the pointee; removing one is not a valid implicit conversion.
             if (same_declared_type(without_top_qualifiers(from_element),
                                    without_top_qualifiers(to_element))) {
                 const bool removes =
                     (from_element->is_const && !to_element->is_const) ||
-                    (from_element->is_volatile && !to_element->is_volatile);
+                    (from_element->is_volatile && !to_element->is_volatile) ||
+                    (from_element->is_atomic && !to_element->is_atomic);
                 if (removes) {
                     return std::nullopt;
                 }
@@ -4246,6 +4302,358 @@ bool Sema::analyze_member_call(const AstNode& call, const AstNode& member,
         MemberCallSelection{selected->type, selected->is_const};
     result = selected->type->return_type ? selected->type->return_type : int_type_;
     return true;
+}
+
+std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
+    if (expression.children.size() < 2 || !expression.children[0] ||
+        !expression.children[1]) {
+        return std::nullopt;
+    }
+    const auto* callee = expression.children[0].get();
+    if (!callee || callee->kind != AstKind::Identifier) {
+        return std::nullopt;
+    }
+    const auto& name = callee->text;
+    const bool atomic_builtin = name.rfind("__atomic_", 0) == 0;
+    const bool raw_builtin = name == "__builtin_ll" || name == "__builtin_sc" ||
+                             name == "__builtin_fence";
+    const bool syscall_builtin = name == "__builtin_kr32_syscall";
+    if (!atomic_builtin && !raw_builtin && !syscall_builtin) {
+        return std::nullopt;
+    }
+
+    // The atomic surface exists only where the target profile says the machine
+    // can execute it; the syscall builtin is KR32's SYSCALL vector surface.
+    if ((atomic_builtin || raw_builtin) && !profile_.has_atomics) {
+        error(callee->location, "builtin '" + name + "' is not supported for target '" +
+                                    std::string(profile_.name) + "'");
+        return int_type_;
+    }
+    if (syscall_builtin && profile_.id != target::TargetId::Kr32) {
+        error(callee->location, "builtin '" + name +
+                                    "' is only supported for target 'kr32'");
+        return int_type_;
+    }
+
+    const auto& arguments = expression.children[1]->children;
+    std::vector<TypePtr> argument_types;
+    argument_types.reserve(arguments.size());
+    for (const auto& argument : arguments) {
+        argument_types.push_back(argument ? analyze_expression(*argument) : int_type_);
+    }
+
+    const auto is_void_builtin = [&]() {
+        return name == "__builtin_fence" || name == "__atomic_load" ||
+               name == "__atomic_store" || name == "__atomic_store_n" ||
+               name == "__atomic_exchange" || name == "__atomic_clear" ||
+               name == "__atomic_thread_fence" || name == "__atomic_signal_fence";
+    };
+    const auto failure_type = [&]() -> TypePtr {
+        return is_void_builtin() ? void_type_ : int_type_;
+    };
+    const auto arity = [&](std::size_t expected) {
+        if (arguments.size() != expected) {
+            error(expression.location, "builtin '" + name + "' expects " +
+                                           std::to_string(expected) + " argument(s), got " +
+                                           std::to_string(arguments.size()));
+            return false;
+        }
+        return true;
+    };
+    const auto pointer_element = [&](std::size_t index) -> TypePtr {
+        if (index >= argument_types.size() || !argument_types[index]) {
+            return nullptr;
+        }
+        const auto decayed = decay(argument_types[index]);
+        if (!decayed || decayed->kind != TypeKind::Pointer || !decayed->element) {
+            return nullptr;
+        }
+        return decayed->element;
+    };
+    const auto value_type = [&](const TypePtr& type) -> TypePtr {
+        return without_top_qualifiers(type);
+    };
+    const auto require_pointer = [&](std::size_t index, const char* what) -> TypePtr {
+        const auto element = pointer_element(index);
+        if (!element) {
+            error(expression.location, "argument " + std::to_string(index + 1) + " to '" +
+                                           name + "' must be a pointer to " + what);
+            return nullptr;
+        }
+        return element;
+    };
+    const auto require_atomic_pointer = [&](std::size_t index) -> TypePtr {
+        const auto element = require_pointer(index, "an atomic value");
+        if (!element) {
+            return nullptr;
+        }
+        if (!is_supported_atomic_type(*element)) {
+            error(expression.location, "atomic builtin '" + name +
+                                           "' does not support '" + type_name(*element) +
+                                           "'; only 1-, 2- and 4-byte integers and pointers are "
+                                           "supported");
+            return nullptr;
+        }
+        return element;
+    };
+    const auto require_integer = [&](std::size_t index) {
+        if (index >= argument_types.size() || !argument_types[index] ||
+            !is_integer(*argument_types[index])) {
+            error(expression.location, "argument " + std::to_string(index + 1) + " to '" +
+                                           name + "' must be an integer");
+            return false;
+        }
+        return true;
+    };
+    const auto require_convertible = [&](std::size_t index, const TypePtr& target) {
+        if (index >= argument_types.size() || !argument_types[index] || !target) {
+            return false;
+        }
+        const auto from = decay(argument_types[index]);
+        if (!from || !conversion_rank(from, target)) {
+            error(expression.location, "argument " + std::to_string(index + 1) + " to '" +
+                                           name + "' has incompatible type '" +
+                                           type_name(*argument_types[index]) + "'");
+            return false;
+        }
+        return true;
+    };
+    const auto require_same_value_type = [&](std::size_t index, const TypePtr& target) {
+        const auto element = pointer_element(index);
+        if (!element || !target ||
+            !same_declared_type(value_type(element), value_type(target))) {
+            error(expression.location, "argument " + std::to_string(index + 1) + " to '" +
+                                           name + "' must point to the same type as argument 1");
+            return false;
+        }
+        return true;
+    };
+
+    // The GCC fetch family. Each takes (ptr, value, order) and returns the old or
+    // the new value. A pointer pointee is accepted for every operation so a
+    // generic C++ template body typechecks; fetch_add/sub on it treats an integer
+    // argument as a pointer delta.
+    const auto is_fetch_op = [](std::string_view op) {
+        return op == "add" || op == "sub" || op == "and" || op == "or" ||
+               op == "xor" || op == "nand";
+    };
+    std::string_view fetch_op;
+    if (name.rfind("__atomic_fetch_", 0) == 0) {
+        fetch_op = std::string_view(name).substr(15);
+    } else if (name.rfind("__atomic_", 0) == 0 && name.size() > 7 &&
+               name.compare(name.size() - 6, 6, "_fetch") == 0) {
+        fetch_op = std::string_view(name).substr(9, name.size() - 9 - 6);
+    }
+    if (!fetch_op.empty() && is_fetch_op(fetch_op)) {
+        if (!arity(3)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element) {
+            return failure_type();
+        }
+        const auto target = value_type(element);
+        if (!require_convertible(1, target) || !require_integer(2)) {
+            return failure_type();
+        }
+        return target;
+    }
+
+    if (name == "__atomic_load_n") {
+        if (!arity(2) || !require_integer(1)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        return element ? value_type(element) : failure_type();
+    }
+    if (name == "__atomic_store_n") {
+        if (!arity(3)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element || !require_convertible(1, value_type(element)) ||
+            !require_integer(2)) {
+            return failure_type();
+        }
+        return void_type_;
+    }
+    if (name == "__atomic_exchange_n") {
+        if (!arity(3)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element || !require_convertible(1, value_type(element)) ||
+            !require_integer(2)) {
+            return failure_type();
+        }
+        return value_type(element);
+    }
+    if (name == "__atomic_compare_exchange_n") {
+        if (!arity(6)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element || !require_same_value_type(1, element) ||
+            !require_convertible(2, value_type(element)) || !require_integer(3) ||
+            !require_integer(4) || !require_integer(5)) {
+            return failure_type();
+        }
+        return bool_type_;
+    }
+    if (name == "__atomic_load") {
+        if (!arity(3) || !require_integer(2)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element || !require_same_value_type(1, element)) {
+            return failure_type();
+        }
+        return void_type_;
+    }
+    if (name == "__atomic_store") {
+        if (!arity(3) || !require_integer(2)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element || !require_same_value_type(1, element)) {
+            return failure_type();
+        }
+        return void_type_;
+    }
+    if (name == "__atomic_exchange") {
+        if (!arity(4) || !require_integer(3)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element || !require_same_value_type(1, element) ||
+            !require_same_value_type(2, element)) {
+            return failure_type();
+        }
+        return void_type_;
+    }
+    if (name == "__atomic_compare_exchange") {
+        if (!arity(6)) {
+            return failure_type();
+        }
+        const auto element = require_atomic_pointer(0);
+        if (!element || !require_same_value_type(1, element) ||
+            !require_same_value_type(2, element) || !require_integer(3) ||
+            !require_integer(4) || !require_integer(5)) {
+            return failure_type();
+        }
+        return bool_type_;
+    }
+    const auto one_byte_pointer = [&](std::size_t index) -> bool {
+        const auto element = require_pointer(index, "a 1-byte integer");
+        if (!element) {
+            return false;
+        }
+        if (!is_integer(*element) || size_of(*element) != 1) {
+            error(expression.location, "argument " + std::to_string(index + 1) + " to '" +
+                                           name + "' must point to a 1-byte integer");
+            return false;
+        }
+        return true;
+    };
+    if (name == "__atomic_test_and_set") {
+        if (!arity(2) || !require_integer(1) || !one_byte_pointer(0)) {
+            return failure_type();
+        }
+        return bool_type_;
+    }
+    if (name == "__atomic_clear") {
+        if (!arity(2) || !require_integer(1) || !one_byte_pointer(0)) {
+            return failure_type();
+        }
+        return void_type_;
+    }
+    if (name == "__atomic_thread_fence" || name == "__atomic_signal_fence") {
+        if (!arity(1) || !require_integer(0)) {
+            return failure_type();
+        }
+        return void_type_;
+    }
+    if (name == "__atomic_always_lock_free" || name == "__atomic_is_lock_free") {
+        if (!arity(2) || !require_integer(0)) {
+            return failure_type();
+        }
+        // The second argument is only a hint in GCC; accept a pointer or an
+        // integer (null) and evaluate the first argument in IRGen.
+        if (argument_types[1] && !is_pointer(*decay(argument_types[1])) &&
+            !is_integer(*argument_types[1])) {
+            error(expression.location, "argument 2 to '" + name +
+                                           "' must be a pointer or null");
+            return failure_type();
+        }
+        return bool_type_;
+    }
+
+    // Raw KR32 LL/SC/FENCE builtins. LL and SC operate on one aligned 4-byte word,
+    // so only a 4-byte integer or pointer pointee is accepted.
+    if (name == "__builtin_ll" || name == "__builtin_sc") {
+        const auto word_pointer = [&](std::size_t index) -> TypePtr {
+            const auto element = require_pointer(index, "a 4-byte integer or pointer");
+            if (!element) {
+                return nullptr;
+            }
+            const bool is_word = is_pointer(*element) ||
+                                 (is_integer(*element) && size_of(*element) == 4);
+            if (!is_word) {
+                error(expression.location, "builtin '" + name +
+                                               "' requires a pointer to a 4-byte integer or "
+                                               "pointer; '" +
+                                               type_name(*element) + "' is not supported");
+                return nullptr;
+            }
+            return element;
+        };
+        if (name == "__builtin_ll") {
+            if (!arity(1)) {
+                return failure_type();
+            }
+            const auto element = word_pointer(0);
+            return element ? value_type(element) : failure_type();
+        }
+        if (!arity(2)) {
+            return failure_type();
+        }
+        const auto element = word_pointer(0);
+        if (!element || !require_convertible(1, value_type(element))) {
+            return failure_type();
+        }
+        return int_type_;
+    }
+    if (name == "__builtin_fence") {
+        if (!arity(0)) {
+            return failure_type();
+        }
+        return void_type_;
+    }
+    if (name == "__builtin_kr32_syscall") {
+        if (!arity(4)) {
+            return failure_type();
+        }
+        for (std::size_t index = 0; index < 4; ++index) {
+            if (!require_integer(index)) {
+                return failure_type();
+            }
+        }
+        long long vector = 0;
+        if (!evaluate_constant_expression(*arguments[0], vector)) {
+            error(arguments[0]->location,
+                  "the syscall vector argument to '__builtin_kr32_syscall' must be a "
+                  "compile-time integer constant");
+            return failure_type();
+        }
+        if (vector < 0 || vector > 255) {
+            error(arguments[0]->location,
+                  "the syscall vector argument to '__builtin_kr32_syscall' must be in 0..255");
+            return failure_type();
+        }
+        return int_type_;
+    }
+
+    return std::nullopt;
 }
 
 TypePtr Sema::analyze_expression(const AstNode& expression) {
@@ -4784,6 +5192,12 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
         TypePtr callee_type;
         const auto* callee = expression.children[0].get();
+        if (callee->kind == AstKind::Identifier) {
+            if (auto builtin = analyze_builtin_call(expression)) {
+                expression_types_[&expression] = *builtin;
+                return *builtin;
+            }
+        }
         // Filled in by the unqualified member branch below, then resolved after
         // the arguments are analysed like the qualified form.
         const RecordInfo* member_owning = nullptr;
@@ -5607,6 +6021,25 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
         if (constant_depth_ > 32 || expression.children.size() < 2 ||
             !expression.children[0] ||
             expression.children[0]->kind != AstKind::Identifier) {
+            return false;
+        }
+        // `__atomic_always_lock_free` and `__atomic_is_lock_free` are constant on
+        // this family: a supported 1-, 2- or 4-byte object is lock-free, and the
+        // second argument is only a hint. Folding them lets a header use them in
+        // a static_assert or a static constexpr bool.
+        const auto& builtin_name = expression.children[0]->text;
+        if ((builtin_name == "__atomic_always_lock_free" ||
+             builtin_name == "__atomic_is_lock_free") &&
+            expression.children[1] &&
+            expression.children[1]->children.size() == 2 &&
+            expression.children[1]->children[0]) {
+            long long size = 0;
+            if (evaluate_constant(*expression.children[1]->children[0], size)) {
+                value = profile_.has_atomics && (size == 1 || size == 2 || size == 4)
+                            ? 1
+                            : 0;
+                return true;
+            }
             return false;
         }
         const auto function =

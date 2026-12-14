@@ -37,46 +37,73 @@ bool is_record(const Type& type) { return type.kind == TypeKind::Record; }
 bool is_void(const Type& type) { return type.kind == TypeKind::Void; }
 
 std::string type_name(const Type& type) {
+    std::string inner;
     switch (type.kind) {
     case TypeKind::Void:
-        return "void";
+        inner = "void";
+        break;
     case TypeKind::Bool:
-        return "_Bool";
+        inner = "_Bool";
+        break;
     case TypeKind::Char:
-        return type.is_unsigned ? "unsigned char" : "char";
+        inner = type.is_unsigned ? "unsigned char" : "char";
+        break;
     case TypeKind::Short:
-        return type.is_unsigned ? "unsigned short" : "short";
+        inner = type.is_unsigned ? "unsigned short" : "short";
+        break;
     case TypeKind::Int:
-        return type.is_unsigned ? "unsigned int" : "int";
+        inner = type.is_unsigned ? "unsigned int" : "int";
+        break;
     case TypeKind::Long:
-        return type.is_unsigned ? "unsigned long" : "long";
+        inner = type.is_unsigned ? "unsigned long" : "long";
+        break;
     case TypeKind::LongLong:
-        return type.is_unsigned ? "unsigned long long" : "long long";
+        inner = type.is_unsigned ? "unsigned long long" : "long long";
+        break;
     case TypeKind::Float:
-        return "float";
+        inner = "float";
+        break;
     case TypeKind::Double:
-        return "double";
+        inner = "double";
+        break;
     case TypeKind::LongDouble:
-        return "long double";
+        inner = "long double";
+        break;
     case TypeKind::Pointer:
-        return type.element ? type_name(*type.element) + " *" : "void *";
+        inner = type.element ? type_name(*type.element) + " *" : "void *";
+        break;
     case TypeKind::Array:
         if (type.element) {
             if (type.array_has_count) {
-                return type_name(*type.element) + "[" + std::to_string(type.array_count) + "]";
+                inner = type_name(*type.element) + "[" + std::to_string(type.array_count) + "]";
+            } else {
+                inner = type_name(*type.element) + "[]";
             }
-            return type_name(*type.element) + "[]";
+        } else {
+            inner = "array";
         }
-        return "array";
+        break;
     case TypeKind::Function:
-        return type.return_type ? type_name(*type.return_type) + " (...)" : "function";
+        inner = type.return_type ? type_name(*type.return_type) + " (...)" : "function";
+        break;
     case TypeKind::Record:
-        return (type.record && type.record->is_union ? "union " : "struct ") +
-               (type.record ? type.record->tag : std::string{});
+        inner = (type.record && type.record->is_union ? "union " : "struct ") +
+                (type.record ? type.record->tag : std::string{});
+        break;
     case TypeKind::Enum:
-        return "enum " + (type.enum_info ? type.enum_info->tag : std::string{});
+        inner = "enum " + (type.enum_info ? type.enum_info->tag : std::string{});
+        break;
+    default:
+        inner = "unknown";
+        break;
     }
-    return "unknown";
+    // `_Atomic(T)` is the unambiguous spelling for atomic objects; in
+    // particular it keeps an atomic pointer (`int * _Atomic`) distinct from a
+    // pointer to an atomic object (`_Atomic int *`).
+    if (type.is_atomic) {
+        return "_Atomic(" + inner + ")";
+    }
+    return inner;
 }
 
 }  // namespace krc::frontend

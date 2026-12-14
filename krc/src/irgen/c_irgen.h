@@ -46,6 +46,9 @@ private:
         bool bit_field = false;
         bool reference_member = false;
         bool is_volatile = false;
+        // The source lvalue is `_Atomic`-qualified (or is an atomic pointer's
+        // pointee), so a load or store of it is an atomic IR operation.
+        bool is_atomic = false;
         std::uint32_t bit_offset = 0;
         std::uint32_t bit_width = 0;
     };
@@ -115,6 +118,10 @@ private:
     // Whether `*operand` is a volatile access. The qualifier is on the declared
     // pointee type and the IR type carries none, so it is read from the binding.
     [[nodiscard]] bool dereference_is_volatile(const frontend::AstNode& operand);
+    // The same question for `_Atomic`: true when `*operand` (or `operand[i]`)
+    // names an atomic object, either because the declared pointee is atomic or
+    // because the expression is an array/pointer with an atomic element.
+    [[nodiscard]] bool dereference_is_atomic(const frontend::AstNode& operand);
     [[nodiscard]] ir::Function* lookup_function(std::string_view name) const;
     [[nodiscard]] ir::GlobalVariable* lookup_global(std::string_view name) const;
     void declare_local(std::string name, LocalBinding binding);
@@ -452,6 +459,28 @@ private:
     [[nodiscard]] Expression emit_matrix_intrinsic(const frontend::AstNode& expression,
                                                    const ir::Function& callee,
                                                    ir::Intrinsic intrinsic);
+    // Atomic lvalue operations, used both by `_Atomic` source access and by the
+    // GCC `__atomic_*` / `__builtin_ll/sc/fence` builtins.
+    [[nodiscard]] bool is_atomic_ir_type(ir::TypePtr type) const;
+    [[nodiscard]] Expression emit_atomic_load(const Expression& address,
+                                               const frontend::SourceLocation& location);
+    [[nodiscard]] Expression emit_atomic_store(const Expression& address, ir::Value* value,
+                                               ir::TypePtr value_type,
+                                               const frontend::SourceLocation& location);
+    [[nodiscard]] ir::Value* emit_atomic_fetch(ir::Intrinsic intrinsic,
+                                               const Expression& address, ir::Value* value,
+                                               ir::TypePtr value_type,
+                                               const frontend::SourceLocation& location);
+    [[nodiscard]] ir::Value* emit_atomic_binary(ir::Value* left, ir::Value* right,
+                                                ir::TypePtr type, std::string_view operation,
+                                                const frontend::SourceLocation& location);
+    [[nodiscard]] ir::Value* emit_atomic_cas_update(
+        const Expression& address, std::string_view operation, ir::Value* rhs,
+        ir::TypePtr rhs_type, bool return_new, const frontend::SourceLocation& location);
+    [[nodiscard]] ir::Value* emit_atomic_update(
+        const Expression& address, std::string_view operation, ir::Value* rhs,
+        ir::TypePtr rhs_type, bool return_new, const frontend::SourceLocation& location);
+    [[nodiscard]] Expression emit_atomic_builtin_call(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_subscript(const frontend::AstNode& expression);
     // The begin()/end() form of a range-for over a class.
     bool emit_range_for_class(const frontend::AstNode& statement,
@@ -525,7 +554,8 @@ private:
         const frontend::TypePtr& function_type) const;
     [[nodiscard]] Expression emit_member(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_member_lvalue(const frontend::AstNode& expression);
-    [[nodiscard]] Expression emit_implicit_member(std::string_view name);
+    [[nodiscard]] Expression emit_implicit_member(std::string_view name,
+                                                  const frontend::SourceLocation& location);
     [[nodiscard]] Expression emit_implicit_member_lvalue(std::string_view name);
     [[nodiscard]] Expression emit_cast(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_dynamic_cast(const frontend::AstNode& expression);

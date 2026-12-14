@@ -1,7 +1,34 @@
 #pragma once
+#define KRC_KR32_THREAD_HPP 1
 
-// Minimal M9.10 thread/TLS/atomic/synchronization surface. The compiler
-// injects the same declarations for `#include <kr32/thread.hpp>`.
+// Minimal guest thread/atomic/synchronization surface for krc on KR32. This is
+// the krc-compatible copy of vm/kr32/include/kr32/thread.hpp; keep the two
+// files identical.
+//
+// krc flattens namespaces: the functions and types below are reachable
+// unqualified and through namespace qualifiers (kr32::, std::), so
+// `std::this_thread::yield()` names the same function as `yield()` and
+// `std::mutex` is `mutex`. There is therefore no separate `namespace std`
+// block: the old copy redeclared thread/mutex/atomic_int/this_thread there, and
+// its `std::thread::id` return type did not parse under krc. Nested class names
+// are not flattened: the static member resolves as
+// `thread::hardware_concurrency()`, not through `std::thread::` (krc's
+// qualified-name lookup does not reach a static member through two qualifiers),
+// and the nested `id` typedef cannot be spelled in a declaration. The top-level
+// sleep_for/sleep_until below serve std::this_thread::sleep_for and sleep_until
+// through the flattening, so this_thread declares only yield and get_id;
+// get_id returns int, as the kr32 entry point does.
+//
+// The syscall vectors are the kr32 kernel thread ABI: 40 time, 44 create,
+// 45 join, 46 yield, 47 exit, 48 futex wait, 49 futex wake, 50 self. The raw
+// kr32 VM host answers 40, 46 and 50 without a kernel, so yield, get_id and a
+// zero-duration sleep run in a plain image; create, join, exit, futex wait and
+// futex wake need a kernel and fault on the raw VM.
+//
+// atomic_int is the kr32 struct below. When <atomic> is included first its
+// flattened atomic_int (the standard typedef) takes the name instead, so the
+// struct is guarded; including thread.hpp first hides only that typedef in
+// <atomic> and keeps this kr32 type and its compare_exchange(int*, int).
 
 namespace kr32 {
 
@@ -45,6 +72,7 @@ inline int futex_wake(int* address, int count) {
     return __builtin_kr32_syscall(49, (int)address, count, 0);
 }
 
+#ifndef KRC_ATOMIC_H
 struct atomic_int {
     int value;
     atomic_int() { value = 0; }
@@ -56,6 +84,7 @@ struct atomic_int {
         return __atomic_compare_exchange_n(&value, expected, desired, 0, 0, 0);
     }
 };
+#endif
 
 struct mutex {
     int state;
@@ -228,39 +257,6 @@ struct thread {
 namespace this_thread {
 inline void yield() { thread_yield(); }
 inline int get_id() { return thread_self(); }
-inline void sleep_for(int milliseconds) { kr32::sleep_for(milliseconds); }
-inline void sleep_until(int seconds) { kr32::sleep_until(seconds); }
 } // namespace this_thread
 
 } // namespace kr32
-
-namespace std {
-typedef kr32::atomic_int atomic_int;
-typedef kr32::condition_variable condition_variable;
-typedef kr32::mutex mutex;
-typedef kr32::recursive_mutex recursive_mutex;
-struct thread {
-    typedef unsigned int id;
-    int handle;
-    thread() { handle = 0; }
-    thread(int entry, int arg) { handle = kr32::thread_create(entry, arg, 0); }
-    thread(void* entry, int arg) { handle = kr32::thread_create((int)entry, arg, 0); }
-    bool joinable() { return handle != 0; }
-    static int hardware_concurrency() { return 1; }
-    unsigned int get_id() { return (unsigned int)handle; }
-    void join() {
-        if (handle != 0) {
-            kr32::thread_join(handle);
-            handle = 0;
-        }
-    }
-    void detach() { handle = 0; }
-    void yield() { kr32::thread_yield(); }
-};
-namespace this_thread {
-inline void yield() { kr32::thread_yield(); }
-inline std::thread::id get_id() { return (std::thread::id)kr32::thread_self(); }
-inline void sleep_for(int milliseconds) { kr32::sleep_for(milliseconds); }
-inline void sleep_until(int seconds) { kr32::sleep_until(seconds); }
-} // namespace this_thread
-} // namespace std

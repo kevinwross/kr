@@ -181,12 +181,80 @@ TEST_CASE("Sema rejects K&R function definitions") {
 }
 
 TEST_CASE("Sema rejects unsupported C11 features") {
-    CHECK(analyze("_Atomic int value;\n").had_errors);
     CHECK(analyze("_Complex double value;\n").had_errors);
     CHECK(analyze("_Imaginary double value;\n").had_errors);
     CHECK(analyze("int f(int n) { int values[n]; return 0; }\n").had_errors);
     CHECK(analyze("void main(void) { }\n").had_errors);
     CHECK(analyze("int main(void) { typeof(1) value; return 0; }\n").had_errors);
+}
+
+TEST_CASE("Sema accepts _Atomic on KR32 and rejects it where atomics are unavailable") {
+    CHECK_FALSE(analyze("_Atomic int value;\n").had_errors);
+    CHECK_FALSE(analyze("_Atomic(int) value;\n").had_errors);
+    CHECK_FALSE(analyze("int * _Atomic pointer;\n").had_errors);
+    CHECK_FALSE(analyze("_Atomic int *pointer;\n").had_errors);
+    CHECK_FALSE(analyze("struct Cell { _Atomic int value; };\n").had_errors);
+
+    // Atomics are a KR32 capability; the other profiles keep rejecting them.
+    CHECK(analyze("_Atomic int value;\n", krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze("_Atomic int value;\n", krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze("int f(int *p) { return __atomic_load_n(p, 0); }\n",
+                  krc::target::TargetId::Kr232)
+              .had_errors);
+
+    // Only a 1-, 2- or 4-byte integer or pointer pointee is representable.
+    CHECK(analyze("_Atomic long long value;\n").had_errors);
+    CHECK(analyze("_Atomic double value;\n").had_errors);
+    CHECK(analyze("struct S { int x; }; _Atomic struct S value;\n").had_errors);
+    CHECK(analyze("int f(long long *p) { return __atomic_load_n(p, 0); }\n").had_errors);
+}
+
+TEST_CASE("Sema types the atomic and target builtins") {
+    const auto result = analyze(R"SRC(
+_Static_assert(__atomic_always_lock_free(sizeof(int), 0), "int atomic is lock-free");
+_Static_assert(!__atomic_always_lock_free(sizeof(long long), 0), "64-bit is not");
+int f(int *p, int *q) {
+    int value = 0;
+    int expected = 0;
+    int result = __atomic_load_n(p, 0);
+    __atomic_store_n(p, result, 0);
+    result = __atomic_exchange_n(p, 1, 0);
+    result = __atomic_fetch_add(p, 1, 0);
+    result = __atomic_add_fetch(p, 1, 0);
+    result = __atomic_fetch_sub(p, 1, 0);
+    result = __atomic_sub_fetch(p, 1, 0);
+    result = __atomic_fetch_and(p, 3, 0);
+    result = __atomic_fetch_or(p, 3, 0);
+    result = __atomic_fetch_xor(p, 3, 0);
+    result = __atomic_fetch_nand(p, 3, 0);
+    result = __atomic_nand_fetch(p, 3, 0);
+    if (__atomic_compare_exchange_n(p, &expected, 2, 0, 0, 0)) result = 1;
+    __atomic_load(p, &value, 0);
+    __atomic_store(p, &value, 0);
+    __atomic_exchange(p, &value, &expected, 0);
+    if (__atomic_compare_exchange(p, &expected, &value, 0, 0, 0)) result = 1;
+    __atomic_thread_fence(0);
+    __atomic_signal_fence(0);
+    __atomic_clear((unsigned char *)p, 0);
+    if (__atomic_test_and_set((unsigned char *)p, 0)) result = 1;
+    if (__atomic_is_lock_free(sizeof(int), p)) result = 1;
+    int old = __builtin_ll(p);
+    if (__builtin_sc(p, old + 1)) __builtin_fence();
+    result = __builtin_kr32_syscall(44, 0, 0, 0);
+    return result + *q;
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Sema rejects malformed atomic and syscall builtins") {
+    // The syscall vector must be a compile-time constant in range.
+    CHECK(analyze("int f(int v) { return __builtin_kr32_syscall(v, 0, 0, 0); }\n").had_errors);
+    CHECK(analyze("int f(void) { return __builtin_kr32_syscall(256, 0, 0, 0); }\n").had_errors);
+    // LL/SC are word operations.
+    CHECK(analyze("int f(char *p) { return __builtin_ll(p); }\n").had_errors);
+    // A value argument must be convertible to the atomic object.
+    CHECK(analyze("int f(int *p) { __atomic_store_n(p, p, 0); return 0; }\n").had_errors);
 }
 
 TEST_CASE("Sema rejects implicit function declarations on KR32") {

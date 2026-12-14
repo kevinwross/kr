@@ -100,6 +100,10 @@ struct Type {
     bool is_unsigned = false;
     bool is_const = false;
     bool is_volatile = false;
+    // C11 `_Atomic` (or an atomic pointer, for `int * _Atomic`). Atomicity is a
+    // qualifier in the C type system, so it travels with the other qualifiers;
+    // IRGen turns an access to an atomic lvalue into an atomic IR operation.
+    bool is_atomic = false;
     bool is_reference = false;
     bool is_rvalue_reference = false;
 

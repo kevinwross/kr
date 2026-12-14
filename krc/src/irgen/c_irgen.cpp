@@ -4629,6 +4629,14 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
                 local->type && local->type->kind == ir::TypeKind::Pointer) {
                 auto* pointer = builder_.create_load(local->type, local->address, false, 0,
                                                      expression.text + ".ref");
+                if (local->frontend_type->element &&
+                    local->frontend_type->element->is_atomic) {
+                    Expression address;
+                    address.value = pointer;
+                    address.type = local->type->element;
+                    address.is_atomic = true;
+                    return emit_atomic_load(address, expression.location);
+                }
                 return {builder_.create_load(local->type->element, pointer, false, 0,
                                              expression.text + ".load"),
                         local->type->element};
@@ -4639,6 +4647,13 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
                                                   false, expression.text + ".decay");
                 decay->type = module_->types().pointer_type(local->type->element);
                 return {decay, decay->type};
+            }
+            if (local->frontend_type && local->frontend_type->is_atomic) {
+                Expression address;
+                address.value = local->address;
+                address.type = local->type;
+                address.is_atomic = true;
+                return emit_atomic_load(address, expression.location);
             }
             const bool is_volatile =
                 local->frontend_type && local->frontend_type->is_volatile;
@@ -4661,6 +4676,15 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
                 decay->type = module_->types().pointer_type(variable->element_type->element);
                 return {decay, decay->type};
             }
+            const auto frontend = global_frontend_types_.find(variable);
+            if (frontend != global_frontend_types_.end() && frontend->second &&
+                frontend->second->is_atomic) {
+                Expression address;
+                address.value = variable;
+                address.type = variable->element_type;
+                address.is_atomic = true;
+                return emit_atomic_load(address, expression.location);
+            }
             return {builder_.create_load(
                         variable->element_type, variable,
                         volatile_globals_.contains(variable), 0,
@@ -4682,7 +4706,7 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
                 }
             }
             if (has_member) {
-                return emit_implicit_member(expression.text);
+                return emit_implicit_member(expression.text, expression.location);
             }
         }
         if (!lookup_function(expression.text)) {
@@ -4800,6 +4824,16 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
         auto address = emit_lvalue(*expression.children.front());
         if (!address.value) {
             return {};
+        }
+        if (address.is_atomic) {
+            auto* one = module_->constant_int(int_type(), 1);
+            auto* old = emit_atomic_update(
+                address, expression.text == "++" ? "+=" : "-=", one, int_type(), false,
+                expression.location);
+            if (!old) {
+                return {};
+            }
+            return {old, address.type};
         }
         const auto old = builder_.create_load(address.type, address.value, false, 0,
                                               "post.old");

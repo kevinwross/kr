@@ -4887,3 +4887,404 @@ TEST_CASE("KR32 lowers atomic intrinsics to LL/SC loops, fences and syscall") {
     CHECK_FALSE(assembled.text.empty());
     CHECK(every_branch_target_has_a_label(text));
 }
+
+TEST_CASE("_Atomic reads, writes, compound assignments and increments lower to atomic IR") {
+    const auto generated = generate(R"SRC(
+_Atomic int global_counter = 0;
+
+struct Cell {
+    _Atomic int value;
+};
+
+int atomic_access(_Atomic int *pointer, struct Cell *cell, int *plain) {
+    _Atomic int local = 0;
+    local = local + 1;
+    local += 2;
+    int before = local++;
+    int after = ++local;
+    local -= 1;
+    local *= 2;
+    global_counter = global_counter + 1;
+    cell->value = cell->value + 2;
+    *pointer = *pointer + 3;
+    pointer[0] += 4;
+    plain[0] = 5;
+    return before + after + (int)local + (int)global_counter +
+           (int)cell->value + (int)*pointer + (int)plain[0];
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.load") != std::string::npos);
+    CHECK(text.find("atomic.store") != std::string::npos);
+    CHECK(text.find("atomic.fetch_add") != std::string::npos);
+    CHECK(text.find("atomic.fetch_sub") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange") != std::string::npos);
+}
+
+TEST_CASE("Atomic members, dereferences and atomic pointer objects are accessed atomically") {
+    const auto generated = generate(R"SRC(
+struct Cell {
+    _Atomic int value;
+};
+
+int * _Atomic slot = 0;
+
+int use(struct Cell *cell, _Atomic int *pointer, int *value) {
+    cell->value = 1;
+    int a = cell->value;
+    *pointer = 2;
+    int b = pointer[0];
+    slot = value;
+    return a + b + (slot != 0);
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    const auto count = [&](std::string_view needle) {
+        std::size_t occurrences = 0;
+        for (auto at = text.find(needle); at != std::string::npos;
+             at = text.find(needle, at + needle.size())) {
+            ++occurrences;
+        }
+        return occurrences;
+    };
+    CHECK(count("atomic.store(") == 3);
+    CHECK(count("atomic.load(") == 3);
+}
+
+TEST_CASE("The GCC __atomic_* surface lowers to atomic IR intrinsics") {
+    const auto generated = generate(R"SRC(
+int builtins(int *p, int *generic) {
+    int expected = 0;
+    int old = 0;
+    int value = 0;
+    int out = 0;
+    old = __atomic_load_n(p, 0);
+    __atomic_store_n(p, old + 1, 0);
+    old = __atomic_exchange_n(p, 2, 0);
+    old = __atomic_fetch_add(p, 1, 0);
+    old = __atomic_add_fetch(p, 1, 0);
+    old = __atomic_fetch_sub(p, 1, 0);
+    old = __atomic_sub_fetch(p, 1, 0);
+    old = __atomic_fetch_and(p, 3, 0);
+    old = __atomic_fetch_or(p, 3, 0);
+    old = __atomic_fetch_xor(p, 3, 0);
+    old = __atomic_fetch_nand(p, 3, 0);
+    old = __atomic_nand_fetch(p, 3, 0);
+    if (__atomic_compare_exchange_n(p, &expected, 4, 0, 0, 0)) old = 5;
+    __atomic_thread_fence(0);
+    __atomic_signal_fence(0);
+    __atomic_load(generic, &value, 0);
+    __atomic_store(generic, &value, 0);
+    __atomic_exchange(generic, &value, &out, 0);
+    if (__atomic_compare_exchange(generic, &expected, &value, 0, 0, 0)) out = 1;
+    return old + out;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.load") != std::string::npos);
+    CHECK(text.find("atomic.store") != std::string::npos);
+    CHECK(text.find("atomic.exchange") != std::string::npos);
+    CHECK(text.find("atomic.fetch_add") != std::string::npos);
+    CHECK(text.find("atomic.fetch_sub") != std::string::npos);
+    CHECK(text.find("atomic.fetch_and") != std::string::npos);
+    CHECK(text.find("atomic.fetch_or") != std::string::npos);
+    CHECK(text.find("atomic.fetch_xor") != std::string::npos);
+    // nand has no IR intrinsic; it is lowered as and + xor around a CAS loop.
+    CHECK(text.find("xor i32") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange") != std::string::npos);
+    CHECK(text.find("atomic.fence") != std::string::npos);
+}
+
+TEST_CASE("Raw LL/SC/FENCE and the KR32 syscall builtin lower to target intrinsics") {
+    const auto generated = generate(R"SRC(
+int raw(int *p) {
+    int old = __builtin_ll(p);
+    if (__builtin_sc(p, old + 1)) {
+        __builtin_fence();
+    }
+    return __builtin_kr32_syscall(44, old, 0, 0) + old;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.load_linked") != std::string::npos);
+    CHECK(text.find("atomic.store_conditional") != std::string::npos);
+    CHECK(text.find("atomic.fence") != std::string::npos);
+    CHECK(text.find("kr32.syscall") != std::string::npos);
+}
+
+TEST_CASE("The shipped C11 <stdatomic.h> lowers its macros over the atomic builtins") {
+    Preprocessor::Options options;
+    const std::filesystem::path root = std::filesystem::path(KRC_SOURCE_DIR) / "sysroot";
+    options.include_paths.emplace_back(root / "include");
+    options.include_paths.emplace_back(root / "kr32" / "include");
+    const auto generated = generate_for(R"SRC(
+#include <stdatomic.h>
+
+_Static_assert(__atomic_always_lock_free(sizeof(int), 0), "int is lock-free");
+
+atomic_int counter;
+atomic_flag flag = ATOMIC_FLAG_INIT;
+
+int bump(void) {
+    int expected = 1;
+    atomic_store(&counter, 1);
+    if (atomic_flag_test_and_set(&flag)) {
+        return 0;
+    }
+    atomic_flag_clear(&flag);
+    if (!atomic_compare_exchange_strong(&counter, &expected, 7)) {
+        return 1;
+    }
+    return atomic_fetch_add(&counter, 2);
+}
+)SRC",
+                                                 krc::target::TargetId::Kr32, false,
+                                                 std::move(options));
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.fetch_add") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange") != std::string::npos);
+    CHECK(text.find("atomic.exchange") != std::string::npos);
+}
+
+TEST_CASE("The shipped <atomic> header lowers std::atomic operations to atomic IR") {
+    // The header defines the standard aliases as typedefs and the one bool
+    // specialization; every operation must lower to the atomic intrinsics, and
+    // the memory_order arguments must be accepted even though KR32 is seq_cst.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+int use() {
+    std::atomic<int> counter(0);
+    int converted = counter;
+    counter = 1;
+    counter.store(2, std::memory_order_release);
+    int old = counter.load(std::memory_order_acquire);
+    int exchanged = counter.exchange(3, std::memory_order_acq_rel);
+    int expected = 3;
+    bool strong = counter.compare_exchange_strong(expected, 4);
+    bool weak = counter.compare_exchange_weak(expected, 5,
+                                              std::memory_order_acq_rel,
+                                              std::memory_order_acquire);
+    int added = counter.fetch_add(1);
+    int subtracted = counter.fetch_sub(1, std::memory_order_relaxed);
+    int anded = counter.fetch_and(15);
+    int ored = counter.fetch_or(16);
+    int xored = counter.fetch_xor(3);
+    std::atomic_flag flag = ATOMIC_FLAG_INIT;
+    bool was_set = flag.test_and_set();
+    flag.clear();
+    bool still_set = flag.test();
+    std::atomic<int> late;
+    std::atomic_init(&late, 9);
+    std::atomic_bool open;
+    open = true;
+    bool open_value = open;
+    atomic_thread_fence(std::memory_order_seq_cst);
+    atomic_signal_fence(std::memory_order_acquire);
+    return converted + old + exchanged + added + subtracted + anded + ored +
+           xored + (strong ? 1 : 0) + (weak ? 1 : 0) + (was_set ? 1 : 0) +
+           (still_set ? 1 : 0) + (int)late.load() + (open_value ? 1 : 0);
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.load") != std::string::npos);
+    CHECK(text.find("atomic.store") != std::string::npos);
+    CHECK(text.find("atomic.exchange") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange") != std::string::npos);
+    CHECK(text.find("atomic.fetch_add") != std::string::npos);
+    CHECK(text.find("atomic.fetch_sub") != std::string::npos);
+    CHECK(text.find("atomic.fetch_and") != std::string::npos);
+    CHECK(text.find("atomic.fetch_or") != std::string::npos);
+    CHECK(text.find("atomic.fetch_xor") != std::string::npos);
+    CHECK(text.find("atomic.fence") != std::string::npos);
+}
+
+TEST_CASE("An atomic pointer typedef instance lowers load, store, exchange, CAS and fetch_add") {
+    // krc drops pointer indirection from a template-id (`atomic<int*>` binds T
+    // to int), so pointer atomics are reached through a pointer typedef. The
+    // generic template then instantiates with a pointer value type, which the
+    // builtins accept; fetch_add's integer delta is scaled as a pointer step.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+typedef int* intptr;
+int use(int* value, int** observed) {
+    std::atomic<intptr> slot;
+    slot.store(value);
+    int* previous = slot.exchange(value);
+    int* expected = 0;
+    bool exchanged = slot.compare_exchange_strong(expected, value);
+    int* advanced = slot.fetch_add(1);
+    int* loaded = slot.load();
+    if (exchanged) {
+        *observed = previous;
+    }
+    return (loaded == 0 ? 1 : 0) + (advanced == 0 ? 2 : 0);
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.load") != std::string::npos);
+    CHECK(text.find("atomic.store") != std::string::npos);
+    CHECK(text.find("atomic.exchange") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange") != std::string::npos);
+    CHECK(text.find("atomic.fetch_add") != std::string::npos);
+}
+
+TEST_CASE("The shipped <kr32/thread.hpp> header compiles and lowers its syscalls and atomics") {
+    // krc flattens namespaces, so std::mutex, std::atomic_int,
+    // std::this_thread::{yield,get_id} and the top-level sleep_for/until all
+    // resolve without a duplicate std block in the header.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <kr32/thread.hpp>
+int use() {
+    std::atomic_int counter(0);
+    counter.store(1);
+    counter.fetch_add(2);
+    int expected = 3;
+    if (!counter.compare_exchange(&expected, 4)) {
+        return 1;
+    }
+    std::mutex guard;
+    if (guard.try_lock()) {
+        guard.unlock();
+    }
+    std::recursive_mutex reentrant;
+    reentrant.lock();
+    reentrant.unlock();
+    std::condition_variable changed;
+    changed.notify_one();
+    std::this_thread::yield();
+    int id = std::this_thread::get_id();
+    std::this_thread::sleep_for(0);
+    std::this_thread::sleep_until(0);
+    kr32::thread worker(0, 0);
+    if (worker.joinable()) {
+        worker.join();
+    }
+    return id + counter.load() + thread::hardware_concurrency();
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.load") != std::string::npos);
+    CHECK(text.find("atomic.store") != std::string::npos);
+    CHECK(text.find("atomic.fetch_add") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange") != std::string::npos);
+    CHECK(text.find("kr32.syscall") != std::string::npos);
+    // Thread creation is vector 44 and this_thread::yield is vector 46.
+    CHECK(text.find("i32 44") != std::string::npos);
+    CHECK(text.find("i32 46") != std::string::npos);
+}
+
+TEST_CASE("The shipped <atomic> and <kr32/thread.hpp> headers include in either order") {
+    // Both define a flattened atomic_int. The second header skips its own
+    // definition when the first has already taken the name, so either include
+    // order compiles; the standard atomic<int> stays available either way.
+    const auto atomic_first = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+#include <kr32/thread.hpp>
+int use() {
+    std::atomic<int> counter(1);
+    std::atomic_int named(2);
+    std::mutex guard;
+    if (guard.try_lock()) {
+        guard.unlock();
+    }
+    return counter.load() + named.load();
+}
+)SRC",
+                                                          krc::target::TargetId::Kr32);
+    CHECK_FALSE(atomic_first.had_errors);
+    REQUIRE(atomic_first.module);
+    CHECK(atomic_first.verifier_error.empty());
+
+    const auto thread_first = generate_cxx_with_sysroot(R"SRC(
+#include <kr32/thread.hpp>
+#include <atomic>
+int use() {
+    std::atomic<int> counter(1);
+    atomic_int named(2);
+    std::mutex guard;
+    if (guard.try_lock()) {
+        guard.unlock();
+    }
+    return counter.load() + named.load();
+}
+)SRC",
+                                                          krc::target::TargetId::Kr32);
+    CHECK_FALSE(thread_first.had_errors);
+    REQUIRE(thread_first.module);
+    CHECK(thread_first.verifier_error.empty());
+}
+
+TEST_CASE("The shipped <atomic> header rejects 64-bit and aggregate value types") {
+    // 64-bit types name an instantiation the builtins do not support; a
+    // typedef alias for one is absent from the header for the same reason. An
+    // aggregate is not a supported atomic scalar either.
+    const auto wide = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+int use() {
+    std::atomic<long long> value(0);
+    return (int)value.load();
+}
+)SRC",
+                                                 krc::target::TargetId::Kr32);
+    CHECK(wide.had_errors);
+
+    const auto aggregate = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+struct Pair {
+    int first;
+    int second;
+};
+int use() {
+    std::atomic<Pair>* pointer = 0;
+    return pointer == 0 ? 0 : 1;
+}
+)SRC",
+                                                      krc::target::TargetId::Kr32);
+    CHECK(aggregate.had_errors);
+}

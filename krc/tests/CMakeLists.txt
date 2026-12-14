@@ -9803,3 +9803,89 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DEXPECT_EXIT=42
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
+
+# KR32 LL/SC/FENCE assembler and executed atomic surface. The assembler row
+# proves the symbolic relocation path; the run rows execute the C11/C++ and
+# __builtin_* surface through the runtime on the KR32 VM.
+add_test(NAME krc_asm_kr32_atomics
+    COMMAND $<TARGET_FILE:krc> image --target=kr32 --entry=entry --flat
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr32_atomics.s"
+            -o "${KRC_TEST_OUTPUT_DIR}/kr32_atomics.kr32")
+set_tests_properties(krc_asm_kr32_atomics PROPERTIES
+    PASS_REGULAR_EXPRESSION "linked 1 object")
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    add_test(NAME krc_run_kr32_atomics
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_atomics.kr32
+                -DEXPECT_EXIT=7
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_kr32_atomics PROPERTIES
+        DEPENDS krc_asm_kr32_atomics)
+endif()
+
+foreach(atomic_fixture atomic_builtins atomic_llsc_loop atomic_qualifiers atomic_header atomic_pointer)
+    add_test(NAME krc_link_${atomic_fixture}_kr32
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/${atomic_fixture}.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/${atomic_fixture}_kr32.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+        add_test(NAME krc_run_${atomic_fixture}_kr32
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/${atomic_fixture}_kr32.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_${atomic_fixture}_kr32 PROPERTIES
+            DEPENDS krc_link_${atomic_fixture}_kr32)
+    endif()
+endforeach()
+
+foreach(atomic_fixture atomic_syscall_compile)
+    add_test(NAME krc_link_${atomic_fixture}_kr32
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/${atomic_fixture}.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/${atomic_fixture}_kr32.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+        add_test(NAME krc_run_${atomic_fixture}_kr32
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/${atomic_fixture}_kr32.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_${atomic_fixture}_kr32 PROPERTIES
+            DEPENDS krc_link_${atomic_fixture}_kr32)
+    endif()
+endforeach()
+
+foreach(atomic_fixture cxx_atomic kr32_thread)
+    add_test(NAME krc_link_${atomic_fixture}_kr32
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/${atomic_fixture}.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/${atomic_fixture}_kr32.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+        add_test(NAME krc_run_${atomic_fixture}_kr32
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/${atomic_fixture}_kr32.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_${atomic_fixture}_kr32 PROPERTIES
+            DEPENDS krc_link_${atomic_fixture}_kr32)
+    endif()
+endforeach()

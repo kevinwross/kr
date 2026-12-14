@@ -63,6 +63,8 @@ TEST_CASE("KR32 profile matches the approved data model") {
     CHECK(profile.double_bits == 64);
     CHECK(profile.has_fpu);
     CHECK(profile.has_matrix);
+    CHECK(profile.has_atomics);
+    CHECK(profile.has_threads);
     CHECK(profile.has_rtti);
     CHECK(profile.has_cpp);
     CHECK(profile.backend_available);

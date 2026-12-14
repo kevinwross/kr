@@ -238,7 +238,12 @@ private:
                                    bool has_count) const;
     [[nodiscard]] TypePtr function_of(TypePtr result, std::vector<TypePtr> parameters,
                                       bool variadic, bool has_prototype) const;
-    [[nodiscard]] TypePtr qualify(TypePtr type, bool is_const, bool is_volatile) const;
+    [[nodiscard]] TypePtr qualify(TypePtr type, bool is_const, bool is_volatile,
+                                  bool is_atomic = false) const;
+    // An atomic object an IR atomic operation can represent: a 1-, 2- or 4-byte
+    // integer or a pointer. Wider integers, floating types and aggregates are
+    // diagnosed rather than lowered to a word operation.
+    [[nodiscard]] bool is_supported_atomic_type(const Type& type) const;
     [[nodiscard]] TypePtr decay(TypePtr type) const;
     [[nodiscard]] TypePtr promote(TypePtr type) const;
     [[nodiscard]] TypePtr usual_arithmetic(TypePtr left, TypePtr right) const;
@@ -278,6 +283,11 @@ private:
     void analyze_parameters(const AstNode& function_declarator);
 
     TypePtr analyze_expression(const AstNode& expression);
+    // Types the atomic/target builtins that are recognized by name at the call
+    // site: `__atomic_*`, `__builtin_ll/sc/fence`, and
+    // `__builtin_kr32_syscall`. Returns nullopt when the callee names something
+    // else, leaving the ordinary call path in charge.
+    [[nodiscard]] std::optional<TypePtr> analyze_builtin_call(const AstNode& expression);
     TypePtr analyze_initializer(const AstNode& initializer, TypePtr target);
     // Resolves a call whose callee is a member expression when the name denotes
     // more than one member overload. Returns false for a call the ordinary

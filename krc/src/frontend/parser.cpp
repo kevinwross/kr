@@ -893,14 +893,23 @@ bool Parser::parse_parameter_list(AstNode& function) {
 
 std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
     int pointer_count = 0;
+    // One entry per `*`, in source order. Only `_Atomic` is recorded: it names
+    // the pointer object itself (`int * _Atomic p`), so dropping it made the
+    // qualifier vanish before Sema could see it.
+    std::vector<bool> pointer_atomic;
     bool is_reference = false;
     bool is_rvalue_reference = false;
     while (match("*")) {
         ++pointer_count;
+        bool atomic_pointer = false;
         while (check("const") || check("volatile") || check("restrict") || check("_Atomic") ||
                check("__restrict")) {
+            if (check("_Atomic")) {
+                atomic_pointer = true;
+            }
             ++position_;
         }
+        pointer_atomic.push_back(atomic_pointer);
     }
     if (match("&")) {
         is_reference = true;
@@ -1047,6 +1056,9 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
 
     for (int index = 0; index < pointer_count; ++index) {
         auto pointer = make_ast(AstKind::PointerDeclarator, direct->location);
+        if (pointer_atomic[static_cast<std::size_t>(index)]) {
+            pointer->labels.emplace_back("_Atomic");
+        }
         pointer->children.push_back(std::move(direct));
         direct = std::move(pointer);
     }

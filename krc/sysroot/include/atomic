@@ -1,0 +1,273 @@
+#pragma once
+#define KRC_ATOMIC_H 1
+
+#if defined(KRC_STDATOMIC_H)
+#error "<atomic> and <stdatomic.h> are alternatives; include only one in a translation unit"
+#endif
+
+// std::atomic for KR32. Every operation lowers to the front end's __atomic_*
+// builtins, which the KR32 backend turns into LL/SC read-modify-write loops (or
+// plain loads and stores for the load and store operations). The VM is
+// sequentially consistent, so the memory_order arguments are accepted and
+// ignored; every operation is seq_cst.
+//
+// The supported value types are the 1-, 2- and 4-byte integers and 4-byte
+// pointers; the front end diagnoses a 64-bit, floating-point or aggregate
+// pointee when the class is instantiated. 64-bit aliases (atomic_llong,
+// atomic_int64_t, ...) are absent rather than declared: a typedef that names
+// `atomic<long long>` instantiates the class while the header is parsed, and
+// member bodies are analysed eagerly, so the diagnostic would fire on every
+// include of <atomic>.
+//
+// `atomic<T>` is one primary template for every value type but bool, rather
+// than one explicit specialization per integral type. krc cannot match a full
+// specialization whose argument takes more than one token (`atomic<unsigned
+// int>` and `atomic<unsigned char>` do not match specializations written with
+// those spellings), and a pointer template argument loses its indirection
+// (`atomic<int*>` binds T to `int`).
+// Pointer atomics therefore use the primary template through a pointer typedef:
+//
+//     typedef int* intptr;
+//     std::atomic<intptr> slot;
+//     int* old = slot.load();
+//
+// The generic conversion operator is `operator int` because krc parses only a
+// single-keyword type in a conversion operator; on KR32's ILP32 model that
+// preserves the value of every supported integral type. A pointer-typedef
+// instance converts its address to int, so use `load()` for pointers.
+// `atomic<bool>` is the one explicit specialization: a bool target needs
+// `operator bool` (a generic `operator int` to bool was miscompiled as a record
+// load). The implicit copy constructor still copies the representation
+// non-atomically, because deleting it makes `atomic<T> a(value)` select the
+// deleted copy constructor in krc's overload resolution; copy assignment is
+// deleted.
+
+#include <stddef.h>
+#include <stdint.h>
+
+#if !defined(__kr32__)
+#error "<atomic> is supported on the kr32 target only: KR32 is the target with atomic intrinsics"
+#endif
+
+namespace std {
+
+enum memory_order {
+    memory_order_relaxed = 0,
+    memory_order_consume = 1,
+    memory_order_acquire = 2,
+    memory_order_release = 3,
+    memory_order_acq_rel = 4,
+    memory_order_seq_cst = 5
+};
+
+template <typename T>
+struct atomic {
+    atomic() : value(0) {}
+    atomic(T initial) : value(initial) {}
+    atomic& operator=(const atomic&) = delete;
+
+    T load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+
+    void store(T desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+
+    T exchange(T desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+
+    // The weak form is implemented by the same LL/SC retry loop as the strong
+    // form, so it behaves strongly and writes the observed value through
+    // `expected` on failure. That is a stronger guarantee than the standard
+    // requires, not a weaker one.
+    bool compare_exchange_weak(T& expected, T desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+
+    bool compare_exchange_strong(T& expected, T desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+
+    // The add and subtract forms take `int` so the same template serves pointer
+    // atomics, where the builtin treats an integer delta as a pointer step.
+    // On KR32 every supported integer and pointer is at most 32 bits wide.
+    T fetch_add(int delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+
+    T fetch_sub(int delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+
+    T fetch_and(T operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_and(&value, operand, order);
+    }
+
+    T fetch_or(T operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_or(&value, operand, order);
+    }
+
+    T fetch_xor(T operand, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_xor(&value, operand, order);
+    }
+
+    // The assignment returns the stored value, as the standard's operator=(T)
+    // does. The copy assignment above stays deleted so `a = b` cannot silently
+    // copy the representation.
+    T operator=(T desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+
+    operator int() const {
+        return (int)__atomic_load_n(&value, memory_order_seq_cst);
+    }
+
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(T), 0);
+    }
+
+private:
+    mutable T value;
+};
+
+// The bool specialization exists for the bool conversion operator, and because
+// the standard's atomic<bool> has no fetch_add/fetch_sub/bitwise family.
+template <>
+struct atomic<bool> {
+    atomic() : value(false) {}
+    atomic(bool initial) : value(initial) {}
+    atomic& operator=(const atomic&) = delete;
+
+    bool load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+
+    void store(bool desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+
+    bool exchange(bool desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+
+    bool compare_exchange_weak(bool& expected, bool desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+
+    bool compare_exchange_strong(bool& expected, bool desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+
+    bool operator=(bool desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+
+    operator bool() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(bool), 0);
+    }
+
+private:
+    mutable bool value;
+};
+
+// A flag is one byte: __atomic_test_and_set and __atomic_clear take a pointer
+// to a 1-byte integer. The default constructor clears it; ATOMIC_FLAG_INIT
+// also clears it for the standard brace initializer.
+struct atomic_flag {
+    atomic_flag() : value(0) {}
+    atomic_flag(unsigned char initial) : value(initial) {}
+
+    bool test_and_set(memory_order order = memory_order_seq_cst) {
+        return __atomic_test_and_set(&value, order);
+    }
+
+    void clear(memory_order order = memory_order_seq_cst) {
+        __atomic_clear(&value, order);
+    }
+
+    bool test(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order) != 0;
+    }
+
+private:
+    mutable unsigned char value;
+};
+
+inline bool atomic_flag_test_and_set(atomic_flag* object,
+                                     memory_order order = memory_order_seq_cst) {
+    return object->test_and_set(order);
+}
+
+inline void atomic_flag_clear(atomic_flag* object,
+                              memory_order order = memory_order_seq_cst) {
+    object->clear(order);
+}
+
+template <typename T>
+void atomic_init(atomic<T>* object, T desired) {
+    object->store(desired, memory_order_seq_cst);
+}
+
+inline void atomic_thread_fence(memory_order order) {
+    __atomic_thread_fence(order);
+}
+
+inline void atomic_signal_fence(memory_order order) {
+    __atomic_signal_fence(order);
+}
+
+// The aliases. The bool one names the specialization; the rest instantiate the
+// primary template. atomic_int is skipped when <kr32/thread.hpp> was included
+// first, because that header declares its own kr32::atomic_int (the flattened
+// namespace would otherwise make the two names collide); see thread.hpp.
+typedef atomic<bool> atomic_bool;
+typedef atomic<char> atomic_char;
+typedef atomic<signed char> atomic_schar;
+typedef atomic<unsigned char> atomic_uchar;
+typedef atomic<short> atomic_short;
+typedef atomic<unsigned short> atomic_ushort;
+#ifndef KRC_KR32_THREAD_HPP
+typedef atomic<int> atomic_int;
+#endif
+typedef atomic<unsigned int> atomic_uint;
+typedef atomic<long> atomic_long;
+typedef atomic<unsigned long> atomic_ulong;
+
+typedef atomic<int8_t> atomic_int8_t;
+typedef atomic<uint8_t> atomic_uint8_t;
+typedef atomic<int16_t> atomic_int16_t;
+typedef atomic<uint16_t> atomic_uint16_t;
+typedef atomic<int32_t> atomic_int32_t;
+typedef atomic<uint32_t> atomic_uint32_t;
+
+typedef atomic<size_t> atomic_size_t;
+typedef atomic<ptrdiff_t> atomic_ptrdiff_t;
+typedef atomic<intptr_t> atomic_intptr_t;
+typedef atomic<uintptr_t> atomic_uintptr_t;
+typedef atomic<wchar_t> atomic_wchar_t;
+
+}  // namespace std
+
+#define ATOMIC_FLAG_INIT { 0 }
+#define ATOMIC_VAR_INIT(value) (value)
+
