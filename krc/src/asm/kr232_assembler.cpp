@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 #include "asm/kr232_parser.h"
 
@@ -43,9 +44,10 @@ bool parse_label(const std::string& line, std::string& label) {
 }
 
 struct Fixup {
-    std::uint32_t offset = 0;  // of the two-byte branch in .text
+    std::uint32_t offset = 0;  // of the two-byte branch in its text section
     std::string label;
     unsigned line = 0;
+    std::uint32_t section = 0;
 };
 
 bool is_label_operand(const std::string& operand) {
@@ -90,34 +92,26 @@ namespace {
 // form shrinks to one `b<cond> label`, and the next pass lays the file out again.
 struct Relaxation {
     std::set<std::size_t> far;                            // ordinals to widen
-    std::map<std::uint32_t, std::size_t> site_of_offset;  // relocation -> ordinal
+    // (section, relocation offset) -> ordinal: offsets repeat across the
+    // per-function text sections, so the section is part of the key.
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t> site_of_offset;
     std::set<std::size_t> too_far;                        // found this pass
     std::size_t next_site = 0;
     std::size_t next_branch_site = 0;
-    std::map<std::size_t, std::pair<std::uint32_t, std::string>> branch_sites;
+    // site -> (section, offset, target label) for a conditional branch trampoline.
+    std::map<std::size_t, std::tuple<std::uint32_t, std::uint32_t, std::string>>
+        branch_sites;
     std::set<std::size_t> to_compact;                     // found this pass
 };
 
-// The object's section order. A label, a `.word`/`.byte` or a relocation names
-// its section by this index, and the object writer writes the sections in this
-// order (the linker merges them by name).
+// The object's fixed section slots. Per-function `.text.<name>` sections are
+// appended after these by `ensure_text_section`, so their indices depend only on
+// the order the assembler meets them. The object writer writes the sections in
+// this order (the linker merges them by name).
 constexpr std::uint32_t kTextSection = 0;
 constexpr std::uint32_t kDataSection = 1;
 constexpr std::uint32_t kDebugSection = 2;
 constexpr std::uint32_t kExceptionSection = 3;
-
-std::string_view section_name(std::uint32_t section) {
-    switch (section) {
-    case kTextSection:
-        return ".text";
-    case kDataSection:
-        return ".data";
-    case kDebugSection:
-        return ".debug_info";
-    default:
-        return ".cpp_except";
-    }
-}
 
 bool assemble_once(std::string_view source, std::string_view file_name,
                    const std::set<std::size_t>& far,
@@ -184,9 +178,31 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     // `.debug_info` is never selected: its bytes are the bridge this assembler
     // builds at the end.
     std::uint32_t current_section = kTextSection;
+    const auto is_text_section = [&](std::uint32_t section) {
+        return section < out.program.sections.size() &&
+               out.program.sections[section].type == linker::KroSectionType::Text;
+    };
+    // `.text` keeps its historical slot 0; a `.text.<function>` section is
+    // appended the first time the assembly names it. Codegen emits one such
+    // section per function so section GC can drop a function inside a
+    // translation unit, the same granularity KR216 already uses.
+    const auto ensure_text_section = [&](const std::string& name) -> std::uint32_t {
+        if (name == ".text") {
+            return kTextSection;
+        }
+        for (std::size_t index = kExceptionSection + 1;
+             index < out.program.sections.size(); ++index) {
+            if (out.program.sections[index].name == name) {
+                return static_cast<std::uint32_t>(index);
+            }
+        }
+        out.program.sections.push_back(
+            Section{name, {}, 4, 5, linker::KroSectionType::Text});
+        return static_cast<std::uint32_t>(out.program.sections.size() - 1);
+    };
     // Offset of the current section's bytes; the section vector holds the bytes,
-    // so this is just a named view. `.text` offsets are the same number the
-    // emitter uses for instruction positions.
+    // so this is just a named view. Text offsets are the same number the emitter
+    // uses for instruction positions within that section.
     const auto section_bytes = [&](std::uint32_t section) -> std::vector<std::uint8_t>& {
         return out.program.sections[section].bytes;
     };
@@ -215,7 +231,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                       debug_line_seen ? debug_line
                                       : static_cast<std::uint32_t>(line_number),
                       debug_line_seen ? current_source : 1u,
-                      std::string(file_name)});
+                      std::string(file_name),
+                      current_section});
     };
     std::size_t cursor = 0;
     while (cursor <= source.size()) {
@@ -235,8 +252,29 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             current_section = kExceptionSection;
             continue;
         }
-        if (line.rfind(".text", 0) == 0) {
-            current_section = kTextSection;
+        if (line == ".text" || line.rfind(".text.", 0) == 0) {
+            current_section = ensure_text_section(line);
+            continue;
+        }
+        if (line.rfind(".section", 0) == 0) {
+            std::string rest = trim(line.substr(8));
+            const std::size_t comma = rest.find(',');
+            if (comma != std::string::npos) {
+                rest = trim(rest.substr(0, comma));
+            }
+            if (rest == ".text") {
+                current_section = kTextSection;
+            } else if (rest == ".data") {
+                current_section = kDataSection;
+            } else if (rest == ".cpp_except") {
+                current_section = kExceptionSection;
+            } else if (rest.rfind(".text.", 0) == 0) {
+                current_section = ensure_text_section(rest);
+            } else {
+                error = "line " + std::to_string(line_number) +
+                        ": unsupported section '" + rest + "'";
+                return false;
+            }
             continue;
         }
         if (line.rfind(".data", 0) == 0) {
@@ -451,46 +489,49 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         if (is_branch && space != std::string::npos) {
             const std::string operand = trim(line.substr(space + 1));
             if (is_label_operand(operand) && !is_register_operand(operand)) {
-                if (current_section != kTextSection) {
+                if (!is_text_section(current_section)) {
                     error = "line " + std::to_string(line_number) +
                             ": an instruction cannot appear in " +
-                            std::string(section_name(current_section));
+                            out.program.sections[current_section].name;
                     return false;
                 }
+                std::vector<std::uint8_t>& text = section_bytes(current_section);
                 // `call` and `jmp` to a label use the three-byte rel16 form plus a
                 // relocation: the label may live in another object, and a fixed
                 // length lets the assembler emit the bytes before it knows.
                 if (mnemonic == "call" || mnemonic == "jmp") {
                     const std::uint32_t offset =
-                        static_cast<std::uint32_t>(out.program.sections[0].bytes.size());
+                        static_cast<std::uint32_t>(text.size());
                     const std::size_t site = relaxation.next_site++;
                     if (mnemonic == "call" && far.count(site) != 0) {
                         // ld r7, #symbol  then  call r7: the address is absolute, so
                         // no distance is involved.
-                        out.program.sections[0].bytes.push_back(0x57);
+                        text.push_back(0x57);
                         for (int byte = 0; byte < 4; ++byte) {
-                            out.program.sections[0].bytes.push_back(0);
+                            text.push_back(0);
                         }
                         Program::Relocation wide;
+                        wide.section = current_section;
                         wide.offset = offset + 1;
                         wide.symbol = operand;
                         wide.absolute = true;
                         wide.local_only = false;
+                        relaxation.site_of_offset[{current_section, offset + 1}] = site;
                         out.program.relocations.push_back(std::move(wide));
-                        out.program.sections[0].bytes.push_back(0x47);  // call r7
-                        relaxation.site_of_offset[offset + 1] = site;
+                        text.push_back(0x47);  // call r7
                         record_line(offset);
                         continue;
                     }
-                    out.program.sections[0].bytes.push_back(mnemonic == "call" ? 0xD0 : 0xCF);
-                    out.program.sections[0].bytes.push_back(0);
-                    out.program.sections[0].bytes.push_back(0);
+                    text.push_back(mnemonic == "call" ? 0xD0 : 0xCF);
+                    text.push_back(0);
+                    text.push_back(0);
                     Program::Relocation relocation;
+                    relocation.section = current_section;
                     relocation.offset = offset + 1;
                     relocation.symbol = operand;
                     relocation.addend = -2;  // relative to the next instruction
-                relocation.local_only = mnemonic != "call" && mnemonic != "jmp";
-                    relaxation.site_of_offset[offset + 1] = site;
+                    relocation.local_only = mnemonic != "call" && mnemonic != "jmp";
+                    relaxation.site_of_offset[{current_section, offset + 1}] = site;
                     out.program.relocations.push_back(std::move(relocation));
                     record_line(offset);
                     continue;
@@ -538,26 +579,28 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                 // layout is known, a target in compact range shrinks to a single
                 // direct conditional branch on the next pass.
                 const std::uint32_t offset =
-                    static_cast<std::uint32_t>(out.program.sections[0].bytes.size());
+                    static_cast<std::uint32_t>(text.size());
                 const bool direct_unconditional =
                     mnemonic == "bra" || mnemonic == "call" || mnemonic == "jmp";
                 std::size_t branch_site = 0;
                 if (!direct_unconditional) {
                     branch_site = relaxation.next_branch_site++;
-                    relaxation.branch_sites[branch_site] = {offset, operand};
+                    relaxation.branch_sites[branch_site] = {current_section, offset,
+                                                             operand};
                 }
                 if (direct_unconditional) {
-                    out.program.sections[0].bytes.push_back(mnemonic == "call" ? 0xD0 : 0xCF);
+                    text.push_back(mnemonic == "call" ? 0xD0 : 0xCF);
                 } else if (compact.count(branch_site) != 0) {
                     const auto direct = encode_compact_branch(code, 0, encode_error);
                     if (!direct.has_value()) {
                         error = encode_error;
                         return false;
                     }
-                    out.program.sections[0].bytes.push_back(direct->bytes[0]);
-                    out.program.sections[0].bytes.push_back(direct->bytes[1]);
-                    fixups.push_back(
-                        Fixup{offset, operand, static_cast<unsigned>(line_number)});
+                    text.push_back(direct->bytes[0]);
+                    text.push_back(direct->bytes[1]);
+                    fixups.push_back(Fixup{offset, operand,
+                                           static_cast<unsigned>(line_number),
+                                           current_section});
                     record_line(offset);
                     continue;
                 } else {
@@ -567,15 +610,15 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                         error = encode_error;
                         return false;
                     }
-                    out.program.sections[0].bytes.push_back(skip->bytes[0]);
-                    out.program.sections[0].bytes.push_back(skip->bytes[1]);
-                    out.program.sections[0].bytes.push_back(0xCF);
+                    text.push_back(skip->bytes[0]);
+                    text.push_back(skip->bytes[1]);
+                    text.push_back(0xCF);
                 }
-                out.program.sections[0].bytes.push_back(0);
-                out.program.sections[0].bytes.push_back(0);
+                text.push_back(0);
+                text.push_back(0);
                 Program::Relocation relocation;
-                relocation.offset = static_cast<std::uint32_t>(
-                    out.program.sections[0].bytes.size()) - 2u;
+                relocation.section = current_section;
+                relocation.offset = static_cast<std::uint32_t>(text.size()) - 2u;
                 relocation.symbol = operand;
                 relocation.addend = -2;  // relative to the next instruction
                 relocation.local_only = mnemonic != "call" && mnemonic != "jmp";
@@ -611,19 +654,20 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             error = "line " + std::to_string(line_number) + ": " + encode_error;
             return false;
         }
-        if (current_section != kTextSection) {
+        if (!is_text_section(current_section)) {
             error = "line " + std::to_string(line_number) +
                     ": an instruction cannot appear in " +
-                    std::string(section_name(current_section));
+                    out.program.sections[current_section].name;
             return false;
         }
-        const std::uint32_t offset =
-            static_cast<std::uint32_t>(out.program.sections[0].bytes.size());
+        std::vector<std::uint8_t>& text = section_bytes(current_section);
+        const std::uint32_t offset = static_cast<std::uint32_t>(text.size());
         for (unsigned i = 0; i < encoded->length; ++i) {
-            out.program.sections[0].bytes.push_back(encoded->bytes[i]);
+            text.push_back(encoded->bytes[i]);
         }
         if (!symbol_immediate.empty()) {
             Program::Relocation relocation;
+            relocation.section = current_section;
             relocation.offset = offset + 1;
             relocation.symbol = symbol_immediate;
             relocation.absolute = true;
@@ -632,12 +676,14 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         record_line(offset);
     }
 
-    // Patch the label branches once every label has an offset.
+    // Patch the label branches once every label has an offset. A compact
+    // conditional branch cannot leave its own text section: the two offsets are
+    // measured in the same section.
     for (const Fixup& fixup : fixups) {
         const auto found = labels.find(fixup.label);
-        if (found == labels.end()) {
+        if (found == labels.end() || label_section[fixup.label] != fixup.section) {
             error = "line " + std::to_string(fixup.line) + ": undefined label '" + fixup.label +
-                    "'";
+                    "' in this text section";
             return false;
         }
         const auto displacement = static_cast<std::int64_t>(found->second) -
@@ -648,11 +694,13 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             return false;
         }
         const auto bits = static_cast<std::uint16_t>(displacement & 0x1FF);
+        std::vector<std::uint8_t>& bytes =
+            out.program.sections[fixup.section].bytes;
         const std::uint8_t condition =
-            static_cast<std::uint8_t>((out.program.sections[0].bytes[fixup.offset] >> 1) & 0x0F);
-        out.program.sections[0].bytes[fixup.offset] =
+            static_cast<std::uint8_t>((bytes[fixup.offset] >> 1) & 0x0F);
+        bytes[fixup.offset] =
             static_cast<std::uint8_t>(0xA0u | (condition << 1) | ((bits >> 8) & 1u));
-        out.program.sections[0].bytes[fixup.offset + 1] = static_cast<std::uint8_t>(bits & 0xFF);
+        bytes[fixup.offset + 1] = static_cast<std::uint8_t>(bits & 0xFF);
     }
 
     // A conditional label branch that fits the nine-bit form can lose its
@@ -662,11 +710,14 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         if (compact.count(site) != 0) {
             continue;
         }
-        const auto found = labels.find(placed.second);
+        const auto& [section, offset, target_label] = placed;
+        if (label_section[target_label] != section) {
+            continue;  // a cross-section branch remains a relocation
+        }
+        const auto found = labels.find(target_label);
         if (found == labels.end()) {
             continue;
         }
-        const std::int64_t offset = placed.first;
         const std::int64_t target = found->second;
         const std::int64_t direct =
             target > offset ? target - offset - 5 : target - (offset + 2);
@@ -675,15 +726,18 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         }
     }
 
-    // A call or jmp to a label defined in this same object is patched here: the
-    // linker is for what this file cannot see, and a relocation left for a local
-    // symbol is a width the linker cannot verify.
+    // A call or jmp to a label defined in this same object and section is patched
+    // here: the linker is for what this file cannot see. A label in another
+    // function's section stays a relocation, because its displacement depends on
+    // the final layout the linker chooses (and GC may drop sections between them).
     std::vector<Program::Relocation> unresolved;
     for (const Program::Relocation& relocation : out.program.relocations) {
         const auto found = relocation.absolute ? labels.end() : labels.find(relocation.symbol);
-        if (found == labels.end()) {
+        if (found == labels.end() ||
+            label_section[relocation.symbol] != relocation.section) {
             if (relocation.local_only) {
-                error = "undefined label '" + relocation.symbol + "'";
+                error = "undefined label '" + relocation.symbol +
+                        "' in this text section";
                 return false;
             }
             unresolved.push_back(relocation);
@@ -692,7 +746,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         const auto displacement = static_cast<std::int64_t>(found->second) -
                                   static_cast<std::int64_t>(relocation.offset + 2);
         if (displacement < -32768 || displacement > 32767) {
-            const auto site = relaxation.site_of_offset.find(relocation.offset);
+            const auto site = relaxation.site_of_offset.find(
+                {relocation.section, relocation.offset});
             if (site != relaxation.site_of_offset.end()) {
                 // Widen it on the next pass rather than refuse: only a call can be
                 // widened, and only a call reaches this far in practice.
@@ -703,9 +758,10 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             return false;
         }
         const auto value = static_cast<std::uint16_t>(displacement & 0xFFFF);
-        out.program.sections[0].bytes[relocation.offset] =
-            static_cast<std::uint8_t>(value & 0xFF);
-        out.program.sections[0].bytes[relocation.offset + 1] =
+        std::vector<std::uint8_t>& bytes =
+            out.program.sections[relocation.section].bytes;
+        bytes[relocation.offset] = static_cast<std::uint8_t>(value & 0xFF);
+        bytes[relocation.offset + 1] =
             static_cast<std::uint8_t>((value >> 8) & 0xFF);
     }
     out.program.relocations = std::move(unresolved);
@@ -751,21 +807,37 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     prefix_stream << ".L" << std::hex << file_hash << "_";
     const std::string label_prefix = prefix_stream.str();
     const std::string end_label = label_prefix + "end";
-    const std::uint32_t text_size =
-        static_cast<std::uint32_t>(out.program.sections[0].bytes.size());
+    const auto section_size = [&](std::uint32_t section) -> std::uint32_t {
+        return static_cast<std::uint32_t>(out.program.sections[section].bytes.size());
+    };
+    const std::uint32_t base_text_size = section_size(kTextSection);
 
     // Functions are the text labels; data labels become sized globals. Every
     // global used to be an F record, which made `points[2]` look like a function
-    // spanning the whole text and left the globals list empty.
-    std::vector<std::pair<std::uint32_t, std::string>> text_labels;
+    // spanning the whole text and left the globals list empty. The labels are
+    // grouped by text section, then by offset, so a function's end never falls
+    // into the next function's section.
+    struct TextLabel {
+        std::uint32_t section = 0;
+        std::uint32_t offset = 0;
+        std::string name;
+    };
+    std::vector<TextLabel> text_labels;
     for (const auto& [name, offset] : labels) {
         // Only named functions bound a span: a `.Lbb` block label inside one would
         // end it early, and every line after the block would lose its function.
-        if (label_section[name] == 0 && !name.empty() && name.front() != '.') {
-            text_labels.emplace_back(offset, name);
+        if (is_text_section(label_section[name]) && !name.empty() &&
+            name.front() != '.') {
+            text_labels.push_back({label_section[name], offset, name});
         }
     }
-    std::sort(text_labels.begin(), text_labels.end());
+    std::sort(text_labels.begin(), text_labels.end(),
+              [](const TextLabel& left, const TextLabel& right) {
+                  if (left.section != right.section) {
+                      return left.section < right.section;
+                  }
+                  return left.offset < right.offset;
+              });
 
     // Symbols: every parsed label, then the generated line and end labels the
     // bridge names.
@@ -779,10 +851,18 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         symbol.weak = weaks.count(name) != 0;
         out.program.symbols.push_back(std::move(symbol));
     }
-    out.program.symbols.push_back(Symbol{end_label, 0, text_size, false});
-    for (std::size_t i = 0; i < out.lines.size(); ++i) {
+    // The base-text end label exists for the historical `.text` layout. A
+    // per-function object has an empty base `.text`; emitting the label there
+    // would make the object writer keep an empty section, so only emit it when
+    // the base section has content or there are no named text sections at all.
+    if (base_text_size > 0 || out.program.sections.size() == 4) {
         out.program.symbols.push_back(
-            Symbol{label_prefix + std::to_string(i), 0, out.lines[i].offset, false});
+            Symbol{end_label, kTextSection, base_text_size, false});
+    }
+    for (std::size_t i = 0; i < out.lines.size(); ++i) {
+        out.program.symbols.push_back(Symbol{label_prefix + std::to_string(i),
+                                             out.lines[i].section,
+                                             out.lines[i].offset, false});
     }
 
     // The `.debug_info` bridge: NUL-terminated records `attach_kdbg` converts into
@@ -831,21 +911,26 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     if (!function_records.empty()) {
         for (const DebugFunctionRecord& record : function_records) {
             const auto begin = labels.find(record.symbol);
-            if (begin == labels.end() || label_section[record.symbol] != 0) {
+            if (begin == labels.end() ||
+                !is_text_section(label_section[record.symbol])) {
                 error = "line " + std::to_string(record.line) + ": .debug_function '" +
                         record.symbol + "' names no text label in this file";
                 return false;
             }
-            std::uint32_t end = text_size;
-            const auto emitted_end = labels.find(".L" + record.symbol + ".end");
-            if (emitted_end != labels.end() && emitted_end->second > begin->second) {
+            const std::uint32_t section = label_section[record.symbol];
+            std::uint32_t end = section_size(section);
+            const std::string end_name = ".L" + record.symbol + ".end";
+            const auto emitted_end = labels.find(end_name);
+            if (emitted_end != labels.end() &&
+                label_section[end_name] == section &&
+                emitted_end->second > begin->second) {
                 end = emitted_end->second;
             } else {
                 // A hand-written directive may omit the end label; the next
-                // named text label bounds the function.
-                for (const auto& entry : text_labels) {
-                    if (entry.first > begin->second) {
-                        end = entry.first;
+                // named text label in the same section bounds the function.
+                for (const TextLabel& entry : text_labels) {
+                    if (entry.section == section && entry.offset > begin->second) {
+                        end = entry.offset;
                         break;
                     }
                 }
@@ -856,8 +941,9 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                 return false;
             }
             const std::string begin_label =
-                add_bridge_symbol("fnb", 0, begin->second);
-            const std::string function_end_label = add_bridge_symbol("fne", 0, end);
+                add_bridge_symbol("fnb", section, begin->second);
+            const std::string function_end_label =
+                add_bridge_symbol("fne", section, end);
             emit("F " + record.display + " " + begin_label + " " +
                  function_end_label + " " + std::to_string(record.frame) + " " +
                  record.type);
@@ -866,22 +952,35 @@ bool assemble_once(std::string_view source, std::string_view file_name,
         // Hand-written assembly: functions are the named text labels that are
         // exported. The end label must be a *global* name because the linker's
         // name-keyed table resolves a local or weak name to whichever object wins;
-        // falling forward to the next global text label, or the per-object text
-        // end, keeps every synthesized range well-formed.
+        // falling forward to the next global text label in the same section, or
+        // the section's end, keeps every synthesized range well-formed.
         for (std::size_t index = 0; index < text_labels.size(); ++index) {
-            const std::string& name = text_labels[index].second;
+            const TextLabel& label = text_labels[index];
+            const std::string& name = label.name;
             if (globals.count(name) == 0) {
                 continue;
             }
-            std::string end = end_label;
+            std::string end;
             for (std::size_t next = index + 1; next < text_labels.size(); ++next) {
-                const std::string& candidate = text_labels[next].second;
-                if (text_labels[next].first <= text_labels[index].first) {
+                const TextLabel& candidate = text_labels[next];
+                if (candidate.section != label.section) {
+                    break;
+                }
+                if (candidate.offset <= label.offset) {
                     continue;
                 }
-                if (globals.count(candidate) != 0 && weaks.count(candidate) == 0) {
-                    end = candidate;
+                if (globals.count(candidate.name) != 0 &&
+                    weaks.count(candidate.name) == 0) {
+                    end = candidate.name;
                     break;
+                }
+            }
+            if (end.empty()) {
+                if (label.section == kTextSection) {
+                    end = end_label;
+                } else {
+                    end = add_bridge_symbol("fne", label.section,
+                                            section_size(label.section));
                 }
             }
             emit("F " + name + " " + name + " " + end + " 0 0");
@@ -938,7 +1037,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
     // record still gets a G, as it always has. Its type is unknown ("0") and its
     // size is the distance to the next symbol in the section.
     for (const auto& [name, offset] : labels) {
-        if (globals.count(name) == 0 || label_section[name] == 0 ||
+        if (globals.count(name) == 0 ||
+            is_text_section(label_section[name]) ||
             global_records.count(name) != 0) {
             continue;
         }
@@ -996,26 +1096,27 @@ bool assemble(std::string_view source, std::string_view file_name, AssembledProg
                 }
                 return text;
             }();
-            const auto& text_bytes = out.program.sections.empty()
-                                         ? std::vector<std::uint8_t>{}
-                                         : out.program.sections[0].bytes;
             out.listing.reserve(out.lines.size());
             for (std::size_t index = 0; index < out.lines.size(); ++index) {
                 const auto& entry = out.lines[index];
-                const std::uint32_t end = index + 1 < out.lines.size()
-                                              ? out.lines[index + 1].offset
-                                              : static_cast<std::uint32_t>(text_bytes.size());
+                const auto& section_bytes =
+                    out.program.sections[entry.section].bytes;
+                std::uint32_t end = static_cast<std::uint32_t>(section_bytes.size());
+                if (index + 1 < out.lines.size() &&
+                    out.lines[index + 1].section == entry.section) {
+                    end = out.lines[index + 1].offset;
+                }
                 toolchain::ListingRow row;
-                row.section = ".text";
+                row.section = out.program.sections[entry.section].name;
                 row.address = entry.offset;
                 if (entry.line >= 1 && entry.line <= source_lines.size()) {
                     row.text = std::string(source_lines[entry.line - 1]);
                 }
                 row.source_line = entry.line;
-                if (end > entry.offset && end <= text_bytes.size()) {
+                if (end > entry.offset && end <= section_bytes.size()) {
                     row.bytes.assign(
-                        text_bytes.begin() + static_cast<std::ptrdiff_t>(entry.offset),
-                        text_bytes.begin() + static_cast<std::ptrdiff_t>(end));
+                        section_bytes.begin() + static_cast<std::ptrdiff_t>(entry.offset),
+                        section_bytes.begin() + static_cast<std::ptrdiff_t>(end));
                 }
                 out.listing.push_back(std::move(row));
             }

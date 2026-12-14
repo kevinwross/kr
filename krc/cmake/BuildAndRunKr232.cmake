@@ -11,9 +11,11 @@
 # LIBC (a C library source compiled in), EXTRA (further sources compiled in),
 # EXTRA_FAR (further sources compiled WITH --far-calls, even when the rest of
 # the link is near; eh.s is the historical case), PACKAGES (a directory of .kro package objects),
-# FAR_CALLS (emit wide calls), GC_SECTIONS (link with --gc-sections), LINK_ONLY
-# (stop after the link), EXPECT_STATUS, EXPECT_TRANSCRIPT, EXPECT_FRAME, INPUT,
-# MAX_STEPS, BLANK_IMAGE.
+# FAR_CALLS (emit wide calls), GC_SECTIONS (link with --gc-sections; ON by
+# default on KR232; pass OFF for the explicit no-GC control), LINK_ONLY
+# (stop after the link), MAP / EXPECT_MAP / REJECT_MAP (link map path and
+# literals it must contain / must not contain), EXPECT_STATUS,
+# EXPECT_TRANSCRIPT, EXPECT_FRAME, INPUT, MAX_STEPS, BLANK_IMAGE.
 
 set(include_args)
 if(DEFINED INCLUDE AND NOT INCLUDE STREQUAL "")
@@ -104,15 +106,51 @@ if(DEFINED EXTRA_FAR AND NOT EXTRA_FAR STREQUAL "")
     endforeach()
 endif()
 
-set(gc_args)
-if(DEFINED GC_SECTIONS AND GC_SECTIONS)
-    set(gc_args --gc-sections)
+# KR232's runtime is split into package objects plus the full-runtime sources, so
+# GC is the normal recipe: absent objects and unreachable sections do not load.
+# `GC_SECTIONS=OFF` is the explicit opt-out, used by the no-GC control rows.
+if(NOT DEFINED GC_SECTIONS)
+    set(GC_SECTIONS ON)
 endif()
-execute_process(COMMAND "${KRLD}" --entry=_start ${link_inputs} ${gc_args}
+set(link_args)
+if(GC_SECTIONS)
+    list(APPEND link_args --gc-sections)
+endif()
+set(map_path "")
+if(DEFINED MAP AND NOT MAP STREQUAL "")
+    set(map_path "${MAP}")
+endif()
+if((DEFINED EXPECT_MAP AND NOT EXPECT_MAP STREQUAL "") OR
+   (DEFINED REJECT_MAP AND NOT REJECT_MAP STREQUAL ""))
+    if(map_path STREQUAL "")
+        set(map_path "${WORK}/kr232_program.map")
+    endif()
+endif()
+if(NOT map_path STREQUAL "")
+    list(APPEND link_args "--map=${map_path}")
+endif()
+execute_process(COMMAND "${KRLD}" --entry=_start ${link_inputs} ${link_args}
                         -o "${WORK}/kr232_program.kr232"
                 RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "linking failed: ${output}${error}")
+endif()
+if(NOT map_path STREQUAL "")
+    file(READ "${map_path}" map_text)
+    foreach(expected IN LISTS EXPECT_MAP)
+        string(FIND "${map_text}" "${expected}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR
+                "expected the link map to name '${expected}':\n${map_text}")
+        endif()
+    endforeach()
+    foreach(rejected IN LISTS REJECT_MAP)
+        string(FIND "${map_text}" "${rejected}" found)
+        if(found GREATER_EQUAL 0)
+            message(FATAL_ERROR
+                "expected the link map not to name '${rejected}':\n${map_text}")
+        endif()
+    endforeach()
 endif()
 
 # Optional: LINK_ONLY stops after a successful link. The exception rows pair a

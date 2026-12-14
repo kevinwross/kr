@@ -77,10 +77,10 @@ krdbg::host::BuildOptions build_options(const std::string& target,
 
 } // namespace
 
-KRDBG_TEST(host_build_chain_defaults_gc_sections_for_kr216) {
+KRDBG_TEST(host_build_chain_defaults_gc_sections_for_kr216_and_kr232) {
     // The decision table without a toolchain: unset follows the target default
-    // (kr216 on, the others off), and an explicit value, including false for
-    // the opt-out, wins.
+    // (kr216 and kr232 on, kr32 off), and an explicit value, including false
+    // for the opt-out, wins.
     krdbg::host::BuildOptions options;
     options.target = "kr216";
     CHECK(krdbg::host::gc_sections_enabled(options));
@@ -92,7 +92,10 @@ KRDBG_TEST(host_build_chain_defaults_gc_sections_for_kr216) {
     options.target = "kr32";
     CHECK(!krdbg::host::gc_sections_enabled(options));
     options.target = "kr232";
+    CHECK(krdbg::host::gc_sections_enabled(options));
+    options.gc_sections = false;
     CHECK(!krdbg::host::gc_sections_enabled(options));
+    options.gc_sections.reset();
     options.gc_sections = true;
     CHECK(krdbg::host::gc_sections_enabled(options));
 
@@ -367,6 +370,16 @@ KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
         source_root() / "tests" / "fixtures" / "kr232" / "host_build_malloc.c",
         build_options("kr232", root));
     CHECK(built.ok);
+    bool saw_libc = false;
+    bool saw_fileio = false;
+    for (const std::vector<std::string>& command : built.commands) {
+        for (const std::string& argument : command) {
+            saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
+            saw_fileio = saw_fileio || argument.find("fileio_full") != std::string::npos;
+        }
+    }
+    CHECK(saw_fileio);
+    CHECK(saw_libc);
     if (built.ok) {
         krdbg::kr232adapter::LoadedProgram loaded;
         krdbg::kr232adapter::Options adapter_options;
@@ -375,5 +388,61 @@ KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
                                              adapter_options, loaded, error));
         CHECK(loaded.info.has_value());
     }
+}
+
+KRDBG_TEST(host_build_chain_prefers_fileio_before_libc_for_kr232) {
+    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    CHECK(krdbg::host::discover_toolchain(prefix, paths, error));
+    krdbg::host::BuildChain chain(paths);
+    const std::string root = source_root().string();
+    const std::filesystem::path source =
+        source_root() / "tests" / "fixtures" / "kr232" / "host_build_putchar.c";
+    krdbg::host::BuildOptions build = build_options("kr232", root);
+    const krdbg::host::BuildResult built = chain.build(source, build);
+    CHECK(built.ok);
+    bool saw_fileio = false;
+    bool saw_libc = false;
+    bool saw_gc = false;
+    for (const std::vector<std::string>& command : built.commands) {
+        for (const std::string& argument : command) {
+            saw_fileio = saw_fileio || argument.find("fileio_full") != std::string::npos;
+            saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
+            saw_gc = saw_gc || argument == "--gc-sections";
+        }
+    }
+    // putchar is in fileio_full.s: the fileio-only retry must satisfy the link
+    // without compiling or linking libc_full, under the default GC.
+    CHECK(saw_fileio);
+    CHECK(!saw_libc);
+    CHECK(saw_gc);
+    if (built.ok) {
+        krdbg::kr232adapter::LoadedProgram loaded;
+        krdbg::kr232adapter::Options adapter_options;
+        adapter_options.source_roots = {root};
+        CHECK(krdbg::kr232adapter::load_image(built.image.string(),
+                                             adapter_options, loaded, error));
+        CHECK(loaded.info.has_value());
+    }
+    // The explicit opt-out keeps the fileio-only recipe and only drops the
+    // --gc-sections flag.
+    build.gc_sections = false;
+    const krdbg::host::BuildResult opted_out = chain.build(source, build);
+    CHECK(opted_out.ok);
+    bool opted_out_libc = false;
+    bool opted_out_gc = false;
+    for (const std::vector<std::string>& command : opted_out.commands) {
+        for (const std::string& argument : command) {
+            opted_out_libc = opted_out_libc ||
+                             argument.find("libc_full") != std::string::npos;
+            opted_out_gc = opted_out_gc || argument == "--gc-sections";
+        }
+    }
+    CHECK(!opted_out_libc);
+    CHECK(!opted_out_gc);
 }
 #endif

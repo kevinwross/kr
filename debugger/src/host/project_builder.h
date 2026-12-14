@@ -130,8 +130,7 @@ struct ProjectBuildOptions {
     bool listings = true;
     bool map = true;
     // `--gc-sections` for the link. Unset uses the target default: on for kr216
-    // (its runtime is per-function sections), off for the other targets. An
-    // explicit false is the no-GC opt-out.
+    // and kr232, off for kr32. An explicit false is the no-GC opt-out.
     std::optional<bool> gc_sections;
     // Reuse unchanged objects from the target/config cache. Off forces a full
     // rebuild and drops the stale manifest once the compiles succeed.

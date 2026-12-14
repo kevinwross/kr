@@ -10,7 +10,8 @@
 
 namespace krc::asm_kr232 {
 
-// One statement's source line and the offset of its instruction in `.text`.
+// One statement's source line and the offset of its instruction in its text
+// section (`.text`, or `.text.<function>` for a per-function section).
 // `source` is the id of the S record the line belongs to: 1 for the translation
 // unit itself (the assembler's `file_name`), higher for a file introduced by a
 // `.debug_line <path> <line>` directive, such as a header whose inline code this
@@ -21,6 +22,8 @@ struct DebugLine {
     std::uint32_t line = 0;
     std::uint32_t source = 1;
     std::string file;
+    // The `Program` section index this instruction belongs to.
+    std::uint32_t section = 0;
 };
 
 struct AssembledProgram {
@@ -32,11 +35,14 @@ struct AssembledProgram {
     std::vector<toolchain::ListingRow> listing;
 };
 
-// Assembles the kr232 text subset the backend will emit: `.text`, `.data`,
-// `.globl`, `.word`, `.byte`, labels, and the instructions `parse_instruction`
-// accepts. A label operand on `bra`, a `bcc`, `call` or `jmp` becomes a two-byte
-// compact branch whose displacement is patched once every label is placed; a
-// label out of the nine-bit range is an error rather than a truncation.
+// Assembles the kr232 text subset the backend will emit: `.text`,
+// `.text.<function>`, `.data`, `.cpp_except`, `.section`, `.globl`, `.word`,
+// `.byte`, labels, and the instructions `parse_instruction` accepts. Each
+// `.text.<function>` is its own object section so section GC can drop one
+// function inside a translation unit. A label operand on `bra`, a `bcc`, `call`
+// or `jmp` becomes a two-byte compact branch whose displacement is patched once
+// every label is placed; a label out of the nine-bit range is an error rather
+// than a truncation.
 //
 // `far_calls` emits every call in the indirect form (`ld r8, #symbol; call r8`).
 // A call that crosses an object boundary cannot be widened afterwards -- the

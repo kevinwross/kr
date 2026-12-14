@@ -28,8 +28,14 @@ linkage; no archiver or lazy extraction was added. KR216 now defaults to GC with
 an explicit `GC_SECTIONS=OFF` / `ld.gc_sections=false` opt-out across the build
 recipes and debugger; measured `puts` retains 574 B (heap free 30,584→56,254 B),
 `exception_cleanup` 7,405 B, an `init_array` program 215 B and `min` 63 B. KR232
-GC and its per-function section work follow in task-112; KR32 and the raw
-`krld --gc-sections` flag remain opt-in.
+GC and its per-function section work landed in task-112: KR232 defaults to GC
+with an explicit opt-out, tries `fileio_full` before `libc_full` in the fallback,
+and emits `.text.<fn>` sections with dynamic assembler/object support. Measured
+KR232 retained loaded bytes: full `printf`/`malloc` 59,504 → 16,466 (72.3%),
+`malloc`-only 1,867, weak/strong 3,262, unused-descriptor 3,581, function-drop
+29, and `putchar` fallback 235 (vs 3,619 no-GC). Without GC a full-runtime narrow
+link still overflows rel16; with GC narrow calls link (16,276 B vs 16,466 far).
+KR32 and the raw `krld --gc-sections` flag remain opt-in.
 
 ## Verdict
 
@@ -260,7 +266,7 @@ and fails with `unsupported instruction '!<ARCH>'` (measured; see §2.5).
 |---|---|---|---|---|
 | KR32 | One `.text` per translation unit (`kr32_backend.cpp:1886`); assembler has only `.text`/`.data`/exception (`kr32_assembler.cpp:21,886-933`) | One `.data`; assembler folds `.rodata`/`.bss` into it | One `.cpp_except` per object; 20 B base for every function, including C, plus 12 B per protected site | **No.** GC can drop a whole unreferenced object only. |
 | KR216 | One `.text.<name>` per function for C/C++ objects; one `.text` for hand-written `.s` (`kr216_backend.cpp:2755`) | `.rodata`, `.data`, `.bss`, `.cpp_except` separate | `.cpp_except` only for functions with protected regions; one section per object | **Yes for C** (the measurement); **not yet for C++** because of the linker defects in §4. |
-| KR232 | One `.text` per translation unit (`kr232_backend.cpp:2504`); assembler has fixed `.text`/`.data`/`.debug_info`/`.cpp_except` (`kr232_assembler.cpp:104-138`) | One `.data`; no separate `.rodata`/`.bss` | `.cpp_except` only for invoke functions; one section per object | **No.** GC can drop a whole unreferenced object only. |
+| KR232 | One `.text.<name>` per function after task-112 (dynamic assembler sections); `.data` stays one section per object | One `.data`; no separate `.rodata`/`.bss` | `.cpp_except` only for invoke functions; one section per object | **Yes** (measured in task-112); file size remains debug-heavy. |
 
 Without GC, every section of every input is laid out; a function in a monolithic
 `.text` cannot be omitted. With `--gc-sections`, reachability is at section

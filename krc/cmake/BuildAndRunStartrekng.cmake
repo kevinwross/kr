@@ -1,7 +1,9 @@
 # Builds and runs the multi-file startrekng example for one VM VM_TARGET.
 #
 # Required: KRC, KRLD, VM_TARGET, RUN_MAIN, SOURCE_DIR, WORK
-# Optional: VM, EXPECT, EXPECT_EXIT, MAX_STEPS, INPUT
+# Optional: VM, EXPECT, EXPECT_EXIT, MAX_STEPS, INPUT, GC_SECTIONS (link with
+# --gc-sections; ON by default for KR232, OFF by default for KR32; pass OFF for
+# an explicit no-GC control).
 
 if(NOT DEFINED KRC OR NOT DEFINED KRLD OR NOT DEFINED VM_TARGET OR
    NOT DEFINED RUN_MAIN OR NOT DEFINED SOURCE_DIR OR NOT DEFINED WORK)
@@ -18,6 +20,17 @@ if(DEFINED LEVEL AND NOT LEVEL STREQUAL "")
 endif()
 if(VM_TARGET STREQUAL "kr232")
     list(APPEND far_args --far-calls)
+endif()
+if(NOT DEFINED GC_SECTIONS)
+    if(VM_TARGET STREQUAL "kr232")
+        set(GC_SECTIONS ON)
+    else()
+        set(GC_SECTIONS OFF)
+    endif()
+endif()
+set(gc_args)
+if(GC_SECTIONS)
+    list(APPEND gc_args --gc-sections)
 endif()
 
 file(MAKE_DIRECTORY "${WORK}")
@@ -55,7 +68,7 @@ if(VM_TARGET STREQUAL "kr32")
                         "${SOURCE_DIR}/../../targets/kr32/runtime/eh.s")
     set(link_prefix "${SOURCE_DIR}/../../targets/kr32/runtime/crt0.s")
     execute_process(
-        COMMAND "${KRLD}" "${link_prefix}" ${objects} -o "${image}"
+        COMMAND "${KRLD}" "${link_prefix}" ${objects} ${gc_args} -o "${image}"
         RESULT_VARIABLE result)
 elseif(VM_TARGET STREQUAL "kr232")
     set(image "${WORK}/startrekng.kr232")
@@ -85,7 +98,7 @@ elseif(VM_TARGET STREQUAL "kr232")
     endif()
     execute_process(
         COMMAND "${KRLD}" --entry=_start "${crt0}" ${objects} "${libc}" "${fileio}"
-                -o "${image}"
+                ${gc_args} -o "${image}"
         RESULT_VARIABLE result)
 else()
     message(FATAL_ERROR "unknown VM_TARGET '${VM_TARGET}'")

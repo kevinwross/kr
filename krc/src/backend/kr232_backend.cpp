@@ -2887,7 +2887,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         } else if (function->linkage != ir::Linkage::Internal) {
             out << ".globl " << name << "\n";
         }
-        out << ".text\n";
+        out << ".text." << name << "\n";
         out << name << ":\n";
         // The entry label precedes the prologue so a disassembly has one stable
         // marker at the definition, and the definition's source line is set before
@@ -4441,7 +4441,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 out << "  .word " << region.end << "\n";
                 out << "  .word " << region.pad << "\n";
             }
-            out << ".text\n";
+            out << ".text." << name << "\n";
         }
     }
     std::string text = out.str();

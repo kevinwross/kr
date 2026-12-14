@@ -97,6 +97,99 @@ TEST_CASE("kr232 assembly places instructions, data and labels") {
     CHECK(program.lines[0].file == "fixture.s");
 }
 
+TEST_CASE("kr232 assembly keeps per-function text sections and their debug ranges") {
+    const std::string source =
+        ".globl main\n"
+        ".text.main\n"
+        "main:\n"
+        ".Lmain.begin:\n"
+        ".debug_function main main 0 i32\n"
+        "  ret\n"
+        ".Lmain.end:\n"
+        ".globl helper\n"
+        ".section .text.helper\n"
+        "helper:\n"
+        ".Lhelper.begin:\n"
+        ".debug_function helper helper 0 i32\n"
+        "  ret\n"
+        ".Lhelper.end:\n";
+
+    AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(assemble(source, "fixture.s", program, error), error);
+
+    REQUIRE(program.program.sections.size() == 6);
+    CHECK(program.program.sections[0].name == ".text");
+    CHECK(program.program.sections[0].bytes.empty());
+    CHECK(program.program.sections[4].name == ".text.main");
+    CHECK(program.program.sections[4].bytes.size() == 1);
+    CHECK(program.program.sections[5].name == ".text.helper");
+    CHECK(program.program.sections[5].bytes.size() == 1);
+
+    bool saw_main = false;
+    bool saw_helper = false;
+    bool saw_main_end = false;
+    for (const auto& symbol : program.program.symbols) {
+        if (symbol.name == "main") {
+            saw_main = true;
+            CHECK(symbol.section == 4);
+            CHECK(symbol.offset == 0);
+        }
+        if (symbol.name == "helper") {
+            saw_helper = true;
+            CHECK(symbol.section == 5);
+            CHECK(symbol.offset == 0);
+        }
+        if (symbol.name == ".Lmain.end") {
+            saw_main_end = true;
+            CHECK(symbol.section == 4);
+            CHECK(symbol.offset == 1);
+        }
+    }
+    CHECK(saw_main);
+    CHECK(saw_helper);
+    CHECK(saw_main_end);
+
+    REQUIRE(program.lines.size() == 2);
+    CHECK(program.lines[0].section == 4);
+    CHECK(program.lines[0].offset == 0);
+    CHECK(program.lines[1].section == 5);
+    CHECK(program.lines[1].offset == 0);
+
+    // The object drops the empty base `.text` once named text sections exist, and
+    // the bridge's F labels stay in each function's own section.
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::linker::KroObject object;
+    REQUIRE(krc::asm_kr232::make_object(program.program, profile, object, error));
+    REQUIRE(object.sections.size() == 4);
+    CHECK(object.sections[0].name == ".data");
+    CHECK(object.sections[1].name == ".debug_info");
+    CHECK(object.sections[2].name == ".text.main");
+    CHECK(object.sections[3].name == ".text.helper");
+    std::size_t fnb_sections[2] = {0, 0};
+    std::size_t fne_sections[2] = {0, 0};
+    for (const auto& symbol : object.symbols) {
+        if (symbol.name.find("fnb") != std::string::npos) {
+            if (symbol.section == 2) {
+                ++fnb_sections[0];
+            } else if (symbol.section == 3) {
+                ++fnb_sections[1];
+            }
+        }
+        if (symbol.name.find("fne") != std::string::npos) {
+            if (symbol.section == 2) {
+                ++fne_sections[0];
+            } else if (symbol.section == 3) {
+                ++fne_sections[1];
+            }
+        }
+    }
+    CHECK(fnb_sections[0] == 1);
+    CHECK(fnb_sections[1] == 1);
+    CHECK(fne_sections[0] == 1);
+    CHECK(fne_sections[1] == 1);
+}
+
 TEST_CASE("kr232 assembly places a .cpp_except descriptor table with relocations") {
     // The shape the backend emits: a word-multiple descriptor of absolute
     // addresses, bracketed by `.cpp_except`/`.text`, with the three code labels

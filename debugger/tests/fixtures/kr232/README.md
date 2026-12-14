@@ -27,8 +27,9 @@ only (no libc), so the symbol images are 2-24 KB. The symbol fixtures are
 compiled `-O0` for deterministic stepping except `promoted_o1.kr232`, which is
 `-O1`; The fixtures pin `-O0`/`-O1` explicitly; `krc`'s default is `-O2`.
 
-`host_build.c` is a source file compiled at test time by
-`tests/test_host_build.cpp`; it is not a fixture container.
+`host_build.c`, `host_build_malloc.c` and `host_build_putchar.c` are source files
+compiled at test time by `tests/test_host_build.cpp`; they are not fixture
+containers.
 
 ## Regenerate
 

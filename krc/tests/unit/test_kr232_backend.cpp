@@ -166,6 +166,30 @@ std::map<std::string, std::uint32_t> stats_frames(std::string_view stats) {
 
 }  // namespace
 
+// Each function gets its own `.text.<symbol>` section, so section GC can drop an
+// unused function inside the translation unit without touching its neighbours.
+TEST_CASE("KR232 emits each function in its own text section") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    IRBuilder builder(types);
+    for (const auto& [name, value] :
+         std::array<std::pair<const char*, int>, 2>{{{"first", 0}, {"second", 1}}}) {
+        Function* function = module.add_function(
+            name, types.function_type(i32, {}), Linkage::External);
+        BasicBlock* entry = function->add_block("entry");
+        builder.set_insert_point(entry);
+        builder.create_ret(module.constant_int(i32, value));
+    }
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(emitted.text.find(".text.first\n") != std::string::npos);
+    CHECK(emitted.text.find(".text.second\n") != std::string::npos);
+    // The base `.text` is not emitted when every function has its own section.
+    CHECK(emitted.text.rfind(".text\n", 0) == std::string::npos);
+    CHECK(emitted.text.find("\n.text\n") == std::string::npos);
+}
+
 // A never-read one-word local initialised from an adjacent value instruction
 // coalesces: the frame loses one word, the copy store disappears, the value's own
 // store remains, and the debug record names the value's slot.

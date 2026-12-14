@@ -645,7 +645,7 @@ KRDBG_TEST(settings_read_only_capabilities_come_from_target_defaults) {
     CHECK(target_defaults("kr16").empty());
 }
 
-KRDBG_TEST(settings_gc_sections_defaults_on_for_kr216_with_opt_out) {
+KRDBG_TEST(settings_gc_sections_defaults_on_for_kr216_and_kr232_with_opt_out) {
     LinkerSettingsProvider ld;
     SettingsAggregator aggregator({&ld});
     const auto effective = [&aggregator](const std::string& target,
@@ -662,21 +662,27 @@ KRDBG_TEST(settings_gc_sections_defaults_on_for_kr216_with_opt_out) {
     };
     CHECK_EQ(effective("kr216", nullptr), 1);
     CHECK_EQ(effective("kr32", nullptr), 0);
-    CHECK_EQ(effective("kr232", nullptr), 0);
+    CHECK_EQ(effective("kr232", nullptr), 1);
     // The user's false is the explicit opt-out for the active target.
     SettingsDocument user;
     user.targets["kr216"].values["ld.gc_sections"] = false;
     user.targets["kr216"].origins["ld.gc_sections"] = SettingOrigin::User;
     CHECK_EQ(effective("kr216", &user), 0);
-    // The table itself carries the row, with its provenance.
-    const std::optional<SettingValue> row =
-        target_default("kr216", "ld.gc_sections");
-    CHECK(row.has_value());
-    if (row.has_value()) {
-        const auto* flag = std::get_if<bool>(&*row);
-        CHECK(flag != nullptr);
-        if (flag != nullptr) {
-            CHECK(*flag);
+    SettingsDocument kr232_user;
+    kr232_user.targets["kr232"].values["ld.gc_sections"] = false;
+    kr232_user.targets["kr232"].origins["ld.gc_sections"] = SettingOrigin::User;
+    CHECK_EQ(effective("kr232", &kr232_user), 0);
+    // The table itself carries the row for both opt-out targets, with provenance.
+    for (const char* target : {"kr216", "kr232"}) {
+        const std::optional<SettingValue> row =
+            target_default(target, "ld.gc_sections");
+        CHECK(row.has_value());
+        if (row.has_value()) {
+            const auto* flag = std::get_if<bool>(&*row);
+            CHECK(flag != nullptr);
+            if (flag != nullptr) {
+                CHECK(*flag);
+            }
         }
     }
 }

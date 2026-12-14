@@ -2527,10 +2527,11 @@ int run(std::span<const std::string_view> arguments) {
             build_options.base = setting_string("ld.base", build_options.base);
             build_options.entry = setting_string("ld.entry", build_options.entry);
             build_options.map = setting_bool("ld.map", false);
-            // `ld.gc_sections` is a kr216 target default (on); the setting
-            // value, including a user's false, is the explicit override.
+            // `ld.gc_sections` is on by default for kr216 and kr232; the
+            // setting value, including a user's false, is the explicit override.
             build_options.gc_sections =
-                setting_bool("ld.gc_sections", target_name == "kr216");
+                setting_bool("ld.gc_sections", target_name == "kr216" ||
+                                                   target_name == "kr232");
             build_options.listing = setting_bool("as.listing", false);
             build_options.source_root =
                 options.source_root_set

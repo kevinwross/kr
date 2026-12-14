@@ -252,8 +252,8 @@ SettingsSchema LinkerSettingsProvider::schema() const {
                      "Write a deterministic linker map beside the image."),
         bool_setting("gc_sections", "layout", "GC sections", false,
                      "Drop unreachable sections and prune exception descriptors "
-                     "when linking. Defaults on for kr216; set it false to keep "
-                     "the full runtime."),
+                     "when linking. Defaults on for kr216 and kr232; set it false "
+                     "to keep the full runtime."),
     };
     return schema;
 }
@@ -666,6 +666,12 @@ const std::vector<TargetDefaultValue> kKr232Defaults = {
      std::string("-O2"),
      TargetDefaultClass::Setting,
      "Family default: -O2 is the compiler default for every target."},
+    {"ld.gc_sections",
+     true,
+     TargetDefaultClass::Setting,
+     "kr232's runtime is package objects plus a full-runtime fallback, so GC is "
+     "the default link: unreferenced packages and sections do not load. A user "
+     "or project value of false opts out and keeps the full runtime."},
     // The guest-visible device contract kr232 fixes in its own headers.
     {"vm.console_queue",
      std::int64_t{16},

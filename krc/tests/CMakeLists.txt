@@ -370,6 +370,72 @@ if(TARGET krc)
                     -DEXPECT_STATUS=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # The same full-runtime image with the installed packages as well. GC is
+        # the default and drops the unreferenced package objects; the explicit
+        # opt-out keeps them. The map proves which side of the switch ran.
+        add_test(NAME krc_run_kr232_gc_full
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_runtime.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_CALLS=ON
+                    -DREJECT_MAP=cons_puts
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_full
+                    -DEXPECT_CONSOLE=total=55 float=8
+                    -DEXPECT_STATUS=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_kr232_nogc_full
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_runtime.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_CALLS=ON
+                    -DGC_SECTIONS=OFF
+                    -DEXPECT_MAP=cons_puts
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_full
+                    -DEXPECT_CONSOLE=total=55 float=8
+                    -DEXPECT_STATUS=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # Per-function sections inside one translation unit: KR232 emits
+        # `.text.<function>`, so GC drops an unreachable function and keeps main.
+        # The no-GC control retains both sections.
+        add_test(NAME krc_run_kr232_gc_function_drop
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_gc_unused_function.c
+                    -DREJECT_MAP=unused_library_function
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_function_drop
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_kr232_nogc_function_drop
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_gc_unused_function.c
+                    -DGC_SECTIONS=OFF
+                    -DEXPECT_MAP=unused_library_function
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_function_drop
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # A program built against the installed packages: the header declares
         # cons_puts and the staged object defines it. Without the package objects
         # this links to an undefined symbol, which is how the package runtime went
@@ -1321,7 +1387,8 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         # are linked, the throw crosses a cleanup pad (so _Unwind_Resume runs),
         # and the handler must observe 7 + 9 * 10 = 97. The weak trap stub exits
         # 1, so this row fails if the linker does not prefer eh.s's strong
-        # definition.
+        # definition. This is the explicit no-GC control; the row below runs
+        # the same shape under GC.
         add_test(NAME krc_run_weak_override_kr232
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -1334,6 +1401,7 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXTRA_FAR=${KR232_EH_RUNTIME}
                     -DINCLUDE=${KR232_EH_INCLUDE}
                     -DFAR_CALLS=ON
+                    -DGC_SECTIONS=OFF
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_weak_override_kr232
                     -DEXPECT_EXIT=97
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
@@ -1359,6 +1427,44 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DGC_SECTIONS=ON
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_weak_override_kr232_gc
                     -DEXPECT_EXIT=97
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # The KR232 counterpart of the KR216 unused-operator descriptor row:
+        # std::string's inline operator+ has a `.cpp_except` descriptor but is
+        # unreachable. With per-function sections GC drops `.text._op_add` and
+        # prunes its descriptor record; the no-GC control keeps both.
+        add_test(NAME krc_run_kr232_gc_unused_descriptor
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_descriptor.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DREJECT_MAP=_op_add
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_unused_descriptor
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_kr232_nogc_unused_descriptor
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_descriptor.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DGC_SECTIONS=OFF
+                    -DEXPECT_MAP=_op_add
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_unused_descriptor
+                    -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
         # The pad-entry SP restore (ADR 0065 §Backend): a cleanup pad whose

@@ -57,13 +57,21 @@ The prototype exposed two defects and a coverage gap:
    collected objects; objects that keep any section keep their debug payload.
    Per-function V/W/type/source records inside a kept object are still merged and
    are filtered by the normal symbol/function tables at KDBG attach.
-6. **GC defaults are per target and opt-out where enabled.** KR216 turns
-   `--gc-sections` on by default in `BuildAndRunKr216`, `LinkRuntime` (for KR216
-   only), the display/guest builders and the debugger/project build chain;
-   `GC_SECTIONS=OFF` or `ld.gc_sections=false` opts out. KR232 follows the same
-   shape in task-112. KR32 and the raw `krld --gc-sections` flag remain opt-in
-   until function sections or a lazy archive justify the churn.
-7. **Coverage:** unit cases pin canonical resolution, local/global collision,
+6. **GC defaults are per target and opt-out where enabled.** KR216 and KR232
+   turn `--gc-sections` on by default in their build recipes, the display/guest
+   builders and the debugger/project build chain; `GC_SECTIONS=OFF` or
+   `ld.gc_sections=false` opts out, and explicit no-GC rows keep the escape hatch
+   tested. KR32 and the raw `krld --gc-sections` flag remain opt-in until
+   function sections or a lazy archive justify the churn.
+7. **KR232 function sections.** The KR232 backend emits `.text.<symbol>` per
+   function and returns to the named section after `.cpp_except`; the assembler
+   accepts dynamic text sections and records real section names, and the object
+   writer drops the empty base `.text` when named sections exist. `.cpp_except`
+   pairing reuses the linker pruning. KR232's full-runtime fallback tries
+   `fileio_full` alone before compiling/linking `libc_full`, then falls back to
+   the full wide runtime when symbols remain; GC makes narrow calls viable for
+   large retained subsets.
+8. **Coverage:** unit cases pin canonical resolution, local/global collision,
    strong-over-weak, first weak, KR216/KR32/KR232 descriptor pruning,
    `.init_array`/`.fini_array` roots and debug filtering; CTest rows run GC and
    no-GC controls for C, C++ EH, cleanup, destructors, `.init_array`, archives,
@@ -78,10 +86,14 @@ The prototype exposed two defects and a coverage gap:
   and from 30,833 B to 2,190 B for `cpp_string`; C++ vector/RTTI now link in
   native input order (2,109 B / 538 B). The `min` heap start moves from
   `0x686C` to `0x0240`, reclaiming roughly 16–26 KB for programs.
-- KR232's full-fallback path still needs per-function `.text.<fn>` sections to
-  split `libc_full`; GC alone recovers whole-object/package drops. KR32 needs
-  the same plus dynamic sections in its assembler.
+- KR232 full-runtime images now shrink from 59,504 B loaded without GC (56,118 B
+  with object-level GC only) to 16,466 B (`printf`/`malloc`), `malloc`-only to
+  1,867 B and the `putchar` fallback to 235 B; file size remains debug-heavy
+  because kept objects carry object-wide debug records. KR32 still needs
+  function sections/dynamic sections in its assembler for comparable splitting.
 - Section naming `.text.<fn>` remains target-specific; this decision does not
   mandate function-level data splitting or an archive format.
 - The archive claim in `docs/object.md` is corrected; lazy archive extraction
   remains a possible later design, evaluated in the report.
+- KR232 per-function debug filtering is partial: F/L/G records disappear with
+  their sections, but V/W records inside a kept object still merge.

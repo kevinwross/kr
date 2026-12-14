@@ -288,12 +288,13 @@ KRDBG_TEST(project_plan_orders_units_and_writes_target_isolated_artifacts) {
     }
 }
 
-KRDBG_TEST(project_plan_gc_sections_defaults_on_for_kr216_with_opt_out) {
+KRDBG_TEST(project_plan_gc_sections_defaults_on_for_kr216_and_kr232_with_opt_out) {
     TempDir temp;
     const host::ToolchainPaths paths = write_fake_toolchain(temp);
     const host::ProjectBuilder builder(paths);
     pm::Project project = simple_project();
     project.targets["kr216"] = pm::TargetProfile{};
+    project.targets["kr232"] = pm::TargetProfile{};
     const pm::ProjectLocation location = fake_location(temp);
 
     const auto link_has_gc = [&builder, &project, &location](
@@ -314,6 +315,9 @@ KRDBG_TEST(project_plan_gc_sections_defaults_on_for_kr216_with_opt_out) {
     CHECK(link_has_gc("kr216", std::nullopt));
     CHECK(!link_has_gc("kr216", false));
     CHECK(link_has_gc("kr216", true));
+    CHECK(link_has_gc("kr232", std::nullopt));
+    CHECK(!link_has_gc("kr232", false));
+    CHECK(link_has_gc("kr232", true));
     CHECK(!link_has_gc("kr32", std::nullopt));
     CHECK(link_has_gc("kr32", true));
 }
@@ -949,6 +953,59 @@ KRDBG_TEST(project_builder_kr232_full_runtime_retry_recompiles_crt0_wide) {
     // full-runtime link must not leave its undefined-symbol failure in the
     // log the Build tab presents as the result.
     CHECK(built.log.find("undefined symbol") == std::string::npos);
+}
+
+// A putchar-only project needs fileio_full.s, not libc_full.c: the retry must
+// try fileio alone first and leave the full runtime out of the image.
+KRDBG_TEST(project_builder_kr232_putchar_uses_fileio_only_retry) {
+    const auto toolchain = installed_toolchain();
+    if (!toolchain.has_value()) {
+        return;
+    }
+    TempDir temp;
+    temp.write("main.c",
+               "int putchar(int ch);\n"
+               "int main(void) { putchar('A'); return 7; }\n");
+    write_project_document(
+        temp, R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "putchar-retry",
+  "sources": ["main.c"],
+  "targets": { "kr232": { "runtime": "auto", "libraries": "auto" } }
+})json");
+    const host::ProjectBuilder builder(*toolchain);
+    const host::ProjectBuildOptions options =
+        build_options_for("kr232", temp.text());
+    const host::ProjectBuildResult built =
+        builder.build(temp.text(), options);
+    CHECK(built.ok);
+    if (!built.ok) {
+        CHECK_EQ(built.error, std::string{});
+        return;
+    }
+    std::error_code code;
+    CHECK(fs::exists(built.image, code));
+    CHECK(!code);
+    CHECK(fs::exists(built.plan.build_directory / "runtime" /
+                         "debug-fileio_full.kro",
+                     code));
+    CHECK(!code);
+    CHECK(!fs::exists(built.plan.build_directory / "runtime" /
+                          "debug-libc_full.kro",
+                      code));
+    CHECK(!code);
+    // The failed package probe and the fileio-only retry are internal; the
+    // visible log must not carry the probe's unresolved-symbol failure.
+    CHECK(built.log.find("undefined symbol") == std::string::npos);
+    bool saw_libc = false;
+    for (const std::vector<std::string>& command : built.commands) {
+        for (const std::string& argument : command) {
+            saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
+        }
+    }
+    CHECK(!saw_libc);
+    CHECK(built.cache.manifest_discarded);
 }
 
 KRDBG_TEST(project_builder_runs_a_confirmed_external_command_with_placeholders) {

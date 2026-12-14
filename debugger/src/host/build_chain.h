@@ -31,7 +31,7 @@ struct BuildOptions {
     std::string entry = "_start";
     bool map = false;
     // Unset uses the target default: gc_sections_enabled() turns it on for
-    // kr216 and leaves the other targets off. An explicit true or false is the
+    // kr216 and kr232 and leaves kr32 off. An explicit true or false is the
     // caller's (or the user's setting) override, so false is the opt-out.
     std::optional<bool> gc_sections;
     // Passed to krc as -l on every compile, writing a listing beside each
@@ -41,7 +41,7 @@ struct BuildOptions {
 };
 
 // The effective `--gc-sections` decision for a build: an explicit BuildOptions
-// value wins; otherwise kr216 defaults on and the other targets off.
+// value wins; otherwise kr216 and kr232 default on and kr32 off.
 [[nodiscard]] bool gc_sections_enabled(const BuildOptions& options);
 
 struct BuildResult {

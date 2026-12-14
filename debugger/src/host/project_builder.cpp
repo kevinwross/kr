@@ -1087,7 +1087,8 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     if (!profile.base.empty()) {
         link.push_back("--base=" + profile.base);
     }
-    if (options.gc_sections.value_or(options.target == "kr216")) {
+    if (options.gc_sections.value_or(options.target == "kr216" ||
+                                     options.target == "kr232")) {
         link.push_back("--gc-sections");
     }
     if (options.map) {
@@ -1334,9 +1335,66 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         add_artifact(artifacts, "object", object, "runtime/" + unit);
         return object;
     };
+    const pm::TargetProfile& profile = profile_it->second;
+    // Append the link tail shared by the fileio-only retry and the full-runtime
+    // retry. The initial plan's image, entry, base, map and source-root are the
+    // same; only the objects before them change.
+    const auto append_link_tail = [&](std::vector<std::string>& argv) {
+        argv.push_back("-o");
+        argv.push_back(plan.image.generic_string());
+        argv.push_back("--entry=" + (profile.entry.empty() ? std::string("_start")
+                                                           : profile.entry));
+        if (!profile.base.empty()) {
+            argv.push_back("--base=" + profile.base);
+        }
+        if (!plan.map.empty()) {
+            argv.push_back("--map=" + plan.map.generic_string());
+        }
+        if (!plan.source_root.empty()) {
+            argv.push_back("--source-root=" + plan.source_root);
+        }
+    };
+
+    // `putchar` and `exit` live in fileio_full.s, not libc_full.c. Try a
+    // fileio-only link with the already-compiled narrow objects first: a
+    // putchar-only program then loads ~238 B (with GC) instead of ~60 KB. The
+    // failed attempt is an internal probe, so its log is kept out of the build
+    // log; the full fallback below still owns the visible retry log.
+    const fs::path fileio_source = full_runtime / "fileio_full.s";
+    if (!fs::exists(fileio_source)) {
+        retry_error = "the staged full runtime is missing " +
+                      fileio_source.generic_string();
+        return false;
+    }
+    const fs::path fileio_object = compile(fileio_source, true, "fileio_full");
+    if (fileio_object.empty()) {
+        return false;
+    }
+    {
+        std::vector<std::string> fileio_link;
+        fileio_link.push_back(paths.krld.generic_string());
+        fileio_link.push_back("--target=" + plan.target);
+        fileio_link.insert(fileio_link.end(), plan.runtime_inputs.begin(),
+                           plan.runtime_inputs.end());
+        fileio_link.push_back(fileio_object.generic_string());
+        fileio_link.insert(fileio_link.end(), plan.unit_inputs.begin(),
+                           plan.unit_inputs.end());
+        fileio_link.insert(fileio_link.end(), plan.library_inputs.begin(),
+                           plan.library_inputs.end());
+        append_link_tail(fileio_link);
+        std::string fileio_log;
+        std::string fileio_failure;
+        if (run_command(fileio_link, fs::path(location.root), executed,
+                        fileio_log, fileio_failure, options.progress)) {
+            log += fileio_log;
+            std::error_code fileio_code;
+            return fs::exists(plan.image, fileio_code) && !fileio_code;
+        }
+    }
+
     std::vector<std::string> full_objects;
     for (const auto& [name, far_calls] : std::vector<std::pair<const char*, bool>>{
-             {"libc_full.c", true}, {"fileio_full.s", true}, {"eh.s", false}}) {
+             {"libc_full.c", true}, {"eh.s", false}}) {
         const fs::path source = full_runtime / name;
         if (!fs::exists(source)) {
             retry_error = "the staged full runtime is missing " +
@@ -1350,6 +1408,7 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         }
         full_objects.push_back(object.generic_string());
     }
+    full_objects.insert(full_objects.begin() + 1, fileio_object.generic_string());
     // The initial plan compiled crt0 with the profile's far-calls setting. The
     // full-runtime image is larger, so recompile crt0 wide as well instead of
     // reusing the narrow startup object.
@@ -1412,20 +1471,7 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     link.insert(link.end(), wide_units.begin(), wide_units.end());
     link.insert(link.end(), plan.library_inputs.begin(),
                 plan.library_inputs.end());
-    link.push_back("-o");
-    link.push_back(plan.image.generic_string());
-    const pm::TargetProfile& profile = profile_it->second;
-    link.push_back("--entry=" + (profile.entry.empty() ? std::string("_start")
-                                                       : profile.entry));
-    if (!profile.base.empty()) {
-        link.push_back("--base=" + profile.base);
-    }
-    if (!plan.map.empty()) {
-        link.push_back("--map=" + plan.map.generic_string());
-    }
-    if (!plan.source_root.empty()) {
-        link.push_back("--source-root=" + plan.source_root);
-    }
+    append_link_tail(link);
     if (options.progress) {
         options.progress("linking " + plan.image.filename().generic_string() +
                          "\n");

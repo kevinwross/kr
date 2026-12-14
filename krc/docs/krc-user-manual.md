@@ -405,7 +405,10 @@ diagnostic. Its historical profile and ABI documents remain under
 KR232 is 32-bit ILP32 without any 64-bit integer type: `long long`, `__int64`,
 and anything that needs one are diagnosed. `float` and `double` share a binary64
 datapath. `krc -c` writes an object, and the startup and library are
-linked separately.
+linked separately. Each function is emitted in its own `.text.<symbol>` section;
+`.data` stays one section per object. `--gc-sections` therefore drops unreachable
+functions inside a translation unit, and `.cpp_except` records whose function is
+dropped are pruned with them.
 
 ### Console output through the device page
 
@@ -472,12 +475,16 @@ with:
 
 ```
 krld: link relocation overflows its width (value 0x825C, width 2, offset 26,
-section '.text', target 'printf'; a PC-relative displacement must be in -32768..32767);
+section '.text.main', target 'printf'; a PC-relative displacement must be in -32768..32767);
 a call or branch this far from its target needs --far-calls (krc -c --far-calls)
 ```
 
 The flag is a compile-time decision because the call encoding is fixed when the
 object is written; adding it to `krld` afterwards cannot widen an emitted call.
+With per-function sections and `--gc-sections`, the retained subset can be small
+enough for narrow calls: a `printf` image was 16,466 B loaded with `--far-calls`
+and 16,276 B without it, while the uncollected full-runtime link still needs the
+flag.
 
 A program that throws adds `targets/kr232/runtime/eh.s` to the link line; one
 that never throws needs no unwinder (the runtime table in section 2).
@@ -821,15 +828,17 @@ order. Each `.init_array` and `.fini_array` is a root, so constructors and
 destructors stay even though startup reaches the arrays only through the
 synthetic `__init_array_start/end` bounds. A `.cpp_except` record whose function
 section was collected is pruned and the surviving records are rebased; the table
-stays one contiguous allocation. An object that keeps a section keeps its debug
-data and one with no reachable section contributes none; debug records are not
-filtered per function inside a kept object.
+stays one contiguous allocation. An object that keeps a section contributes its debug
+data and one with no reachable section contributes none. Function, line and
+symbol records whose labels were collected are dropped when the bridge is
+attached; variable records are not filtered per function inside a kept object.
 
 KR216's guest link recipes (`BuildAndRunKr216`, the VM's `BuildGuestProgram`,
-and `LinkRuntime` when given a kr216 runtime) and the debugger's KR216 builds
-pass `--gc-sections` by default. Pass `GC_SECTIONS=OFF` to a CMake helper or set
-`ld.gc_sections` false in the debugger to keep the full runtime; KR32 and KR232
-links remain opt-in.
+and `LinkRuntime` when given a kr216 runtime), KR232's recipes
+(`BuildAndRunKr232`, `BuildAndRunStartrekng` for kr232) and the debugger's KR216
+and KR232 builds pass `--gc-sections` by default. Pass `GC_SECTIONS=OFF` to a
+CMake helper or set `ld.gc_sections` false in the debugger to keep the full
+runtime; KR32 links remain opt-in.
 
 Inputs may be KRO objects, `.s` assembly, or archives. Content decides, not the
 suffix: an object named `program.s` still links. Mixing targets in one link is

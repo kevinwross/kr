@@ -74,7 +74,8 @@ bool discover_toolchain(const std::filesystem::path& prefix,
 }
 
 bool gc_sections_enabled(const BuildOptions& options) {
-    return options.gc_sections.value_or(options.target == "kr216");
+    return options.gc_sections.value_or(options.target == "kr216" ||
+                                        options.target == "kr232");
 }
 
 BuildChain::BuildChain(ToolchainPaths paths) : paths_(std::move(paths)) {}
@@ -331,9 +332,12 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
             // The default kr232 source image links the startup and the small
             // device packages. Programs that use malloc, printf, stdio or the
             // file API leave symbols unresolved; the prefix stages the full
-            // runtime sources beside the packages, so retry with them. The
-            // retry recompiles both the program and the large runtime with wide
-            // calls: libc_full.c makes the image exceed a short call range.
+            // runtime sources beside the packages. `putchar`/`exit` and the file
+            // API live in fileio_full.s, not libc_full.c, so retry with fileio
+            // alone first: a putchar-only program then loads ~238 B instead of
+            // the full ~60 KB library. Only when that still leaves a symbol
+            // unresolved does the chain link libc_full, fileio_full and eh and
+            // recompile the program and large runtime with wide calls.
             const std::filesystem::path full_runtime =
                 paths_.sysroot / "kr232" / "lib" / "debug-runtime";
             const auto compile_with = [&](const std::filesystem::path& runtime_source,
@@ -356,46 +360,66 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                 }
                 return runtime_object;
             };
-            const auto libc_object = compile_with(
-                full_runtime / "libc_full.c", "debug-libc_full", true);
-            const auto fileio_object = compile_with(
+            const auto add_link_tail = [&](std::vector<std::string>& args) {
+                args.push_back("-o");
+                args.push_back(image.string());
+                args.push_back("--entry=" + options.entry);
+                if (gc_sections_enabled(options)) {
+                    args.push_back("--gc-sections");
+                }
+                if (options.map) {
+                    args.push_back("--map=" + image.string() + ".map");
+                }
+                if (!options.source_root.empty()) {
+                    args.push_back("--source-root=" + options.source_root);
+                }
+            };
+            std::filesystem::path fileio_object = compile_with(
                 full_runtime / "fileio_full.s", "debug-fileio_full", true);
-            std::vector<std::string> fallback = {object.string()};
-            if (!libc_object.empty() && !fileio_object.empty()) {
-                std::vector<std::string> far_program = common;
-                far_program.push_back("--far-calls");
-                far_program.push_back("-c");
-                far_program.push_back(source.string());
-                far_program.push_back("-o");
-                far_program.push_back(object.string());
-                const ProcessResult recompiled =
-                    run(paths_.krc, far_program);
-                append(result.log, recompiled.output);
-                if (recompiled.exit_code == 0) {
-                    fallback.insert(fallback.end(), runtime.begin(), runtime.end());
-                    fallback.push_back(libc_object.string());
-                    fallback.push_back(fileio_object.string());
-                    const auto eh_object =
-                        compile_with(full_runtime / "eh.s", "debug-eh", false);
-                    if (!eh_object.empty()) {
-                        fallback.push_back(eh_object.string());
+            if (!fileio_object.empty()) {
+                std::vector<std::string> fileio_link = {object.string()};
+                fileio_link.insert(fileio_link.end(), runtime.begin(), runtime.end());
+                fileio_link.push_back(fileio_object.string());
+                add_link_tail(fileio_link);
+                const ProcessResult retried =
+                    run(paths_.krld, fileio_link);
+                append(result.log, retried.output);
+                link_ok = retried.exit_code == 0;
+            }
+            if (!link_ok) {
+                const auto libc_object = compile_with(
+                    full_runtime / "libc_full.c", "debug-libc_full", true);
+                if (fileio_object.empty()) {
+                    fileio_object = compile_with(
+                        full_runtime / "fileio_full.s", "debug-fileio_full", true);
+                }
+                if (!libc_object.empty() && !fileio_object.empty()) {
+                    std::vector<std::string> far_program = common;
+                    far_program.push_back("--far-calls");
+                    far_program.push_back("-c");
+                    far_program.push_back(source.string());
+                    far_program.push_back("-o");
+                    far_program.push_back(object.string());
+                    const ProcessResult recompiled =
+                        run(paths_.krc, far_program);
+                    append(result.log, recompiled.output);
+                    if (recompiled.exit_code == 0) {
+                        std::vector<std::string> fallback = {object.string()};
+                        fallback.insert(fallback.end(), runtime.begin(),
+                                        runtime.end());
+                        fallback.push_back(libc_object.string());
+                        fallback.push_back(fileio_object.string());
+                        const auto eh_object =
+                            compile_with(full_runtime / "eh.s", "debug-eh", false);
+                        if (!eh_object.empty()) {
+                            fallback.push_back(eh_object.string());
+                        }
+                        add_link_tail(fallback);
+                        const ProcessResult retried =
+                            run(paths_.krld, fallback);
+                        append(result.log, retried.output);
+                        link_ok = retried.exit_code == 0;
                     }
-                    fallback.push_back("-o");
-                    fallback.push_back(image.string());
-                    fallback.push_back("--entry=" + options.entry);
-                    if (gc_sections_enabled(options)) {
-                        fallback.push_back("--gc-sections");
-                    }
-                    if (options.map) {
-                        fallback.push_back("--map=" + image.string() + ".map");
-                    }
-                    if (!options.source_root.empty()) {
-                        fallback.push_back("--source-root=" + options.source_root);
-                    }
-                    const ProcessResult retried =
-                        run(paths_.krld, fallback);
-                    append(result.log, retried.output);
-                    link_ok = retried.exit_code == 0;
                 }
             }
         }

@@ -30,11 +30,31 @@ bool make_object(const Program& program, const target::TargetProfile& profile,
     // program that never throws has no `.cpp_except` section" true of the object
     // and image rather than only of the assembly text. A section a symbol or
     // relocation still refers to is kept even when empty.
+    //
+    // Codegen puts each function in `.text.<name>`; the empty base `.text` that
+    // remains is dropped when another text section exists, so a backend object
+    // carries no empty section while a hand-written `.text`-only object (including
+    // a data-only or empty unit) keeps its historical layout.
+    const bool has_named_text_section = [&]() {
+        for (const Section& section : program.sections) {
+            if (section.type == linker::KroSectionType::Text &&
+                section.name.rfind(".text.", 0) == 0) {
+                return true;
+            }
+        }
+        return false;
+    }();
     std::vector<bool> keep(program.sections.size(), true);
     std::vector<std::uint32_t> output_section(program.sections.size(), 0);
     for (std::size_t index = 0; index < program.sections.size(); ++index) {
         const Section& section = program.sections[index];
-        if (section.name != ".cpp_except" || !section.bytes.empty()) {
+        const bool empty_base_text = section.name == ".text" &&
+                                     section.bytes.empty() &&
+                                     has_named_text_section;
+        if (section.name != ".cpp_except" && !empty_base_text) {
+            continue;
+        }
+        if (!section.bytes.empty()) {
             continue;
         }
         const auto referenced = [&]() {
