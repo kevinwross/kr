@@ -453,6 +453,9 @@ private:
     // The address a reference-returning call answered with, so an assignment
     // through `front()` can write the element rather than a temporary.
     ir::Value* last_reference_address_ = nullptr;
+    // The object a reference-returning call named is `_Atomic`-qualified, so
+    // the lvalue path must use an atomic load or store for it.
+    bool last_reference_atomic_ = false;
     [[nodiscard]] Expression reference_result(ir::Value* call,
                                                  ir::Function* callee,
                                                  ir::TypePtr result_type);
@@ -462,6 +465,16 @@ private:
     // Atomic lvalue operations, used both by `_Atomic` source access and by the
     // GCC `__atomic_*` / `__builtin_ll/sc/fence` builtins.
     [[nodiscard]] bool is_atomic_ir_type(ir::TypePtr type) const;
+    // 8-byte integer and 8-byte floating atomic objects use the runtime hash
+    // lock plus ordinary loads/stores; 1/2/4-byte integers and pointers keep the
+    // LL/SC path, and a 4-byte float is bitcast to i32 and uses that path too.
+    [[nodiscard]] bool atomic_uses_lock(ir::TypePtr type) const;
+    [[nodiscard]] bool is_float_atomic_ir_type(ir::TypePtr type) const;
+    // Reinterpret a float value as its integer bit pattern through a frame slot:
+    // the KR32 backend materialises a constant float to zero when it is the
+    // operand of an integer BitCast, and a load can be folded to a constant.
+    [[nodiscard]] ir::Value* atomic_float_bits(ir::Value* value, ir::TypePtr bits_type,
+                                               std::string_view name);
     [[nodiscard]] Expression emit_atomic_load(const Expression& address,
                                                const frontend::SourceLocation& location);
     [[nodiscard]] Expression emit_atomic_store(const Expression& address, ir::Value* value,
@@ -474,6 +487,20 @@ private:
     [[nodiscard]] ir::Value* emit_atomic_binary(ir::Value* left, ir::Value* right,
                                                 ir::TypePtr type, std::string_view operation,
                                                 const frontend::SourceLocation& location);
+    // An atomic read-modify-write for an 8-byte integer or 4/8-byte floating
+    // object. `operation` is the binary operator without `=`, or ignored when
+    // `exchange` is set. The result is the old value, or the new value when
+    // `return_new` is set (exchange always returns the old value).
+    [[nodiscard]] ir::Value* emit_atomic_rmw_value(
+        const Expression& address, std::string_view operation, ir::Value* rhs,
+        ir::TypePtr rhs_type, bool return_new, bool exchange,
+        const frontend::SourceLocation& location);
+    // Compare-exchange for any supported atomic object. Handles the 8-byte and
+    // floating lock/bitcast paths, including writing the observed value through
+    // `expected` on failure.
+    [[nodiscard]] Expression emit_atomic_compare_exchange_value(
+        const Expression& address, ir::Value* expected, ir::Value* desired,
+        ir::TypePtr desired_type, const frontend::SourceLocation& location);
     [[nodiscard]] ir::Value* emit_atomic_cas_update(
         const Expression& address, std::string_view operation, ir::Value* rhs,
         ir::TypePtr rhs_type, bool return_new, const frontend::SourceLocation& location);

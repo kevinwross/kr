@@ -19,6 +19,18 @@ bool points_to_atomic(const frontend::TypePtr& type) {
             type->kind == frontend::TypeKind::Array);
 }
 
+// A reference-returning call names its referent directly. A call typed
+// `T&`/`T*&` whose referent is a pointer to an atomic object is the same
+// dereference target as a call typed `_Atomic T*`, so look through references
+// before asking whether the pointer's pointee is atomic.
+bool references_atomic_pointer(const frontend::TypePtr& type) {
+    auto current = type;
+    while (current && current->is_reference && current->element) {
+        current = current->element;
+    }
+    return points_to_atomic(current);
+}
+
 bool is_atomic_builtin_name(std::string_view name) {
     return name == "__builtin_ll" || name == "__builtin_sc" ||
            name == "__builtin_fence" || name == "__builtin_kr32_syscall" ||
@@ -40,42 +52,45 @@ bool CIRGen::dereference_is_atomic(const frontend::AstNode& operand) {
         operand.children[1]) {
         return dereference_is_atomic(*operand.children[1]);
     }
-    // `*s.p` and `s.p[i]` read through a pointer held in a record member. The
-    // member's declared type carries the atomic qualifier; resolve it from the
-    // record when the base is a declared binding (or `this`).
-    if (operand.kind == frontend::AstKind::MemberExpression && !operand.children.empty() &&
-        operand.children.front()) {
-        const bool arrow = !operand.labels.empty() && operand.labels.front() == "->";
-        const auto* base_node = operand.children.front().get();
-        const frontend::RecordInfo* record = nullptr;
-        if (base_node->kind == frontend::AstKind::Identifier) {
-            if (base_node->text == "this" && current_class_ && arrow) {
-                record = current_class_;
-            } else {
-                frontend::TypePtr base_type;
-                if (auto* local = lookup_local(base_node->text)) {
-                    base_type = local->frontend_type;
-                } else {
-                    const auto global = globals_.find(base_node->text);
-                    if (global != globals_.end()) {
-                        const auto frontend = global_frontend_types_.find(global->second);
-                        if (frontend != global_frontend_types_.end()) {
-                            base_type = frontend->second;
-                        }
-                    }
-                }
-                while (base_type && base_type->is_reference && base_type->element) {
-                    base_type = base_type->element;
-                }
-                if (arrow && base_type && base_type->kind == frontend::TypeKind::Pointer) {
-                    base_type = base_type->element;
-                }
-                if (base_type && base_type->kind == frontend::TypeKind::Record &&
-                    base_type->record) {
-                    record = base_type->record.get();
+    // Resolve the record a member access or member call is based on. Only a
+    // declared binding (or `this`) is available to IRGen without a general
+    // expression type, so a member of a call result is not resolved here.
+    const auto record_of_base = [&](const frontend::AstNode* base_node,
+                                    bool arrow) -> const frontend::RecordInfo* {
+        if (!base_node || base_node->kind != frontend::AstKind::Identifier) {
+            return nullptr;
+        }
+        if (base_node->text == "this" && current_class_ && arrow) {
+            return current_class_;
+        }
+        frontend::TypePtr base_type;
+        if (auto* local = lookup_local(base_node->text)) {
+            base_type = local->frontend_type;
+        } else {
+            const auto global = globals_.find(base_node->text);
+            if (global != globals_.end()) {
+                const auto frontend = global_frontend_types_.find(global->second);
+                if (frontend != global_frontend_types_.end()) {
+                    base_type = frontend->second;
                 }
             }
         }
+        while (base_type && base_type->is_reference && base_type->element) {
+            base_type = base_type->element;
+        }
+        if (arrow && base_type && base_type->kind == frontend::TypeKind::Pointer) {
+            base_type = base_type->element;
+        }
+        return base_type && base_type->kind == frontend::TypeKind::Record
+                   ? base_type->record.get()
+                   : nullptr;
+    };
+    // `*s.p` and `s.p[i]` read through a pointer held in a record member. The
+    // member's declared type carries the atomic qualifier.
+    if (operand.kind == frontend::AstKind::MemberExpression && !operand.children.empty() &&
+        operand.children.front()) {
+        const bool arrow = !operand.labels.empty() && operand.labels.front() == "->";
+        const auto* record = record_of_base(operand.children.front().get(), arrow);
         for (const auto* level = record; level != nullptr;
              level = level->base && level->base->record ? level->base->record.get()
                                                         : nullptr) {
@@ -85,6 +100,55 @@ bool CIRGen::dereference_is_atomic(const frontend::AstNode& operand) {
                 }
             }
         }
+    }
+    // A call returning `_Atomic T*` (or a reference to such a pointer) is a
+    // pointer to an atomic object even though the AST node carries no type.
+    if (operand.kind == frontend::AstKind::CallExpression && !operand.children.empty() &&
+        operand.children.front() &&
+        operand.children.front()->kind == frontend::AstKind::Identifier) {
+        if (auto* function = lookup_function(operand.children.front()->text)) {
+            const auto ast_type = function_ast_types_.find(function);
+            if (ast_type != function_ast_types_.end() && ast_type->second) {
+                return references_atomic_pointer(ast_type->second->return_type);
+            }
+        }
+        return false;
+    }
+    // The same for a method call, resolved from the base record and the
+    // overload table. Only a unique same-named method is trusted; if overloads
+    // disagree this stays false rather than guessing the wrong return type.
+    if (operand.kind == frontend::AstKind::CallExpression && !operand.children.empty() &&
+        operand.children.front() &&
+        operand.children.front()->kind == frontend::AstKind::MemberExpression) {
+        const auto& call = *operand.children.front();
+        if (call.children.empty() || !call.children.front()) {
+            return false;
+        }
+        const bool arrow = !call.labels.empty() && call.labels.front() == "->";
+        const auto* record = record_of_base(call.children.front().get(), arrow);
+        if (!record) {
+            return false;
+        }
+        const auto methods = class_methods_.find(record->tag);
+        if (methods == class_methods_.end()) {
+            return false;
+        }
+        const ir::Function* match = nullptr;
+        std::size_t matches = 0;
+        for (const auto& [key, function] : methods->second) {
+            if (key == call.text || key.rfind(call.text + "#", 0) == 0) {
+                match = function;
+                ++matches;
+            }
+        }
+        if (matches != 1 || !match) {
+            return false;
+        }
+        const auto ast_type = function_ast_types_.find(const_cast<ir::Function*>(match));
+        if (ast_type == function_ast_types_.end() || !ast_type->second) {
+            return false;
+        }
+        return references_atomic_pointer(ast_type->second->return_type);
     }
     if (operand.kind != frontend::AstKind::Identifier) {
         return false;
@@ -1201,13 +1265,21 @@ CIRGen::Expression CIRGen::emit_lvalue(const frontend::AstNode& expression) {
             if (!dynamic) {
                 auto address = emit_lvalue(*expression.children[1]);
                 if (address.value) {
-                    return {address.value, map_type(target->element)};
+                    Expression result;
+                    result.value = address.value;
+                    result.type = map_type(target->element);
+                    result.is_atomic = target->element && target->element->is_atomic;
+                    return result;
                 }
                 return {};
             }
             auto cast = emit_cast(expression);
             if (cast.value) {
-                return {cast.value, map_type(target->element)};
+                Expression result;
+                result.value = cast.value;
+                result.type = map_type(target->element);
+                result.is_atomic = target->element && target->element->is_atomic;
+                return result;
             }
             return {};
         }
@@ -1407,13 +1479,20 @@ CIRGen::Expression CIRGen::emit_lvalue(const frontend::AstNode& expression) {
         // value it returns get a temporary. `reference_result` records the
         // address it answered with, which is the lvalue for `front() = 11`.
         last_reference_address_ = nullptr;
+        last_reference_atomic_ = false;
         auto value = emit_expression(expression);
         if (last_reference_address_ != nullptr) {
             auto* address = last_reference_address_;
+            const bool atomic_referent = last_reference_atomic_;
             last_reference_address_ = nullptr;
-            return {address, address->type && address->type->element
-                                 ? address->type->element
-                                 : value.type};
+            last_reference_atomic_ = false;
+            Expression result;
+            result.value = address;
+            result.type = address->type && address->type->element
+                              ? address->type->element
+                              : value.type;
+            result.is_atomic = atomic_referent;
+            return result;
         }
         if (value.value && value.type) {
             auto* storage = builder_.create_alloca(value.type, 0, "call.temp");
@@ -1830,8 +1909,41 @@ bool CIRGen::is_atomic_ir_type(ir::TypePtr type) const {
     if (type->kind == ir::TypeKind::Pointer) {
         return true;
     }
-    return type->kind == ir::TypeKind::Integer &&
-           (type->bits == 1 || type->bits == 8 || type->bits == 16 || type->bits == 32);
+    if (type->kind == ir::TypeKind::Integer) {
+        return type->bits == 1 || type->bits == 8 || type->bits == 16 ||
+               type->bits == 32 || type->bits == 64;
+    }
+    return type->kind == ir::TypeKind::Float &&
+           (type->bits == 32 || type->bits == 64);
+}
+
+bool CIRGen::atomic_uses_lock(ir::TypePtr type) const {
+    return type &&
+           ((type->kind == ir::TypeKind::Integer && type->bits == 64) ||
+            (type->kind == ir::TypeKind::Float && type->bits == 64));
+}
+
+bool CIRGen::is_float_atomic_ir_type(ir::TypePtr type) const {
+    return type && type->kind == ir::TypeKind::Float;
+}
+
+ir::Value* CIRGen::atomic_float_bits(ir::Value* value, ir::TypePtr bits_type,
+                                     std::string_view name) {
+    if (!value || !bits_type || !value->type) {
+        return nullptr;
+    }
+    // Always round-trip through a frame slot. A constant float (or a load later
+    // folded to one) cannot be the operand of a float-to-integer BitCast: the
+    // KR32 backend's load_low_word materialises ConstantFloat as zero for that
+    // integer cast. Storing the float and loading the same bytes as its integer
+    // type is exact and works for constants and folded loads alike.
+    auto* storage = builder_.create_alloca(value->type, 0, std::string(name) + ".slot");
+    builder_.create_store(value, storage);
+    auto* address = builder_.create(
+        ir::Opcode::BitCast, module_->types().pointer_type(bits_type), {storage},
+        std::string(name) + ".addr");
+    return builder_.create_load(bits_type, address, false, 0,
+                                std::string(name) + ".value");
 }
 
 CIRGen::Expression CIRGen::emit_atomic_load(const Expression& address,
@@ -1840,8 +1952,33 @@ CIRGen::Expression CIRGen::emit_atomic_load(const Expression& address,
         return {};
     }
     if (!is_atomic_ir_type(address.type)) {
-        error(location, "atomic access requires a 1-, 2- or 4-byte integer or pointer type");
+        error(location, "atomic access requires a 1-, 2-, 4- or 8-byte integer, a "
+                        "4- or 8-byte floating type, or a pointer");
         return {};
+    }
+    if (address.type->kind == ir::TypeKind::Float && address.type->bits == 32) {
+        // A 4-byte float is loaded atomically as its i32 bit pattern, keeping
+        // the lock-free LL/SC path and the size-based lock-free predicate true.
+        auto* bits_type = module_->types().int_type(32);
+        auto* bits_address = builder_.create(
+            ir::Opcode::BitCast, module_->types().pointer_type(bits_type),
+            {address.value}, "atomic.f32.addr");
+        auto* bits = builder_.create_intrinsic(ir::Intrinsic::AtomicLoad, bits_type,
+                                               {bits_address}, "atomic.load");
+        auto* value = builder_.create(ir::Opcode::BitCast, address.type, {bits},
+                                      "atomic.f32");
+        return {value, address.type};
+    }
+    if (atomic_uses_lock(address.type)) {
+        // 8-byte integers and doubles have no KR32 word LL/SC; bracket an
+        // ordinary load with the shared runtime hash lock.
+        builder_.create_intrinsic(ir::Intrinsic::AtomicLock, module_->types().void_type(),
+                                  {address.value}, "atomic.lock");
+        auto* load = builder_.create_load(address.type, address.value, false, 0,
+                                          "atomic.load");
+        builder_.create_intrinsic(ir::Intrinsic::AtomicUnlock, module_->types().void_type(),
+                                  {address.value}, "atomic.unlock");
+        return {load, address.type};
     }
     auto* load = builder_.create_intrinsic(ir::Intrinsic::AtomicLoad, address.type,
                                            {address.value}, "atomic.load");
@@ -1855,12 +1992,34 @@ CIRGen::Expression CIRGen::emit_atomic_store(const Expression& address, ir::Valu
         return {};
     }
     if (!is_atomic_ir_type(address.type)) {
-        error(location, "atomic access requires a 1-, 2- or 4-byte integer or pointer type");
+        error(location, "atomic access requires a 1-, 2-, 4- or 8-byte integer, a "
+                        "4- or 8-byte floating type, or a pointer");
         return {};
     }
     auto* converted = promote(value, value_type, address.type);
     if (!converted) {
         return {};
+    }
+    if (address.type->kind == ir::TypeKind::Float && address.type->bits == 32) {
+        auto* bits_type = module_->types().int_type(32);
+        auto* bits_address = builder_.create(
+            ir::Opcode::BitCast, module_->types().pointer_type(bits_type),
+            {address.value}, "atomic.f32.addr");
+        auto* bits = atomic_float_bits(converted, bits_type, "atomic.f32.bits");
+        if (!bits) {
+            return {};
+        }
+        builder_.create_intrinsic(ir::Intrinsic::AtomicStore, module_->types().void_type(),
+                                  {bits_address, bits}, "atomic.store");
+        return {converted, address.type};
+    }
+    if (atomic_uses_lock(address.type)) {
+        builder_.create_intrinsic(ir::Intrinsic::AtomicLock, module_->types().void_type(),
+                                  {address.value}, "atomic.lock");
+        builder_.create_store(converted, address.value, false, 0);
+        builder_.create_intrinsic(ir::Intrinsic::AtomicUnlock, module_->types().void_type(),
+                                  {address.value}, "atomic.unlock");
+        return {converted, address.type};
     }
     builder_.create_intrinsic(ir::Intrinsic::AtomicStore, module_->types().void_type(),
                               {address.value, converted}, "atomic.store");
@@ -1874,8 +2033,38 @@ ir::Value* CIRGen::emit_atomic_fetch(ir::Intrinsic intrinsic, const Expression& 
         return nullptr;
     }
     if (!is_atomic_ir_type(address.type)) {
-        error(location, "atomic access requires a 1-, 2- or 4-byte integer or pointer type");
+        error(location, "atomic access requires a 1-, 2-, 4- or 8-byte integer, a "
+                        "4- or 8-byte floating type, or a pointer");
         return nullptr;
+    }
+    if (atomic_uses_lock(address.type) || is_float_atomic_ir_type(address.type)) {
+        if (intrinsic == ir::Intrinsic::AtomicExchange) {
+            return emit_atomic_rmw_value(address, {}, value, value_type, false, true,
+                                         location);
+        }
+        std::string_view operation;
+        switch (intrinsic) {
+        case ir::Intrinsic::AtomicFetchAdd:
+            operation = "+";
+            break;
+        case ir::Intrinsic::AtomicFetchSub:
+            operation = "-";
+            break;
+        case ir::Intrinsic::AtomicFetchAnd:
+            operation = "&";
+            break;
+        case ir::Intrinsic::AtomicFetchOr:
+            operation = "|";
+            break;
+        case ir::Intrinsic::AtomicFetchXor:
+            operation = "^";
+            break;
+        default:
+            error(location, "unsupported wide atomic fetch operation");
+            return nullptr;
+        }
+        return emit_atomic_rmw_value(address, operation, value, value_type, false, false,
+                                     location);
     }
     ir::Value* operand = nullptr;
     // Pointer arithmetic on an atomic pointer object is scaled by the size of
@@ -1909,6 +2098,23 @@ ir::Value* CIRGen::emit_atomic_binary(ir::Value* left, ir::Value* right, ir::Typ
                                       const frontend::SourceLocation& location) {
     if (!left || !right || !type) {
         return nullptr;
+    }
+    if (type->kind == ir::TypeKind::Float) {
+        ir::Opcode opcode = ir::Opcode::FAdd;
+        if (operation == "+") {
+            opcode = ir::Opcode::FAdd;
+        } else if (operation == "-") {
+            opcode = ir::Opcode::FSub;
+        } else if (operation == "*") {
+            opcode = ir::Opcode::FMul;
+        } else if (operation == "/") {
+            opcode = ir::Opcode::FDiv;
+        } else {
+            error(location, "atomic floating-point operation '" +
+                                std::string(operation) + "' is not supported");
+            return nullptr;
+        }
+        return builder_.create(opcode, type, {left, right}, "atomic.fp.op");
     }
     if (type->kind == ir::TypeKind::Pointer) {
         // Pointer bitwise operations are raw 32-bit word operations on the
@@ -1990,6 +2196,190 @@ ir::Value* CIRGen::emit_atomic_binary(ir::Value* left, ir::Value* right, ir::Typ
     return builder_.create(opcode, type, {left, right}, "atomic.op");
 }
 
+ir::Value* CIRGen::emit_atomic_rmw_value(const Expression& address,
+                                         std::string_view operation, ir::Value* rhs,
+                                         ir::TypePtr rhs_type, bool return_new,
+                                         bool exchange,
+                                         const frontend::SourceLocation& location) {
+    if (!address.value || !address.type || !rhs) {
+        return nullptr;
+    }
+    if (!is_atomic_ir_type(address.type)) {
+        error(location, "atomic access requires a 1-, 2-, 4- or 8-byte integer, a "
+                        "4- or 8-byte floating type, or a pointer");
+        return nullptr;
+    }
+    const bool floating = is_float_atomic_ir_type(address.type);
+    if (floating && !exchange && operation != "+" && operation != "-" &&
+        operation != "*" && operation != "/") {
+        error(location, "atomic floating-point operation '" + std::string(operation) +
+                            "' is not supported");
+        return nullptr;
+    }
+    auto* operand = promote(rhs, rhs_type, address.type);
+    if (!operand) {
+        return nullptr;
+    }
+    if (floating && address.type->bits == 32) {
+        // 4-byte float stays on the lock-free path by retrying an i32 compare-
+        // exchange over the float's bit pattern.
+        auto* bits_type = module_->types().int_type(32);
+        auto* bits_address = builder_.create(
+            ir::Opcode::BitCast, module_->types().pointer_type(bits_type),
+            {address.value}, "atomic.f32.addr");
+        auto* expected = builder_.create_alloca(bits_type, 0, "atomic.f32.expected");
+        auto* result = builder_.create_alloca(address.type, 0, "atomic.f32.result");
+        auto* initial = builder_.create_intrinsic(ir::Intrinsic::AtomicLoad, bits_type,
+                                                  {bits_address}, "atomic.f32.initial");
+        builder_.create_store(initial, expected);
+        auto* loop = current_function_->add_block("atomic.f32.cas.loop");
+        auto* success = current_function_->add_block("atomic.f32.cas.success");
+        auto* retry = current_function_->add_block("atomic.f32.cas.retry");
+        auto* done = current_function_->add_block("atomic.f32.cas.done");
+        emit_branch(loop);
+        builder_.set_insert_point(loop);
+        auto* old_bits = builder_.create_load(bits_type, expected, false, 0,
+                                              "atomic.f32.old.bits");
+        auto* old_value = builder_.create(ir::Opcode::BitCast, address.type, {old_bits},
+                                          "atomic.f32.old");
+        ir::Value* updated_value =
+            exchange ? operand
+                     : emit_atomic_binary(old_value, operand, address.type, operation,
+                                          location);
+        if (!updated_value) {
+            return nullptr;
+        }
+        auto* updated_bits = atomic_float_bits(updated_value, bits_type,
+                                               "atomic.f32.new.bits");
+        if (!updated_bits) {
+            return nullptr;
+        }
+        auto* ok = builder_.create_intrinsic(
+            ir::Intrinsic::AtomicCompareExchange, int_type(),
+            {bits_address, expected, updated_bits}, "atomic.f32.cas");
+        auto* ok_bool = builder_.create_icmp(ir::ICmpPredicate::Ne, ok,
+                                             module_->constant_int(int_type(), 0),
+                                             "atomic.f32.cas.ok");
+        emit_conditional_branch(ok_bool, success, retry);
+        builder_.set_insert_point(success);
+        builder_.create_store(exchange ? old_value
+                                       : (return_new ? updated_value : old_value),
+                              result);
+        emit_branch(done);
+        builder_.set_insert_point(retry);
+        emit_branch(loop);
+        builder_.set_insert_point(done);
+        return builder_.create_load(address.type, result, false, 0,
+                                    "atomic.f32.result.value");
+    }
+
+    builder_.create_intrinsic(ir::Intrinsic::AtomicLock, module_->types().void_type(),
+                              {address.value}, "atomic.lock");
+    auto* old = builder_.create_load(address.type, address.value, false, 0,
+                                     "atomic.wide.old");
+    ir::Value* updated =
+        exchange ? operand
+                 : emit_atomic_binary(old, operand, address.type, operation, location);
+    if (!updated) {
+        return nullptr;
+    }
+    builder_.create_store(updated, address.value, false, 0);
+    builder_.create_intrinsic(ir::Intrinsic::AtomicUnlock, module_->types().void_type(),
+                              {address.value}, "atomic.unlock");
+    if (exchange) {
+        return old;
+    }
+    return return_new ? updated : old;
+}
+
+CIRGen::Expression CIRGen::emit_atomic_compare_exchange_value(
+    const Expression& address, ir::Value* expected, ir::Value* desired,
+    ir::TypePtr desired_type, const frontend::SourceLocation& location) {
+    if (!address.value || !address.type || !expected || !desired) {
+        return {};
+    }
+    if (!is_atomic_ir_type(address.type)) {
+        error(location, "atomic access requires a 1-, 2-, 4- or 8-byte integer, a "
+                        "4- or 8-byte floating type, or a pointer");
+        return {};
+    }
+    auto* converted = promote(desired, desired_type, address.type);
+    if (!converted) {
+        return {};
+    }
+    const auto bool_result = [&](ir::Value* result) -> Expression {
+        auto* ok = builder_.create_icmp(ir::ICmpPredicate::Ne, result,
+                                        module_->constant_int(int_type(), 0),
+                                        "atomic.cas.ok");
+        return {ok, module_->types().bool_type()};
+    };
+    if (is_float_atomic_ir_type(address.type) && address.type->bits == 32) {
+        auto* bits_type = module_->types().int_type(32);
+        auto* bits_address = builder_.create(
+            ir::Opcode::BitCast, module_->types().pointer_type(bits_type),
+            {address.value}, "atomic.f32.addr");
+        auto* bits_expected = builder_.create(
+            ir::Opcode::BitCast, module_->types().pointer_type(bits_type), {expected},
+            "atomic.f32.expected.addr");
+        auto* bits_desired = atomic_float_bits(converted, bits_type,
+                                               "atomic.f32.desired.bits");
+        if (!bits_desired) {
+            return {};
+        }
+        auto* result = builder_.create_intrinsic(
+            ir::Intrinsic::AtomicCompareExchange, int_type(),
+            {bits_address, bits_expected, bits_desired}, "atomic.cas");
+        return bool_result(result);
+    }
+    if (atomic_uses_lock(address.type)) {
+        builder_.create_intrinsic(ir::Intrinsic::AtomicLock, module_->types().void_type(),
+                                  {address.value}, "atomic.lock");
+        auto* old = builder_.create_load(address.type, address.value, false, 0,
+                                         "atomic.wide.old");
+        auto* expected_value = builder_.create_load(address.type, expected, false, 0,
+                                                    "atomic.expected.value");
+        ir::Value* equal = nullptr;
+        if (is_float_atomic_ir_type(address.type)) {
+            auto* bits_type = module_->types().int_type(64);
+            auto* old_bits = atomic_float_bits(old, bits_type, "atomic.f64.old.bits");
+            auto* expected_bits = atomic_float_bits(expected_value, bits_type,
+                                                    "atomic.f64.expected.bits");
+            if (!old_bits || !expected_bits) {
+                return {};
+            }
+            equal = builder_.create_icmp(ir::ICmpPredicate::Eq, old_bits, expected_bits,
+                                         "atomic.f64.equal");
+        } else {
+            equal = builder_.create_icmp(ir::ICmpPredicate::Eq, old, expected_value,
+                                         "atomic.wide.equal");
+        }
+        auto* equal_block = current_function_->add_block("atomic.wide.cas.equal");
+        auto* different_block = current_function_->add_block("atomic.wide.cas.different");
+        auto* done = current_function_->add_block("atomic.wide.cas.done");
+        auto* result_slot = builder_.create_alloca(int_type(), 0,
+                                                   "atomic.wide.cas.result");
+        emit_conditional_branch(equal, equal_block, different_block);
+        builder_.set_insert_point(equal_block);
+        builder_.create_store(converted, address.value, false, 0);
+        builder_.create_store(module_->constant_int(int_type(), 1), result_slot);
+        emit_branch(done);
+        builder_.set_insert_point(different_block);
+        builder_.create_store(old, expected, false, 0);
+        builder_.create_store(module_->constant_int(int_type(), 0), result_slot);
+        emit_branch(done);
+        builder_.set_insert_point(done);
+        auto* result = builder_.create_load(int_type(), result_slot, false, 0,
+                                            "atomic.wide.cas.value");
+        builder_.create_intrinsic(ir::Intrinsic::AtomicUnlock, module_->types().void_type(),
+                                  {address.value}, "atomic.unlock");
+        return bool_result(result);
+    }
+    auto* result = builder_.create_intrinsic(
+        ir::Intrinsic::AtomicCompareExchange, int_type(),
+        {address.value, expected, converted}, "atomic.cas");
+    return bool_result(result);
+}
+
 ir::Value* CIRGen::emit_atomic_cas_update(const Expression& address,
                                           std::string_view operation, ir::Value* rhs,
                                           ir::TypePtr rhs_type, bool return_new,
@@ -2045,7 +2435,8 @@ ir::Value* CIRGen::emit_atomic_update(const Expression& address,
         return nullptr;
     }
     if (!is_atomic_ir_type(address.type)) {
-        error(location, "atomic access requires a 1-, 2- or 4-byte integer or pointer type");
+        error(location, "atomic access requires a 1-, 2-, 4- or 8-byte integer, a "
+                        "4- or 8-byte floating type, or a pointer");
         return nullptr;
     }
     std::string_view base;
@@ -2073,6 +2464,16 @@ ir::Value* CIRGen::emit_atomic_update(const Expression& address,
         error(location, "atomic operator '" + std::string(operation) +
                             "' is not supported");
         return nullptr;
+    }
+    if (atomic_uses_lock(address.type) || is_float_atomic_ir_type(address.type)) {
+        if (is_float_atomic_ir_type(address.type) && base != "+" && base != "-" &&
+            base != "*" && base != "/") {
+            error(location, "an atomic floating-point object only supports +=, -=, "
+                            "*=, /=, ++ and --");
+            return nullptr;
+        }
+        return emit_atomic_rmw_value(address, base, rhs, rhs_type, return_new, false,
+                                     location);
     }
     if (address.type->kind == ir::TypeKind::Pointer) {
         if (base != "+" && base != "-") {
@@ -2252,6 +2653,29 @@ CIRGen::Expression CIRGen::emit_atomic_builtin_call(const frontend::AstNode& exp
             return {};
         }
         const bool return_new = !old_style;
+        if (atomic_uses_lock(address.type) || is_float_atomic_ir_type(address.type)) {
+            std::string_view operation;
+            if (fetch_op == "add") {
+                operation = "+";
+            } else if (fetch_op == "sub") {
+                operation = "-";
+            } else if (fetch_op == "and") {
+                operation = "&";
+            } else if (fetch_op == "or") {
+                operation = "|";
+            } else if (fetch_op == "xor") {
+                operation = "^";
+            } else {
+                operation = "nand";
+            }
+            auto* updated = emit_atomic_rmw_value(
+                address, operation, value.value, value.type, return_new, false,
+                expression.location);
+            if (!updated) {
+                return {};
+            }
+            return {updated, address.type};
+        }
         if (fetch_op == "nand") {
             auto* updated = emit_atomic_cas_update(address, "nand", value.value, value.type,
                                                    return_new, expression.location);
@@ -2374,14 +2798,12 @@ CIRGen::Expression CIRGen::emit_atomic_builtin_call(const frontend::AstNode& exp
             error(expression.location, "builtin '" + name + "' has invalid arguments");
             return {};
         }
-        auto* converted = promote(desired.value, desired.type, address.type);
-        if (!converted) {
+        auto result = emit_atomic_compare_exchange_value(
+            address, expected.value, desired.value, desired.type, expression.location);
+        if (!result.value) {
             return {};
         }
-        auto* result = builder_.create_intrinsic(
-            ir::Intrinsic::AtomicCompareExchange, int_type(),
-            {address.value, expected.value, converted}, "atomic.cas");
-        return bool_from_i32(result);
+        return result;
     }
     if (name == "__atomic_load") {
         const auto pointer = evaluate(0);
@@ -2454,14 +2876,12 @@ CIRGen::Expression CIRGen::emit_atomic_builtin_call(const frontend::AstNode& exp
         if (!desired.value) {
             return {};
         }
-        auto* converted = promote(desired.value, desired.type, address.type);
-        if (!converted) {
+        auto result = emit_atomic_compare_exchange_value(
+            address, expected.value, desired.value, desired.type, expression.location);
+        if (!result.value) {
             return {};
         }
-        auto* result = builder_.create_intrinsic(
-            ir::Intrinsic::AtomicCompareExchange, int_type(),
-            {address.value, expected.value, converted}, "atomic.cas");
-        return bool_from_i32(result);
+        return result;
     }
     if (name == "__atomic_test_and_set") {
         const auto pointer = evaluate(0);
@@ -2504,9 +2924,13 @@ CIRGen::Expression CIRGen::emit_atomic_builtin_call(const frontend::AstNode& exp
     if (name == "__atomic_always_lock_free" || name == "__atomic_is_lock_free") {
         const auto size_value = evaluate(0);
         const auto pointer_value = evaluate(1);
-        long long constant_size = 0;
-        if (!arguments.empty() && arguments[0] &&
-            sema_.evaluate_constant_expression(*arguments[0], constant_size)) {
+        // Fold from the emitted IR value, not by re-analyzing the AST through
+        // Sema: at IRGen time the enclosing function's local scopes are gone, so
+        // re-analysis of `sizeof(local)` would report the local as undeclared.
+        if (size_value.value &&
+            size_value.value->kind == ir::ValueKind::ConstantInt) {
+            const auto constant_size =
+                static_cast<const ir::ConstantInt*>(size_value.value)->value;
             const bool lock_free = profile_.has_atomics &&
                                    (constant_size == 1 || constant_size == 2 ||
                                     constant_size == 4);
@@ -2534,7 +2958,9 @@ CIRGen::Expression CIRGen::emit_atomic_builtin_call(const frontend::AstNode& exp
             return {};
         }
         if (!is_atomic_ir_type(address.type) ||
-            (address.type->kind != ir::TypeKind::Pointer && address.type->bits != 32)) {
+            !(address.type->kind == ir::TypeKind::Pointer ||
+              (address.type->kind == ir::TypeKind::Integer &&
+               address.type->bits == 32))) {
             error(expression.location,
                   "'__builtin_ll' requires a pointer to a 4-byte integer or pointer");
             return {};
@@ -2610,6 +3036,8 @@ CIRGen::Expression CIRGen::reference_result(ir::Value* call, ir::Function* calle
     // wants the loaded value, and the assignment path needs the address, so
     // `values.front() = 11` can write the element instead of a temporary.
     last_reference_address_ = call;
+    const bool atomic_referent = points_to_atomic(ast_type->second->return_type);
+    last_reference_atomic_ = atomic_referent;
     // A record value is its address in this IR, so a record keeps it; only a
     // scalar or floating element is read, because a value context wants the
     // value there.
@@ -2617,6 +3045,13 @@ CIRGen::Expression CIRGen::reference_result(ir::Value* call, ir::Function* calle
         (result_type->element->kind == ir::TypeKind::Struct ||
          result_type->element->kind == ir::TypeKind::Array)) {
         return {call, result_type};
+    }
+    if (atomic_referent) {
+        Expression address;
+        address.value = call;
+        address.type = result_type->element;
+        address.is_atomic = true;
+        return emit_atomic_load(address, frontend::SourceLocation{});
     }
     return {builder_.create_load(result_type->element, call, false, 0,
                                  "reference.result"),

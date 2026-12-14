@@ -6,41 +6,48 @@
 #endif
 
 // std::atomic for KR32. Every operation lowers to the front end's __atomic_*
-// builtins, which the KR32 backend turns into LL/SC read-modify-write loops (or
-// plain loads and stores for the load and store operations). The VM is
-// sequentially consistent, so the memory_order arguments are accepted and
-// ignored; every operation is seq_cst.
+// builtins: the KR32 backend turns 1-, 2- and 4-byte integer and pointer
+// operations into LL/SC (plain loads and stores for the load and store forms),
+// a 4-byte float into the 32-bit bitcast word path, and 8-byte integers and
+// doubles into the runtime lock (__krc_atomic_lock/__krc_atomic_unlock) around
+// ordinary loads, stores and arithmetic. The VM is sequentially consistent, so
+// the memory_order arguments are accepted and ignored; every operation is
+// seq_cst.
 //
-// The supported value types are the 1-, 2- and 4-byte integers and 4-byte
-// pointers; the front end diagnoses a 64-bit, floating-point or aggregate
-// pointee when the class is instantiated. 64-bit aliases (atomic_llong,
-// atomic_int64_t, ...) are absent rather than declared: a typedef that names
-// `atomic<long long>` instantiates the class while the header is parsed, and
-// member bodies are analysed eagerly, so the diagnostic would fire on every
-// include of <atomic>.
+// The supported value types are the 1-, 2-, 4- and 8-byte integers, 4-byte
+// pointers, and the explicit specializations float and double. An 8-byte
+// atomic (long long, double) is not lock-free on KR32: is_lock_free() is false
+// for those and true for the 1/2/4-byte integer, pointer and float instances,
+// which use the LL/SC word path. Other scalar pointees are diagnosed by the
+// front end; atomic<long double> is absent for the reason below.
 //
-// `atomic<T>` is one primary template for every value type but bool, rather
-// than one explicit specialization per integral type. krc cannot match a full
-// specialization whose argument takes more than one token (`atomic<unsigned
-// int>` and `atomic<unsigned char>` do not match specializations written with
-// those spellings), and a pointer template argument loses its indirection
-// (`atomic<int*>` binds T to `int`).
-// Pointer atomics therefore use the primary template through a pointer typedef:
-//
-//     typedef int* intptr;
-//     std::atomic<intptr> slot;
-//     int* old = slot.load();
+// `atomic<T>` is one primary template for the integer and pointer value types,
+// with explicit specializations for bool, float and double. krc cannot match a
+// full specialization whose argument takes more than one token
+// (`atomic<unsigned int>` and `atomic<unsigned char>` do not match
+// specializations written with those spellings), so a fixed per-type set would
+// miss those spellings; the primary template covers them. Pointer template
+// arguments keep their indirection, so `std::atomic<int*>` binds T to `int*`
+// and is a distinct instance from `std::atomic<int>`; a pointer typedef such
+// as `typedef int* intptr; std::atomic<intptr>` names the same instance.
 //
 // The generic conversion operator is `operator int` because krc parses only a
 // single-keyword type in a conversion operator; on KR32's ILP32 model that
-// preserves the value of every supported integral type. A pointer-typedef
-// instance converts its address to int, so use `load()` for pointers.
-// `atomic<bool>` is the one explicit specialization: a bool target needs
-// `operator bool` (a generic `operator int` to bool was miscompiled as a record
-// load). The implicit copy constructor still copies the representation
-// non-atomically, because deleting it makes `atomic<T> a(value)` select the
-// deleted copy constructor in krc's overload resolution; copy assignment is
-// deleted.
+// preserves the value of every 1-, 2- and 4-byte integral type and of a 32-bit
+// pointer. A 64-bit instance's conversion truncates to int, so use `load()`
+// for long long; float and double have their own operator float and operator
+// double. `atomic<long double>` is absent: krc cannot match a multi-word
+// specialization for it, and the primary template's bitwise fetch operations
+// are rejected for a floating type; long double is 8 bytes on KR32, the same
+// width as double.
+//
+// The 64-bit aliases (atomic_llong, atomic_ullong, atomic_int64_t,
+// atomic_uint64_t, atomic_intmax_t, atomic_uintmax_t) are declared; the
+// least/fast 64-bit spellings are absent because krc's <stdint.h> defines no
+// int_least64_t or int_fast64_t. The implicit copy constructor still copies
+// the representation non-atomically, because deleting it makes
+// `atomic<T> a(value)` select the deleted copy constructor in krc's overload
+// resolution; copy assignment is deleted.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -96,14 +103,15 @@ struct atomic {
                                            failure);
     }
 
-    // The add and subtract forms take `int` so the same template serves pointer
-    // atomics, where the builtin treats an integer delta as a pointer step.
-    // On KR32 every supported integer and pointer is at most 32 bits wide.
-    T fetch_add(int delta, memory_order order = memory_order_seq_cst) {
+    // The add and subtract forms take `long long` so the same template serves
+    // 64-bit integers and pointer atomics: the builtin treats an integer delta
+    // as a pointer step for a pointer value, and narrows it for a 1-, 2- or
+    // 4-byte integer value.
+    T fetch_add(long long delta, memory_order order = memory_order_seq_cst) {
         return __atomic_fetch_add(&value, delta, order);
     }
 
-    T fetch_sub(int delta, memory_order order = memory_order_seq_cst) {
+    T fetch_sub(long long delta, memory_order order = memory_order_seq_cst) {
         return __atomic_fetch_sub(&value, delta, order);
     }
 
@@ -190,6 +198,125 @@ private:
     mutable bool value;
 };
 
+// float and double are explicit specializations because krc rejects bitwise
+// fetch operations on a floating type and a floating instance needs its own
+// conversion operator. The 4-byte float uses the word path; the 8-byte double
+// uses the runtime lock. fetch_add and fetch_sub carry the floating delta and
+// return the old value.
+template <>
+struct atomic<float> {
+    atomic() : value(0.0f) {}
+    atomic(float initial) : value(initial) {}
+    atomic& operator=(const atomic&) = delete;
+
+    float load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+
+    void store(float desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+
+    float exchange(float desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+
+    bool compare_exchange_weak(float& expected, float desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+
+    bool compare_exchange_strong(float& expected, float desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+
+    float fetch_add(float delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+
+    float fetch_sub(float delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+
+    float operator=(float desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+
+    operator float() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(float), 0);
+    }
+
+private:
+    mutable float value;
+};
+
+template <>
+struct atomic<double> {
+    atomic() : value(0.0) {}
+    atomic(double initial) : value(initial) {}
+    atomic& operator=(const atomic&) = delete;
+
+    double load(memory_order order = memory_order_seq_cst) const {
+        return __atomic_load_n(&value, order);
+    }
+
+    void store(double desired, memory_order order = memory_order_seq_cst) {
+        __atomic_store_n(&value, desired, order);
+    }
+
+    double exchange(double desired, memory_order order = memory_order_seq_cst) {
+        return __atomic_exchange_n(&value, desired, order);
+    }
+
+    bool compare_exchange_weak(double& expected, double desired,
+                               memory_order success = memory_order_seq_cst,
+                               memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 1, success,
+                                           failure);
+    }
+
+    bool compare_exchange_strong(double& expected, double desired,
+                                 memory_order success = memory_order_seq_cst,
+                                 memory_order failure = memory_order_seq_cst) {
+        return __atomic_compare_exchange_n(&value, &expected, desired, 0, success,
+                                           failure);
+    }
+
+    double fetch_add(double delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_add(&value, delta, order);
+    }
+
+    double fetch_sub(double delta, memory_order order = memory_order_seq_cst) {
+        return __atomic_fetch_sub(&value, delta, order);
+    }
+
+    double operator=(double desired) {
+        __atomic_store_n(&value, desired, memory_order_seq_cst);
+        return desired;
+    }
+
+    operator double() const {
+        return __atomic_load_n(&value, memory_order_seq_cst);
+    }
+
+    bool is_lock_free() const {
+        return __atomic_always_lock_free(sizeof(double), 0);
+    }
+
+private:
+    mutable double value;
+};
+
 // A flag is one byte: __atomic_test_and_set and __atomic_clear take a pointer
 // to a 1-byte integer. The default constructor clears it; ATOMIC_FLAG_INIT
 // also clears it for the standard brace initializer.
@@ -223,6 +350,10 @@ inline void atomic_flag_clear(atomic_flag* object,
     object->clear(order);
 }
 
+// atomic_init deduces T from the object and the value, as the standard template
+// does, so the value must have the atomic's own type (pass `(short)5`, not `5`).
+// krc does not diagnose a deduction mismatch: it falls back to the all-int
+// pattern, which would treat the object as atomic<int>.
 template <typename T>
 void atomic_init(atomic<T>* object, T desired) {
     object->store(desired, memory_order_seq_cst);
@@ -252,6 +383,8 @@ typedef atomic<int> atomic_int;
 typedef atomic<unsigned int> atomic_uint;
 typedef atomic<long> atomic_long;
 typedef atomic<unsigned long> atomic_ulong;
+typedef atomic<long long> atomic_llong;
+typedef atomic<unsigned long long> atomic_ullong;
 
 typedef atomic<int8_t> atomic_int8_t;
 typedef atomic<uint8_t> atomic_uint8_t;
@@ -259,15 +392,18 @@ typedef atomic<int16_t> atomic_int16_t;
 typedef atomic<uint16_t> atomic_uint16_t;
 typedef atomic<int32_t> atomic_int32_t;
 typedef atomic<uint32_t> atomic_uint32_t;
+typedef atomic<int64_t> atomic_int64_t;
+typedef atomic<uint64_t> atomic_uint64_t;
 
 typedef atomic<size_t> atomic_size_t;
 typedef atomic<ptrdiff_t> atomic_ptrdiff_t;
 typedef atomic<intptr_t> atomic_intptr_t;
 typedef atomic<uintptr_t> atomic_uintptr_t;
 typedef atomic<wchar_t> atomic_wchar_t;
+typedef atomic<intmax_t> atomic_intmax_t;
+typedef atomic<uintmax_t> atomic_uintmax_t;
 
 }  // namespace std
 
 #define ATOMIC_FLAG_INIT { 0 }
 #define ATOMIC_VAR_INIT(value) (value)
-

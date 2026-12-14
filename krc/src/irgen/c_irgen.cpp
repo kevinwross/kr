@@ -2787,7 +2787,10 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 }
                 return nullptr;
             case frontend::AstKind::IntegerLiteral:
-                return sema_.type_named("int");
+                return std::find(node.labels.begin(), node.labels.end(),
+                                 "bool-literal") != node.labels.end()
+                           ? sema_.type_named("bool")
+                           : sema_.type_named("int");
             case frontend::AstKind::FloatLiteral:
                 return sema_.type_named("double");
             case frontend::AstKind::CastExpression:
@@ -5453,8 +5456,13 @@ CIRGen::Expression CIRGen::emit_integer_literal(const frontend::AstNode& express
         error(expression.location, "invalid integer literal");
         return {};
     }
-    const auto type = type_for_integer_literal(expression.text, value);
-    return {module_->constant_int(type, value), type};
+    const auto bool_literal =
+        std::find(expression.labels.begin(), expression.labels.end(), "bool-literal") !=
+        expression.labels.end();
+    const auto type = bool_literal ? module_->types().bool_type()
+                                   : type_for_integer_literal(expression.text, value);
+    return {module_->constant_int(type, bool_literal ? (value != 0 ? 1 : 0) : value),
+            type};
 }
 
 ir::TypePtr CIRGen::type_for_integer_literal(std::string_view text, std::int64_t value) {

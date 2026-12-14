@@ -7216,12 +7216,25 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
 # for KR16 and keeping the ones the profile refused.
 
 
-add_test(NAME krc_cxx_make_tuple_pointer_rejected
-    COMMAND $<TARGET_FILE:krc> -c --target=kr32
-            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/make_tuple_pointer.cpp"
-            -o ${KRC_TEST_OUTPUT_DIR}/make_tuple_pointer_rejected.kro)
-set_tests_properties(krc_cxx_make_tuple_pointer_rejected PROPERTIES
-    PASS_REGULAR_EXPRESSION "store type does not match its pointer")
+add_test(NAME krc_link_cxx_make_tuple_pointer
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/make_tuple_pointer.cpp
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/make_tuple_pointer_linked.kr32
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    add_test(NAME krc_run_cxx_make_tuple_pointer
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/make_tuple_pointer_linked.kr32
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_cxx_make_tuple_pointer PROPERTIES
+        DEPENDS krc_link_cxx_make_tuple_pointer)
+endif()
 
 add_test(NAME krc_cxx_value_parameter_deduced
         COMMAND $<TARGET_FILE:krc> -fsyntax-only
@@ -9824,7 +9837,7 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         DEPENDS krc_asm_kr32_atomics)
 endif()
 
-foreach(atomic_fixture atomic_builtins atomic_llsc_loop atomic_qualifiers atomic_header atomic_pointer)
+foreach(atomic_fixture atomic_builtins atomic_llsc_loop atomic_qualifiers atomic_header atomic_pointer atomic_llong atomic_wide_builtins atomic_float atomic_wide_live)
     add_test(NAME krc_link_${atomic_fixture}_kr32
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -9868,7 +9881,7 @@ foreach(atomic_fixture atomic_syscall_compile)
     endif()
 endforeach()
 
-foreach(atomic_fixture cxx_atomic kr32_thread)
+foreach(atomic_fixture cxx_atomic kr32_thread atomic_reference)
     add_test(NAME krc_link_${atomic_fixture}_kr32
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>

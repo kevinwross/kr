@@ -1,9 +1,11 @@
 // <atomic> on KR32: std::atomic<T> load, store, exchange, compare_exchange and
-// the fetch family; atomic_flag and its free helpers; the integer aliases and
-// their assignment and conversion; is_lock_free; the fences; atomic_init; and
-// pointer atomics through a pointer typedef (krc drops pointer indirection from
-// a template argument, so `atomic<int*>` is not spellable). Returns 42 when
-// every check holds and a distinct nonzero code for the first failure.
+// the fetch family for the 1/2/4-byte integer, 64-bit integer, pointer and
+// floating instances; atomic_flag and its free helpers; the aliases (including
+// the 64-bit ones) with assignment and conversion; is_lock_free; the fences;
+// atomic_init; pointer atomics through a pointer typedef and directly as
+// std::atomic<int*>; and spinlock/refcount patterns. 8-byte atomics use the
+// runtime lock and are not lock-free. Returns 42 when every check holds and a
+// distinct nonzero code for the first failure.
 
 #include <atomic>
 
@@ -113,11 +115,55 @@ int main() {
         return 26;
     }
 
-    // atomic_init stores into an already constructed object.
+    // atomic_init stores into an already constructed object, and deduces the
+    // instance from the object's own type: a wrong instance would show up as a
+    // wrong width here. The value passed must have the atomic's type (as the
+    // standard's deduction requires).
     std::atomic<int> late;
     std::atomic_init(&late, 21);
     if (late.load() != 21) {
         return 27;
+    }
+    std::atomic<short> late_short;
+    std::atomic_init(&late_short, (short)5);
+    if (late_short.load() != 5) {
+        return 141;
+    }
+    std::atomic_bool late_bool;
+    std::atomic_init(&late_bool, true);
+    if (!late_bool.load()) {
+        return 142;
+    }
+    std::atomic<long long> late_wide;
+    std::atomic_init(&late_wide, 0x100000001LL);
+    if (late_wide.load() != 0x100000001LL) {
+        return 143;
+    }
+    std::atomic_ullong late_uwide;
+    std::atomic_init(&late_uwide, 0xFFFFFFFF00000000ULL);
+    if (late_uwide.load() != 0xFFFFFFFF00000000ULL) {
+        return 144;
+    }
+    std::atomic<float> late_float;
+    std::atomic_init(&late_float, 1.5f);
+    if (late_float.load() != 1.5f) {
+        return 145;
+    }
+    std::atomic<double> late_double;
+    std::atomic_init(&late_double, 2.5);
+    if (late_double.load() != 2.5) {
+        return 146;
+    }
+    int late_target = 3;
+    std::atomic<int*> late_pointer;
+    std::atomic_init(&late_pointer, &late_target);
+    if (late_pointer.load() != &late_target) {
+        return 147;
+    }
+    std::atomic_int64_t late_int64;
+    std::atomic_init(&late_int64, 0x200000002LL);
+    if (late_int64.load() != 0x200000002LL) {
+        return 148;
     }
 
     // A fresh flag is clear; test_and_set sets it and reports the old state;
@@ -300,6 +346,249 @@ int main() {
     }
     if (references.load() != 0) {
         return 66;
+    }
+
+    // 64-bit integers: the value spans two words, so every operation is
+    // bracketed by the runtime lock around ordinary 64-bit loads, stores and
+    // arithmetic. The constants cross the 32-bit boundary, so a value that only
+    // moved one word would fail the checks.
+    std::atomic<long long> wide(0xFFFFFFFFLL);
+    if (wide.load() != 0xFFFFFFFFLL) {
+        return 70;
+    }
+    wide.store(0x100000000LL, std::memory_order_release);
+    if (wide.load(std::memory_order_acquire) != 0x100000000LL) {
+        return 71;
+    }
+    if (wide.exchange(0x200000001LL, std::memory_order_acq_rel) != 0x100000000LL) {
+        return 72;
+    }
+    long long wide_expected = 0x200000001LL;
+    if (!wide.compare_exchange_strong(wide_expected, 0x300000002LL)) {
+        return 73;
+    }
+    if (wide.load() != 0x300000002LL) {
+        return 74;
+    }
+    wide_expected = 7LL;
+    if (wide.compare_exchange_strong(wide_expected, 9LL)) {
+        return 75;
+    }
+    if (wide_expected != 0x300000002LL) {
+        return 76;
+    }
+    if (wide.load() != 0x300000002LL) {
+        return 77;
+    }
+    // The weak form behaves strongly and writes the observed value through
+    // expected on failure as well.
+    wide_expected = 11LL;
+    if (wide.compare_exchange_weak(wide_expected, 12LL)) {
+        return 78;
+    }
+    if (wide_expected != 0x300000002LL) {
+        return 79;
+    }
+
+    // fetch_add/fetch_sub return the old value and carry across the word split;
+    // a 64-bit delta is not truncated to 32 bits.
+    std::atomic<long long> carry(0xFFFFFFFFLL);
+    if (carry.fetch_add(1LL) != 0xFFFFFFFFLL) {
+        return 80;
+    }
+    if (carry.load() != 0x100000000LL) {
+        return 81;
+    }
+    if (carry.fetch_sub(1LL) != 0x100000000LL) {
+        return 82;
+    }
+    if (carry.load() != 0xFFFFFFFFLL) {
+        return 83;
+    }
+    if (carry.fetch_add(0x100000000LL) != 0xFFFFFFFFLL) {
+        return 84;
+    }
+    if (carry.load() != 0x1FFFFFFFFLL) {
+        return 85;
+    }
+    if (carry.fetch_and(0xFFFFFFFFLL) != 0x1FFFFFFFFLL) {
+        return 86;
+    }
+    if (carry.load() != 0xFFFFFFFFLL) {
+        return 87;
+    }
+    if (carry.fetch_or(0x100000000LL) != 0xFFFFFFFFLL) {
+        return 88;
+    }
+    if (carry.load() != 0x1FFFFFFFFLL) {
+        return 89;
+    }
+    if (carry.fetch_xor(0x1FFFFFFFFLL) != 0x1FFFFFFFFLL) {
+        return 90;
+    }
+    if (carry.load() != 0LL) {
+        return 91;
+    }
+    // An 8-byte atomic is not lock-free on KR32: it is bracketed by the runtime
+    // lock around ordinary 64-bit instructions.
+    if (carry.is_lock_free()) {
+        return 92;
+    }
+
+    // The standard 64-bit aliases; the unsigned one wraps from all-ones to zero
+    // across the word split.
+    std::atomic_llong signed_wide(5LL);
+    if (signed_wide.load() != 5LL) {
+        return 93;
+    }
+    if (signed_wide.fetch_add(1LL) != 5LL) {
+        return 94;
+    }
+    if (signed_wide.load() != 6LL) {
+        return 95;
+    }
+    std::atomic_ullong unsigned_wide(0xFFFFFFFFFFFFFFFFULL);
+    if (unsigned_wide.fetch_add(1ULL) != 0xFFFFFFFFFFFFFFFFULL) {
+        return 96;
+    }
+    if (unsigned_wide.load() != 0ULL) {
+        return 97;
+    }
+    std::atomic_int64_t int64_value(0x100000000LL);
+    std::atomic_uint64_t uint64_value(7ULL);
+    std::atomic_intmax_t intmax_value(0x200000000LL);
+    std::atomic_uintmax_t uintmax_value(9ULL);
+    if (int64_value.load() != 0x100000000LL) {
+        return 98;
+    }
+    if (uint64_value.load() != 7ULL) {
+        return 99;
+    }
+    if (intmax_value.load() != 0x200000000LL) {
+        return 100;
+    }
+    if (uintmax_value.load() != 9ULL) {
+        return 101;
+    }
+
+    // std::atomic<int*>: the parser keeps the pointer indirection in the
+    // template argument, so no pointer typedef is needed. fetch_add steps by
+    // sizeof(int), and a failed CAS writes the observed pointer through
+    // expected.
+    int cells[4];
+    cells[0] = 10;
+    cells[1] = 20;
+    cells[2] = 30;
+    cells[3] = 40;
+    std::atomic<int*> cursor(&cells[0]);
+    if (cursor.load() != &cells[0]) {
+        return 102;
+    }
+    cursor.store(&cells[1]);
+    if (cursor.load() != &cells[1]) {
+        return 103;
+    }
+    if (cursor.exchange(&cells[2]) != &cells[1]) {
+        return 104;
+    }
+    if (cursor.fetch_add(1) != &cells[2]) {
+        return 105;
+    }
+    if (cursor.load() != &cells[3]) {
+        return 106;
+    }
+    int* expected_cursor = 0;
+    if (cursor.compare_exchange_strong(expected_cursor, &cells[0])) {
+        return 107;
+    }
+    if (expected_cursor != &cells[3]) {
+        return 108;
+    }
+    expected_cursor = &cells[3];
+    if (!cursor.compare_exchange_strong(expected_cursor, &cells[0])) {
+        return 109;
+    }
+    if (cursor.load() != &cells[0]) {
+        return 110;
+    }
+
+    // Floating-point atomics: the 4-byte float instance uses the word path and
+    // the 8-byte double instance the runtime lock; both convert to and from
+    // their own type and do floating fetch_add/fetch_sub. Bitwise fetch
+    // operations are not part of the specialization, as they are not meaningful
+    // for a floating value.
+    std::atomic<double> ratio(1.5);
+    double ratio_value = ratio;
+    if (ratio_value != 1.5) {
+        return 120;
+    }
+    ratio.store(2.25, std::memory_order_release);
+    if (ratio.load(std::memory_order_acquire) != 2.25) {
+        return 121;
+    }
+    if (ratio.exchange(3.75) != 2.25) {
+        return 122;
+    }
+    double expected_ratio = 1.0;
+    if (ratio.compare_exchange_strong(expected_ratio, 4.5)) {
+        return 123;
+    }
+    if (expected_ratio != 3.75) {
+        return 124;
+    }
+    expected_ratio = 3.75;
+    if (!ratio.compare_exchange_strong(expected_ratio, 4.5)) {
+        return 125;
+    }
+    if (ratio.load() != 4.5) {
+        return 126;
+    }
+    if (ratio.fetch_add(0.5) != 4.5) {
+        return 127;
+    }
+    if (ratio.load() != 5.0) {
+        return 128;
+    }
+    if (ratio.fetch_sub(0.25) != 5.0) {
+        return 129;
+    }
+    if (ratio.load() != 4.75) {
+        return 130;
+    }
+    if (ratio.is_lock_free()) {
+        return 131;
+    }
+    std::atomic<float> tiny(0.5f);
+    float tiny_value = tiny;
+    if (tiny_value != 0.5f) {
+        return 132;
+    }
+    tiny.store(1.25f);
+    if (tiny.load() != 1.25f) {
+        return 133;
+    }
+    if (tiny.exchange(2.5f) != 1.25f) {
+        return 134;
+    }
+    float expected_tiny = 1.0f;
+    if (tiny.compare_exchange_strong(expected_tiny, 3.5f)) {
+        return 135;
+    }
+    if (expected_tiny != 2.5f) {
+        return 136;
+    }
+    expected_tiny = 2.5f;
+    if (!tiny.compare_exchange_strong(expected_tiny, 3.5f)) {
+        return 137;
+    }
+    if (tiny.fetch_add(0.25f) != 3.5f) {
+        return 138;
+    }
+    if (tiny.load() != 3.75f) {
+        return 139;
+    }
+    if (!tiny.is_lock_free()) {
+        return 140;
     }
 
     return 42;

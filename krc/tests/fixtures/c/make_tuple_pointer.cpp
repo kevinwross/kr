@@ -1,14 +1,10 @@
 #include <tuple>
 
-// A pack whose element is a pointer. This is the shape item 31 found deducing `int*` as
-// `int`, and it is **still** rejected after the per-element parameter typing landed: the
-// error is `IR verifier: function 'main': store type does not match its pointer`, on both
-// targets. So it is a separate defect from the width bug, not a symptom of it.
-//
-// The fixture exists to be rejected, so that the day it starts compiling this test fails
-// and whoever fixes it is told to turn it into a passing test. Nothing here is a claim
-// that pointer elements should not work -- they should, and `tuple<int*, int>` built in
-// place does work; it is `make_tuple` with a pointer argument that does not.
+// A pack whose element is a pointer. This shape used to be rejected with
+// `IR verifier: function 'main': store type does not match its pointer` because the
+// template-id parser dropped the pointer indirection (`int*` became `int`). The
+// parser now keeps pointer arguments, so this is an executed regression: it exits
+// 42 once `make_tuple`, tuple access and pointer element typing agree.
 int main() {
     int value = 41;
     int* p = &value;

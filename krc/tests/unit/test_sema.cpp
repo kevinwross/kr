@@ -194,6 +194,13 @@ TEST_CASE("Sema accepts _Atomic on KR32 and rejects it where atomics are unavail
     CHECK_FALSE(analyze("int * _Atomic pointer;\n").had_errors);
     CHECK_FALSE(analyze("_Atomic int *pointer;\n").had_errors);
     CHECK_FALSE(analyze("struct Cell { _Atomic int value; };\n").had_errors);
+    // 8-byte integers use the runtime lock path, and 4/8-byte floats are
+    // represented as bit patterns on that path (4-byte float stays lock-free).
+    CHECK_FALSE(analyze("_Atomic long long value;\n").had_errors);
+    CHECK_FALSE(analyze("_Atomic unsigned long long value;\n").had_errors);
+    CHECK_FALSE(analyze("_Atomic float value;\n").had_errors);
+    CHECK_FALSE(analyze("_Atomic double value;\n").had_errors);
+    CHECK_FALSE(analyze("_Atomic long double value;\n").had_errors);
 
     // Atomics are a KR32 capability; the other profiles keep rejecting them.
     CHECK(analyze("_Atomic int value;\n", krc::target::TargetId::Kr232).had_errors);
@@ -202,11 +209,12 @@ TEST_CASE("Sema accepts _Atomic on KR32 and rejects it where atomics are unavail
                   krc::target::TargetId::Kr232)
               .had_errors);
 
-    // Only a 1-, 2- or 4-byte integer or pointer pointee is representable.
-    CHECK(analyze("_Atomic long long value;\n").had_errors);
-    CHECK(analyze("_Atomic double value;\n").had_errors);
+    // Aggregate atomic objects, and bitwise fetches on floating types, are
+    // rejected with a clear diagnostic.
     CHECK(analyze("struct S { int x; }; _Atomic struct S value;\n").had_errors);
-    CHECK(analyze("int f(long long *p) { return __atomic_load_n(p, 0); }\n").had_errors);
+    CHECK(analyze("int f(double *p) { return __atomic_fetch_and(p, 1, 0); }\n").had_errors);
+    CHECK_FALSE(
+        analyze("int f(long long *p) { return __atomic_load_n(p, 0); }\n").had_errors);
 }
 
 TEST_CASE("Sema types the atomic and target builtins") {
@@ -245,6 +253,70 @@ int f(int *p, int *q) {
 }
 )SRC");
     CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Sema types wide and floating atomic builtins") {
+    const auto result = analyze(R"SRC(
+_Static_assert(!__atomic_always_lock_free(sizeof(long long), 0), "64-bit is locked");
+_Static_assert(__atomic_always_lock_free(sizeof(int), 0), "int is lock-free");
+int f(long long *p, double *dp, float *fp) {
+    long long lr = __atomic_load_n(p, 0);
+    __atomic_store_n(p, lr, 0);
+    lr = __atomic_exchange_n(p, 7, 0);
+    lr = __atomic_fetch_add(p, 1, 0);
+    lr = __atomic_add_fetch(p, 1, 0);
+    lr = __atomic_fetch_and(p, 3, 0);
+    lr = __atomic_fetch_nand(p, 3, 0);
+    long long lvalue = 0, lsource = 0, ldestination = 0;
+    __atomic_load(p, &ldestination, 0);
+    __atomic_store(p, &lsource, 0);
+    __atomic_exchange(p, &lsource, &ldestination, 0);
+    if (__atomic_compare_exchange_n(p, &lvalue, 2, 0, 0, 0)) lr = 1;
+    if (__atomic_compare_exchange(p, &lvalue, &lsource, 0, 0, 0)) lr = 1;
+    double dr = __atomic_load_n(dp, 0);
+    __atomic_store_n(dp, dr, 0);
+    dr = __atomic_exchange_n(dp, 2.5, 0);
+    dr = __atomic_fetch_add(dp, 1.5, 0);
+    dr = __atomic_sub_fetch(dp, 0.5, 0);
+    double dvalue = 0.0, dsource = 0.0, ddestination = 0.0;
+    __atomic_load(dp, &ddestination, 0);
+    __atomic_store(dp, &dsource, 0);
+    __atomic_exchange(dp, &dsource, &ddestination, 0);
+    if (__atomic_compare_exchange_n(dp, &dvalue, 3.5, 0, 0, 0)) dr = 1.0;
+    float fr = __atomic_load_n(fp, 0);
+    __atomic_store_n(fp, fr, 0);
+    fr = __atomic_exchange_n(fp, 1.5f, 0);
+    fr = __atomic_fetch_add(fp, 0.5f, 0);
+    float fvalue = 0.0f;
+    if (__atomic_compare_exchange_n(fp, &fvalue, 2.5f, 0, 0, 0)) fr = 1.0f;
+    return (int)(lr + dr + fr);
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Template arguments bind pointer types") {
+    const auto result = analyze_cpp(R"SRC(
+template <typename T> struct Box { T value; };
+Box<int*> pointer_box;
+Box<int> int_box;
+template <typename T> struct Wrap { Box<T*> inner; };
+Wrap<int> wrapped;
+typedef int* intptr;
+Box<intptr> typedef_box;
+int use() {
+    int value = 0;
+    pointer_box.value = &value;
+    wrapped.inner.value = &value;
+    typedef_box.value = &value;
+    return *pointer_box.value + *wrapped.inner.value + *typedef_box.value;
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+    // If `int*` bound as `int`, dereferencing the member would not typecheck.
+    CHECK(analyze_cpp("template <typename T> struct Box { T value; }; "
+                      "Box<int> box; int use() { return *box.value; }\n")
+              .had_errors);
 }
 
 TEST_CASE("Sema rejects malformed atomic and syscall builtins") {

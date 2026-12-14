@@ -262,9 +262,16 @@ bool Sema::is_supported_atomic_type(const Type& type) const {
     case TypeKind::Short:
     case TypeKind::Int:
     case TypeKind::Long:
+    case TypeKind::LongLong:
     case TypeKind::Enum: {
         const auto bytes = size_of(type);
-        return bytes == 1 || bytes == 2 || bytes == 4;
+        return bytes == 1 || bytes == 2 || bytes == 4 || bytes == 8;
+    }
+    case TypeKind::Float:
+    case TypeKind::Double:
+    case TypeKind::LongDouble: {
+        const auto bytes = size_of(type);
+        return bytes == 4 || bytes == 8;
     }
     default:
         return false;
@@ -813,7 +820,8 @@ TypePtr Sema::base_type_from_specifiers(const AstNode& specifiers, bool& is_type
     }
     if (is_atomic && base && !is_supported_atomic_type(*base)) {
         error(specifiers.location,
-              "'_Atomic' requires a 1-, 2- or 4-byte integer or pointer type; '" +
+              "'_Atomic' requires a 1-, 2-, 4- or 8-byte integer, a 4- or 8-byte "
+              "floating type, or a pointer; '" +
                   type_name(*base) + "' is not supported");
     }
     if (is_const || is_volatile || is_atomic) {
@@ -1433,7 +1441,8 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
                                              std::string(profile_.name) + "'");
                 } else if (type && !is_supported_atomic_type(*type)) {
                     error(node.location,
-                          "'_Atomic' requires a 1-, 2- or 4-byte integer or pointer type");
+                          "'_Atomic' requires a 1-, 2-, 4- or 8-byte integer, a 4- or "
+                          "8-byte floating type, or a pointer");
                 } else {
                     type = qualify(std::move(type), false, false, true);
                 }
@@ -2133,11 +2142,47 @@ TypePtr Sema::instantiate_class_template(const std::string& tag,
         }
         argument_types.push_back(bound);
         if (const auto existing = bindings.find(parameter); existing != bindings.end()) {
-            if (existing->second != bound) {
+            // A parameter can be deduced from more than one position; the two
+            // types come from separate declarators, so compare structurally
+            // rather than by TypePtr identity.
+            if (!same_declared_type(existing->second, bound)) {
                 return nullptr;
             }
         } else {
             bindings.emplace(parameter, bound);
+        }
+    }
+
+    // A full specialization records no parameters, so the loop above records no
+    // argument types either. Deduction from an instance such as atomic<bool>
+    // needs them just like a primary instance does: recover the types from the
+    // specialization's spelled arguments. Value and nested-template spellings
+    // are left unrecorded rather than guessed.
+    if (pattern_info.parameters.empty() && !arguments.empty()) {
+        std::vector<TypePtr> spelled_types;
+        bool all_types = true;
+        for (const auto& argument : arguments) {
+            long long numeric = 0;
+            if (argument.empty() || parse_integer_text(argument, numeric) ||
+                argument == "true" || argument == "false" || argument == "nullptr" ||
+                argument.find('<') != std::string::npos ||
+                argument.find('>') != std::string::npos ||
+                argument.find(',') != std::string::npos ||
+                argument.find('\'') != std::string::npos ||
+                argument.find('"') != std::string::npos ||
+                argument.find('.') != std::string::npos) {
+                all_types = false;
+                break;
+            }
+            auto type = template_argument_type(argument);
+            if (!type) {
+                all_types = false;
+                break;
+            }
+            spelled_types.push_back(std::move(type));
+        }
+        if (all_types) {
+            argument_types = std::move(spelled_types);
         }
     }
 
@@ -2376,27 +2421,74 @@ TypePtr Sema::template_argument_type(const std::string& spelling) const {
     if (spelling.find("...") != std::string::npos) {
         return nullptr;
     }
-    // The spelling is turned back into specifier labels so the one place that
-    // maps labels to types stays authoritative.
-    auto specifiers = make_ast(AstKind::DeclSpecifiers, SourceLocation{});
+    // The parser records a template argument as the spellings of its tokens joined
+    // by spaces, so `Box<int*>` reaches here as `int *`. Split the pointer,
+    // reference and qualifier tokens out before handing the base spelling to
+    // `type_from_specifiers`; otherwise the `*` was dropped into a specifier label
+    // and every `Box<int*>` instance was really `Box<int>`.
+    std::vector<std::string> tokens;
     std::string word;
-    for (const auto character : spelling) {
-        if (character == ' ') {
-            if (!word.empty()) {
-                specifiers->labels.push_back(word);
-                word.clear();
+    const auto flush = [&]() {
+        if (!word.empty()) {
+            tokens.push_back(word);
+            word.clear();
+        }
+    };
+    for (std::size_t index = 0; index < spelling.size(); ++index) {
+        const char character = spelling[index];
+        if (character == ' ' || character == '\t') {
+            flush();
+            continue;
+        }
+        if (character == '*' || character == '&') {
+            flush();
+            if (character == '&' && index + 1 < spelling.size() &&
+                spelling[index + 1] == '&') {
+                tokens.emplace_back("&&");
+                ++index;
+            } else {
+                tokens.emplace_back(1, character);
             }
             continue;
         }
         word += character;
     }
-    if (!word.empty()) {
-        specifiers->labels.push_back(word);
-    }
-    if (specifiers->labels.empty()) {
+    flush();
+    if (tokens.empty()) {
         return nullptr;
     }
-    return const_cast<Sema*>(this)->type_from_specifiers(*specifiers);
+    std::vector<std::string> base_tokens;
+    std::size_t position = 0;
+    while (position < tokens.size() && tokens[position] != "*" && tokens[position] != "&" &&
+           tokens[position] != "&&") {
+        base_tokens.push_back(tokens[position]);
+        ++position;
+    }
+    if (base_tokens.empty()) {
+        return nullptr;
+    }
+    auto specifiers = make_ast(AstKind::DeclSpecifiers, SourceLocation{});
+    specifiers->labels = std::move(base_tokens);
+    auto type = const_cast<Sema*>(this)->type_from_specifiers(*specifiers);
+    if (!type) {
+        return nullptr;
+    }
+    for (; position < tokens.size(); ++position) {
+        const auto& token = tokens[position];
+        if (token == "*") {
+            type = pointer_to(std::move(type));
+        } else if (token == "&" || token == "&&") {
+            auto reference = std::make_shared<Type>(*pointer_to(std::move(type)));
+            reference->is_reference = true;
+            reference->is_rvalue_reference = token == "&&";
+            type = std::move(reference);
+        } else if (token == "const" || token == "volatile") {
+            type = qualify(type, token == "const", token == "volatile");
+        } else {
+            return nullptr;
+        }
+    }
+    return type;
 }
 
 TypePtr Sema::type_of_name(const AstNode& node) {
@@ -2754,10 +2846,12 @@ std::string Sema::instantiate_template_call(
                 return {};
             }
         }
-        // A by-value `const T` still deduces T without the qualifier.
+        // A by-value `const T` still deduces T without the qualifier. The same
+        // parameter deduced from two positions can arrive as two separately
+        // built Type objects, so compare them structurally.
         const auto existing = bindings.find(*template_parameter);
         if (existing != bindings.end()) {
-            if (existing->second != bound) {
+            if (!same_declared_type(existing->second, bound)) {
                 return {};
             }
         } else {
@@ -3758,7 +3852,10 @@ TypePtr Sema::analyze_type_name_uncached(const AstNode& type_name) {
                     }
                     return int_type_;
                 case AstKind::IntegerLiteral:
-                    return int_type_;
+                    return std::find(node.labels.begin(), node.labels.end(),
+                                     "bool-literal") != node.labels.end()
+                               ? bool_type_
+                               : int_type_;
                 case AstKind::FloatLiteral:
                     return double_type_;
                 case AstKind::CastExpression:
@@ -4390,8 +4487,8 @@ std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
         if (!is_supported_atomic_type(*element)) {
             error(expression.location, "atomic builtin '" + name +
                                            "' does not support '" + type_name(*element) +
-                                           "'; only 1-, 2- and 4-byte integers and pointers are "
-                                           "supported");
+                                           "'; only 1-, 2-, 4- and 8-byte integers, 4/8-byte "
+                                           "floating types and pointers are supported");
             return nullptr;
         }
         return element;
@@ -4450,6 +4547,16 @@ std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
         }
         const auto element = require_atomic_pointer(0);
         if (!element) {
+            return failure_type();
+        }
+        const bool bitwise = fetch_op == "and" || fetch_op == "or" ||
+                             fetch_op == "xor" || fetch_op == "nand";
+        if (bitwise && (element->kind == TypeKind::Float ||
+                        element->kind == TypeKind::Double ||
+                        element->kind == TypeKind::LongDouble)) {
+            error(expression.location, "atomic bitwise builtin '" + name +
+                                           "' requires an integer or pointer pointee; '" +
+                                           type_name(*element) + "' is not supported");
             return failure_type();
         }
         const auto target = value_type(element);
@@ -4659,6 +4766,12 @@ std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
 TypePtr Sema::analyze_expression(const AstNode& expression) {
     switch (expression.kind) {
     case AstKind::IntegerLiteral: {
+        if (std::find(expression.labels.begin(), expression.labels.end(),
+                      "bool-literal") != expression.labels.end()) {
+            // C++ true/false keep the literal 1/0 spelling for constant
+            // evaluation but have type bool.
+            return bool_type_;
+        }
         bool is_unsigned = false;
         int long_count = 0;
         for (auto index = expression.text.size(); index > 0; --index) {

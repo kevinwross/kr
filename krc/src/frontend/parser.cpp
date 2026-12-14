@@ -2691,8 +2691,13 @@ std::unique_ptr<AstNode> Parser::parse_primary_expression() {
         }
         if (cxx_mode_ && (token.text == "true" || token.text == "false")) {
             ++position_;
-            return make_ast(AstKind::IntegerLiteral, token.location,
-                            token.text == "true" ? "1" : "0");
+            auto node = make_ast(AstKind::IntegerLiteral, token.location,
+                                 token.text == "true" ? "1" : "0");
+            // The spelling is the literal 1 or 0, but the C++ type is bool;
+            // keeping the label lets Sema and IRGen type it as bool without
+            // changing the constant-evaluation path.
+            node->labels.push_back("bool-literal");
+            return node;
         }
         if (token.text == "_Generic") {
             return parse_generic_selection();

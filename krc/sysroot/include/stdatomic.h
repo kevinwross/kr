@@ -10,13 +10,13 @@
  *
  * The compiler's __atomic_* builtins are the implementation: every operation
  * below names one of them, and all memory orders are accepted and implemented
- * as sequentially consistent (the KR32 backend lowers them with LL/SC and
- * FENCE; FENCE is a no-op on the sequentially consistent VM).
+ * as sequentially consistent (KR32's LL/SC path and FENCE, or the runtime hash
+ * lock for the wide types; FENCE is a no-op on the sequentially consistent VM).
  *
- * Only 1-, 2- and 4-byte integer objects and 4-byte pointers are represented.
- * The 64-bit atomic names expand to declarations Sema diagnoses rather than
- * typedefs the header itself would fail on, and atomic aggregates are absent:
- * KR32's atomic primitive is a single word.
+ * 1-, 2- and 4-byte integer objects, 4-byte pointers and 4-byte floats are
+ * lock-free. 8-byte integers and doubles remain atomic but are lock-based, so
+ * atomic_is_lock_free reports false for them. Atomic aggregates are absent:
+ * only scalar objects have an atomic representation.
  */
 
 #if !defined(__kr32__)
@@ -55,33 +55,31 @@ typedef _Atomic uintptr_t atomic_uintptr_t;
 typedef _Atomic size_t atomic_size_t;
 typedef _Atomic ptrdiff_t atomic_ptrdiff_t;
 
-/* Least-width aliases for the supported 8-, 16- and 32-bit objects. The
-   least64 and intmax variants are 64-bit on KR32 and are intentionally not
-   declared while the atomic primitive is one word. */
+/* Least-width and fast aliases. KR32 is ILP32: the least64 and intmax types
+   are 8 bytes and use the runtime-lock atomic path. */
 typedef _Atomic signed char atomic_int_least8_t;
 typedef _Atomic unsigned char atomic_uint_least8_t;
 typedef _Atomic short atomic_int_least16_t;
 typedef _Atomic unsigned short atomic_uint_least16_t;
 typedef _Atomic int atomic_int_least32_t;
 typedef _Atomic unsigned int atomic_uint_least32_t;
+typedef _Atomic long long atomic_int_least64_t;
+typedef _Atomic unsigned long long atomic_uint_least64_t;
 typedef _Atomic int atomic_int_fast8_t;
 typedef _Atomic unsigned int atomic_uint_fast8_t;
 typedef _Atomic int atomic_int_fast16_t;
 typedef _Atomic unsigned int atomic_uint_fast16_t;
 typedef _Atomic int atomic_int_fast32_t;
 typedef _Atomic unsigned int atomic_uint_fast32_t;
-
-/* 64-bit atomic types are not representable while the atomic primitive is a
-   single word. These are macros rather than typedefs so including the header
-   succeeds and a use expands to a declaration Sema diagnoses clearly. */
-#define atomic_llong _Atomic long long
-#define atomic_ullong _Atomic unsigned long long
-#define atomic_int_least64_t _Atomic long long
-#define atomic_uint_least64_t _Atomic unsigned long long
-#define atomic_int_fast64_t _Atomic long long
-#define atomic_uint_fast64_t _Atomic unsigned long long
-#define atomic_intmax_t _Atomic intmax_t
-#define atomic_uintmax_t _Atomic uintmax_t
+typedef _Atomic long long atomic_int_fast64_t;
+typedef _Atomic unsigned long long atomic_uint_fast64_t;
+typedef _Atomic long long atomic_llong;
+typedef _Atomic unsigned long long atomic_ullong;
+typedef _Atomic intmax_t atomic_intmax_t;
+typedef _Atomic uintmax_t atomic_uintmax_t;
+/* Extension aliases matching the fixed-width names used by C++ <atomic>. */
+typedef _Atomic int64_t atomic_int64_t;
+typedef _Atomic uint64_t atomic_uint64_t;
 
 #define ATOMIC_VAR_INIT(value) (value)
 

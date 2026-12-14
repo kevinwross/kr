@@ -4850,6 +4850,10 @@ TEST_CASE("KR32 lowers atomic intrinsics to LL/SC loops, fences and syscall") {
         {module.constant_int(i32, 44), module.constant_int(i32, 0),
          module.constant_int(i32, 0), module.constant_int(i32, 0)},
         "sys");
+    builder.create_intrinsic(krc::ir::Intrinsic::AtomicLock, types.void_type(),
+                             {pointer}, "lock");
+    builder.create_intrinsic(krc::ir::Intrinsic::AtomicUnlock, types.void_type(),
+                             {pointer}, "unlock");
     auto* sum = builder.create_add(old, cas, "sum");
     auto* sum2 = builder.create_add(ll, sc, "sum2");
     auto* sum3 = builder.create_add(sum, sum2, "sum3");
@@ -4878,10 +4882,14 @@ TEST_CASE("KR32 lowers atomic intrinsics to LL/SC loops, fences and syscall") {
     CHECK(text.find("SC [R0], R1") != std::string::npos);
     CHECK(text.find("FENCE") != std::string::npos);
     CHECK(text.find("SYSCALL #44") != std::string::npos);
+    CHECK(text.find("CALL __krc_atomic_lock") != std::string::npos);
+    CHECK(text.find("CALL __krc_atomic_unlock") != std::string::npos);
     CHECK(text.find("HALT ;") == std::string::npos);
 
     krc::asmkr32::AssemblyResult assembled;
     std::string assemble_error;
+    INFO(text);
+    INFO(assemble_error);
     REQUIRE_MESSAGE(krc::asmkr32::assemble(text, assembled, assemble_error),
                     assemble_error);
     CHECK_FALSE(assembled.text.empty());
@@ -5071,6 +5079,224 @@ int bump(void) {
     CHECK(text.find("atomic.exchange") != std::string::npos);
 }
 
+TEST_CASE("_Atomic long long lowers through the runtime lock with 64-bit operations") {
+    const auto generated = generate(R"SRC(
+_Atomic long long wide;
+long long use(void) {
+    wide = 0x100000000LL;
+    wide += 0x100000001LL;
+    long long old = __atomic_fetch_add(&wide, 2, 0);
+    long long expected = 0x200000002LL;
+    if (!__atomic_compare_exchange_n(&wide, &expected, 7, 0, 5, 5)) return 1;
+    return old + wide;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.lock") != std::string::npos);
+    CHECK(text.find("atomic.unlock") != std::string::npos);
+    CHECK(text.find("load i64") != std::string::npos);
+    CHECK(text.find("store i64") != std::string::npos);
+    // The wide compare-exchange compares under the lock and writes the observed
+    // value through `expected` on the different branch; it does not use the
+    // word-sized atomic.compare_exchange intrinsic.
+    CHECK(text.find("atomic.wide.equal") != std::string::npos);
+    CHECK(text.find("atomic.wide.cas.different") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange") == std::string::npos);
+    CHECK(text.find("atomic.fetch_add") == std::string::npos);
+}
+
+TEST_CASE("_Atomic float stays on the LL/SC path while double uses the runtime lock") {
+    const auto floating = generate(R"SRC(
+_Atomic float value;
+float use(void) {
+    value = 1.5f;
+    value += 0.5f;
+    float expected = 1.0f;
+    if (__atomic_compare_exchange_n(&value, &expected, 3.0f, 0, 0, 0)) return expected;
+    return value;
+}
+)SRC");
+    CHECK_FALSE(floating.had_errors);
+    REQUIRE(floating.module);
+    CHECK(floating.verifier_error.empty());
+    std::ostringstream float_text;
+    krc::ir::print_module(*floating.module, float_text);
+    const auto float_ir = float_text.str();
+    CHECK(float_ir.find("atomic.f32") != std::string::npos);
+    CHECK(float_ir.find("atomic.compare_exchange") != std::string::npos);
+    CHECK(float_ir.find("atomic.lock") == std::string::npos);
+    CHECK(float_ir.find("atomic.unlock") == std::string::npos);
+
+    const auto wide = generate(R"SRC(
+_Atomic double value;
+double use(void) {
+    value = 2.5;
+    value += 1.25;
+    double expected = 1.0;
+    if (__atomic_compare_exchange_n(&value, &expected, 3.0, 0, 0, 0)) return expected;
+    return value;
+}
+)SRC");
+    CHECK_FALSE(wide.had_errors);
+    REQUIRE(wide.module);
+    CHECK(wide.verifier_error.empty());
+    std::ostringstream double_text;
+    krc::ir::print_module(*wide.module, double_text);
+    const auto double_ir = double_text.str();
+    CHECK(double_ir.find("atomic.lock") != std::string::npos);
+    CHECK(double_ir.find("atomic.unlock") != std::string::npos);
+    CHECK(double_ir.find("load f64") != std::string::npos);
+    CHECK(double_ir.find("store f64") != std::string::npos);
+    CHECK(double_ir.find("atomic.f64.equal") != std::string::npos);
+    CHECK(double_ir.find("atomic.compare_exchange") == std::string::npos);
+}
+
+TEST_CASE("A template-id pointer argument binds the pointer type") {
+    const auto generated = generate_cxx(R"SRC(
+template <typename T> struct Box { T value; };
+Box<int*> pointer_box;
+Box<int> int_box;
+template <typename T> struct Wrap { Box<T*> inner; };
+Wrap<int> wrapped;
+typedef int* intptr;
+Box<intptr> typedef_box;
+int main() {
+    int value = 0;
+    pointer_box.value = &value;
+    wrapped.inner.value = &value;
+    typedef_box.value = &value;
+    return *pointer_box.value + *wrapped.inner.value + *typedef_box.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("%Box__ptr_int = type {ptr<i32>}") != std::string::npos);
+    CHECK(text.find("%Box__int = type {i32}") != std::string::npos);
+    CHECK(text.find("pointer_box = global %Box__ptr_int") != std::string::npos);
+    CHECK(text.find("int_box = global %Box__int") != std::string::npos);
+    CHECK(text.find("wrapped = global %Wrap__int") != std::string::npos);
+    CHECK(text.find("typedef_box = global %Box__ptr_int") != std::string::npos);
+}
+
+TEST_CASE("Atomic access follows call and reference results") {
+    const auto generated = generate_cxx(R"SRC(
+_Atomic int global_value = 0;
+_Atomic int *global_pointer(void) { return &global_value; }
+_Atomic int &global_reference(void) { return global_value; }
+struct Holder {
+    _Atomic int value;
+    _Atomic int &ref(void) { return value; }
+    _Atomic int *ptr(void) { return &value; }
+};
+int main() {
+    global_reference() = 1;
+    global_reference()++;
+    *global_pointer() = 2;
+    Holder holder;
+    holder.value = 0;
+    holder.ref() = 3;
+    holder.ref()++;
+    *holder.ptr() = 4;
+    int result = holder.ref();
+    return result + global_reference();
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("atomic.fetch_add") != std::string::npos);
+    CHECK(text.find("atomic.store") != std::string::npos);
+    // The pointer returned by a call is dereferenced atomically, and the
+    // reference-returning calls read their referent atomically.
+    CHECK(text.find("atomic.load") != std::string::npos);
+}
+
+TEST_CASE("A lock-free query on a local atomic object folds from the emitted size") {
+    const auto generated = generate(R"SRC(
+int use(void) {
+    _Atomic long long wide = 0;
+    _Atomic int narrow = 0;
+    if (__atomic_is_lock_free(sizeof(wide), 0)) return 1;
+    if (__atomic_is_lock_free(sizeof(*(&wide)), &wide)) return 2;
+    if (__atomic_is_lock_free(sizeof(narrow), 0)) return 3;
+    return __atomic_always_lock_free(sizeof(narrow), 0) ? 42 : 4;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // 64-bit is lock-based (false), 32-bit is lock-free (true); the final
+    // always-lock-free query selects 42 for the 4-byte int.
+    CHECK(text.find("br i1 0, label %if.then") != std::string::npos);
+    CHECK(text.find("br i1 1, label %if.then.2") != std::string::npos);
+    CHECK(text.find("i32 42") != std::string::npos);
+}
+
+TEST_CASE("A repeated template parameter deduces to the same structural type") {
+    const auto generated = generate_cxx(R"SRC(
+template <typename T> struct Box { T value; };
+template <typename T> void fill(Box<T>* box, T value) { box->value = value; }
+long long use() {
+    Box<long long> box;
+    long long value = 0x100000001LL;
+    fill(&box, value);
+    return box.value;
+}
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Both T occurrences are long long, reached through separately built Type
+    // objects; the call must target the llong instance, not the int stub.
+    CHECK(text.find("define void @fill__llong") != std::string::npos);
+    CHECK(text.find("call void @fill__llong(ptr<%Box__llong>") != std::string::npos);
+    CHECK(text.find("bitcast ptr<%Box__llong> to ptr<%Box__int>") == std::string::npos);
+    CHECK(text.find("trunc i64") == std::string::npos);
+}
+
+TEST_CASE("A full specialization records its argument types for deduction") {
+    const auto generated = generate_cxx(R"SRC(
+template <typename T> struct Box { T value; };
+template <> struct Box<bool> { bool value; };
+template <> struct Box<float> { float value; };
+template <typename T> void fill(Box<T>* box, T value) { box->value = value; }
+bool use_bool() { Box<bool> box; fill(&box, true); return box.value; }
+float use_float() { Box<float> box; fill(&box, 1.5f); return box.value; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // A full specialization has no parameter list to record arguments from;
+    // deduction from Box<bool>* and Box<float>* must still bind T correctly.
+    CHECK(text.find("define void @fill__bool") != std::string::npos);
+    CHECK(text.find("define void @fill__float") != std::string::npos);
+    CHECK(text.find("call void @fill__bool(ptr<%Box__bool>") != std::string::npos);
+    CHECK(text.find("call void @fill__float(ptr<%Box__float>") != std::string::npos);
+    CHECK(text.find("bitcast ptr<%Box__bool> to ptr<%Box__int>") == std::string::npos);
+    CHECK(text.find("bitcast ptr<%Box__float> to ptr<%Box__int>") == std::string::npos);
+}
+
 TEST_CASE("The shipped <atomic> header lowers std::atomic operations to atomic IR") {
     // The header defines the standard aliases as typedefs and the one bool
     // specialization; every operation must lower to the atomic intrinsics, and
@@ -5131,10 +5357,10 @@ int use() {
 }
 
 TEST_CASE("An atomic pointer typedef instance lowers load, store, exchange, CAS and fetch_add") {
-    // krc drops pointer indirection from a template-id (`atomic<int*>` binds T
-    // to int), so pointer atomics are reached through a pointer typedef. The
-    // generic template then instantiates with a pointer value type, which the
-    // builtins accept; fetch_add's integer delta is scaled as a pointer step.
+    // A pointer typedef names the same pointer instance as the direct
+    // std::atomic<int*> spelling: the primary template instantiates with a
+    // pointer value type, which the builtins accept; fetch_add's integer delta
+    // is scaled as a pointer step.
     const auto generated = generate_cxx_with_sysroot(R"SRC(
 #include <atomic>
 typedef int* intptr;
@@ -5260,20 +5486,10 @@ int use() {
     CHECK(thread_first.verifier_error.empty());
 }
 
-TEST_CASE("The shipped <atomic> header rejects 64-bit and aggregate value types") {
-    // 64-bit types name an instantiation the builtins do not support; a
-    // typedef alias for one is absent from the header for the same reason. An
-    // aggregate is not a supported atomic scalar either.
-    const auto wide = generate_cxx_with_sysroot(R"SRC(
-#include <atomic>
-int use() {
-    std::atomic<long long> value(0);
-    return (int)value.load();
-}
-)SRC",
-                                                 krc::target::TargetId::Kr32);
-    CHECK(wide.had_errors);
-
+TEST_CASE("The shipped <atomic> header rejects an aggregate value type") {
+    // An aggregate is not a supported atomic scalar (only 1/2/4/8-byte
+    // integers, 4-byte pointers and float/double are); the builtin diagnoses it
+    // when the class is instantiated.
     const auto aggregate = generate_cxx_with_sysroot(R"SRC(
 #include <atomic>
 struct Pair {
@@ -5287,4 +5503,304 @@ int use() {
 )SRC",
                                                       krc::target::TargetId::Kr32);
     CHECK(aggregate.had_errors);
+}
+
+TEST_CASE("64-bit std::atomic values lower through the runtime lock and 64-bit operations") {
+    // An 8-byte integer has no KR32 word LL/SC pair: every operation is
+    // bracketed by the runtime lock around ordinary i64 loads, stores and
+    // arithmetic, and the compare-exchange writes the observed value back
+    // through expected on mismatch.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+long long use_wide() {
+    std::atomic<long long> wide(0xFFFFFFFFLL);
+    long long old = wide.load();
+    wide.store(0x100000000LL);
+    old += wide.exchange(0x200000001LL);
+    long long expected = 0x200000001LL;
+    if (!wide.compare_exchange_strong(expected, 0x300000002LL)) {
+        expected = 0;
+    }
+    old += wide.fetch_add(1LL);
+    old += wide.fetch_sub(1LL);
+    old += wide.fetch_and(15LL);
+    old += wide.fetch_or(16LL);
+    old += wide.fetch_xor(3LL);
+    old += wide.is_lock_free() ? 1 : 0;
+    return old + expected;
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // The instance is a distinct 64-bit record.
+    CHECK(text.find("%atomic__llong = type {i64}") != std::string::npos);
+    // Every wide operation is bracketed by the runtime lock around ordinary i64
+    // instructions; the exchange/CAS/fetch family is not an atomic intrinsic.
+    CHECK(text.find("intrinsic void atomic.lock(ptr<i64>") != std::string::npos);
+    CHECK(text.find("intrinsic void atomic.unlock(ptr<i64>") != std::string::npos);
+    CHECK(text.find("load i64") != std::string::npos);
+    CHECK(text.find("store i64") != std::string::npos);
+    CHECK(text.find("add i64") != std::string::npos);
+    CHECK(text.find("sub i64") != std::string::npos);
+    CHECK(text.find("and i64") != std::string::npos);
+    CHECK(text.find("or i64") != std::string::npos);
+    CHECK(text.find("xor i64") != std::string::npos);
+    // The compare-exchange compares two i64 values and writes the observed one
+    // back through expected on the different path.
+    CHECK(text.find("icmp eq i64") != std::string::npos);
+    CHECK(text.find("store i64 %atomic.wide.old, %expected") != std::string::npos);
+    // The user function reaches the 64-bit instance's members.
+    CHECK(text.find("call i64 @atomic__llong_load") != std::string::npos);
+    CHECK(text.find("call void @atomic__llong_store") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_exchange") != std::string::npos);
+    CHECK(text.find("call i1 @atomic__llong_compare_exchange_strong") !=
+          std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_fetch_add") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_fetch_sub") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_fetch_and") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_fetch_or") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_fetch_xor") != std::string::npos);
+    // An 8-byte atomic is lock-based, not lock-free.
+    const auto lock_free = text.find("define weak i1 @atomic__llong_is_lock_free");
+    REQUIRE(lock_free != std::string::npos);
+    const auto lock_free_end = text.find("\n}", lock_free);
+    REQUIRE(lock_free_end != std::string::npos);
+    CHECK(text.substr(lock_free, lock_free_end - lock_free).find("ret i1 0") !=
+          std::string::npos);
+}
+
+TEST_CASE("The standard 64-bit atomic aliases name the 64-bit instances") {
+    // int64_t and intmax_t are long long on KR32, and uint64_t and uintmax_t
+    // are unsigned long long, so each pair shares the llong or ullong instance.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+long long aliases() {
+    std::atomic_llong a(5LL);
+    std::atomic_ullong b(6ULL);
+    std::atomic_int64_t c(7LL);
+    std::atomic_uint64_t d(8ULL);
+    std::atomic_intmax_t e(9LL);
+    std::atomic_uintmax_t f(10ULL);
+    return a.load() + (long long)b.load() + c.load() + (long long)d.load() +
+           e.load() + (long long)f.load();
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("%atomic__llong = type {i64}") != std::string::npos);
+    CHECK(text.find("%atomic__ullong = type {i64}") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__llong_load") != std::string::npos);
+    CHECK(text.find("call i64 @atomic__ullong_load") != std::string::npos);
+    // No separately named fixed-width instance was created.
+    CHECK(text.find("atomic__int64") == std::string::npos);
+    CHECK(text.find("atomic__uint64") == std::string::npos);
+    CHECK(text.find("atomic__intmax") == std::string::npos);
+    CHECK(text.find("atomic__uintmax") == std::string::npos);
+}
+
+TEST_CASE("Direct std::atomic<int*> instances lower to pointer atomics") {
+    // The parser keeps the pointer indirection in the template argument:
+    // atomic<int*> is a distinct instance from atomic<int>, and no pointer
+    // typedef is needed. fetch_add scales its integer delta by sizeof(int).
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+int* use_pointer(int* value, int** observed) {
+    std::atomic<int*> slot(value);
+    int* old = slot.exchange(value);
+    int* expected = 0;
+    bool exchanged = slot.compare_exchange_strong(expected, value);
+    if (exchanged) {
+        *observed = old;
+    }
+    int* advanced = slot.fetch_add(1);
+    int* loaded = slot.load();
+    slot.store(loaded);
+    return loaded == 0 ? expected : advanced;
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("%atomic__ptr_int = type {ptr<i32>}") != std::string::npos);
+    CHECK(text.find("%atomic__int = type {i32}") != std::string::npos);
+    CHECK(text.find("define ptr<i32> @use_pointer(ptr<i32> %value, ptr<ptr<i32>> %observed)") !=
+          std::string::npos);
+    CHECK(text.find("atomic.load(ptr<ptr<i32>>") != std::string::npos);
+    CHECK(text.find("atomic.store(ptr<ptr<i32>>") != std::string::npos);
+    CHECK(text.find("atomic.exchange(ptr<ptr<i32>>") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange(ptr<ptr<i32>>") != std::string::npos);
+    CHECK(text.find("atomic.fetch_add(ptr<ptr<i32>>") != std::string::npos);
+}
+
+TEST_CASE("std::atomic<float> and std::atomic<double> use the floating specializations") {
+    // float stays on the lock-free word path via an i32 bitcast; double uses
+    // the runtime lock around f64 operations. Both convert to and from their
+    // own type and carry a floating fetch_add/fetch_sub; bitwise fetch is not
+    // part of the specialization.
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+float use_small() {
+    std::atomic<float> small(0.5f);
+    float a = small;
+    float loaded = small.load();
+    small.store(1.25f);
+    float old = small.exchange(2.5f);
+    float expected = 1.0f;
+    if (!small.compare_exchange_strong(expected, 3.5f)) {
+        expected = 0.5f;
+    }
+    old += small.fetch_add(0.25f);
+    old += small.fetch_sub(0.125f);
+    old += small.is_lock_free() ? 1.0f : 0.0f;
+    return old + expected + a + loaded;
+}
+double use_wide() {
+    std::atomic<double> wide(1.5);
+    double a = wide;
+    double loaded = wide.load();
+    wide.store(2.25);
+    double old = wide.exchange(3.75);
+    double expected = 1.0;
+    if (!wide.compare_exchange_strong(expected, 4.5)) {
+        expected = 0.5;
+    }
+    old += wide.fetch_add(0.5);
+    old += wide.fetch_sub(0.25);
+    old += wide.is_lock_free() ? 1.0 : 0.0;
+    return old + expected + a + loaded;
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("%atomic__float = type {f32}") != std::string::npos);
+    CHECK(text.find("%atomic__double = type {f64}") != std::string::npos);
+    // float: an i32 bitcast load/store and a CAS loop for exchange/fetch, with
+    // f32 arithmetic.
+    CHECK(text.find("atomic.load(ptr<i32>") != std::string::npos);
+    CHECK(text.find("atomic.store(ptr<i32>") != std::string::npos);
+    CHECK(text.find("atomic.compare_exchange(ptr<i32>") != std::string::npos);
+    CHECK(text.find("fadd f32") != std::string::npos);
+    CHECK(text.find("fsub f32") != std::string::npos);
+    // double: the runtime lock around f64 load/store/arithmetic, and a CAS that
+    // compares the 64-bit patterns.
+    CHECK(text.find("intrinsic void atomic.lock(ptr<f64>") != std::string::npos);
+    CHECK(text.find("intrinsic void atomic.unlock(ptr<f64>") != std::string::npos);
+    CHECK(text.find("load f64") != std::string::npos);
+    CHECK(text.find("store f64") != std::string::npos);
+    CHECK(text.find("fadd f64") != std::string::npos);
+    CHECK(text.find("fsub f64") != std::string::npos);
+    CHECK(text.find("icmp eq i64") != std::string::npos);
+    // The user functions reach the specialization members and their conversion
+    // operators.
+    CHECK(text.find("call f32 @atomic__float_load") != std::string::npos);
+    CHECK(text.find("call f64 @atomic__double_load") != std::string::npos);
+    CHECK(text.find("call f32 @atomic__float_fetch_add") != std::string::npos);
+    CHECK(text.find("call f64 @atomic__double_fetch_add") != std::string::npos);
+    CHECK(text.find("call f32 @atomic__float_op_float") != std::string::npos);
+    CHECK(text.find("call f64 @atomic__double_op_double") != std::string::npos);
+    // is_lock_free: the 4-byte float is lock-free, the 8-byte double is not.
+    const auto float_lock_free =
+        text.find("define weak i1 @atomic__float_is_lock_free");
+    REQUIRE(float_lock_free != std::string::npos);
+    const auto float_lock_free_end = text.find("\n}", float_lock_free);
+    REQUIRE(float_lock_free_end != std::string::npos);
+    CHECK(text.substr(float_lock_free, float_lock_free_end - float_lock_free)
+              .find("ret i1 1") != std::string::npos);
+    const auto double_lock_free =
+        text.find("define weak i1 @atomic__double_is_lock_free");
+    REQUIRE(double_lock_free != std::string::npos);
+    const auto double_lock_free_end = text.find("\n}", double_lock_free);
+    REQUIRE(double_lock_free_end != std::string::npos);
+    CHECK(text.substr(double_lock_free, double_lock_free_end - double_lock_free)
+              .find("ret i1 0") != std::string::npos);
+}
+TEST_CASE("atomic_init initializes each atomic instance through its own type") {
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+long long initialize() {
+    std::atomic<bool> flag;
+    std::atomic_init(&flag, true);
+    std::atomic<short> small;
+    std::atomic_init(&small, (short)5);
+    std::atomic<int> plain;
+    std::atomic_init(&plain, 7);
+    std::atomic<long long> wide;
+    std::atomic_init(&wide, 0x100000001LL);
+    std::atomic<unsigned long long> uwide;
+    std::atomic_init(&uwide, 0xFFFFFFFF00000000ULL);
+    std::atomic<float> f;
+    std::atomic_init(&f, 1.5f);
+    std::atomic<double> d;
+    std::atomic_init(&d, 2.5);
+    int target = 0;
+    std::atomic<int*> pointer;
+    std::atomic_init(&pointer, &target);
+    return (flag.load() ? 1LL : 0LL) + (long long)small.load() +
+           (long long)plain.load() + wide.load() + (long long)uwide.load() +
+           (long long)f.load() + (long long)d.load() +
+           (pointer.load() == &target ? 1LL : 0LL);
+}
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // The instance is chosen by the object's own type: the all-int pattern is
+    // used only for atomic<int>, and every other type reaches its own
+    // atomic_init instance with the matching pointer and value types. A
+    // deduction fallback would instead bitcast the object to atomic<int> and
+    // narrow the value.
+    CHECK(text.find("call void @atomic_init(ptr<%atomic__int> %plain.addr, i32 7)") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_init__bool(ptr<%atomic__bool> %flag.addr, i1 1)") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_init__short(ptr<%atomic__short> %small.addr") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_init__llong(ptr<%atomic__llong> %wide.addr, i64 ") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_init__ullong(ptr<%atomic__ullong> %uwide.addr, i64 ") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_init__float(ptr<%atomic__float> %f.addr, f32 1.5)") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_init__double(ptr<%atomic__double> %d.addr, f64 2.5)") !=
+          std::string::npos);
+    CHECK(text.find("call void @atomic_init__ptr_int(ptr<%atomic__ptr_int> %pointer.addr, ptr<i32> %target.addr)") !=
+          std::string::npos);
+    CHECK(text.find("to ptr<%atomic__int>") == std::string::npos);
+    // The instantiations carry the pointer and value types of their own T.
+    CHECK(text.find("define void @atomic_init__bool(ptr<%atomic__bool> %object, i1 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define void @atomic_init__llong(ptr<%atomic__llong> %object, i64 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define void @atomic_init__float(ptr<%atomic__float> %object, f32 %desired)") !=
+          std::string::npos);
+    CHECK(text.find("define void @atomic_init__ptr_int(ptr<%atomic__ptr_int> %object, ptr<i32> %desired)") !=
+          std::string::npos);
 }
