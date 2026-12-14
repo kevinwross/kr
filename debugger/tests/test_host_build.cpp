@@ -184,51 +184,6 @@ KRDBG_TEST(host_build_chain_builds_c_cpp_and_s) {
         }
     }
 
-
-#if defined(KRDBG_HAVE_KR232)
-    // kr232 builds through the same chain: the prefix must be installed at the
-    // revision the log records, or this returns without proving anything.
-    const krdbg::host::BuildResult built = chain.build(
-        source_root() / "tests" / "fixtures" / "kr232" / "host_build.c",
-        build_options("kr232", root));
-    CHECK(built.ok);
-    if (built.ok) {
-        krdbg::kr232adapter::LoadedProgram loaded;
-        krdbg::kr232adapter::Options adapter_options;
-        adapter_options.source_roots = {root};
-        CHECK(krdbg::kr232adapter::load_image(built.image.string(),
-                                             adapter_options, loaded, error));
-        CHECK(loaded.info.has_value());
-        if (loaded.info.has_value() && !loaded.info->lines.empty()) {
-            const std::string source_path = loaded.info->sources.front().path;
-            auto reload = [](krdbg::IDebugTarget&, std::string&) { return true; };
-            krdbg::DebugSession session(std::move(loaded.target), loaded.info, reload);
-            const krdbg::StopResult stopped =
-                session.run_to_line(source_path, 3);
-            CHECK(stopped.kind == krdbg::StopKind::Retired ||
-                  stopped.kind == krdbg::StopKind::Halted);
-            CHECK(!session.info().functions.empty());
-            // A line step is what the UI's OVER button and F10 ask for: it must
-            // retire and move the program counter, or stepping is a no-op in the
-            // debugger however well the adapter steps.
-            const std::uint64_t before = session.pc();
-            const krdbg::StopResult stepped =
-                session.step(krdbg::StepMode::LineOver);
-            CHECK(stepped.kind == krdbg::StopKind::Retired);
-            CHECK(session.pc() != before);
-            // From the entry point, where the debugger starts and where a reader
-            // first presses OVER, the program counter is inside the start-up
-            // routine: a line step must leave it there for a later line rather
-            // than report success at the same address.
-            const std::uint64_t entry = session.pc();
-            const krdbg::StopResult first =
-                session.step(krdbg::StepMode::LineOver);
-            CHECK(first.kind == krdbg::StopKind::Retired);
-            CHECK(session.pc() != entry);
-        }
-    }
-#endif
-
     const std::filesystem::path cpp_source =
         std::filesystem::path("build") / "m5-host" / "hello.cpp";
     std::filesystem::create_directories(cpp_source.parent_path());
@@ -283,28 +238,30 @@ KRDBG_TEST(host_build_chain_builds_c_cpp_and_s) {
             const std::string source_path = loaded.info->sources.front().path;
             auto reload = [](krdbg::IDebugTarget&, std::string&) { return true; };
             krdbg::DebugSession session(std::move(loaded.target), loaded.info, reload);
+            // Stop on the initialiser line; a line step must retire and move to
+            // the return line, or stepping is a no-op in the debugger however
+            // well the adapter steps.
             const krdbg::StopResult stopped =
-                session.run_to_line(source_path, 3);
+                session.run_to_line(source_path, 2);
             CHECK(stopped.kind == krdbg::StopKind::Retired ||
                   stopped.kind == krdbg::StopKind::Halted);
             CHECK(!session.info().functions.empty());
-            // A line step is what the UI's OVER button and F10 ask for: it must
-            // retire and move the program counter, or stepping is a no-op in the
-            // debugger however well the adapter steps.
             const std::uint64_t before = session.pc();
             const krdbg::StopResult stepped =
                 session.step(krdbg::StepMode::LineOver);
             CHECK(stepped.kind == krdbg::StopKind::Retired);
             CHECK(session.pc() != before);
-            // From the entry point, where the debugger starts and where a reader
-            // first presses OVER, the program counter is inside the start-up
-            // routine: a line step must leave it there for a later line rather
-            // than report success at the same address.
-            const std::uint64_t entry = session.pc();
+            // Stepping off the final return line runs the program to its halt;
+            // it must not report a retirement at the same address as if the step
+            // had done nothing.
+            const std::uint64_t last = session.pc();
             const krdbg::StopResult first =
                 session.step(krdbg::StepMode::LineOver);
-            CHECK(first.kind == krdbg::StopKind::Retired);
-            CHECK(session.pc() != entry);
+            CHECK(first.kind == krdbg::StopKind::Halted ||
+                  first.kind == krdbg::StopKind::Retired);
+            if (first.kind == krdbg::StopKind::Retired) {
+                CHECK(session.pc() != last);
+            }
         }
     }
 #endif

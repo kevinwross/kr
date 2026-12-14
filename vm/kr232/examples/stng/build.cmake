@@ -47,9 +47,11 @@ endif()
 # the multi-file cross-TU rules stay exercised.
 set(units device galaxy game klingon kr232_display kr232_input
           library_computer main quadrant random ship)
-# The runtime pieces stng needs: start-up, system calls, file I/O and stdio,
-# the console package and the text display.
-set(runtime_units crt0 syscall fileio_full libc_full cons display display_call)
+# The runtime pieces stng needs: start-up, file I/O and stdio, the console
+# package and the text display. `fileio_full.s` carries the full runtime's
+# `__krc_memory_request`; adding `syscall.s` as well would duplicate it, and
+# stng's full-runtime path uses none of `syscall.s`'s other symbols.
+set(runtime_units crt0 fileio_full libc_full cons display display_call)
 
 file(MAKE_DIRECTORY "${work}/runtime")
 

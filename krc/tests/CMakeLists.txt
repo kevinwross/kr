@@ -1789,6 +1789,20 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
+        # Full exception fixture on KR216. Before the polymorphic layout fix a
+        # two-byte pointer target used a four-byte vptr offset, so `value.code`
+        # overwrote the saved frame pointer and the unwinder trapped at 0x02B1.
+        add_test(NAME krc_run_kr216_exceptions
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exceptions.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_exceptions
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
         # A non-throwing destructor program whose cleanup pads reference
         # __krc_eh_terminate too; the same collision failed this image.
         add_test(NAME krc_run_kr216_gc_destructor_scopes

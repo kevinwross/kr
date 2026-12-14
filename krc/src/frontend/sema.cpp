@@ -6435,9 +6435,11 @@ std::uint64_t Sema::size_of(const Type& type) const {
             return round_up(maximum, alignment);
         }
         const auto offsets = member_offsets(*type.record);
+        const auto pointer_bytes =
+            static_cast<std::uint64_t>(profile_.pointer_bits / 8);
         std::uint64_t end = type.record->base ? size_of(*type.record->base) : 0;
         if (!type.record->base && type.record->polymorphic) {
-            end = 4;
+            end = pointer_bytes;
         }
         for (std::size_t index = 0; index < type.record->members.size(); ++index) {
             const auto& member = type.record->members[index];
@@ -6459,9 +6461,11 @@ std::vector<std::uint64_t> Sema::member_offsets(const RecordInfo& record) const 
         return offsets;
     }
 
+    const auto pointer_bytes =
+        static_cast<std::uint64_t>(profile_.pointer_bits / 8);
     std::uint64_t offset =
         record.base ? round_up(size_of(*record.base), align_of(*record.base))
-                    : (record.polymorphic ? 4 : 0);
+                    : (record.polymorphic ? pointer_bytes : 0);
     std::uint64_t bit_used = 0;
     std::uint64_t unit_size = 0;
     std::uint64_t unit_start = 0;
@@ -6541,7 +6545,8 @@ std::uint64_t Sema::align_of(const Type& type) const {
         std::uint64_t alignment =
             type.record->base ? align_of(*type.record->base) : 1;
         if (!type.record->base && type.record->polymorphic) {
-            alignment = std::max<std::uint64_t>(alignment, 4);
+            alignment = std::max<std::uint64_t>(
+                alignment, static_cast<std::uint64_t>(profile_.pointer_bits / 8));
         }
         for (const auto& member : type.record->members) {
             if (member.type) {

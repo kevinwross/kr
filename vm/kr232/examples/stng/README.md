@@ -32,7 +32,7 @@ cmake -DKRC=..\krcompiler\build\windows-msvc-debug\host\bin\Debug\krc.exe `
 ```
 
 The script compiles the eleven game units and the runtime pieces `stng` needs
-(`crt0.s`, `syscall.s`, `fileio_full.s`, `libc_full.c`, `cons.c`, `display.c`,
+(`crt0.s`, `fileio_full.s`, `libc_full.c`, `cons.c`, `display.c`,
 `display_call.s`), all with `--target=kr232 --far-calls`, then links:
 
 ```
