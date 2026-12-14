@@ -854,7 +854,6 @@ struct FunctionFrameLayout {
     std::uint32_t eh_scratch_slot = 0;
     std::unordered_map<const ir::Value*, std::uint32_t> registers;
     std::unordered_set<const ir::Value*> debug_home_values;
-    bool r9_base_cache = false;
     // R8..R12 indexed by register-8 (R11 is flags and never set); only the
     // registers set in this mask are callee-saved homes needing a save slot.
     std::array<std::uint32_t, 5> saved_register_slots{};
@@ -1023,25 +1022,6 @@ FunctionFrameLayout layout_function(const ir::Function& function,
         if (reg >= 8 && reg <= 12 && reg != 11) {
             layout.saved_register_mask |= 1u << (reg - 8);
         }
-    }
-    bool calls_malloc = false;
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block->instructions) {
-            if (!is_call_opcode(instruction->opcode) ||
-                instruction->operands.empty()) {
-                continue;
-            }
-            const auto* callee =
-                dynamic_cast<const ir::Function*>(instruction->operands[0]);
-            calls_malloc = calls_malloc ||
-                           (callee != nullptr && callee->name == "malloc");
-        }
-    }
-    if (calls_malloc && (layout.saved_register_mask & (1u << 1)) == 0) {
-        // The allocator left R9 free; keep the fresh-allocation base cache
-        // (and its debug home) without changing the allocated values.
-        layout.r9_base_cache = true;
-        layout.saved_register_mask |= 1u << 1;
     }
     if (has_landing_pad(function)) {
         // The unwinder uses R8/R9 and jumps to the pad with R10; the function
@@ -2984,20 +2964,6 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         // follow it to its operand and skip its spill/reload.
         std::unordered_map<const ir::Instruction*, const ir::Value*> folded_geps;
         std::unordered_set<const ir::Instruction*> folded_casts;
-        const auto fresh_allocation = [](const ir::Value* value) {
-            const auto* at = dynamic_cast<const ir::Instruction*>(value);
-            while (at != nullptr && at->opcode == ir::Opcode::BitCast &&
-                   at->operands.size() == 1) {
-                at = dynamic_cast<const ir::Instruction*>(at->operands[0]);
-            }
-            if (at == nullptr || at->opcode != ir::Opcode::Call ||
-                at->operands.empty()) {
-                return false;
-            }
-            const auto* callee =
-                dynamic_cast<const ir::Function*>(at->operands[0]);
-            return callee != nullptr && callee->name == "malloc";
-        };
         for (const auto& block : function->blocks) {
             for (std::size_t index = 1; index < block->instructions.size(); ++index) {
                 const auto& instruction = block->instructions[index];
@@ -3068,9 +3034,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 folded_geps.emplace(gep, base);
             }
         }
-        const ir::Value* cached_r9_base = nullptr;
         for (const auto& block : function->blocks) {
-            cached_r9_base = nullptr;
             if (skipped_blocks.count(block.get()) != 0) {
                 continue;
             }
@@ -3089,10 +3053,6 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     current_debug_line = instruction->debug.line;
                     out << ".debug_line " << current_debug_file << " "
                         << current_debug_line << "\n";
-                }
-                if (instruction->opcode == ir::Opcode::Call ||
-                    instruction->opcode == ir::Opcode::Invoke) {
-                    cached_r9_base = nullptr;
                 }
                 const auto operand = [&](std::size_t index, unsigned reg) {
                     materialize(index < instruction->operands.size()
@@ -3137,12 +3097,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         const auto* base_instruction =
                             dynamic_cast<const ir::Instruction*>(base_value);
                         if (is_folded &&
-                            (layout.registers.count(base_value) != 0 ||
-                             (layout.r9_base_cache &&
-                              fresh_allocation(base_value)))) {
-                            // The base has a register home, or the free R9 cache
-                            // holds it; the following store names the constant
-                            // offset directly.
+                            layout.registers.count(base_value) != 0) {
+                            // The base has a register home; the following store
+                            // names the constant offset directly.
                             break;
                         } else if (base_instruction != nullptr &&
                                    base_instruction->opcode == ir::Opcode::Alloca) {
@@ -3327,21 +3284,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             const ir::Value* base = folded->second;
                             const auto allocated_base =
                                 layout.registers.find(base);
-                            const bool use_r9_cache =
-                                layout.r9_base_cache &&
-                                fresh_allocation(base);
-                            if (allocated_base != layout.registers.end() ||
-                                use_r9_cache) {
-                                const unsigned base_reg =
-                                    allocated_base != layout.registers.end()
-                                        ? allocated_base->second
-                                        : 9u;
-                                if (use_r9_cache &&
-                                    allocated_base == layout.registers.end() &&
-                                    cached_r9_base != base) {
-                                    materialize(base, 9);
-                                    cached_r9_base = base;
-                                }
+                            if (allocated_base != layout.registers.end()) {
+                                const unsigned base_reg = allocated_base->second;
                                 const ir::Value* value = instruction->operands[0];
                                 std::string source;
                                 if (value != nullptr &&
