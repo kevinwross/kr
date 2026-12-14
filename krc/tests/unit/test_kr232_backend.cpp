@@ -173,7 +173,7 @@ TEST_CASE("KR232 coalesces a store-only SSA local onto the value home") {
     CHECK(emitted.text.find(".debug_var probe status -8 ") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") == std::string::npos);
     // The value's own store writes the home once; the copy is suppressed.
-    CHECK(count_occurrences(emitted.text, "st [r13-8], r6") == 1u);
+    CHECK(count_occurrences(emitted.text, "st [r13-8], r") == 1u);
     CHECK(emitted.text.find("st [r13-12]") == std::string::npos);
     // The record is rewritten, never duplicated.
     CHECK(count_occurrences(emitted.text, ".debug_var probe status ") == 1u);

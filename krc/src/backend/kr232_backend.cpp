@@ -722,6 +722,52 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     for (const auto& [value, reg] : local_kept) {
         allocation.registers.emplace(value, reg);
     }
+    // R4/R5 are caller-saved. Restrict them to functions with no call and no
+    // aggregate copy at all: those are the only lowering sites in this backend
+    // that write R4/R5, and whole-function exclusion is cheaper to prove than a
+    // per-live-range clobber table.
+    bool caller_saved_safe = true;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (is_call_opcode(instruction->opcode) ||
+                instruction->opcode == ir::Opcode::Invoke ||
+                instruction->opcode == ir::Opcode::LandingPad) {
+                caller_saved_safe = false;
+            }
+            if (instruction->opcode == ir::Opcode::Load &&
+                instruction->type != nullptr &&
+                type_bytes(instruction->type) > 4u) {
+                caller_saved_safe = false;
+            }
+            if (instruction->opcode == ir::Opcode::Store &&
+                !instruction->operands.empty() &&
+                instruction->operands[0] != nullptr &&
+                instruction->operands[0]->type != nullptr &&
+                type_bytes(instruction->operands[0]->type) > 4u) {
+                caller_saved_safe = false;
+            }
+            if (instruction->opcode == ir::Opcode::Ret &&
+                function.type != nullptr &&
+                function.type->return_type != nullptr &&
+                type_bytes(function.type->return_type) > 4u) {
+                caller_saved_safe = false;
+            }
+        }
+    }
+    if (caller_saved_safe) {
+        // R5 is deliberately absent: the incoming-stack-argument/aggregate
+        // lowering writes it in paths this whole-function filter does not model.
+        // R2/R3/R4 were verified against string/startrek/far-call guests.
+        RegisterAllocation caller_allocation;
+        if (!allocate_registers(function, {2, 3, 4}, caller_allocation, error)) {
+            return kept;
+        }
+        std::unordered_map<const ir::Value*, std::uint32_t> caller_kept;
+        keep_local_allocations(function, caller_allocation, {}, caller_kept);
+        for (const auto& [value, reg] : caller_kept) {
+            allocation.registers.emplace(value, reg);
+        }
+    }
     for (const auto& [value, reg] : allocation.registers) {
         const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
         if (instruction == nullptr || instruction->type == nullptr ||
