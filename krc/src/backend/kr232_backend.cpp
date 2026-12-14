@@ -749,49 +749,70 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     if (!allocate_registers(function, {8, 9, 10, 12}, allocation, error)) {
         return kept;
     }
-    // R4/R5 are caller-saved. Restrict them to functions with no call and no
-    // aggregate copy at all: those are the only lowering sites in this backend
-    // that write R4/R5, and whole-function exclusion is cheaper to prove than a
-    // per-live-range clobber table.
-    bool caller_saved_safe = true;
+    // Caller-saved colours are block-local and may not cross a call. R4/R5 are
+    // also written by aggregate copies and record returns; reject a live range
+    // that crosses one of those rather than excluding the whole function. R3 is
+    // the second-operand scratch and is not a caller-saved colour.
+    RegisterAllocation caller_allocation;
+    if (!allocate_registers(function, {2, 4, 5}, caller_allocation, error)) {
+        return kept;
+    }
+    std::unordered_map<const ir::Value*, std::uint32_t> caller_kept;
+    keep_local_allocations(function, caller_allocation, {}, caller_kept);
+    std::unordered_map<const ir::Instruction*, std::size_t> caller_position;
+    std::size_t next_caller_position = 0;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
-            if (is_call_opcode(instruction->opcode) ||
-                instruction->opcode == ir::Opcode::Invoke ||
-                instruction->opcode == ir::Opcode::LandingPad) {
-                caller_saved_safe = false;
-            }
-            if (instruction->opcode == ir::Opcode::Load &&
-                instruction->type != nullptr &&
-                type_bytes(instruction->type) > 4u) {
-                caller_saved_safe = false;
-            }
-            if (instruction->opcode == ir::Opcode::Store &&
-                !instruction->operands.empty() &&
-                instruction->operands[0] != nullptr &&
-                instruction->operands[0]->type != nullptr &&
-                type_bytes(instruction->operands[0]->type) > 4u) {
-                caller_saved_safe = false;
-            }
-            if (instruction->opcode == ir::Opcode::Ret &&
-                function.type != nullptr &&
-                function.type->return_type != nullptr &&
-                type_bytes(function.type->return_type) > 4u) {
-                caller_saved_safe = false;
-            }
+            caller_position.emplace(instruction.get(), next_caller_position++);
         }
     }
-    if (caller_saved_safe) {
-        // R5 is deliberately absent: the incoming-stack-argument/aggregate
-        // lowering writes it in paths this whole-function filter does not model.
-        // R2/R3/R4 were verified against string/startrek/far-call guests.
-        RegisterAllocation caller_allocation;
-        if (!allocate_registers(function, {2, 4}, caller_allocation, error)) {
-            return kept;
+    const auto caller_range_is_safe = [&](const ir::Value* value,
+                                          std::uint32_t reg) {
+        const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
+        const auto definition = caller_position.find(instruction);
+        if (instruction == nullptr || definition == caller_position.end()) {
+            return false;
         }
-        std::unordered_map<const ir::Value*, std::uint32_t> caller_kept;
-        keep_local_allocations(function, caller_allocation, {}, caller_kept);
-        for (const auto& [value, reg] : caller_kept) {
+        std::size_t last = definition->second;
+        for (const auto& block : function.blocks) {
+            for (const auto& user : block->instructions) {
+                for (const auto* operand : user->operands) {
+                    if (operand == value) {
+                        const auto at = caller_position.find(user.get());
+                        if (at != caller_position.end() && at->second > last) {
+                            last = at->second;
+                        }
+                    }
+                }
+            }
+        }
+        if (reg != 4 && reg != 5) {
+            return true;
+        }
+        for (const auto& block : function.blocks) {
+            for (const auto& member : block->instructions) {
+                const auto at = caller_position.find(member.get());
+                if (at == caller_position.end() || at->second < definition->second ||
+                    at->second > last) {
+                    continue;
+                }
+                if (member->opcode == ir::Opcode::Load &&
+                    member->type != nullptr && type_bytes(member->type) > 4u) {
+                    return false;
+                }
+                if (member->opcode == ir::Opcode::Store &&
+                    !member->operands.empty() && member->operands[0] != nullptr &&
+                    member->operands[0]->type != nullptr &&
+                    type_bytes(member->operands[0]->type) > 4u) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    for (const auto& [value, reg] : caller_kept) {
+        if (allocation.registers.count(value) == 0 &&
+            caller_range_is_safe(value, reg)) {
             allocation.registers.emplace(value, reg);
         }
     }
@@ -3498,7 +3519,29 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: binary operation without two operands";
                             return std::nullopt;
                         }
-                        operand(0, kValueReg);
+                        // Thread the result only into a callee-saved home. R2/R4/R5
+                        // are also argument registers, and the lowering's fixed
+                        // scratch ordering is not yet modelled tightly enough to
+                        // write a caller-saved home in place.
+                        const auto home = layout.registers.find(instruction.get());
+                        unsigned destination =
+                            home != layout.registers.end() && home->second >= 8
+                                ? home->second
+                                : kValueReg;
+                        // The result may legally share a colour with an operand
+                        // whose last use is this instruction. Threading would
+                        // materialise that operand into the destination and
+                        // destroy the other operand, so fall back to R6 then.
+                        for (const auto* operand_value : instruction->operands) {
+                            const auto operand_home =
+                                layout.registers.find(operand_value);
+                            if (operand_home != layout.registers.end() &&
+                                operand_home->second == destination) {
+                                destination = kValueReg;
+                                break;
+                            }
+                        }
+                        operand(0, destination);
                         operand(1, kSecondReg);
                         const char* op_name = "add";
                         switch (instruction->opcode) {
@@ -3514,8 +3557,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::Opcode::UDiv: op_name = "div"; break;
                             default: op_name = "divs"; break;
                         }
-                        out << "  " << op_name << " r" << kValueReg << ", r" << kSecondReg << "\n";
-                        store_result(instruction.get(), kValueReg);
+                        out << "  " << op_name << " r" << destination << ", r"
+                            << kSecondReg << "\n";
+                        store_result(instruction.get(), destination);
                         break;
                     }
                     case ir::Opcode::URem:
