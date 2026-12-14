@@ -1,7 +1,8 @@
 ; The user-mode side of the kernel interface. The C ABI passes the first four
 ; arguments in R2-R5, so this stub moves them into the registers the kernel
-; reads and leaves the result in R2. R8-R10 are callee-saved in this ABI and the
-; trap saves only {EFP, PC, flags, SP}, so the stub preserves them itself.
+; reads and leaves the result in R2. R9/R10 are callee-saved and R8 is scratch;
+; the trap frame saves R12, but the kernel uses R8-R10, so the stub preserves
+; those itself.
 .globl __kr232_syscall
 .text
 __kr232_syscall:
@@ -23,7 +24,7 @@ __kr232_syscall:
 ; The C library's memcpy/memmove/memset build the block; the kernel validates the
 ; block and both guest ranges against user RAM before it forwards the call, and
 ; the host validates it again before it changes anything. The kernel uses r8-r10,
-; which this ABI treats as callee-saved, so the stub saves them.
+; so the stub saves them; R12 is already saved by the trap frame.
 .globl __krc_memory_request
 __krc_memory_request:
   push r8

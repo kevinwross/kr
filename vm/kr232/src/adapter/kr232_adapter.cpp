@@ -29,9 +29,8 @@ constexpr std::uint32_t kDeviceEnd = 0xFFFF0000u;
 // Register indices the ISA fixes.
 constexpr unsigned kPc = 14;
 constexpr unsigned kSp = 15;
-constexpr unsigned kEfp = 12;
-// The frame chain the ABI builds with ENTER and LEAVE is the FP register; EFP
-// belongs to trap frames, not to calls.
+// The frame chain the ABI builds with ENTER and LEAVE is the FP register. The
+// hardware trap frame lives in kernel memory, not in a register.
 constexpr unsigned kFramePointer = 13;
 constexpr unsigned kFlags = 11;
 
@@ -697,11 +696,6 @@ private:
             } else if (i == kFramePointer) {
                 def.role = RegisterRole::Fp;
                 def.label = "FP";
-            } else if (i == kEfp) {
-                // R12 names the trap frame, not the call chain: the FP role
-                // belongs to R13 alone, because unwind() walks R13.
-                def.role = RegisterRole::Other;
-                def.label = "EFP";
             } else if (i == kFlags) {
                 def.role = RegisterRole::Flags;
                 def.label = "FLAGS";

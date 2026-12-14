@@ -51,7 +51,7 @@ class Machine {
 public:
     static constexpr unsigned kZero = 0;
     static constexpr unsigned kOne = 1;
-    static constexpr unsigned kEfp = 12;
+    static constexpr unsigned kR12 = 12;
     static constexpr unsigned kFp = 13;
     static constexpr unsigned kPc = 14;
     static constexpr unsigned kSp = 15;
@@ -59,6 +59,11 @@ public:
 
     static constexpr std::uint32_t kResetSp = 0x08000000;
     static constexpr std::uint32_t kResetWord = 0x00000100;
+    // The current hardware-trap frame pointer. It lives in kernel RAM just
+    // after the sixteen vectors (0x100-0x13F); the kernel image starts at 0x200.
+    static constexpr std::uint32_t kTrapFrameCell = 0x00000140;
+    // {previous cell, user R12, PC, flags, interrupted SP, padding}.
+    static constexpr std::uint32_t kTrapFrameBytes = 24;
 
     explicit Machine(std::uint32_t ram_bytes = Memory::kRamSize,
                      FileSystemOptions files = {});

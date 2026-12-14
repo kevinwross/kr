@@ -12,7 +12,7 @@ constexpr const char* kConditions[] = {"eq", "ne", "cs", "cc", "mi", "pl", "vs",
 std::string reg(unsigned index) {
     switch (index) {
         case 12:
-            return "efp";
+            return "r12";
         case 13:
             return "fp";
         case 14:

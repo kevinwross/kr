@@ -344,7 +344,6 @@ TEST_CASE(every_vector_executes_with_the_effect_its_form_requires) {
             machine.set_reg(index, 0x2000u + 4u * (index - 2));
         }
         machine.set_reg(7, 0);  // SYS exit
-        machine.set_reg(12, 0x6000);
         machine.set_reg(13, 0x7000);
         machine.set_freg(0, 1.5);
         machine.set_freg(1, 2.5);
@@ -352,10 +351,13 @@ TEST_CASE(every_vector_executes_with_the_effect_its_form_requires) {
         machine.set_freg(3, 0.5);
         (void)machine.memory().write32(0x8000, 0x4000);                    // RET target
         (void)machine.memory().write32(0x7000, 0x00000000);                // saved FP for LEAVE
-        (void)machine.memory().write32(0x6000, 0x00000000);                // IRET: saved EFP
-        (void)machine.memory().write32(0x6004, 0x00004000);                // IRET: PC
-        (void)machine.memory().write32(0x6008, 1u << 6);                   // IRET: flags, K = 1
-        (void)machine.memory().write32(0x600C, 0x00008000);                // IRET: SP
+        (void)machine.memory().write32(0x6000, 0x00000000);                // IRET: previous cell
+        (void)machine.memory().write32(0x6004, 0x00000000);                // IRET: saved R12
+        (void)machine.memory().write32(0x6008, 0x00004000);                // IRET: PC
+        (void)machine.memory().write32(0x600C, 1u << 6);                   // IRET: flags, K = 1
+        (void)machine.memory().write32(0x6010, 0x00008000);                // IRET: SP
+        (void)machine.memory().write32(0x6014, 0x00000000);                // IRET: pad
+        (void)machine.memory().write32(kr232::Machine::kTrapFrameCell, 0x6000);
         std::uint32_t at = 0x1000;
         for (const std::uint8_t byte : vector.bytes) {
             (void)machine.memory().write8(at++, byte);

@@ -176,6 +176,7 @@ void Machine::reset() {
         entry = kResetWord + 4;  // an unloaded machine starts at the vector table
     }
     regs_[kPc] = entry;
+    (void)memory_.write32(kTrapFrameCell, 0);
 }
 
 void Machine::clear_instruction_cache() noexcept {
@@ -219,21 +220,29 @@ unsigned Machine::fetch(std::uint8_t* out, std::uint32_t address) const {
 
 StepResult Machine::enter_trap(unsigned vector) {
     // ISA §11.3. The frame records the flags as they were, so IRET can restore K
-    // and I; a trap taken with K = 0 lands on the kernel stack, never the user's,
-    // and records the interrupted SP for IRET.
+    // and I; a trap taken with K = 0 lands on the kernel stack, never the user's.
+    // The frame pointer is a fixed kernel word, so R12 is an ordinary register,
+    // saved in the frame for IRET.
     const std::uint32_t saved_sp = regs_[kSp];
-    if (!kernel_mode()) {
-        regs_[kSp] = kResetSp;
-    }
-    regs_[kSp] -= 16;
-    if (memory_.write32(regs_[kSp], regs_[kEfp]) != Access::Ok ||
-        memory_.write32(regs_[kSp] + 4, regs_[kPc]) != Access::Ok ||
-        memory_.write32(regs_[kSp] + 8, regs_[kFlags]) != Access::Ok ||
-        memory_.write32(regs_[kSp] + 12, saved_sp) != Access::Ok) {
+    std::uint32_t previous_frame = 0;
+    if (memory_.read32(kTrapFrameCell, previous_frame) != Access::Ok) {
         halted_ = true;
         return StepResult{Stop::Halted, 0, 0, false};
     }
-    regs_[kEfp] = regs_[kSp];
+    if (!kernel_mode()) {
+        regs_[kSp] = kResetSp;
+    }
+    regs_[kSp] -= kTrapFrameBytes;
+    if (memory_.write32(regs_[kSp], previous_frame) != Access::Ok ||
+        memory_.write32(regs_[kSp] + 4, regs_[kR12]) != Access::Ok ||
+        memory_.write32(regs_[kSp] + 8, regs_[kPc]) != Access::Ok ||
+        memory_.write32(regs_[kSp] + 12, regs_[kFlags]) != Access::Ok ||
+        memory_.write32(regs_[kSp] + 16, saved_sp) != Access::Ok ||
+        memory_.write32(regs_[kSp] + 20, 0) != Access::Ok ||
+        memory_.write32(kTrapFrameCell, regs_[kSp]) != Access::Ok) {
+        halted_ = true;
+        return StepResult{Stop::Halted, 0, 0, false};
+    }
     set_flag(kK, true);
     set_flag(kI, false);
     std::uint32_t handler = 0;
@@ -814,18 +823,23 @@ StepResult Machine::execute(const Decoded& d) {
                     halted_ = true;
                     return StepResult{Stop::Halted, 0, 0, false};
                 case 0x77: {  // IRET
-                    const std::uint32_t efp = regs_[kEfp];
-                    std::uint32_t new_efp = 0;
+                    std::uint32_t frame = 0;
+                    std::uint32_t previous_frame = 0;
+                    std::uint32_t frame_r12 = 0;
                     std::uint32_t frame_pc = 0;
                     std::uint32_t frame_flags = 0;
                     std::uint32_t frame_sp = 0;
-                    if (memory_.read32(efp, new_efp) != Access::Ok ||
-                        memory_.read32(efp + 4, frame_pc) != Access::Ok ||
-                        memory_.read32(efp + 8, frame_flags) != Access::Ok ||
-                        memory_.read32(efp + 12, frame_sp) != Access::Ok) {
+                    if (memory_.read32(kTrapFrameCell, frame) != Access::Ok ||
+                        frame == 0 ||
+                        memory_.read32(frame, previous_frame) != Access::Ok ||
+                        memory_.read32(frame + 4, frame_r12) != Access::Ok ||
+                        memory_.read32(frame + 8, frame_pc) != Access::Ok ||
+                        memory_.read32(frame + 12, frame_flags) != Access::Ok ||
+                        memory_.read32(frame + 16, frame_sp) != Access::Ok ||
+                        memory_.write32(kTrapFrameCell, previous_frame) != Access::Ok) {
                         return access_trap();
                     }
-                    regs_[kEfp] = new_efp;
+                    regs_[kR12] = frame_r12;
                     regs_[kPc] = frame_pc;
                     regs_[kFlags] = frame_flags;
                     regs_[kSp] = frame_sp;

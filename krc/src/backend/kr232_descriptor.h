@@ -6,17 +6,17 @@
 
 namespace krc::backend {
 
-// kr232's register roles (docs/abi-kr232.md, ADR 0057). Nine registers are
-// allocatable -- R2 to R10 -- and R11 is never a value: K and I are
+// kr232's register roles (docs/abi-kr232.md, ADR 0057). Ten registers are
+// allocatable -- R2 to R10 and R12 -- and R11 is never a value: K and I are
 // hardware-owned, so code generation must not treat the flag word as restorable.
 enum class Kr232RegisterRole {
     Constant,            // R0 is zero, R1 is one
     Argument,            // R2-R5, the first four arguments
     CallerSaved,         // R6, R7: scratch within a call
     CalleeSaved,         // R8, R9
-    ThisPointer,         // R10: `this` in a member, scratch in a free function
+    ThisPointer,         // legacy role; `this` is argument 0 in R2
     Flags,               // R11: Z, N, C, V, I, T, K
-    ExceptionFrame,      // R12: EFP, 0 when no trap is active
+    CalleeSavedR12,      // R12: ordinary callee-saved value register
     FramePointer,        // R13
     ProgramCounter,      // R14
     StackPointer,        // R15
@@ -37,7 +37,6 @@ struct Kr232Descriptor {
     std::uint8_t sret_register;       // R6, loaded just before CALL
     std::uint8_t this_register;       // R10
     std::uint8_t flags_register;      // R11
-    std::uint8_t exception_frame_pointer;  // R12
     std::uint8_t frame_pointer;       // R13
     std::uint8_t program_counter;     // R14
     std::uint8_t stack_pointer;       // R15

@@ -581,11 +581,11 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
             const std::string fault_label = label_for(symbols, fault_pc);
             std::fprintf(stderr, "  pc 0x%08x%s%s\n", fault_pc,
                          fault_label.empty() ? "" : "  ", fault_label.c_str());
-            // R15 now points at the trap frame; the interrupted SP is in its
-            // fourth word (ISA §11.3), and that is the stack the fault used.
+            // SP points at the trap frame; the interrupted SP is its fifth word
+            // (ISA §11.3), and that is the stack the fault used.
             std::uint32_t interrupted_sp = machine.reg(kr232::Machine::kSp);
             (void)machine.memory().read32(
-                machine.reg(kr232::Machine::kEfp) + 12, interrupted_sp);
+                machine.reg(kr232::Machine::kSp) + 16, interrupted_sp);
             std::fprintf(stderr, "  fp=0x%08x sp=0x%08x r6=0x%08x r7=0x%08x r8=0x%08x\n",
                          machine.reg(13), interrupted_sp, machine.reg(6), machine.reg(7),
                          machine.reg(8));

@@ -746,7 +746,7 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     // runtime helper and EH path preserves them.
     RegisterAllocation allocation;
     std::string error;
-    if (!allocate_registers(function, {9, 10}, allocation, error)) {
+    if (!allocate_registers(function, {9, 10, 12}, allocation, error)) {
         return kept;
     }
     // R4/R5 are caller-saved. Restrict them to functions with no call and no
@@ -834,9 +834,9 @@ struct FunctionFrameLayout {
     std::unordered_map<const ir::Value*, std::uint32_t> registers;
     std::unordered_set<const ir::Value*> debug_home_values;
     bool r9_base_cache = false;
-    // R8/R9/R10 indexed by register-8; only the ones set in this mask are
-    // callee-saved homes live in the function and need a save slot.
-    std::array<std::uint32_t, 3> saved_register_slots{};
+    // R8..R12 indexed by register-8 (R11 is flags and never set); only the
+    // registers set in this mask are callee-saved homes needing a save slot.
+    std::array<std::uint32_t, 5> saved_register_slots{};
     std::uint32_t saved_register_mask = 0;
     std::uint32_t frame = 0;
     bool returns_record = false;
@@ -999,7 +999,7 @@ FunctionFrameLayout layout_function(const ir::Function& function,
     layout.registers = allocate_kr232_values(function, level);
     for (const auto& [value, reg] : layout.registers) {
         (void)value;
-        if (reg >= 8 && reg <= 10) {
+        if (reg >= 8 && reg <= 12 && reg != 11) {
             layout.saved_register_mask |= 1u << (reg - 8);
         }
     }
@@ -1029,8 +1029,8 @@ FunctionFrameLayout layout_function(const ir::Function& function,
         layout.saved_register_mask |= 1u << 1;
         layout.saved_register_mask |= 1u << 2;
     }
-    for (std::uint32_t reg = 8; reg <= 10; ++reg) {
-        if ((layout.saved_register_mask & (1u << (reg - 8))) != 0) {
+    for (std::uint32_t reg = 8; reg <= 12; ++reg) {
+        if (reg != 11 && (layout.saved_register_mask & (1u << (reg - 8))) != 0) {
             layout.saved_register_slots[reg - 8] = next_slot++;
         }
     }
@@ -2550,8 +2550,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         out << ".debug_function " << display_name << " " << name << " " << frame
             << " " << result_type << "\n";
         out << "  enter #" << frame << ", #0\n";
-        for (std::uint32_t reg = 8; reg <= 10; ++reg) {
-            if ((layout.saved_register_mask & (1u << (reg - 8))) == 0) {
+        for (std::uint32_t reg = 8; reg <= 12; ++reg) {
+            if (reg == 11 ||
+                (layout.saved_register_mask & (1u << (reg - 8))) == 0) {
                 continue;
             }
             const std::uint32_t saved_offset =
@@ -3971,8 +3972,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         } else {
                             materialize(instruction->operands[0], 2);
                         }
-                        for (std::uint32_t reg = 8; reg <= 10; ++reg) {
-                            if ((layout.saved_register_mask &
+                        for (std::uint32_t reg = 8; reg <= 12; ++reg) {
+                            if (reg == 11 ||
+                                (layout.saved_register_mask &
                                  (1u << (reg - 8))) == 0) {
                                 continue;
                             }

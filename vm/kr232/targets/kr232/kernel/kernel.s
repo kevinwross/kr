@@ -18,14 +18,17 @@ _start:
   ld r8, #0x0100
   ld r9, #syscall_handler
   st [r8+36], r9         ; vector 9, system call
-  sub sp, #16
+  sub sp, #24
   ld r10, #0
-  st [sp], r10
-  st [sp+4], r2          ; user entry from --user
-  st [sp+8], r10         ; flags: K clear
+  st [sp], r10           ; no previous trap frame
+  st [sp+4], r10         ; initial user R12
+  st [sp+8], r2          ; user entry from --user
+  st [sp+12], r10        ; flags: K clear
   ld r10, #0x0FFFFFF0
-  st [sp+12], r10
-  mov r12, sp
+  st [sp+16], r10        ; initial user SP
+  st [sp+20], r10        ; padding
+  ld r8, #0x140
+  st [r8], sp            ; kTrapFrameCell
   iret
 
 syscall_handler:

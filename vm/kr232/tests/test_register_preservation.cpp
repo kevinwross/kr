@@ -65,11 +65,13 @@ private:
 // 0x08000000).
 void enter_user_mode(Machine& machine, std::uint32_t user_pc) {
     (void)machine.memory().write32(0x6000, 0x00000000);
-    (void)machine.memory().write32(0x6004, user_pc);
-    (void)machine.memory().write32(0x6008, 0x00000000);
-    (void)machine.memory().write32(0x600C, 0x00000100);
+    (void)machine.memory().write32(0x6004, 0x00000000);
+    (void)machine.memory().write32(0x6008, user_pc);
+    (void)machine.memory().write32(0x600C, 0x00000000);
+    (void)machine.memory().write32(0x6010, 0x00000100);
+    (void)machine.memory().write32(0x6014, 0x00000000);
+    (void)machine.memory().write32(kr232::Machine::kTrapFrameCell, 0x6000);
     (void)machine.memory().write8(0x1000, 0x77);
-    machine.set_reg(12, 0x6000);
     machine.set_pc(0x1000);
     (void)machine.step();
 }
@@ -131,31 +133,38 @@ TEST_CASE(an_access_trap_preserves_every_general_register) {
                      {8, 0},
                      {9, 0},
                      {10, 0}});
-    // The trap frame is {previous EFP, faulting PC, flags, saved SP}.
-    const std::uint32_t efp = program.machine.reg(12);
-    CHECK(efp == sp_before - 16);
+    // The trap frame is {previous cell, user R12, PC, flags, saved SP, pad}.
+    std::uint32_t frame = 0;
+    (void)program.machine.memory().read32(kr232::Machine::kTrapFrameCell, frame);
+    CHECK(frame == sp_before - 24);
+    std::uint32_t frame_r12 = 0;
     std::uint32_t frame_pc = 0;
     std::uint32_t frame_sp = 0;
-    CHECK(program.machine.memory().read32(efp + 4, frame_pc) == kr232::Access::Ok);
-    CHECK(program.machine.memory().read32(efp + 12, frame_sp) == kr232::Access::Ok);
+    CHECK(program.machine.memory().read32(frame + 4, frame_r12) == kr232::Access::Ok);
+    CHECK(program.machine.memory().read32(frame + 8, frame_pc) == kr232::Access::Ok);
+    CHECK(program.machine.memory().read32(frame + 16, frame_sp) == kr232::Access::Ok);
+    CHECK(frame_r12 == 0);
     CHECK(frame_pc == store_pc);
     CHECK(frame_sp == sp_before);
 }
 
 TEST_CASE(iret_restores_control_registers_and_preserves_the_general_registers) {
-    // IRET restores {EFP, PC, flags, SP} from the frame; the program's own data
+    // IRET restores {previous cell, R12, PC, flags, SP}; the other data
     // registers are not in the frame and so cannot be disturbed.
     Program program;
     program.ld_imm(8, 0x11223344);
     program.ld_imm(9, 0x55667788);
     program.ld_imm(10, 0x99AABBCC);
     program.emit({0x77});  // iret
-    // Frame at 0x6000: previous EFP 0, return PC 0x2000, flags 0, saved SP 0x7000.
+    // Frame at 0x6000: previous cell 0, saved R12 0xCAFEBABE, return PC 0x2000,
+    // flags 0, saved SP 0x7000.
     (void)program.machine.memory().write32(0x6000, 0x00000000);
-    (void)program.machine.memory().write32(0x6004, 0x00002000);
-    (void)program.machine.memory().write32(0x6008, 0x00000000);
-    (void)program.machine.memory().write32(0x600C, 0x00007000);
-    program.machine.set_reg(12, 0x6000);
+    (void)program.machine.memory().write32(0x6004, 0xCAFEBABE);
+    (void)program.machine.memory().write32(0x6008, 0x00002000);
+    (void)program.machine.memory().write32(0x600C, 0x00000000);
+    (void)program.machine.memory().write32(0x6010, 0x00007000);
+    (void)program.machine.memory().write32(0x6014, 0x00000000);
+    (void)program.machine.memory().write32(kr232::Machine::kTrapFrameCell, 0x6000);
     program.run(3);  // the three loads retire
     const auto result = program.machine.step();
     CHECK(result.stop == Stop::Retired);
@@ -164,7 +173,7 @@ TEST_CASE(iret_restores_control_registers_and_preserves_the_general_registers) {
                     {{8, 0x11223344}, {9, 0x55667788}, {10, 0x99AABBCC}});
     CHECK(program.machine.pc() == 0x2000);
     CHECK(program.machine.reg(15) == 0x7000);
-    CHECK(program.machine.reg(12) == 0);
+    CHECK(program.machine.reg(12) == 0xCAFEBABE);
 }
 
 TEST_CASE(a_user_mode_syscall_trap_preserves_the_general_registers) {
@@ -185,14 +194,18 @@ TEST_CASE(a_user_mode_syscall_trap_preserves_the_general_registers) {
     CHECK(machine.kernel_mode());
     check_preserved(machine,
                     {{8, 0x11223344}, {9, 0x55667788}, {10, 0x99AABBCC}});
-    const std::uint32_t efp = machine.reg(12);
-    CHECK(efp == 0x08000000u - 16u);
+    std::uint32_t frame = 0;
+    (void)machine.memory().read32(kr232::Machine::kTrapFrameCell, frame);
+    CHECK(frame == 0x08000000u - 24u);
+    std::uint32_t frame_r12 = 0;
     std::uint32_t frame_pc = 0;
     std::uint32_t frame_flags = 0;
     std::uint32_t frame_sp = 0;
-    CHECK(machine.memory().read32(efp + 4, frame_pc) == kr232::Access::Ok);
-    CHECK(machine.memory().read32(efp + 8, frame_flags) == kr232::Access::Ok);
-    CHECK(machine.memory().read32(efp + 12, frame_sp) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 4, frame_r12) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 8, frame_pc) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 12, frame_flags) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 16, frame_sp) == kr232::Access::Ok);
+    CHECK(frame_r12 == 0);
     CHECK(frame_pc == 0x08000101);  // the instruction after SYSCALL
     CHECK((frame_flags & 0x40u) == 0);  // K as it was: user
     CHECK(frame_sp == 0x00000100);

@@ -33,6 +33,7 @@ and the `fb`/`gfx`/`cons`/`input` guest packages that sit on them.
 | 0.2 | 2026-11-22 | Device region: 32 MiB framebuffer aperture at `0xFC000000`, a 960 KiB page-per-device window at `0xFFF00000`, and the console, framebuffer, keyboard, terminal, graphics and system pages. Reset SP moves to the top of RAM. Device contracts split into `kr232-devices.md`. |
 | 0.3 | 2026-11-22 | Protection: `K` in R11, 256 MiB of RAM split 128 MiB kernel / 128 MiB user, a two-range protection fault (vector 8), `SYSCALL` at `0x79` (vector 9), and a 16-byte trap frame that switches to the kernel stack. Devices become kernel-only. |
 | 0.4 | 2026-11-22 | Approved as the implementation basis for M0–M3, against `kr232-devices.md` 0.4 and `kr232-plan.md` 0.17; the Authority row names the plan. No encoding changed. |
+| 0.5 | 2026-12-13 | The trap-frame pointer moves from R12 to the kernel-RAM word at `0x140`; the frame becomes 24 bytes and saves the user's R12 for IRET. R12 becomes an ordinary callee-saved register. |
 
 ## 1. Notation
 
@@ -63,7 +64,7 @@ and the `fb`/`gfx`/`cons`/`input` guest packages that sit on them.
 | R8, R9 | general; callee-saved under the ABI |
 | R10 | general; C++ `this` under the ABI |
 | R11 | flags |
-| R12 | exception frame pointer (`EFP`) |
+| R12 | general; callee-saved under the ABI |
 | R13 | frame pointer (`FP`) |
 | R14 | program counter (`PC`) |
 | R15 | stack pointer (`SP`), full-descending, 4-byte aligned under the ABI |
@@ -172,9 +173,9 @@ populate RAM lazily, so a mostly empty 256 MiB costs nothing.
 PC   = word at 0x00000100
 SP   = 0x08000000
 FP   = 0
-EFP  = 0
 R11  = 0x00000040        ; K = 1, kernel mode
-R2-R10 and F0-F3: undefined
+[0x00000140] = 0         ; no hardware trap frame
+R2-R10, R12 and F0-F3: undefined
 ```
 
 R0 and R1 read as their constants and need no initialisation. The reset SP is the top of kernel RAM
@@ -832,28 +833,32 @@ of an illegal encoding is therefore reported before any operand or address check
 
 ```
 savedSP = SP
+previousFrame = [0x00000140]     ; previous hardware trap frame, 0 when none
 if K = 0: SP = 0x08000000        ; enter on the kernel stack, top of kernel RAM
-SP -= 16
-[SP+0]  = EFP                    ; previous exception frame pointer
-[SP+4]  = faulting PC            ; address of the instruction that trapped
-[SP+8]  = flags                  ; R11, with K and I as they were
-[SP+12] = savedSP                ; SP of the interrupted context
-EFP = SP
+SP -= 24
+[SP+0]  = previousFrame          ; link to the enclosing trap frame
+[SP+4]  = R12                    ; user's general register, restored by IRET
+[SP+8]  = faulting PC            ; address of the instruction that trapped
+[SP+12] = flags                  ; R11, with K and I as they were
+[SP+16] = savedSP                ; SP of the interrupted context
+[SP+20] = 0                      ; padding (8-byte-aligned frame)
+[0x00000140] = SP
 K = 1
 I = 0
 PC = word at 0x00000100 + 4 * vector
 ```
 
 A trap taken with K = 0 lands on the kernel stack, never on the user's stack: the processor ignores
-the user SP for the frame and records it at `[SP+12]` so `IRET` can restore it. A trap taken with
-K = 1 continues on the current kernel stack, which is what makes nested traps work.
+the user SP for the frame and records it at `[SP+16]` so `IRET` can restore it. A trap taken with
+K = 1 continues on the current kernel stack, which is what makes nested traps work. The frame link
+at `[SP+0]` and the cell at `0x140` form the nesting chain.
 
 Because entry from user mode resets SP to `0x08000000`, the kernel MUST have unwound its own frames
 before `IRET`ing to a user program: a frame it leaves on the stack sits exactly where the next user
 trap pushes its own.
 
 The saved PC is the address of the faulting instruction, not the next one, so a handler that wants
-to resume past a `BRK` must add 1 to `[EFP+4]` before `IRET`. Two entries are the exception, because
+to resume past a `BRK` must add 1 to `[SP+8]` before `IRET`. Two entries are the exception, because
 both are complete instructions rather than faults: the trace trap and `SYSCALL` save the address of
 the next instruction, so `IRET` resumes after them.
 
@@ -865,17 +870,21 @@ A trap handler that uses F0–F3 must save them itself; the hardware frame does 
 ### 11.4 `IRET`
 
 ```
-f    = [EFP+8]
-pc   = [EFP+4]
-efp  = [EFP+0]
-sp   = [EFP+12]
-PC = pc; EFP = efp; SP = sp; flags = f
+frame         = [0x00000140]
+previousFrame = [frame+0]
+savedR12      = [frame+4]
+pc            = [frame+8]
+f             = [frame+12]
+sp            = [frame+16]
+[0x00000140] = previousFrame
+PC = pc; R12 = savedR12; SP = sp; flags = f
 ```
 
 `IRET` is kernel mode only; executed with K = 0 it raises a protection fault. It restores every
 architecturally defined flag from the saved word — including K, I and T — so it is the only
-instruction that can leave kernel mode. The kernel enters a user program by building a frame with
-K = 0 and that program's SP and PC in it; the next `IRET` lands in user mode.
+instruction that can leave kernel mode. The kernel enters a user program by writing a frame with
+K = 0, that program's SP and PC in it, and storing the frame pointer in `0x140`; the next `IRET`
+lands in user mode. A zero cell means there is no frame to return through.
 
 ## 12. Boot
 
@@ -986,9 +995,9 @@ choices this draft makes that the plan may reverse; the rest follow from §17.
 
 1. **Vector numbering.** 1 breakpoint, 2 illegal instruction, 3 illegal operand, 4 address error,
    5–7 interrupt sources reserved, 8–15 unused. *(C: unchanged from kr216.)*
-2. **Trap entry order and the saved PC.** The frame is `{EFP, PC, flags}`, one 32-bit word each,
-   at ascending addresses; EFP points at it; `I` is cleared; the saved PC is the faulting
-   instruction's address.
+2. **Trap entry order and the saved PC.** The frame is
+   `{previous cell, R12, PC, flags, saved SP, padding}`, 24 bytes at ascending addresses; the cell
+   at `0x140` points at it; `I` is cleared; the saved PC is the faulting instruction's address.
 3. **`F0` opcode allocation** 0x00–0x1E and the specifier byte layout `0 MMM RRRR`.
 4. **`F0` operand rules:** specifier 1 is the data/destination register and specifier 2 the
    source, base or target, matching `Ra`/`Rb` in the Compact class; at most one operand may carry
@@ -1188,7 +1197,7 @@ Type: **F** forced by the 32-bit widening, **C** chosen in this draft, **O** lef
 | 18 | Constant-load preference | assembler emits the 3-byte Register form for `#u8`/`#s8` | assembler emits the 3-byte Normal form; Register form only beyond 8 bits | C |
 | 19 | Compact word step | 2 | 4 (byte forms stay 1) | F |
 | 20 | Compact branch | `rel9` | `rel9` kept; a relative displacement survives widening | C |
-| 21 | Trap frame | 6 bytes `{EFP,PC,flags}` | 16 bytes `{EFP,PC,flags,SP}`, pushed on the kernel stack | F/C |
+| 21 | Trap frame | 6 bytes `{EFP,PC,flags}` | 24 bytes `{previous cell,R12,PC,flags,SP,pad}` on the kernel stack, linked through `0x140` | F/C |
 | 22 | Vector stride | 2 bytes | 4 bytes; table `0x0100`–`0x013F` | F |
 | 23 | Reset SP | `0xFEF0` | `0x08000000`, top of kernel RAM, with K = 1 | C |
 | 24 | Null page | `0x0000`–`0x00FF` | `0x00000000`–`0x000000FF` | F |

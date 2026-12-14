@@ -331,7 +331,7 @@ tag 5 in `.kdbg_var`. krdbg sets `function`, `name`, `type`, `size`, and a
     `R7`, the adapter reports `frame_base = R7`, the value is at
     `R7 + offset`.
   - **negative from the frame base** — KR232: bridge writes `-offset`, the
-    adapter reports `frame_base = EFP`, the value is at `EFP - offset`.
+    adapter reports `frame_base = FP`, the value is at `FP - offset`.
   - **positive from the opposite end, negated by the adapter** — KR16/KR216:
     bridge writes `frame_size - slot`, the adapter negates it at load so the
     session's addition still lands below the frame base
@@ -820,7 +820,7 @@ for (const auto& block : function.blocks) {
 | Producer | Bridge writes | Adapter reports | Result |
 |---|---|---|---|
 | KR32 | slot offset from `R7` (positive) | `frame_base = R7` | `R7 + offset` |
-| KR232 | `-offset` from `EFP` (negative) | `frame_base = EFP` | `EFP - offset` |
+| KR232 | `-offset` from `FP` (negative) | `frame_base = FP` | `FP - offset` |
 | KR16, KR216 | `frame_size - slot` (positive) | adapter negates at load | `FP - (frame_size - slot)` |
 
 The convention is only half the contract; the adapter's negation is the other
@@ -950,7 +950,7 @@ silently having a range that stops *inside* the body is not.
   at fixed displacements: KR16 reads saved `R4` at `[R4]` and the return PC at
   `[R4+2]` (`KD/adapters/kr16/kr16_adapter.cpp:148-171`); KR216 reads saved
   `R13`/return PC at `[R13]`/`[R13+2]` (`KD/adapters/kr216/kr216_adapter.cpp:101-123`);
-  KR232 reads saved `EFP`/return PC at `[EFP]`/`[EFP+4]` and terminates on a
+  KR232 reads saved `FP`/return PC at `[FP]`/`[FP+4]` and terminates on a
   self-referential next pointer (`KD/adapters/kr232/kr232_adapter.cpp:298-338`).
   These still write a frame size in `F.frame` where the backend knows one
   (KR16 and KR216 write `layout.frame_size`), but their adapters do not read it;

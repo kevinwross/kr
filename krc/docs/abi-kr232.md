@@ -57,17 +57,18 @@ anything that needs one are a diagnostic, not a pair of registers.
 | `R7` | scratch; indirect-call target, and the `SYS` call number |
 | `R8` | scratch (address register); caller-saved |
 | `R9` | callee-saved general register |
-| `R10` | scratch; `this_register` is unset, so C++ `this` travels as argument 0 |
+| `R10` | callee-saved general register; `this` travels as argument 0 |
 | `R11` | flags: Z, N, C, V, I, T, K; `K` and `I` are hardware-owned |
-| `R12` | exception frame pointer (`EFP`) for hardware traps; 0 when none is active |
+| `R12` | callee-saved general register |
 | `R13` | frame pointer (`FP`) |
 | `R14` | program counter (`PC`) |
 | `R15` | stack pointer (`SP`), full-descending, 4-byte aligned, 8 recommended |
 
-Nine registers are allocatable: R2–R10. A member function's `this` is its first
-integer argument, in R2, so no register is reserved for it; a member that calls
-another member and still needs its own `this` keeps it in a frame slot, because
-every allocatable register is caller-saved except R9.
+R2–R10 and R12 are allocatable. A member function's `this` is its first integer
+argument, in R2, so no register is reserved for it; a member that calls another
+member and still needs its own `this` keeps it in a frame slot unless it is in a
+callee-saved register. R9, R10 and R12 are callee-saved; R2–R8 are caller-saved or
+scratch.
 
 K and I are not ordinary flag bits. Only trap entry sets K, only `IRET` clears
 it, and only `EI`/`DI` change I; no ordinary instruction or register write
@@ -75,10 +76,11 @@ touches either (ISA §2.2, §15.29). Code generation must therefore never treat 
 as a value it can restore: saving and restoring R11 preserves K by construction,
 and writing it cannot escalate privilege.
 
-The exception frame pointer is the hardware trap chain and has nothing to do with
-C++ exceptions. A trap pushes `{previous EFP, faulting PC, flags, saved SP}` — 16
-bytes — and does not save F0–F3, so a handler that uses floating point saves them
-itself.
+The hardware trap-frame pointer lives in a fixed kernel-RAM word at `0x140`, not
+in a register. A trap pushes a 24-byte frame `{previous cell, user R12, faulting
+PC, flags, saved SP, padding}`; `IRET` reads the cell and restores R12 as well as
+the control state. This has nothing to do with C++ exceptions. The frame does not
+save F0–F3, so a handler that uses floating point saves them itself.
 
 ## Calling convention
 
@@ -100,8 +102,8 @@ itself.
    registers may use `push fp; mov fp, sp` and `pop fp; ret`.
 6. The result is in R2 for a scalar or pointer, in F0 for floating point, and for
    a memory-class aggregate through the destination the caller loaded into R6.
-7. Caller-saved: R2–R8, R10 and F0–F3. Callee-saved: R9, FP and SP. Flags and
-   EFP are not preserved.
+7. Caller-saved: R2–R8 and F0–F3. Callee-saved: R9, R10, R12, FP and SP. Flags
+   are not preserved.
 8. SP is 4-byte aligned and SHOULD be 8-byte aligned at a call, so an 8-byte
    `double` pushed for a variadic call stays aligned (ISA §15.38).
 
@@ -398,7 +400,8 @@ inside kernel RAM):
 - The image is a `.kr232` container per [ADR 0058](decisions/0058-kr232-image-container.md):
   magic, container and ABI version, target id 5, sections, entry, image base and
   the embedded KDBG payload. `image_base` is 0 for a kernel image and
-  `0x08000000` for a user image.
+  `0x08000000` for a user image. The current ABI version is **2**: version 1 used
+  R12 as the hardware trap-frame pointer.
 - KDBG carries target id 5 and its payload's `image_base` matches the container;
   krdbg rejects a mismatch rather than pairing a stale payload with a new image.
 - The debugger's frame record is `frame = 0`, the return PC at `FP + 4`, and

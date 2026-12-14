@@ -171,8 +171,8 @@ KRDBG_TEST(kr232_adapter_loads_container_and_layout) {
     CHECK(layout.variable_instruction_length);
 
     // R13 is the frame pointer the ENTER/LEAVE chain builds, so it carries the
-    // FP label and the Fp role unwind() follows. R12 (EFP) names the trap frame,
-    // not the call chain, and must not claim a second frame pointer.
+    // FP label and the Fp role unwind() follows. R12 is an ordinary register
+    // now that the trap-frame pointer lives in kernel memory.
     const krdbg::RegisterGroup* gpr = nullptr;
     for (const krdbg::RegisterGroup& group : layout.groups) {
         if (group.id == "gpr") {
@@ -181,8 +181,8 @@ KRDBG_TEST(kr232_adapter_loads_container_and_layout) {
     }
     CHECK(gpr != nullptr);
     if (gpr != nullptr) {
-        CHECK_EQ(gpr->registers[12].label, std::string("EFP"));
-        CHECK(gpr->registers[12].role == krdbg::RegisterRole::Other);
+        CHECK_EQ(gpr->registers[12].label, std::string("R12"));
+        CHECK(gpr->registers[12].role == krdbg::RegisterRole::General);
         CHECK_EQ(gpr->registers[13].label, std::string("FP"));
         CHECK(gpr->registers[13].role == krdbg::RegisterRole::Fp);
         CHECK(gpr->registers[14].role == krdbg::RegisterRole::Pc);
@@ -1344,14 +1344,14 @@ KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
     if (kernel_code != nullptr) {
         CHECK(kernel_code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(kernel_code->base, 0x0000'0100U);
-        CHECK_EQ(kernel_code->reserved, 0x0553U);
-        CHECK_EQ(kernel_code->used, 0x0457U);
+        CHECK_EQ(kernel_code->reserved, 0x055EU);
+        CHECK_EQ(kernel_code->used, 0x0462U);
         CHECK(kernel_code->used_known);
     }
     const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
     CHECK(kernel_data != nullptr);
     if (kernel_data != nullptr) {
-        CHECK_EQ(kernel_data->base, 0x0000'0654U);
+        CHECK_EQ(kernel_data->base, 0x0000'0660U);
         CHECK_EQ(kernel_data->reserved, 0x1CU);
         CHECK_EQ(kernel_data->used, 0x1CU);
         CHECK(kernel_data->used_known);

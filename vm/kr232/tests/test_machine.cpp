@@ -202,8 +202,11 @@ TEST_CASE(syscall_vectors_to_the_handler_and_the_frame_saves_the_next_pc) {
     CHECK(result.stop == Stop::Retired);
     CHECK(result.vector == 9);
     CHECK(program.machine.pc() == 0x3000);
+    std::uint32_t frame = 0;
+    (void)program.machine.memory().read32(kr232::Machine::kTrapFrameCell, frame);
+    CHECK(frame == program.machine.sp());
     std::uint32_t saved_pc = 0;
-    CHECK(program.machine.memory().read32(program.machine.reg(12) + 4, saved_pc) ==
+    CHECK(program.machine.memory().read32(frame + 8, saved_pc) ==
           kr232::Access::Ok);
     CHECK(saved_pc == 0x1001);
 }
@@ -211,31 +214,38 @@ TEST_CASE(syscall_vectors_to_the_handler_and_the_frame_saves_the_next_pc) {
 TEST_CASE(a_trap_from_user_mode_lands_on_the_kernel_stack) {
     // 128 MiB of RAM, because a trap taken with K = 0 moves SP to 0x08000000.
     kr232::Machine machine(0x08000200);
-    (void)machine.memory().write32(0x6000, 0x00000000);  // saved EFP
-    (void)machine.memory().write32(0x6004, 0x08000100);  // user PC, inside user RAM
-    (void)machine.memory().write32(0x6008, 0x00000000);  // K = 0
-    (void)machine.memory().write32(0x600C, 0x00000100);  // user SP
+    (void)machine.memory().write32(0x6000, 0x00000000);  // previous cell
+    (void)machine.memory().write32(0x6004, 0x12345678);  // user R12 sentinel
+    (void)machine.memory().write32(0x6008, 0x08000100);  // user PC, inside user RAM
+    (void)machine.memory().write32(0x600C, 0x00000000);  // K = 0
+    (void)machine.memory().write32(0x6010, 0x00000100);  // user SP
+    (void)machine.memory().write32(0x6014, 0x00000000);  // padding
+    (void)machine.memory().write32(kr232::Machine::kTrapFrameCell, 0x6000);
     (void)machine.memory().write8(0x1000, 0x77);         // IRET into user mode
     (void)machine.memory().write8(0x08000100, 0x72);     // BRK in user mode
 
-    machine.set_reg(12, 0x6000);
     machine.set_pc(0x1000);
     CHECK(machine.step().stop == Stop::Retired);
     CHECK(!machine.kernel_mode());
+    CHECK(machine.reg(12) == 0x12345678);
 
     machine.set_pc(0x08000100);
     const auto result = machine.step();
     CHECK(result.stop == Stop::Trapped);
     CHECK(result.vector == 1);
     CHECK(machine.kernel_mode());
-    const std::uint32_t efp = machine.reg(12);
-    CHECK(efp == 0x08000000u - 16u);
+    std::uint32_t frame = 0;
+    (void)machine.memory().read32(kr232::Machine::kTrapFrameCell, frame);
+    CHECK(frame == 0x08000000u - 24u);
+    std::uint32_t frame_r12 = 0;
     std::uint32_t frame_pc = 0;
     std::uint32_t frame_flags = 0;
     std::uint32_t frame_sp = 0;
-    CHECK(machine.memory().read32(efp + 4, frame_pc) == kr232::Access::Ok);
-    CHECK(machine.memory().read32(efp + 8, frame_flags) == kr232::Access::Ok);
-    CHECK(machine.memory().read32(efp + 12, frame_sp) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 4, frame_r12) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 8, frame_pc) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 12, frame_flags) == kr232::Access::Ok);
+    CHECK(machine.memory().read32(frame + 16, frame_sp) == kr232::Access::Ok);
+    CHECK(frame_r12 == 0x12345678);
     CHECK(frame_pc == 0x08000100);
     CHECK((frame_flags & 0x40u) == 0);  // K as it was: user
     CHECK(frame_sp == 0x00000100);
@@ -246,11 +256,13 @@ namespace {
 // IRETs into user mode at `user_pc`, leaving the machine in user mode.
 void enter_user_mode(kr232::Machine& machine, std::uint32_t user_pc) {
     (void)machine.memory().write32(0x6000, 0x00000000);
-    (void)machine.memory().write32(0x6004, user_pc);
-    (void)machine.memory().write32(0x6008, 0x00000000);
-    (void)machine.memory().write32(0x600C, 0x00000100);
+    (void)machine.memory().write32(0x6004, 0x00000000);
+    (void)machine.memory().write32(0x6008, user_pc);
+    (void)machine.memory().write32(0x600C, 0x00000000);
+    (void)machine.memory().write32(0x6010, 0x00000100);
+    (void)machine.memory().write32(0x6014, 0x00000000);
+    (void)machine.memory().write32(kr232::Machine::kTrapFrameCell, 0x6000);
     (void)machine.memory().write8(0x1000, 0x77);
-    machine.set_reg(12, 0x6000);
     machine.set_pc(0x1000);
     (void)machine.step();
 }
@@ -311,8 +323,10 @@ TEST_CASE(kernel_only_instructions_trap_in_user_mode) {
         CHECK(result.stop == Stop::Trapped);
         CHECK(result.vector == 8);
         CHECK(machine.kernel_mode());
+        std::uint32_t frame = 0;
+        (void)machine.memory().read32(kr232::Machine::kTrapFrameCell, frame);
         std::uint32_t frame_pc = 0;
-        CHECK(machine.memory().read32(machine.reg(12) + 4, frame_pc) == kr232::Access::Ok);
+        CHECK(machine.memory().read32(frame + 8, frame_pc) == kr232::Access::Ok);
         CHECK(frame_pc == 0x08000100);
     }
 }
@@ -331,10 +345,12 @@ TEST_CASE(syscall_is_the_one_system_instruction_user_mode_may_execute) {
 TEST_CASE(iret_restores_the_interrupt_flag_from_the_frame) {
     Program program{0x77};  // IRET
     (void)program.machine.memory().write32(0x6000, 0x00000000);
-    (void)program.machine.memory().write32(0x6004, 0x00003000);
-    (void)program.machine.memory().write32(0x6008, 0x00000010);  // I set, K clear
-    (void)program.machine.memory().write32(0x600C, 0x00008000);
-    program.machine.set_reg(12, 0x6000);
+    (void)program.machine.memory().write32(0x6004, 0x00000000);
+    (void)program.machine.memory().write32(0x6008, 0x00003000);
+    (void)program.machine.memory().write32(0x600C, 0x00000010);  // I set, K clear
+    (void)program.machine.memory().write32(0x6010, 0x00008000);
+    (void)program.machine.memory().write32(0x6014, 0x00000000);
+    (void)program.machine.memory().write32(kr232::Machine::kTrapFrameCell, 0x6000);
     program.run(1);
     CHECK(program.machine.flag(4));       // I restored
     CHECK(!program.machine.kernel_mode());  // K restored
@@ -404,12 +420,14 @@ TEST_CASE(user_mode_cannot_load_or_call_into_kernel_memory) {
     (void)machine.memory().write8(kUserPc + 1, 0x20);
     (void)machine.memory().write8(kUserPc + 2, 0x10);
     (void)machine.memory().write32(0x2000, 0);
-    (void)machine.memory().write32(0x2004, kUserPc);
-    (void)machine.memory().write32(0x2008, 0);                // K clear
-    (void)machine.memory().write32(0x200C, 0x0FFFFFF0u);
+    (void)machine.memory().write32(0x2004, 0);
+    (void)machine.memory().write32(0x2008, kUserPc);
+    (void)machine.memory().write32(0x200C, 0);                // K clear
+    (void)machine.memory().write32(0x2010, 0x0FFFFFF0u);
+    (void)machine.memory().write32(0x2014, 0);
+    (void)machine.memory().write32(kr232::Machine::kTrapFrameCell, 0x2000);
     machine.set_pc(0x1000);
     machine.set_sp(0x8000);
-    machine.set_reg(12, 0x2000);
     (void)machine.step();                                     // iret
     CHECK(!machine.kernel_mode());
     CHECK(machine.pc() == kUserPc);

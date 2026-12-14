@@ -167,14 +167,14 @@ TEST_CASE("KR232 coalesces a store-only SSA local onto the value home") {
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
     // One parameter word and one value word: the alloca's word is gone.
-    CHECK(emitted.text.find("enter #8, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
     CHECK(frame_bytes_of(module, *function) == 8u);
     // The variable's home is the value's slot at -8, not the removed -12.
     CHECK(emitted.text.find(".debug_var probe status -8 ") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") == std::string::npos);
     // The value's own store writes the home once; the copy is suppressed.
     CHECK(count_occurrences(emitted.text, "st [r13-8], r") == 1u);
-    CHECK(emitted.text.find("st [r13-12]") == std::string::npos);
+    CHECK(emitted.text.find("st [r13-12], r6") == std::string::npos);
     // The record is rewritten, never duplicated.
     CHECK(count_occurrences(emitted.text, ".debug_var probe status ") == 1u);
     CHECK(count_occurrences(emitted.text, ".debug_varinfo probe status ") == 1u);
@@ -278,6 +278,36 @@ TEST_CASE("KR232 allocates a cross-block value to a callee-saved register") {
     CHECK(has_callee_saved_home);
 }
 
+// Three values live across a block boundary: the long-range pool needs R9,
+// R10 and R12, and the third home must survive with its own save/restore.
+TEST_CASE("KR232 allocates a third long-range value to R12") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32, i32, i32}), Linkage::External);
+    auto* a = probe->add_parameter(i32, "a");
+    auto* b = probe->add_parameter(i32, "b");
+    auto* c = probe->add_parameter(i32, "c");
+    BasicBlock* entry = probe->add_block("entry");
+    BasicBlock* tail = probe->add_block("tail");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* x = builder.create_add(a, module.constant_int(i32, 1), "x");
+    auto* y = builder.create_add(b, module.constant_int(i32, 2), "y");
+    auto* z = builder.create_add(c, module.constant_int(i32, 3), "z");
+    builder.create_br(tail);
+    builder.set_insert_point(tail);
+    auto* xy = builder.create_add(x, y, "xy");
+    auto* xyz = builder.create_add(xy, z, "xyz");
+    builder.create_ret(xyz);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(emitted.text.find("r12") != std::string::npos);
+    CHECK(emitted.text.find("ld r12, [r13-") != std::string::npos);
+}
+
 // A shadowed declaration's `<variable>.addr.<n>` name is coalesced the same way
 // and the record keeps the distinguishing suffix.
 TEST_CASE("KR232 coalesces a shadowed .addr.<n> SSA local") {
@@ -297,7 +327,7 @@ TEST_CASE("KR232 coalesces a shadowed .addr.<n> SSA local") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #8, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status.4 -8 ") != std::string::npos);
 }
 
@@ -343,7 +373,7 @@ TEST_CASE("KR232 keeps a twice-written SSA alloca") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") != std::string::npos);
 }
 
@@ -367,7 +397,7 @@ TEST_CASE("KR232 keeps a non-adjacent SSA alloca store") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #20, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #24, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -16 ") != std::string::npos);
 }
 
@@ -393,7 +423,7 @@ TEST_CASE("KR232 keeps an SSA alloca store whose value is in another block") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") != std::string::npos);
 }
 
@@ -418,7 +448,7 @@ TEST_CASE("KR232 refuses an SSA alloca whose colour is reused later") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #20, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") != std::string::npos);
 }
 
@@ -443,7 +473,7 @@ TEST_CASE("KR232 keeps a sub-word SSA alloca") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe flag -12 ") != std::string::npos);
 }
 
@@ -490,7 +520,7 @@ TEST_CASE("KR232 keeps a store-only .indirect alloca") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe p.indirect") == std::string::npos);
 }
 
@@ -512,7 +542,7 @@ TEST_CASE("KR232 keeps a volatile store-only SSA alloca") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("enter #12, #0") != std::string::npos);
+    CHECK(emitted.text.find("enter #16, #0") != std::string::npos);
     CHECK(emitted.text.find(".debug_var probe status -12 ") != std::string::npos);
 }
 

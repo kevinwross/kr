@@ -439,7 +439,7 @@ std::string eliminate_dead_register_definitions(std::string_view assembly) {
             int destination = -1;
             if (is_removable_definition(line, destination) &&
                 live.find(destination) == live.end() && destination != 9 &&
-                destination != 10) {
+                destination != 10 && destination != 12) {
                 // R9/R10 are callee-saved and a function restores them
                 // immediately before LEAVE. No later instruction reads them,
                 // but dropping the restore would corrupt every caller.

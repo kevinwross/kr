@@ -13,7 +13,6 @@ constexpr Kr232Descriptor kKr232Descriptor{
     6,   // sret_register
     10,  // this_register
     11,  // flags_register
-    12,  // exception_frame_pointer
     13,  // frame_pointer
     14,  // program_counter
     15,  // stack_pointer
@@ -27,11 +26,11 @@ constexpr Kr232Descriptor kKr232Descriptor{
         {"r5", R::Argument, false, 3},
         {"r6", R::CallerSaved, false, -1},
         {"r7", R::CallerSaved, false, -1},
-        {"r8", R::CalleeSaved, true, -1},
+        {"r8", R::CallerSaved, false, -1},
         {"r9", R::CalleeSaved, true, -1},
-        {"r10", R::ThisPointer, false, -1},
+        {"r10", R::CalleeSaved, true, -1},
         {"r11", R::Flags, false, -1},
-        {"r12", R::ExceptionFrame, false, -1},
+        {"r12", R::CalleeSavedR12, true, -1},
         {"r13", R::FramePointer, false, -1},
         {"r14", R::ProgramCounter, false, -1},
         {"r15", R::StackPointer, false, -1},

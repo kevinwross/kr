@@ -78,7 +78,7 @@ std::vector<std::uint8_t> make_container(std::uint32_t entry, std::uint16_t targ
     image[12] = 64;            // header size
     image[16] = static_cast<std::uint8_t>(entry & 0xFF);
     image[17] = static_cast<std::uint8_t>((entry >> 8) & 0xFF);
-    image[20] = 1;             // ABI version
+    image[20] = 2;             // ABI version
     image[22] = 1;             // one section
     image[24] = static_cast<std::uint8_t>(target & 0xFF);
     image[25] = static_cast<std::uint8_t>((target >> 8) & 0xFF);
@@ -129,6 +129,15 @@ TEST_CASE(a_k232_container_loads_its_section_and_entry) {
     std::uint8_t byte = 0;
     CHECK(machine.memory().read8(0x0200, byte) == kr232::Access::Ok);
     CHECK(byte == 0x71);
+}
+
+TEST_CASE(a_k232_container_with_an_old_abi_version_is_refused) {
+    kr232::Machine machine(0x10000);
+    auto old = make_container(0x0200, 5, 0x0200, 0);
+    old[20] = 1;  // the old EFP/R12 trap-frame contract
+    const auto outcome = kr232::load_k232(machine, old);
+    CHECK(!outcome.ok);
+    CHECK(outcome.error.find("ABI version") != std::string::npos);
 }
 
 TEST_CASE(a_bad_magic_version_target_or_section_is_refused) {

@@ -59,7 +59,7 @@ bool parse_register(const std::string& text, unsigned& reg) {
         unsigned reg;
     };
     constexpr Alias kAliases[] = {
-        {"fp", 13}, {"sp", 15}, {"pc", 14}, {"efp", 12}, {"this", 10},
+        {"fp", 13}, {"sp", 15}, {"pc", 14}, {"this", 10},
     };
     for (const Alias& alias : kAliases) {
         if (text == alias.name) {

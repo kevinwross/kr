@@ -54,7 +54,7 @@ TEST_CASE("a kr232 image carries the ADR 0058 header") {
     CHECK(read32(bytes, 8) == 0);   // no debug payload flagged here
     CHECK(read32(bytes, 12) == 64);
     CHECK(read32(bytes, 16) == 0x0200);
-    CHECK(read16(bytes, 20) == 1);  // ABI version
+    CHECK(read16(bytes, 20) == 2);  // ABI version
     CHECK(read16(bytes, 22) == 3);  // text, kdbg, and the synthesized reset
     CHECK(read16(bytes, 24) == 5);  // target id
     CHECK(read32(bytes, 28) == 0);  // kernel base
