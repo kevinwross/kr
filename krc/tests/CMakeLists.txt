@@ -89,6 +89,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 krc_apply_sanitizers(krc_tests)
 
+# The archive-input linker row needs an `ar` archive; the toolchain ships no
+# archiver and the host platforms do not agree on an `ar` on PATH, so this test
+# target writes the fixture's archive (tests/tools/make_archive.cpp).
+add_executable(krc_make_archive tools/make_archive.cpp)
+target_compile_features(krc_make_archive PRIVATE cxx_std_20)
+krc_apply_warnings(krc_make_archive)
+
 add_test(NAME krc_tests COMMAND krc_tests)
 add_test(NAME krc_install_version_header
     COMMAND ${CMAKE_COMMAND}
@@ -1331,6 +1338,29 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXPECT_EXIT=97
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # The same throw/cleanup shape under --gc-sections. fileio_full.s's
+        # weak `_Unwind_Resume`, `__krc_current_exception` and
+        # `__krc_eh_terminate` stubs appear before eh.s's and libc_full's
+        # strong definitions in this link, so GC must resolve strong-over-weak
+        # the same way the final definitions table does; the weak trap stub
+        # would exit 1 instead of reaching the handler with 97.
+        add_test(NAME krc_run_weak_override_kr232_gc
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_weak_override.cpp
+                    -DLIBC=${KR232_EH_LIBC}
+                    -DEXTRA=${KR232_EH_FILEIO}
+                    -DEXTRA_FAR=${KR232_EH_RUNTIME}
+                    -DINCLUDE=${KR232_EH_INCLUDE}
+                    -DFAR_CALLS=ON
+                    -DGC_SECTIONS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_weak_override_kr232_gc
+                    -DEXPECT_EXIT=97
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The pad-entry SP restore (ADR 0065 §Backend): a cleanup pad whose
         # destructor calls a function, and a handler that calls one. 26 is
         # unreachable if the pad prologue does not restore SP before the call,
@@ -1597,6 +1627,139 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_display_errata_kr216
                     -DEXPECT_EXIT=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+    endif()
+
+    # --gc-sections on the KR216 runtime. The unit rows in test_linker.cpp pin
+    # the resolution rules; these rows prove the linked images run: a C program
+    # calling libc's puts, C++ exception cleanup and destructor scopes (the
+    # eh.kro local `__krc_eh_terminate` vs libc.kro global collision), a C++
+    # program whose unused operator+ carries a descriptor (the `_op_add`
+    # failure), the pre-existing object-drop fixtures, `.init_array`/`.fini_array`
+    # roots, and an archive input whose unused member only GC drops. GC stays
+    # opt-in here; no normal recipe passes it yet.
+    if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
+        add_test(NAME krc_run_kr216_gc_puts
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_puts
+                    -DGC_SECTIONS=ON
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=hello from puts"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # exception_cleanup.cpp returns 42 only when every cleanup pad and
+        # destructor ran. Before the GC fixes this link failed with
+        # `undefined symbol '__krc_eh_terminate'`: eh.kro's local label shadowed
+        # libc.kro's global in the name-keyed GC map.
+        add_test(NAME krc_run_kr216_gc_exception_cleanup
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/exception_cleanup.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_exception_cleanup
+                    -DGC_SECTIONS=ON
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # A non-throwing destructor program whose cleanup pads reference
+        # __krc_eh_terminate too; the same collision failed this image.
+        add_test(NAME krc_run_kr216_gc_destructor_scopes
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/destructor_scopes.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_destructor_scopes
+                    -DGC_SECTIONS=ON
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # The object-drop fixtures that predate the GC work finally have a row:
+        # main references nothing in gc_unused_object.cpp, so GC drops that
+        # object and its symbol while the program still returns 42.
+        add_test(NAME krc_run_kr216_gc_object_drop
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_main.cpp
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_object.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_object_drop
+                    -DGC_SECTIONS=ON
+                    -DEXPECT_MAP=main
+                    -DREJECT_MAP=unused_library_function
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # A std::string program emits an unused inline operator+ (`_op_add`)
+        # with a descriptor. The no-GC link proves the symbol is in the object
+        # and links it; the GC link drops the function and must prune the
+        # descriptor instead of failing with `defined but has no address`.
+        add_test(NAME krc_run_kr216_unused_descriptor
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_descriptor.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_unused_descriptor
+                    -DEXPECT_MAP=_op_add
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_gc_unused_descriptor
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_descriptor.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_unused_descriptor
+                    -DGC_SECTIONS=ON
+                    -DEXPECT_MAP=main
+                    -DREJECT_MAP=_op_add
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # main sees the constructor's marker and the destructor exits 7; a
+        # linker that does not root the arrays drops both entries and the
+        # program exits 1. The map also proves the targets were kept.
+        add_test(NAME krc_run_kr216_gc_init_array
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_init_array.c
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_init_array.s
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_init_array
+                    -DGC_SECTIONS=ON
+                    "-DEXPECT_MAP=gc_ctor;gc_fini"
+                    -DEXPECT_EXIT=7
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_gc_archive
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DMAKE_ARCHIVE=$<TARGET_FILE:krc_make_archive>
+                    -DMAIN=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_main.c
+                    -DUSED=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_used.c
+                    -DUNUSED=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_unused.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_archive
+                    -DEXPECT_EXIT=42
+                    -DEXPECT_USED_SYMBOL=gc_archive_used
+                    -DEXPECT_UNUSED_SYMBOL=gc_archive_unused
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr216GcArchive.cmake)
     endif()
 
     # <krc/display.h> and the SYS 5 runtime: a program that calls every wrapper and the stdio
@@ -2765,6 +2928,17 @@ add_test(NAME krc_link_catch_copy_terminate
             set_tests_properties(krc_run_${run_fixture} PROPERTIES
                 DEPENDS krc_link_${run_fixture})
         endforeach()
+
+        # The weak crt0 default and libc's strong `__krc_run_atexit` under GC:
+        # the handler runs and calls exit(7). A wrong choice exits 0.
+        add_test(NAME krc_run_atexit_gc
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/atexit_gc_linked.kr32
+                    -DEXPECT_EXIT=7
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_atexit_gc PROPERTIES
+            DEPENDS krc_link_atexit_gc)
 
         # The 64-bit conversion path: a wrong value still exits 0, so the
         # expected output is part of the check.
@@ -6710,6 +6884,21 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/atexit_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # The same program under --gc-sections. crt0.s defines a weak
+    # `__krc_run_atexit` and libc a strong one; GC must keep the strong
+    # definition so the handler runs and exits 7 instead of the weak stub
+    # returning the program's 0. The run row asserts the exit status.
+    add_test(NAME krc_link_atexit_gc
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atexit.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/atexit_gc_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_quick_exit

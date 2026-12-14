@@ -11,8 +11,9 @@
 # LIBC (a C library source compiled in), EXTRA (further sources compiled in),
 # EXTRA_FAR (further sources compiled WITH --far-calls, even when the rest of
 # the link is near; eh.s is the historical case), PACKAGES (a directory of .kro package objects),
-# FAR_CALLS (emit wide calls), LINK_ONLY (stop after the link), EXPECT_STATUS,
-# EXPECT_TRANSCRIPT, EXPECT_FRAME, INPUT, MAX_STEPS, BLANK_IMAGE.
+# FAR_CALLS (emit wide calls), GC_SECTIONS (link with --gc-sections), LINK_ONLY
+# (stop after the link), EXPECT_STATUS, EXPECT_TRANSCRIPT, EXPECT_FRAME, INPUT,
+# MAX_STEPS, BLANK_IMAGE.
 
 set(include_args)
 if(DEFINED INCLUDE AND NOT INCLUDE STREQUAL "")
@@ -103,7 +104,11 @@ if(DEFINED EXTRA_FAR AND NOT EXTRA_FAR STREQUAL "")
     endforeach()
 endif()
 
-execute_process(COMMAND "${KRLD}" --entry=_start ${link_inputs}
+set(gc_args)
+if(DEFINED GC_SECTIONS AND GC_SECTIONS)
+    set(gc_args --gc-sections)
+endif()
+execute_process(COMMAND "${KRLD}" --entry=_start ${link_inputs} ${gc_args}
                         -o "${WORK}/kr232_program.kr232"
                 RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 if(NOT result EQUAL 0)

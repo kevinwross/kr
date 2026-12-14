@@ -156,12 +156,428 @@ std::uint16_t kr32_section_type(KroSectionType type) {
     }
 }
 
-std::string merge_debug_records(std::span<const KroObject> objects) {
+// Section-level garbage collection plan. `reachable` is per input object and
+// `section_reachable` is per section; both are computed before layout because
+// the merged section contents (and the exception table) depend on what survived.
+struct GcPlan {
+    std::vector<bool> reachable;
+    std::vector<std::vector<bool>> section_reachable;
+};
+
+struct GcDefinition {
+    std::size_t object = 0;
+    std::size_t section = 0;
+    bool weak = false;
+};
+
+// The canonical target of a name: strong over weak, else the first definition
+// in input order. Locals stay out of this table; they resolve only within their
+// own object, as they do in the final definitions table. Keying a single map by
+// every symbol's name let an earlier object's local label shadow a later
+// object's global (eh.kro's local `__krc_eh_terminate` against libc.kro's
+// global), so the walk kept the wrong section and the link failed after layout
+// with `undefined symbol '__krc_eh_terminate'`.
+bool compute_gc_plan(std::span<const KroObject> objects, const LinkOptions& options,
+                     GcPlan& plan, std::string& error) {
+    plan.reachable.assign(objects.size(), false);
+    plan.section_reachable.resize(objects.size());
+    for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
+        plan.section_reachable[object_index].assign(
+            objects[object_index].sections.size(), false);
+    }
+
+    std::unordered_map<std::string, GcDefinition> definitions;
+    for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
+        const auto& object = objects[object_index];
+        for (const auto& symbol : object.symbols) {
+            if (symbol.name.empty() || symbol.section == kUndefinedSection) {
+                continue;
+            }
+            if (symbol.section >= object.sections.size()) {
+                error = "symbol '" + symbol.name + "' has an invalid section";
+                return false;
+            }
+            if (symbol.binding == KroSymbolBinding::Local) {
+                continue;
+            }
+            const bool weak = symbol.binding == KroSymbolBinding::Weak;
+            const auto [found, inserted] = definitions.emplace(
+                symbol.name,
+                GcDefinition{object_index, static_cast<std::size_t>(symbol.section), weak});
+            if (!inserted && found->second.weak && !weak) {
+                found->second = GcDefinition{
+                    object_index, static_cast<std::size_t>(symbol.section), false};
+            }
+            // Two strong definitions keep the first here; the final definitions
+            // table reports the duplicate when both objects survive.
+        }
+    }
+
+    std::vector<std::pair<std::size_t, std::size_t>> pending;
+    const auto mark = [&](std::size_t object_index, std::size_t section_index) {
+        if (plan.section_reachable[object_index][section_index]) {
+            return;
+        }
+        plan.section_reachable[object_index][section_index] = true;
+        pending.emplace_back(object_index, section_index);
+    };
+
+    const auto entry = definitions.find(options.entry_symbol);
+    if (entry == definitions.end()) {
+        error = "garbage collection found no section defining '" +
+                options.entry_symbol + "'";
+        return false;
+    }
+    mark(entry->second.object, entry->second.section);
+
+    // Startup walks `.init_array` through the synthetic `__init_array_start/end`
+    // symbols, which are not object definitions, so no relocation reaches the
+    // array. Each array entry is an indirect call the relocation walk cannot
+    // find; root every init/fini array so its constructors and destructors stay.
+    for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
+        const auto& object = objects[object_index];
+        for (std::size_t section_index = 0; section_index < object.sections.size();
+             ++section_index) {
+            const auto& section = object.sections[section_index];
+            if (section.name == ".init_array" || section.name == ".fini_array") {
+                mark(object_index, section_index);
+            }
+        }
+    }
+
+    while (!pending.empty()) {
+        const auto [object_index, section_index] = pending.back();
+        pending.pop_back();
+        const auto& object = objects[object_index];
+        for (const auto& relocation : object.relocations) {
+            if (relocation.section != section_index) {
+                continue;
+            }
+            if (relocation.symbol >= object.symbols.size()) {
+                continue;
+            }
+            const auto& symbol = object.symbols[relocation.symbol];
+            std::size_t target_object = 0;
+            std::size_t target_section = 0;
+            if (symbol.section != kUndefinedSection &&
+                symbol.binding == KroSymbolBinding::Local) {
+                if (symbol.section >= object.sections.size()) {
+                    error = "symbol '" + symbol.name + "' has an invalid section";
+                    return false;
+                }
+                target_object = object_index;
+                target_section = symbol.section;
+            } else {
+                const auto found = definitions.find(symbol.name);
+                if (found == definitions.end()) {
+                    // An undefined name with no definition (a synthetic
+                    // `__heap_start`, or a reference layout will diagnose) gives
+                    // the walk no section to keep.
+                    continue;
+                }
+                target_object = found->second.object;
+                target_section = found->second.section;
+            }
+            mark(target_object, target_section);
+        }
+    }
+
+    for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
+        bool any = false;
+        for (const bool kept : plan.section_reachable[object_index]) {
+            any = any || kept;
+        }
+        if (!any) {
+            continue;
+        }
+        plan.reachable[object_index] = true;
+        for (std::size_t section_index = 0;
+             section_index < objects[object_index].sections.size(); ++section_index) {
+            const auto& section = objects[object_index].sections[section_index];
+            if (section.type == KroSectionType::Debug ||
+                section.name == ".cpp_except") {
+                // Debug data and the exception table describe the code that
+                // survived; neither is the target of a relocation, so GC
+                // cannot discover them by reachability.
+                plan.section_reachable[object_index][section_index] = true;
+            }
+        }
+    }
+    return true;
+}
+
+// Descriptor record layout per target: a magic word, the function start and end,
+// a target-specific middle (frame size on KR32/KR216), the region count, then
+// three words per protected region. Only these targets' descriptors are parsed;
+// another target's `.cpp_except` is left untouched.
+struct DescriptorFormat {
+    std::size_t word_size = 0;
+    std::uint32_t magic = 0;
+    std::size_t count_offset = 0;
+};
+
+bool descriptor_format(std::uint32_t target_id, DescriptorFormat& format) {
+    switch (target_id) {
+        case 1:  // KR32
+            format = DescriptorFormat{4, 0x4845524Bu, 16};
+            return true;
+        case 4:  // KR216
+            format = DescriptorFormat{2, 0xE216u, 8};
+            return true;
+        case 5:  // KR232
+            format = DescriptorFormat{4, 0x48453233u, 12};
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::uint32_t read_word(const std::vector<std::uint8_t>& data, std::size_t offset,
+                        std::size_t width) {
+    std::uint32_t value = 0;
+    for (std::size_t index = 0; index < width; ++index) {
+        value |= static_cast<std::uint32_t>(data[offset + index]) << (index * 8);
+    }
+    return value;
+}
+
+struct DescriptorInterval {
+    std::size_t begin = 0;
+    std::size_t end = 0;
+    std::size_t new_begin = 0;
+    bool kept = false;
+};
+
+struct DescriptorSectionPrune {
+    std::size_t section = 0;
+    std::vector<std::uint8_t> data;
+    std::vector<DescriptorInterval> intervals;
+};
+
+struct ObjectPrune {
+    std::size_t object = 0;
+    std::vector<DescriptorSectionPrune> sections;
+};
+
+// A `.cpp_except` record describes the function whose `.text.<name>` section
+// it names. GC keeps the section but does not traverse descriptor relocations,
+// so a record whose function was collected would leave the table pointing at an
+// absent function (the `_op_add` failure on cpp_string). Drop those records and
+// rebase the survivors; the table stays one contiguous allocation, which is what
+// the unwinder walks.
+bool collect_descriptor_prune(const KroObject& object, std::size_t object_index,
+                              const GcPlan& plan, const DescriptorFormat& format,
+                              bool& changed, std::vector<DescriptorSectionPrune>& out,
+                              std::string& error) {
+    const std::string prefix =
+        "garbage collection cannot read the '.cpp_except' section of object " +
+        std::to_string(object_index) + ": ";
+    for (std::size_t section_index = 0; section_index < object.sections.size();
+         ++section_index) {
+        const auto& section = object.sections[section_index];
+        if (section.name != ".cpp_except" ||
+            !plan.section_reachable[object_index][section_index]) {
+            continue;
+        }
+        const auto& data = section.data;
+        if (data.empty()) {
+            continue;
+        }
+        const std::size_t header_size = format.count_offset + format.word_size;
+        const std::size_t region_size = 3 * format.word_size;
+        std::vector<DescriptorInterval> intervals;
+        std::vector<std::uint8_t> kept_data;
+        std::size_t cursor = 0;
+        while (cursor < data.size()) {
+            if (data.size() - cursor < format.word_size * 2) {
+                error = prefix + "a descriptor header is truncated";
+                return false;
+            }
+            const auto magic = read_word(data, cursor, format.word_size);
+            if (magic != format.magic) {
+                std::ostringstream message;
+                message << prefix << "unrecognized descriptor magic 0x" << std::hex
+                        << magic;
+                error = message.str();
+                return false;
+            }
+            if (data.size() - cursor < header_size) {
+                error = prefix + "a descriptor header is truncated";
+                return false;
+            }
+            const auto count = read_word(data, cursor + format.count_offset,
+                                         format.word_size);
+            const std::size_t record_size =
+                header_size + static_cast<std::size_t>(count) * region_size;
+            if (record_size < header_size || data.size() - cursor < record_size) {
+                error = prefix + "a descriptor record runs past the end of the section";
+                return false;
+            }
+            const std::size_t function_offset = cursor + format.word_size;
+            const KroRelocation* function_relocation = nullptr;
+            for (const auto& relocation : object.relocations) {
+                if (relocation.section == section_index &&
+                    relocation.offset == function_offset) {
+                    if (function_relocation != nullptr) {
+                        error = prefix +
+                                "a descriptor has two function-start relocations";
+                        return false;
+                    }
+                    function_relocation = &relocation;
+                }
+            }
+            if (function_relocation == nullptr) {
+                error = prefix + "a descriptor has no function-start relocation";
+                return false;
+            }
+            if (function_relocation->symbol >= object.symbols.size()) {
+                error = prefix + "a descriptor names an invalid symbol";
+                return false;
+            }
+            const auto& function_symbol =
+                object.symbols[function_relocation->symbol];
+            bool keep = true;
+            if (function_symbol.section != kUndefinedSection) {
+                if (function_symbol.section >= object.sections.size()) {
+                    error = prefix + "the function symbol '" + function_symbol.name +
+                            "' has an invalid section";
+                    return false;
+                }
+                keep = plan.section_reachable[object_index][function_symbol.section];
+            }
+            DescriptorInterval interval;
+            interval.begin = cursor;
+            interval.end = cursor + record_size;
+            interval.kept = keep;
+            if (keep) {
+                interval.new_begin = kept_data.size();
+                kept_data.insert(
+                    kept_data.end(),
+                    data.begin() + static_cast<std::ptrdiff_t>(cursor),
+                    data.begin() + static_cast<std::ptrdiff_t>(cursor + record_size));
+            }
+            intervals.push_back(interval);
+            cursor += record_size;
+        }
+        for (const auto& relocation : object.relocations) {
+            if (relocation.section != section_index) {
+                continue;
+            }
+            bool in_record = false;
+            for (const auto& interval : intervals) {
+                if (relocation.offset >= interval.begin &&
+                    relocation.offset < interval.end) {
+                    in_record = true;
+                    break;
+                }
+            }
+            if (!in_record) {
+                error = prefix + "a relocation at offset " +
+                        std::to_string(relocation.offset) +
+                        " is outside every descriptor record";
+                return false;
+            }
+        }
+        const bool any_dropped =
+            std::any_of(intervals.begin(), intervals.end(),
+                        [](const DescriptorInterval& interval) {
+                            return !interval.kept;
+                        });
+        if (!any_dropped) {
+            continue;
+        }
+        changed = true;
+        DescriptorSectionPrune prune;
+        prune.section = section_index;
+        prune.data = std::move(kept_data);
+        prune.intervals = std::move(intervals);
+        out.push_back(std::move(prune));
+    }
+    return true;
+}
+
+bool prune_exception_descriptors(std::span<const KroObject> objects, const GcPlan& plan,
+                                 std::vector<KroObject>& pruned, bool& changed,
+                                 std::string& error) {
+    changed = false;
+    DescriptorFormat format;
+    if (!descriptor_format(objects.front().target_id, format)) {
+        return true;
+    }
+    std::vector<ObjectPrune> prunes;
+    for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
+        if (!plan.reachable[object_index]) {
+            continue;
+        }
+        ObjectPrune object_prune;
+        object_prune.object = object_index;
+        if (!collect_descriptor_prune(objects[object_index], object_index, plan, format,
+                                      changed, object_prune.sections, error)) {
+            return false;
+        }
+        if (!object_prune.sections.empty()) {
+            prunes.push_back(std::move(object_prune));
+        }
+    }
+    if (!changed) {
+        return true;
+    }
+    pruned.assign(objects.begin(), objects.end());
+    for (const auto& object_prune : prunes) {
+        auto& object = pruned[object_prune.object];
+        for (const auto& section_prune : object_prune.sections) {
+            auto& section = object.sections[section_prune.section];
+            section.data = section_prune.data;
+            section.size = section.data.size();
+        }
+        // Rebuild the object's relocations: rebase the ones inside kept records
+        // and drop the ones inside pruned records.
+        std::vector<KroRelocation> relocations;
+        relocations.reserve(object.relocations.size());
+        for (const auto& relocation : object.relocations) {
+            const DescriptorSectionPrune* matching = nullptr;
+            for (const auto& section_prune : object_prune.sections) {
+                if (section_prune.section == relocation.section) {
+                    matching = &section_prune;
+                    break;
+                }
+            }
+            if (matching == nullptr) {
+                relocations.push_back(relocation);
+                continue;
+            }
+            for (const auto& interval : matching->intervals) {
+                if (relocation.offset < interval.begin ||
+                    relocation.offset >= interval.end) {
+                    continue;
+                }
+                if (interval.kept) {
+                    KroRelocation rebased = relocation;
+                    rebased.offset =
+                        interval.new_begin + (relocation.offset - interval.begin);
+                    relocations.push_back(rebased);
+                }
+                break;
+            }
+        }
+        object.relocations = std::move(relocations);
+    }
+    return true;
+}
+
+std::string merge_debug_records(std::span<const KroObject> objects,
+                                const std::vector<bool>& reachable) {
     std::string merged;
     std::unordered_map<std::string, std::uint32_t> sources;
     std::vector<std::unordered_map<std::uint32_t, std::uint32_t>> remaps(objects.size());
     std::uint32_t next_source = 0;
     for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
+        // A collected object contributes no debug records: its code is not in
+        // the image, so its functions, lines and variables would describe
+        // addresses that do not exist.
+        if (!reachable[object_index]) {
+            continue;
+        }
         for (const auto& section : objects[object_index].sections) {
             if (section.name != ".debug_info" || section.data.empty()) {
                 continue;
@@ -231,6 +647,9 @@ std::string merge_debug_records(std::span<const KroObject> objects) {
     return merged;
 }
 
+bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& options,
+                       const GcPlan* gc_plan, LinkedImage& image, std::string& error);
+
 }  // namespace
 
 bool link_objects(std::span<const KroObject> objects, const LinkOptions& options,
@@ -260,6 +679,33 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
         }
     }
 
+    if (!options.gc_sections) {
+        return link_objects_impl(objects, options, nullptr, image, error);
+    }
+    GcPlan plan;
+    if (!compute_gc_plan(objects, options, plan, error)) {
+        return false;
+    }
+    // Descriptor pruning rewrites `.cpp_except` in a copy, so the objects the
+    // layout sees already carry only the records whose functions survived.
+    std::vector<KroObject> pruned_objects;
+    bool pruned = false;
+    if (!prune_exception_descriptors(objects, plan, pruned_objects, pruned, error)) {
+        return false;
+    }
+    std::span<const KroObject> effective = objects;
+    if (pruned) {
+        effective = pruned_objects;
+    }
+    return link_objects_impl(effective, options, &plan, image, error);
+}
+
+namespace {
+
+bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& options,
+                       const GcPlan* gc_plan, LinkedImage& image, std::string& error) {
+    const auto& first = objects.front();
+
     struct OutputSection {
         std::string name;
         KroSectionType type;
@@ -272,91 +718,19 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
     std::unordered_map<std::string, std::size_t> section_index;
     std::vector<std::vector<std::uint32_t>> offsets(objects.size());
 
-    // Section-level garbage collection. Reachability is over sections: the
-    // entry symbol's section is the root, and a relocation from a reachable
-    // section to a defined symbol marks that symbol's section. With function
-    // sections (`.section .text.<name>`) an unreferenced function is a section
-    // no reachable section refers to, so it is dropped before layout. Debug
-    // sections of an object that keeps any section are kept, so the `.kdbg` for
-    // the surviving code is still built.
+    // Section-level garbage collection. Reachability is over sections and was
+    // resolved before layout; with GC off every section is laid out. The plan's
+    // object and section indices match the (possibly descriptor-pruned) inputs.
     std::vector<std::vector<bool>> section_reachable(objects.size());
-    std::vector<bool> reachable(objects.size(), !options.gc_sections);
+    std::vector<bool> reachable(objects.size(), gc_plan == nullptr);
     for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
-        section_reachable[object_index].assign(objects[object_index].sections.size(),
-                                               !options.gc_sections);
-    }
-    if (options.gc_sections) {
-        std::unordered_map<std::string, std::pair<std::size_t, std::size_t>>
-            symbol_section;
-        for (std::size_t object_index = 0; object_index < objects.size();
-             ++object_index) {
-            for (const auto& symbol : objects[object_index].symbols) {
-                if (symbol.name.empty() ||
-                    symbol.section == std::numeric_limits<std::uint32_t>::max() ||
-                    symbol.section >= objects[object_index].sections.size()) {
-                    continue;
-                }
-                symbol_section.emplace(symbol.name,
-                                       std::make_pair(object_index,
-                                                      static_cast<std::size_t>(
-                                                          symbol.section)));
-            }
-        }
-        const auto entry_section = symbol_section.find(options.entry_symbol);
-        if (entry_section == symbol_section.end()) {
-            error = "garbage collection found no section defining '" +
-                    options.entry_symbol + "'";
-            return false;
-        }
-        std::vector<std::pair<std::size_t, std::size_t>> pending{
-            entry_section->second};
-        section_reachable[entry_section->second.first]
-                         [entry_section->second.second] = true;
-        while (!pending.empty()) {
-            const auto [entry_object, entry_section_index] = pending.back();
-            pending.pop_back();
-            const auto& object = objects[entry_object];
-            for (const auto& relocation : object.relocations) {
-                if (relocation.section != entry_section_index) {
-                    continue;
-                }
-                if (relocation.symbol >= object.symbols.size()) {
-                    continue;
-                }
-                const auto reached =
-                    symbol_section.find(object.symbols[relocation.symbol].name);
-                if (reached == symbol_section.end() ||
-                    section_reachable[reached->second.first]
-                                     [reached->second.second]) {
-                    continue;
-                }
-                section_reachable[reached->second.first]
-                                 [reached->second.second] = true;
-                pending.push_back(reached->second);
-            }
-        }
-        for (std::size_t object_index = 0; object_index < objects.size();
-             ++object_index) {
-            bool any = false;
-            for (std::size_t index = 0; index < objects[object_index].sections.size();
-                 ++index) {
-                any = any || section_reachable[object_index][index];
-            }
-            if (!any) {
-                continue;
-            }
-            reachable[object_index] = true;
-            for (std::size_t index = 0; index < objects[object_index].sections.size();
-                 ++index) {
-                const auto& section = objects[object_index].sections[index];
-                if (section.type == KroSectionType::Debug ||
-                    section.name == ".cpp_except") {
-                    // Debug data and the exception table describe the code that
-                    // survived; neither is the target of a relocation, so GC
-                    // cannot discover them by reachability.
-                    section_reachable[object_index][index] = true;
-                }
-            }
+        if (gc_plan == nullptr) {
+            section_reachable[object_index].assign(
+                objects[object_index].sections.size(), true);
+        } else {
+            reachable[object_index] = gc_plan->reachable[object_index];
+            section_reachable[object_index] =
+                gc_plan->section_reachable[object_index];
         }
     }
 
@@ -410,7 +784,7 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
 
     const auto debug_section = section_index.find(".debug_info");
     if (debug_section != section_index.end()) {
-        const auto merged = merge_debug_records(objects);
+        const auto merged = merge_debug_records(objects, reachable);
         auto& output = sections[debug_section->second];
         output.data.assign(merged.begin(), merged.end());
         output.size = output.data.size();
@@ -794,6 +1168,8 @@ bool link_objects(std::span<const KroObject> objects, const LinkOptions& options
     image.entry = entry->second.address;
     return true;
 }
+
+}  // namespace
 
 bool attach_kdbg(LinkedImage& image, std::string& error) {
     return attach_kdbg(image, std::string{}, std::span<const frontend::RecordedPathMap>{},

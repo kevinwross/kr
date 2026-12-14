@@ -11,6 +11,9 @@
 # Optional: RUNTIME (directory; defaults to the tree's targets/kr216/runtime),
 #           INCLUDE (include directory added to the program compile),
 #           EXTRA (further sources compiled and linked),
+#           GC_SECTIONS (link with --gc-sections; off by default),
+#           MAP (link map path), EXPECT_MAP / REJECT_MAP (literals the map must
+#           contain / must not contain; a map is written when either is set),
 #           EXPECT_TRANSCRIPT (a list of substrings the guest's console/display
 #           output must contain; adds --dump display),
 #           MAX_STEPS (default 10000000, the emulator's own default)
@@ -61,15 +64,50 @@ if(DEFINED EXTRA AND NOT EXTRA STREQUAL "")
     endforeach()
 endif()
 
+set(link_args)
+if(DEFINED GC_SECTIONS AND GC_SECTIONS)
+    list(APPEND link_args --gc-sections)
+endif()
+set(map_path "")
+if(DEFINED MAP AND NOT MAP STREQUAL "")
+    set(map_path "${MAP}")
+endif()
+if((DEFINED EXPECT_MAP AND NOT EXPECT_MAP STREQUAL "") OR
+   (DEFINED REJECT_MAP AND NOT REJECT_MAP STREQUAL ""))
+    if(map_path STREQUAL "")
+        set(map_path "${WORK}/program.map")
+    endif()
+endif()
+if(NOT map_path STREQUAL "")
+    list(APPEND link_args "--map=${map_path}")
+endif()
+
 set(image "${WORK}/program.kr216")
 execute_process(
-    COMMAND "${KRLD}" --entry=_start ${objects} -o "${image}"
+    COMMAND "${KRLD}" --entry=_start ${objects} ${link_args} -o "${image}"
     RESULT_VARIABLE result OUTPUT_VARIABLE output_text ERROR_VARIABLE error_text)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "krld failed (${result}):\n${output_text}${error_text}")
 endif()
 if(NOT EXISTS "${image}")
     message(FATAL_ERROR "krld reported success but wrote no image at ${image}")
+endif()
+if(NOT map_path STREQUAL "")
+    file(READ "${map_path}" map_text)
+    foreach(expected IN LISTS EXPECT_MAP)
+        string(FIND "${map_text}" "${expected}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR
+                "expected the link map to name '${expected}':\n${map_text}")
+        endif()
+    endforeach()
+    foreach(rejected IN LISTS REJECT_MAP)
+        string(FIND "${map_text}" "${rejected}" found)
+        if(found GREATER_EQUAL 0)
+            message(FATAL_ERROR
+                "expected the link map not to name '${rejected}':\n${map_text}")
+        endif()
+    endforeach()
 endif()
 
 set(step_limit 10000000)

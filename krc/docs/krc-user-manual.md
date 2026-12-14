@@ -332,7 +332,7 @@ Useful link options:
 # Raw image with no container header, for a loader that reads a flat image
 & $krld ... -o hello.bin --flat
 
-# Section-level garbage collection (objects with .text.<name> sections)
+# Section-level garbage collection: keep only what the entry reaches
 & $krld ... -o hello.kr32 --gc-sections
 ```
 
@@ -811,7 +811,19 @@ krld [options] objects... -o image
 | `--source-root=DIR` | Rewrite debug source paths that are still absolute under `DIR`; a path already made relative by `krc --source-root` is left alone |
 | `--root-map=FROM=TO`, repeated | Rewrite debug source paths under the absolute `FROM` to the stable relative `TO` before the `--source-root` rewrite; the first matching entry wins and a path already made portable is left alone |
 | `--print-size` | Print each section's address, size, and alignment |
-| `--gc-sections` | Drop named `.text.<name>` sections the entry cannot reach |
+| `--gc-sections` | Drop sections the entry cannot reach; roots are the entry symbol and every `.init_array`/`.fini_array` |
+
+`--gc-sections` is section-level. A relocation from a reachable section keeps the
+section of the definition it resolves to, using the same rules as the final
+symbol table: a local symbol resolves only within its own object; a global or
+weak name resolves to its strong definition, else the first definition in input
+order. Each `.init_array` and `.fini_array` is a root, so constructors and
+destructors stay even though startup reaches the arrays only through the
+synthetic `__init_array_start/end` bounds. A `.cpp_except` record whose function
+section was collected is pruned and the surviving records are rebased; the table
+stays one contiguous allocation. An object that keeps a section keeps its debug
+data and one with no reachable section contributes none; debug records are not
+filtered per function inside a kept object.
 
 Inputs may be KRO objects, `.s` assembly, or archives. Content decides, not the
 suffix: an object named `program.s` still links. Mixing targets in one link is

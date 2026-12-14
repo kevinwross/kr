@@ -16,8 +16,13 @@ struct LinkOptions {
     std::uint64_t base = 0x00010000;
     std::string entry_symbol = "_start";
     std::map<std::string, std::uint64_t> section_addresses;
-    // Drop objects the entry point cannot reach. Object-level, because one
-    // section per translation unit is the finest granularity the format has.
+    // Drop every section the entry point cannot reach, at section granularity.
+    // The entry symbol and each `.init_array`/`.fini_array` are roots; a
+    // relocation keeps the section of the definition it resolves to, using the
+    // final table's rules (locals within their own object, strong over weak,
+    // else the first definition). `.cpp_except` records whose function section
+    // was collected are pruned, and a collected object contributes no debug
+    // records.
     bool gc_sections = false;
 };
 

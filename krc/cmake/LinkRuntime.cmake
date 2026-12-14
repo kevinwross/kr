@@ -18,6 +18,12 @@ set(libc_level_args ${level_args})
 if(DEFINED LIBC_LEVEL AND NOT LIBC_LEVEL STREQUAL "")
     set(libc_level_args "${LIBC_LEVEL}")
 endif()
+# Optional: GC_SECTIONS passes --gc-sections to the link. Off by default: no
+# normal recipe enables GC yet, so an image without the flag is unchanged.
+set(gc_args)
+if(DEFINED GC_SECTIONS AND GC_SECTIONS)
+    set(gc_args --gc-sections)
+endif()
 # Optional: REMAP_ARGS is a list of recorded-path options (ADR 0020) --
 # `--source-root=...` and repeatable `--root-map=FROM=TO` -- applied to every
 # `krc` invocation and to the `krld` link. With it the image records portable
@@ -92,7 +98,7 @@ foreach(display_file IN ITEMS display.kro display_call.s)
 endforeach()
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 execute_process(COMMAND "${KRLD}" ${program_objects} ${extra_objects} "${RUNTIME}"
-                        "--source-root=${root}" ${remap_args} -o "${OUTPUT}"
+                        "--source-root=${root}" ${remap_args} ${gc_args} -o "${OUTPUT}"
                 RESULT_VARIABLE link_result)
 if(NOT link_result EQUAL 0)
     message(FATAL_ERROR "krld failed with ${link_result}")

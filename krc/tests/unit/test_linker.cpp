@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -112,6 +113,95 @@ krc::linker::KroObject make_pc_relative_object(std::size_t text_size,
         {make_symbol("_start", krc::linker::KroSymbolBinding::Global, 0, 0),
          make_symbol("far", krc::linker::KroSymbolBinding::Global, 0, far_offset)},
         {relocation});
+}
+
+krc::linker::KroSection make_section(std::string name, krc::linker::KroSectionType type,
+                                     std::uint16_t flags, std::uint64_t alignment,
+                                     std::vector<std::uint8_t> data) {
+    krc::linker::KroSection section;
+    section.name = std::move(name);
+    section.type = type;
+    section.flags = flags;
+    section.alignment = alignment;
+    section.size = data.size();
+    section.data = std::move(data);
+    return section;
+}
+
+krc::linker::KroRelocation make_relocation_in(std::uint32_t section,
+                                              krc::linker::KroRelocationType type,
+                                              std::uint8_t width, std::uint64_t offset,
+                                              std::uint32_t symbol,
+                                              std::int64_t addend = 0) {
+    krc::linker::KroRelocation relocation;
+    relocation.section = section;
+    relocation.type = type;
+    relocation.width = width;
+    relocation.offset = offset;
+    relocation.symbol = symbol;
+    relocation.addend = static_cast<std::uint64_t>(addend);
+    return relocation;
+}
+
+krc::linker::KroObject make_gc_object(std::uint32_t target_id,
+                                      std::uint8_t pointer_width,
+                                      std::vector<krc::linker::KroSection> sections,
+                                      std::vector<krc::linker::KroSymbol> symbols = {},
+                                      std::vector<krc::linker::KroRelocation> relocations = {}) {
+    krc::linker::KroObject object;
+    object.target_id = target_id;
+    object.pointer_width = pointer_width;
+    object.abi_version = 1;
+    object.sections = std::move(sections);
+    object.symbols = std::move(symbols);
+    object.relocations = std::move(relocations);
+    return object;
+}
+
+// A KR216 `.cpp_except` record with one protected region: the magic, the
+// function start and end, the frame size, the region count and three region
+// words. Every address word is a relocation patched by the linker, so the data
+// holds placeholders.
+std::vector<std::uint8_t> kr216_descriptor() {
+    return {0x16, 0xE2, 0, 0, 0, 0, 0, 0, 0x01, 0x00, 0, 0, 0, 0, 0, 0};
+}
+
+const krc::linker::LinkedSection* find_linked_section(
+    const krc::linker::LinkedImage& image, std::string_view name) {
+    for (const auto& section : image.sections) {
+        if (section.name == name) {
+            return &section;
+        }
+    }
+    return nullptr;
+}
+
+bool has_linked_symbol(const krc::linker::LinkedImage& image, std::string_view name) {
+    for (const auto& symbol : image.symbols) {
+        if (symbol.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::uint64_t linked_symbol_value(const krc::linker::LinkedImage& image,
+                                  std::string_view name) {
+    for (const auto& symbol : image.symbols) {
+        if (symbol.name == name) {
+            return symbol.value;
+        }
+    }
+    return 0;
+}
+
+std::uint32_t read_little_endian(const std::vector<std::uint8_t>& data,
+                                 std::size_t offset, std::size_t width) {
+    std::uint32_t value = 0;
+    for (std::size_t index = 0; index < width; ++index) {
+        value |= static_cast<std::uint32_t>(data[offset + index]) << (index * 8);
+    }
+    return value;
 }
 
 }  // namespace
@@ -561,4 +651,388 @@ TEST_CASE("absolute rel16 keeps its full unsigned range") {
     CHECK(error.find("value 0x10000") != std::string::npos);
     CHECK(error.find("width 2") != std::string::npos);
     CHECK(error.find("--far-calls") == std::string::npos);
+}
+
+TEST_CASE("GC resolves a global reference, not an earlier object's local label") {
+    // eh.kro defines a local `__krc_eh_terminate` and libc.kro the global of
+    // the same name; a program's cleanup pad references the global. When the
+    // name map included local labels, the earlier local won, libc's section was
+    // collected, and layout reported `undefined symbol '__krc_eh_terminate'`.
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_gc_object(
+        4, 16,
+        {make_section(".text._start", KroSectionType::Text, 0x1 | 0x4, 2, {0, 0}),
+         make_section(".text.eh", KroSectionType::Text, 0x1 | 0x4, 2, {0xEE, 0xEE})},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("__krc_eh_terminate", KroSymbolBinding::Local, 1, 0),
+         make_symbol("__krc_eh_terminate", KroSymbolBinding::Global, 0xFFFFFFFFu, 0)},
+        {make_relocation_in(0, KroRelocationType::Abs16, 2, 0, 2)}));
+    objects.push_back(make_gc_object(
+        4, 16,
+        {make_section(".text.__krc_eh_terminate", KroSectionType::Text, 0x1 | 0x4, 2,
+                      {0x11, 0x22, 0x33, 0x44})},
+        {make_symbol("__krc_eh_terminate", KroSymbolBinding::Global, 0, 0)}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x200;
+    options.gc_sections = true;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    const auto* global = find_linked_section(image, ".text.__krc_eh_terminate");
+    REQUIRE(global != nullptr);
+    CHECK(global->data == std::vector<std::uint8_t>{0x11, 0x22, 0x33, 0x44});
+    CHECK(find_linked_section(image, ".text.eh") == nullptr);
+    const auto* start = find_linked_section(image, ".text._start");
+    REQUIRE(start != nullptr);
+    CHECK(read_little_endian(start->data, 0, 2) == global->address);
+    CHECK(linked_symbol_value(image, "__krc_eh_terminate") == global->address);
+}
+
+TEST_CASE("GC resolves a local reference inside its own object") {
+    // A relocation whose symbol is local binds the object's own copy even when
+    // an earlier object defines a global of the same name.
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_gc_object(
+        4, 16,
+        {make_section(".text.helper_global", KroSectionType::Text, 0x1 | 0x4, 2,
+                      {0xAA, 0xBB, 0xCC, 0xDD})},
+        {make_symbol("helper", KroSymbolBinding::Global, 0, 0)}));
+    objects.push_back(make_gc_object(
+        4, 16,
+        {make_section(".text.helper_local", KroSectionType::Text, 0x1 | 0x4, 2,
+                      {0x10, 0x20, 0x30, 0x40}),
+         make_section(".text._start", KroSectionType::Text, 0x1 | 0x4, 2, {0, 0})},
+        {make_symbol("helper", KroSymbolBinding::Local, 0, 0),
+         make_symbol("_start", KroSymbolBinding::Global, 1, 0)},
+        {make_relocation_in(1, KroRelocationType::Abs16, 2, 0, 0)}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x200;
+    options.gc_sections = true;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    const auto* local = find_linked_section(image, ".text.helper_local");
+    REQUIRE(local != nullptr);
+    CHECK(local->data == std::vector<std::uint8_t>{0x10, 0x20, 0x30, 0x40});
+    CHECK(find_linked_section(image, ".text.helper_global") == nullptr);
+    const auto* start = find_linked_section(image, ".text._start");
+    REQUIRE(start != nullptr);
+    CHECK(read_little_endian(start->data, 0, 2) == local->address);
+    CHECK(linked_symbol_value(image, "helper") == local->address);
+}
+
+TEST_CASE("GC prefers a strong definition over an earlier weak default") {
+    // The KR32 startup's weak `__krc_run_atexit`, `eh.s`'s weak
+    // `__krc_eh_terminate` and KR232's weak `fileio_full.s` unwinder stubs are
+    // defaults; a strong definition later in the link is the canonical target.
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_gc_object(
+        1, 32,
+        {make_section(".text.weak_atexit", KroSectionType::Text, 0x1 | 0x4, 4, {0xE1}),
+         make_section(".text.weak_unwind", KroSectionType::Text, 0x1 | 0x4, 4, {0xE2}),
+         make_section(".text.weak_terminate", KroSectionType::Text, 0x1 | 0x4, 4,
+                      {0xE3})},
+        {make_symbol("__krc_run_atexit", KroSymbolBinding::Weak, 0, 0),
+         make_symbol("_Unwind_Resume", KroSymbolBinding::Weak, 1, 0),
+         make_symbol("__krc_eh_terminate", KroSymbolBinding::Weak, 2, 0)}));
+    objects.push_back(make_gc_object(
+        1, 32,
+        {make_section(".text.strong_atexit", KroSectionType::Text, 0x1 | 0x4, 4, {0x51}),
+         make_section(".text.strong_unwind", KroSectionType::Text, 0x1 | 0x4, 4, {0x52}),
+         make_section(".text.strong_terminate", KroSectionType::Text, 0x1 | 0x4, 4,
+                      {0x53})},
+        {make_symbol("__krc_run_atexit", KroSymbolBinding::Global, 0, 0),
+         make_symbol("_Unwind_Resume", KroSymbolBinding::Global, 1, 0),
+         make_symbol("__krc_eh_terminate", KroSymbolBinding::Global, 2, 0)}));
+    objects.push_back(make_gc_object(
+        1, 32, {make_section(".text._start", KroSectionType::Text, 0x1 | 0x4, 4,
+                             {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0})},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("__krc_run_atexit", KroSymbolBinding::Global, 0xFFFFFFFFu, 0),
+         make_symbol("_Unwind_Resume", KroSymbolBinding::Global, 0xFFFFFFFFu, 0),
+         make_symbol("__krc_eh_terminate", KroSymbolBinding::Global, 0xFFFFFFFFu, 0)},
+        {make_relocation_in(0, KroRelocationType::Abs32, 4, 0, 1),
+         make_relocation_in(0, KroRelocationType::Abs32, 4, 4, 2),
+         make_relocation_in(0, KroRelocationType::Abs32, 4, 8, 3)}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x10000;
+    options.gc_sections = true;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    const auto* atexit = find_linked_section(image, ".text.strong_atexit");
+    const auto* unwind = find_linked_section(image, ".text.strong_unwind");
+    const auto* terminate = find_linked_section(image, ".text.strong_terminate");
+    REQUIRE(atexit != nullptr);
+    REQUIRE(unwind != nullptr);
+    REQUIRE(terminate != nullptr);
+    CHECK(find_linked_section(image, ".text.weak_atexit") == nullptr);
+    CHECK(find_linked_section(image, ".text.weak_unwind") == nullptr);
+    CHECK(find_linked_section(image, ".text.weak_terminate") == nullptr);
+    const auto* start = find_linked_section(image, ".text._start");
+    REQUIRE(start != nullptr);
+    CHECK(read_little_endian(start->data, 0, 4) == atexit->address);
+    CHECK(read_little_endian(start->data, 4, 4) == unwind->address);
+    CHECK(read_little_endian(start->data, 8, 4) == terminate->address);
+    CHECK(linked_symbol_value(image, "__krc_run_atexit") == atexit->address);
+    CHECK(linked_symbol_value(image, "_Unwind_Resume") == unwind->address);
+    CHECK(linked_symbol_value(image, "__krc_eh_terminate") == terminate->address);
+}
+
+TEST_CASE("GC takes the first of two weak definitions") {
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_gc_object(
+        1, 32,
+        {make_section(".text.first_weak", KroSectionType::Text, 0x1 | 0x4, 4, {0xF1})},
+        {make_symbol("first_weak", KroSymbolBinding::Weak, 0, 0)}));
+    objects.push_back(make_gc_object(
+        1, 32,
+        {make_section(".text.second_weak", KroSectionType::Text, 0x1 | 0x4, 4, {0xF2})},
+        {make_symbol("first_weak", KroSymbolBinding::Weak, 0, 0)}));
+    objects.push_back(make_gc_object(
+        1, 32,
+        {make_section(".text._start", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0, 0, 0})},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("first_weak", KroSymbolBinding::Global, 0xFFFFFFFFu, 0)},
+        {make_relocation_in(0, KroRelocationType::Abs32, 4, 0, 1)}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x10000;
+    options.gc_sections = true;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    const auto* first = find_linked_section(image, ".text.first_weak");
+    REQUIRE(first != nullptr);
+    CHECK(find_linked_section(image, ".text.second_weak") == nullptr);
+    const auto* start = find_linked_section(image, ".text._start");
+    REQUIRE(start != nullptr);
+    CHECK(read_little_endian(start->data, 0, 4) == first->address);
+    CHECK(linked_symbol_value(image, "first_weak") == first->address);
+}
+
+TEST_CASE("GC prunes exception descriptors for collected KR216 functions") {
+    // Two functions have descriptors; only `used` is called. Keeping the
+    // descriptor for the collected `unused` function made its relocation fail
+    // (`_op_add` on cpp_string), and dropping it keeps the table contiguous.
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<std::uint8_t> except_data = kr216_descriptor();
+    const auto used_record = kr216_descriptor();
+    except_data.insert(except_data.end(), used_record.begin(), used_record.end());
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_gc_object(
+        4, 16,
+        {make_section(".text._start", KroSectionType::Text, 0x1 | 0x4, 2, {0, 0}),
+         make_section(".text.unused", KroSectionType::Text, 0x1 | 0x4, 2,
+                      {0xDE, 0xAD, 0xBE, 0xEF, 0, 0}),
+         make_section(".text.used", KroSectionType::Text, 0x1 | 0x4, 2,
+                      {0x11, 0x22, 0x33, 0x44, 0, 0}),
+         make_section(".cpp_except", KroSectionType::Other, 0x1 | 0x2, 2,
+                      std::move(except_data))},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("unused", KroSymbolBinding::Global, 1, 0),
+         make_symbol("ret_unused", KroSymbolBinding::Local, 1, 4),
+         make_symbol("used", KroSymbolBinding::Global, 2, 0),
+         make_symbol("ret_used", KroSymbolBinding::Local, 2, 4)},
+        {make_relocation_in(0, KroRelocationType::Abs16, 2, 0, 3),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 2, 1),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 4, 2),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 10, 1),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 12, 2),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 14, 2),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 18, 3),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 20, 4),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 26, 3),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 28, 4),
+         make_relocation_in(3, KroRelocationType::Abs16, 2, 30, 4)}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x200;
+    options.gc_sections = true;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    CHECK(find_linked_section(image, ".text.unused") == nullptr);
+    CHECK_FALSE(has_linked_symbol(image, "unused"));
+    CHECK_FALSE(has_linked_symbol(image, "ret_unused"));
+    const auto* used = find_linked_section(image, ".text.used");
+    const auto* except = find_linked_section(image, ".cpp_except");
+    REQUIRE(used != nullptr);
+    REQUIRE(except != nullptr);
+    REQUIRE_EQ(except->data.size(), 16);
+    CHECK_EQ(read_little_endian(except->data, 0, 2), 0xE216);
+    CHECK_EQ(read_little_endian(except->data, 2, 2), used->address);
+    CHECK_EQ(read_little_endian(except->data, 4, 2),
+             linked_symbol_value(image, "ret_used"));
+    CHECK_EQ(read_little_endian(except->data, 8, 2), 1);
+    CHECK_EQ(read_little_endian(except->data, 10, 2), used->address);
+    CHECK_EQ(read_little_endian(except->data, 12, 2),
+             linked_symbol_value(image, "ret_used"));
+    CHECK_EQ(read_little_endian(except->data, 14, 2),
+             linked_symbol_value(image, "ret_used"));
+    CHECK_EQ(linked_symbol_value(image, "__krc_eh_start"), except->address);
+    CHECK_EQ(linked_symbol_value(image, "__krc_eh_end"), except->address + 16);
+}
+
+TEST_CASE("GC prunes an object-wide exception table when its text is collected") {
+    // On a target with one `.text` per object, an object can survive through
+    // `.data` alone. Its `.cpp_except` then describes functions whose text was
+    // collected, so every record is pruned rather than left dangling.
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    const auto check = [](std::uint32_t target_id, std::uint8_t pointer_width,
+                          std::uint64_t base, std::vector<std::uint8_t> descriptor,
+                          std::size_t function_offset,
+                          std::size_t end_offset) -> bool {
+        std::vector<krc::linker::KroObject> objects;
+        objects.push_back(make_gc_object(
+            target_id, pointer_width,
+            {make_section(".text", KroSectionType::Text, 0x1 | 0x4, 4,
+                          {0xAA, 0xBB, 0xCC, 0xDD, 0, 0, 0, 0}),
+             make_section(".data", KroSectionType::Data, 0x1 | 0x2, 4, {0, 0, 0, 0}),
+             make_section(".cpp_except", KroSectionType::Other, 0x1 | 0x2, 4,
+                          std::move(descriptor))},
+            {make_symbol("handler", KroSymbolBinding::Global, 0, 0),
+             make_symbol("handler_end", KroSymbolBinding::Local, 0, 8),
+             make_symbol("table", KroSymbolBinding::Global, 1, 0)},
+            {make_relocation_in(2, KroRelocationType::Abs32, 4, function_offset, 0),
+             make_relocation_in(2, KroRelocationType::Abs32, 4, end_offset, 1)}));
+        objects.push_back(make_gc_object(
+            target_id, pointer_width,
+            {make_section(".text", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0, 0, 0})},
+            {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+             make_symbol("table", KroSymbolBinding::Global, 0xFFFFFFFFu, 0)},
+            {make_relocation_in(0, KroRelocationType::Abs32, 4, 0, 1)}));
+        krc::linker::LinkOptions options;
+        options.base = base;
+        options.gc_sections = true;
+        krc::linker::LinkedImage image;
+        std::string error;
+        if (!krc::linker::link_objects(objects, options, image, error)) {
+            return false;
+        }
+        const auto* except = find_linked_section(image, ".cpp_except");
+        if (except != nullptr && except->size != 0) {
+            return false;
+        }
+        if (has_linked_symbol(image, "handler") ||
+            has_linked_symbol(image, "handler_end")) {
+            return false;
+        }
+        return find_linked_section(image, ".data") != nullptr &&
+               find_linked_section(image, ".text") != nullptr &&
+               find_linked_section(image, ".text")->data.size() == 4;
+    };
+
+    std::vector<std::uint8_t> kr32 = {0x4B, 0x52, 0x45, 0x48, 0, 0, 0, 0, 0, 0,
+                                      0,    0,    0,    0,    0, 0, 0, 0, 0, 0};
+    CHECK_MESSAGE(check(1, 32, 0x10000, kr32, 4, 8), "KR32 descriptor pruning");
+    std::vector<std::uint8_t> kr232 = {0x33, 0x32, 0x45, 0x48, 0, 0, 0, 0,
+                                       0,    0,    0,    0,    0, 0, 0, 0};
+    CHECK_MESSAGE(check(5, 32, 0x200, kr232, 4, 8), "KR232 descriptor pruning");
+}
+
+TEST_CASE("GC roots init_array and fini_array entries and their targets") {
+    // Startup reaches the arrays only through synthetic bounds, so no object
+    // relocation points at them. Rooting them keeps each constructor and
+    // destructor and patches the entry.
+    using krc::linker::KroRelocationType;
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_gc_object(
+        4, 16,
+        {make_section(".text._start", KroSectionType::Text, 0x1 | 0x4, 2, {0, 0}),
+         make_section(".text.ctor", KroSectionType::Text, 0x1 | 0x4, 2, {0xF0, 0x00}),
+         make_section(".text.dtor", KroSectionType::Text, 0x1 | 0x4, 2, {0xD0, 0x00}),
+         make_section(".init_array", KroSectionType::InitArray, 0x1 | 0x2, 2, {0, 0}),
+         make_section(".fini_array", KroSectionType::FiniArray, 0x1 | 0x2, 2, {0, 0})},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0),
+         make_symbol("ctor", KroSymbolBinding::Global, 1, 0),
+         make_symbol("dtor", KroSymbolBinding::Global, 2, 0)},
+        {make_relocation_in(3, KroRelocationType::Abs16, 2, 0, 1),
+         make_relocation_in(4, KroRelocationType::Abs16, 2, 0, 2)}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x200;
+    options.gc_sections = true;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    const auto* init = find_linked_section(image, ".init_array");
+    const auto* fini = find_linked_section(image, ".fini_array");
+    const auto* ctor = find_linked_section(image, ".text.ctor");
+    const auto* dtor = find_linked_section(image, ".text.dtor");
+    REQUIRE(init != nullptr);
+    REQUIRE(fini != nullptr);
+    REQUIRE(ctor != nullptr);
+    REQUIRE(dtor != nullptr);
+    REQUIRE_EQ(init->data.size(), 2);
+    REQUIRE_EQ(fini->data.size(), 2);
+    CHECK_EQ(read_little_endian(init->data, 0, 2), ctor->address);
+    CHECK_EQ(read_little_endian(fini->data, 0, 2), dtor->address);
+    CHECK_EQ(linked_symbol_value(image, "__init_array_start"), init->address);
+    CHECK_EQ(linked_symbol_value(image, "__init_array_end"), init->address + 2);
+    CHECK_EQ(linked_symbol_value(image, "__fini_array_start"), fini->address);
+    CHECK_EQ(linked_symbol_value(image, "__fini_array_end"), fini->address + 2);
+    CHECK_EQ(linked_symbol_value(image, "ctor"), ctor->address);
+    CHECK_EQ(linked_symbol_value(image, "dtor"), dtor->address);
+}
+
+TEST_CASE("GC keeps debug records only from the objects it retains") {
+    using krc::linker::KroSectionType;
+    using krc::linker::KroSymbolBinding;
+    std::vector<krc::linker::KroObject> objects;
+    objects.push_back(make_gc_object(
+        1, 32,
+        {make_section(".text", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0, 0, 0}),
+         make_section(".debug_info", KroSectionType::Debug, 0, 1,
+                      {'S', ' ', '1', ' ', 'k', 'e', 'e', 'p', '.', 'c', 0})},
+        {make_symbol("_start", KroSymbolBinding::Global, 0, 0)}));
+    objects.push_back(make_gc_object(
+        1, 32,
+        {make_section(".text.unused", KroSectionType::Text, 0x1 | 0x4, 4, {0, 0, 0, 0}),
+         make_section(".debug_info", KroSectionType::Debug, 0, 1,
+                      {'S', ' ', '1', ' ', 'd', 'r', 'o', 'p', '.', 'c', 0})},
+        {make_symbol("unused", KroSymbolBinding::Global, 0, 0)}));
+
+    krc::linker::LinkOptions options;
+    options.base = 0x10000;
+    krc::linker::LinkedImage image;
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, image, error), error);
+    const auto* full = find_linked_section(image, ".debug_info");
+    REQUIRE(full != nullptr);
+    const std::string all(full->data.begin(), full->data.end());
+    CHECK(all.find("keep.c") != std::string::npos);
+    CHECK(all.find("drop.c") != std::string::npos);
+
+    options.gc_sections = true;
+    krc::linker::LinkedImage collected;
+    error.clear();
+    REQUIRE_MESSAGE(krc::linker::link_objects(objects, options, collected, error), error);
+    const auto* kept = find_linked_section(collected, ".debug_info");
+    REQUIRE(kept != nullptr);
+    const std::string retained(kept->data.begin(), kept->data.end());
+    CHECK(retained.find("keep.c") != std::string::npos);
+    CHECK(retained.find("drop.c") == std::string::npos);
+    CHECK(find_linked_section(collected, ".text.unused") == nullptr);
 }
