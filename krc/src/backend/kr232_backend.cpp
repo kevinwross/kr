@@ -685,9 +685,46 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
 // supplies the liveness; this filter keeps only definitions the kr232 emitter
 // can materialise and store through one word. EH functions are excluded until
 // the landing-pad preservation rule is in place.
+// Values whose register home would end at an elided store address. The emitter
+// folds a store's GEP and reads its base at the store, after the source value
+// has been materialised; the allocator would otherwise consider the base dead at
+// the elided GEP and reuse its colour for that source. Excluding the base (and
+// every GEP result) keeps the fallback frame/R8/R9 path, which materialises the
+// base in the right order.
+std::unordered_set<const ir::Value*> store_address_bases(
+    const ir::Function& function) {
+    std::unordered_set<const ir::Value*> protected_values;
+    const auto follow_casts = [](const ir::Value* value) {
+        const auto* at = dynamic_cast<const ir::Instruction*>(value);
+        while (at != nullptr && at->opcode == ir::Opcode::BitCast &&
+               at->operands.size() == 1) {
+            at = dynamic_cast<const ir::Instruction*>(at->operands[0]);
+        }
+        return static_cast<const ir::Value*>(at);
+    };
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Store ||
+                instruction->operands.size() < 2) {
+                continue;
+            }
+            const auto* address = dynamic_cast<const ir::Instruction*>(
+                follow_casts(instruction->operands[1]));
+            if (address == nullptr ||
+                address->opcode != ir::Opcode::GetElementPtr ||
+                address->operands.empty()) {
+                continue;
+            }
+            protected_values.insert(follow_casts(address->operands[0]));
+        }
+    }
+    return protected_values;
+}
+
 std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     const ir::Function& function, OptimizationLevel level) {
     std::unordered_map<const ir::Value*, std::uint32_t> kept;
+    const auto protected_bases = store_address_bases(function);
     // The promoted-variable debugger contract at -O1 expects every source
     // variable to keep its frame home. Start the allocator at the aggressive
     // levels, where no such source-variable locations are produced.
@@ -773,7 +810,9 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
         if (instruction == nullptr || instruction->type == nullptr ||
             instruction->type->kind == ir::TypeKind::Void ||
             instruction->opcode == ir::Opcode::Alloca ||
-            instruction->opcode == ir::Opcode::Phi) {
+            instruction->opcode == ir::Opcode::Phi ||
+            instruction->opcode == ir::Opcode::GetElementPtr ||
+            protected_bases.count(value) != 0) {
             continue;
         }
         if (instruction->type->kind != ir::TypeKind::Integer &&

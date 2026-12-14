@@ -9708,3 +9708,90 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     set_tests_properties(krc_run_display_errata_kr32 PROPERTIES
         DEPENDS krc_link_display_errata_kr32)
 endif()
+
+# Register-preservation audit for kr232. The compiler keeps its callee-saved
+# homes in R9/R10, and the runtime treats R8-R10 as the set a call must preserve,
+# so which registers survive each call form is an executed contract rather than a
+# comment. Each assembly `main` puts sentinels in those registers, crosses one
+# boundary, and compares them afterwards, exiting 42 only when they came back
+# unchanged; a failure names the boundary and register in decimal.
+#
+# One row per form, because each is a different mechanism:
+#   direct_call  generated `call rel16` into another translation unit (leaf and
+#                nested callee, the external boundary)
+#   far_call     the `ld r8,#target; call r8` relaxation and its ownership of R8
+#   syscall      the SYS trap frame and the user-mode `__kr232_syscall`
+#                trampoline over it, with a trap-9 handler that clobbers R8-R10
+#   runtime      fileio/display entries, which push nothing and must not clobber
+#                R8-R10
+#   exception    throw/catch: the unwinder owns R8-R10 while it runs, and the pad
+#                function's prologue/epilogue must keep the caller's R9/R10
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
+    add_test(NAME krc_run_kr232_preserve_direct_call
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_preserve_direct_call.s
+                -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_preserve_callee.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/kr232_preserve_direct_call
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+    add_test(NAME krc_run_kr232_preserve_far_call
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_preserve_far_call.s
+                -DFAR_CALLS=ON
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/kr232_preserve_far_call
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+    add_test(NAME krc_run_kr232_preserve_syscall
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_preserve_syscall.s
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/syscall.s
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/kr232_preserve_syscall
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+    # fileio_full.s provides putchar/krc_sys_write/krc_sys_time; crt0.s's weak
+    # __krc_memory_request is overridden by the full runtime's strong one.
+    add_test(NAME krc_run_kr232_preserve_runtime
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_preserve_runtime.s
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/kr232_preserve_runtime
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+    # eh.s must be assembled without --far-calls: its frame walk keeps R8/R9
+    # across `call __krc_eh_lookup`, and the far veneer would clobber R8. The
+    # program and the C++ probe are wide because libc_full is larger than rel16.
+    add_test(NAME krc_run_kr232_preserve_exception
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/kr232_preserve_exception.s
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                "-DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_preserve_exception.cpp"
+                -DEXTRA_NO_FAR=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/eh.s
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/kr232_preserve_exception
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()

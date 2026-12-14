@@ -336,6 +336,7 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
         tests/test_loader.cpp
         tests/test_machine.cpp
         tests/test_memory.cpp
+        tests/test_register_preservation.cpp
         tests/test_version.cpp
     )
     # The decoding test reads Appendix A from the document rather than a copy of

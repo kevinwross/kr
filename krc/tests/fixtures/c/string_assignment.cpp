@@ -25,5 +25,12 @@ int main() {
     if (text.size() != 2 || text[1] != 'i') {
         return 4;
     }
+
+    // clear() takes the same store-only path as the constructor's data_[0] = 0.
+    // A folded-store base must not share a register with the stored value.
+    text.clear();
+    if (text.size() != 0) {
+        return 5;
+    }
     return 42;
 }
