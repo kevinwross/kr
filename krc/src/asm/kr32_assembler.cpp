@@ -236,13 +236,13 @@ bool is_tile_operation(std::string_view mnemonic) {
     return matrix_function(mnemonic).has_value() || is_tile_transfer(mnemonic);
 }
 
-// The general and floating-point stores name their memory destination first and
-// their source register or FP register second, so `rd` in the encoding is the
-// second text operand. The tile transfers keep their own order and are handled
-// by is_tile_transfer, so they are not part of this family.
+// The general, floating-point, and store-conditional stores name their memory
+// destination first and their source register or FP register second, so `rd` in
+// the encoding is the second text operand. The tile transfers keep their own
+// order and are handled by is_tile_transfer, so they are not part of this family.
 bool is_store(std::string_view mnemonic) {
     return mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16" ||
-           mnemonic == "FSTORE.W" || mnemonic == "FSTORE.D";
+           mnemonic == "FSTORE.W" || mnemonic == "FSTORE.D" || mnemonic == "SC";
 }
 
 std::optional<std::uint32_t> fp_function(std::string_view mnemonic) {
@@ -630,7 +630,8 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
         return true;
     }
     if ((mnemonic == "LOAD" || mnemonic == "LOAD8U" || mnemonic == "LOAD8S" ||
-         mnemonic == "LOAD16U" || mnemonic == "LOAD16S" || mnemonic == "LEA") &&
+         mnemonic == "LOAD16U" || mnemonic == "LOAD16S" || mnemonic == "LEA" ||
+         mnemonic == "LL") &&
         operands.size() == 2 && has_register(0)) {
         MemoryOperand memory;
         if (!has_memory(1, memory)) {
@@ -640,13 +641,21 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
         extension = memory.has_symbol || (memory.mode >= 3 && !fits_inline(memory.displacement));
         return true;
     }
-    if (mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16") {
+    if (mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16" ||
+        mnemonic == "SC") {
         MemoryOperand memory;
         std::uint8_t source = 0;
         if (!parse_store_operands(operands, false, memory, source, error)) {
             return false;
         }
         extension = memory.has_symbol || (memory.mode >= 3 && !fits_inline(memory.displacement));
+        return true;
+    }
+    if (mnemonic == "FENCE") {
+        if (!operands.empty()) {
+            error = "FENCE takes no operands";
+            return false;
+        }
         return true;
     }
     if (mnemonic == "JMP" || mnemonic == "CALL" ||
@@ -718,7 +727,9 @@ bool instruction_layout(const Item& item, bool& extension, std::string& error) {
 std::optional<Opcode> opcode_for(std::string_view mnemonic) {
     if (mnemonic == "MOV") return Opcode::Mov;
     if (mnemonic == "LOAD") return Opcode::Load;
+    if (mnemonic == "LL") return Opcode::Ll;
     if (mnemonic == "STORE") return Opcode::Store;
+    if (mnemonic == "SC") return Opcode::Sc;
     if (mnemonic == "LOAD8U") return Opcode::Load8U;
     if (mnemonic == "LOAD8S") return Opcode::Load8S;
     if (mnemonic == "LOAD16U") return Opcode::Load16U;
@@ -1466,6 +1477,8 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
             encoded = encode_or_fail(Opcode::PushR, 0, 0, 0, false, 0, false, 0);
         } else if (mnemonic == "POPR") {
             encoded = encode_or_fail(Opcode::PopR, 0, 0, 0, false, 0, false, 0);
+        } else if (mnemonic == "FENCE") {
+            encoded = encode_or_fail(Opcode::Fence, 0, 0, 0, false, 0, false, 0);
         } else if (mnemonic == "WRCR") {
             std::uint8_t control = 0;
             std::uint8_t data = 0;
@@ -1539,7 +1552,8 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                                          true, 0, true, address);
             }
         } else if (mnemonic == "LOAD" || mnemonic == "LOAD8U" || mnemonic == "LOAD8S" ||
-                   mnemonic == "LOAD16U" || mnemonic == "LOAD16S" || mnemonic == "LEA") {
+                   mnemonic == "LOAD16U" || mnemonic == "LOAD16S" || mnemonic == "LEA" ||
+                   mnemonic == "LL") {
             MemoryOperand memory;
             if (!parse_memory(operands[1], memory, error)) {
                 error = "line " + std::to_string(item.line) + ": " + error;
@@ -1570,7 +1584,8 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
             if (encoded && external) {
                 encoded->words[1] = 0;
             }
-        } else if (mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16") {
+        } else if (mnemonic == "STORE" || mnemonic == "STORE8" || mnemonic == "STORE16" ||
+                   mnemonic == "SC") {
             MemoryOperand memory;
             std::uint8_t source = 0;
             if (!parse_store_operands(operands, false, memory, source, error)) {

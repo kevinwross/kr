@@ -209,6 +209,129 @@ TEST_CASE("KR32 assembler accepts only destination-first store text") {
     rejects("\n.text\nFSTORE.W [R7], R0\nRET\n", "expected a floating-point register");
 }
 
+TEST_CASE("KR32 assembler encodes the atomic instructions") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text
+        LL R1, [R2]
+        SC [R2], R1
+        LL R2, [R3 + 8]
+        SC [R3 + 8], R2
+        LL R4, [SP + 4]
+        SC [SP + 4], R4
+        FENCE
+        RET
+)ASM");
+    REQUIRE(result.text.size() == 32);
+    const auto word_at = [&](std::size_t index) {
+        return static_cast<std::uint32_t>(result.text[index * 4]) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 1]) << 8) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 2]) << 16) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 3]) << 24);
+    };
+    // docs/isa-v1.md §12, revision 1.0b: LL keeps its destination first, SC is
+    // destination first with the data source in the encoder's `rd` slot.
+    CHECK(word_at(0) == 0x8C244800u);  // LL R1, [R2]
+    CHECK(word_at(1) == 0x8E244800u);  // SC [R2], R1
+    CHECK(word_at(2) == 0x8C466808u);  // LL R2, [R3 + 8]
+    CHECK(word_at(3) == 0x8E466808u);  // SC [R3 + 8], R2
+    CHECK(word_at(4) == 0x8C808804u);  // LL R4, [SP + 4]
+    CHECK(word_at(5) == 0x8E808804u);  // SC [SP + 4], R4
+    CHECK(word_at(6) == 0x90000000u);  // FENCE
+    CHECK(word_at(7) == 0x76000000u);  // RET
+}
+
+TEST_CASE("KR32 assembler extends and relocates symbolic atomic operands") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text
+        LL R1, [R2 + 2048]
+        SC [R2 + 2048], R1
+        LL R3, [counter]
+        SC [counter], R3
+        FENCE
+        RET
+        .data
+counter:
+        .word 1
+)ASM");
+    // The two indexed forms take extension words; the symbolic forms take the
+    // data address after the 40-byte text and a relocation at the second word.
+    REQUIRE(result.text.size() == 40);
+    const auto word_at = [&](std::size_t index) {
+        return static_cast<std::uint32_t>(result.text[index * 4]) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 1]) << 8) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 2]) << 16) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 3]) << 24);
+    };
+    CHECK(word_at(0) == 0x8C247800u);  // LL R1, [R2 + 2048]
+    CHECK(word_at(1) == 2048u);
+    CHECK(word_at(2) == 0x8E247800u);  // SC [R2 + 2048], R1
+    CHECK(word_at(3) == 2048u);
+    CHECK(word_at(4) == 0x8C60B800u);  // LL R3, [counter]
+    CHECK(word_at(5) == 40u);          // counter's data address
+    CHECK(word_at(6) == 0x8E60B800u);  // SC [counter], R3
+    CHECK(word_at(7) == 40u);
+    CHECK(word_at(8) == 0x90000000u);  // FENCE
+    CHECK(word_at(9) == 0x76000000u);  // RET
+    REQUIRE(result.relocations.size() == 2);
+    CHECK(result.relocations[0].symbol == "counter");
+    CHECK(result.relocations[0].offset == 20);
+    CHECK(result.relocations[0].section == 0);
+    CHECK(result.relocations[1].symbol == "counter");
+    CHECK(result.relocations[1].offset == 28);
+    CHECK(result.relocations[1].section == 0);
+    REQUIRE(result.symbols.size() == 1);
+    CHECK(result.symbols[0].name == "counter");
+    CHECK(result.symbols[0].address == 40);
+}
+
+TEST_CASE("KR32 assembler blanks the extension word of an external atomic address") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text
+        .extern counter
+        LL R1, [counter]
+        SC [counter], R1
+        RET
+)ASM");
+    // An external symbol has no address to place in the extension word; the
+    // linker patches it through the relocation instead.
+    REQUIRE(result.text.size() == 20);
+    const auto word_at = [&](std::size_t index) {
+        return static_cast<std::uint32_t>(result.text[index * 4]) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 1]) << 8) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 2]) << 16) |
+               (static_cast<std::uint32_t>(result.text[index * 4 + 3]) << 24);
+    };
+    CHECK(word_at(0) == 0x8C20B800u);  // LL R1, [counter], absolute mode
+    CHECK(word_at(1) == 0u);
+    CHECK(word_at(2) == 0x8E20B800u);  // SC [counter], R1
+    CHECK(word_at(3) == 0u);
+    CHECK(word_at(4) == 0x76000000u);  // RET
+    REQUIRE(result.relocations.size() == 2);
+    CHECK(result.relocations[0].symbol == "counter");
+    CHECK(result.relocations[0].offset == 4);
+    CHECK(result.relocations[0].section == 0);
+    CHECK(result.relocations[1].symbol == "counter");
+    CHECK(result.relocations[1].offset == 12);
+    CHECK(result.relocations[1].section == 0);
+}
+
+TEST_CASE("KR32 assembler rejects malformed atomic instructions") {
+    const auto rejects = [](const std::string& source, const std::string& expected) {
+        AssemblyResult result;
+        std::string error;
+        CHECK_FALSE(krc::asmkr32::assemble(source, result, error));
+        CHECK_MESSAGE(error.find(expected) != std::string::npos, error);
+    };
+    // SC is destination first like every other store; the old register-first
+    // spelling is refused rather than accepted as an alias.
+    rejects("\n.text\nSC R1, [R2]\nRET\n", "destination first");
+    rejects("\n.text\nSC [R1]\nRET\n", "expected [addr], register");
+    rejects("\n.text\nSC [R1], [R2]\nRET\n", "expected a source register");
+    // LL takes a destination register and a bracketed memory operand; FENCE takes none.
+    rejects("\n.text\nLL R1, R2\nRET\n", "invalid memory operand");
+    rejects("\n.text\nFENCE R1\nRET\n", "FENCE takes no operands");
+}
+
 TEST_CASE("KR32 assembler rejects a misaligned tile operand") {
     AssemblyResult result;
     std::string error;

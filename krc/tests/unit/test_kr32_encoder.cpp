@@ -35,6 +35,11 @@ TEST_CASE("KR32 encoder reproduces the golden instruction words") {
     CHECK(encode_or_fail(Opcode::Load, 4, 5, 3, true, 8).words[0] == 0x028A6808u);
     CHECK(encode_or_fail(Opcode::Load8U, 4, 5, 3, true, 8).words[0] == 0x068A6808u);
     CHECK(encode_or_fail(Opcode::Store, 6, 7, 2, true, 0).words[0] == 0x04CE4800u);
+    // docs/isa-v1.md §12: LL R1, [R2] and SC [R2], R1. FENCE is opcode 0x48 with
+    // every operand field clear; the ISA's golden table does not list it.
+    CHECK(encode_or_fail(Opcode::Ll, 1, 2, 2, true, 0).words[0] == 0x8C244800u);
+    CHECK(encode_or_fail(Opcode::Sc, 1, 2, 2, true, 0).words[0] == 0x8E244800u);
+    CHECK(encode_or_fail(Opcode::Fence, 0, 0, 0, false, 0).words[0] == 0x90000000u);
     CHECK(encode_or_fail(Opcode::Jmp, 0, 0, 0, true, 0, true, 0x00400000u).words[0] ==
           0x70001800u);
     CHECK(encode_or_fail(Opcode::Call, 0, 0, 0, true, 0, true, 0x00400000u).words[0] ==
@@ -79,6 +84,19 @@ TEST_CASE("KR32 encoder emits and validates extension words") {
         encode_or_fail(Opcode::Call, 0, 0, 0, true, 0, true, 0x00400000u);
     CHECK(encoded.count == 2);
     CHECK(encoded.words[1] == 0x00400000u);
+
+    // LL/SC keep E and L set when the address is in the extension word, and the
+    // mode still names indexed (3) or absolute (5) addressing.
+    const auto ll_indexed = encode_or_fail(Opcode::Ll, 1, 2, 3, true, 0, true, 2048);
+    CHECK(ll_indexed.count == 2);
+    CHECK(ll_indexed.words[0] == 0x8C247800u);
+    CHECK(ll_indexed.words[1] == 2048u);
+
+    const auto sc_absolute =
+        encode_or_fail(Opcode::Sc, 1, 0, 5, true, 0, true, 0x00001000u);
+    CHECK(sc_absolute.count == 2);
+    CHECK(sc_absolute.words[0] == 0x8E20B800u);
+    CHECK(sc_absolute.words[1] == 0x00001000u);
 
     std::string error;
     const auto too_large = krc::asmkr32::encode(Opcode::Mov, 1, 0, 0, true, 2048, false, 0,
