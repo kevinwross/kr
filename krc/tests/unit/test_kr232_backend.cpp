@@ -204,6 +204,49 @@ TEST_CASE("KR232 coalesces a call result into a never-read local") {
     CHECK(emitted.text.find("call produce") != std::string::npos);
 }
 
+// A fresh allocation's pointer is cached in R9 across consecutive member
+// stores: the base load happens once and each store names its constant offset
+// directly. R9 is callee-saved, so the prologue saves and the epilogue restores
+// it.
+TEST_CASE("KR232 caches a fresh allocation base in R9") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8);
+    const TypePtr i16 = types.int_type(16);
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr byte_pointer = types.pointer_type(i8);
+    const TypePtr malloc_type = types.function_type(byte_pointer, {i16});
+    Function* malloc = module.add_function("malloc", malloc_type, Linkage::External);
+    malloc->declaration = true;
+    Function* probe = module.add_function(
+        "probe", types.function_type(types.void_type(), {}), Linkage::External);
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* raw = builder.create_call(
+        malloc, {module.constant_int(i16, 32)}, byte_pointer, "raw");
+    auto* first_bytes =
+        builder.create(krc::ir::Opcode::BitCast, byte_pointer, {raw}, "first_bytes");
+    auto* first = builder.create_gep(
+        i8, first_bytes, {module.constant_int(i16, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 7), first);
+    auto* second_bytes =
+        builder.create(krc::ir::Opcode::BitCast, byte_pointer, {raw}, "second_bytes");
+    auto* second = builder.create_gep(
+        i8, second_bytes, {module.constant_int(i16, 4)}, false, "second");
+    builder.create_store(module.constant_int(i32, 9), second);
+    builder.create_ret();
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(count_occurrences(emitted.text, "ld r9, [") +
+              count_occurrences(emitted.text, "mov r9, r") ==
+          1u);
+    CHECK(emitted.text.find("st [r9]") != std::string::npos);
+    CHECK(emitted.text.find("st [r9+4]") != std::string::npos);
+    CHECK(emitted.text.find("st [r13-") != std::string::npos);
+}
+
 // A shadowed declaration's `<variable>.addr.<n>` name is coalesced the same way
 // and the record keeps the distinguishing suffix.
 TEST_CASE("KR232 coalesces a shadowed .addr.<n> SSA local") {
