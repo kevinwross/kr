@@ -212,21 +212,25 @@ TEST_CASE("KR232 coalesces a call result into a never-read local") {
     CHECK(emitted.text.find("call produce") != std::string::npos);
 }
 
-// A value defined in one block and used in another cannot take a caller-saved
-// home; the callee-saved R9/R10 pool keeps it in a register and the function
-// saves and restores that register around its body.
+// A value that crosses both a block boundary and a call cannot take a
+// caller-saved home; the callee-saved pool keeps it in a register and the
+// function saves and restores that register around its body.
 TEST_CASE("KR232 allocates a cross-block value to a callee-saved register") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
     Function* probe = module.add_function(
         "probe", types.function_type(i32, {i32}), Linkage::External);
+    Function* barrier = module.add_function(
+        "barrier", types.function_type(types.void_type(), {}), Linkage::External);
+    barrier->declaration = true;
     auto* seed = probe->add_parameter(i32, "seed");
     BasicBlock* entry = probe->add_block("entry");
     BasicBlock* tail = probe->add_block("tail");
     IRBuilder builder(types);
     builder.set_insert_point(entry);
     auto* value = builder.create_add(seed, module.constant_int(i32, 1), "value");
+    builder.create_call(barrier, {}, types.void_type(), "call");
     builder.create_br(tail);
     builder.set_insert_point(tail);
     auto* r1 = builder.create_add(value, value, "r1");
@@ -253,6 +257,9 @@ TEST_CASE("KR232 allocates a third long-range value to R12") {
     const TypePtr i32 = types.int_type(32);
     Function* probe = module.add_function(
         "probe", types.function_type(i32, {i32, i32, i32, i32}), Linkage::External);
+    Function* barrier = module.add_function(
+        "barrier", types.function_type(types.void_type(), {}), Linkage::External);
+    barrier->declaration = true;
     auto* a = probe->add_parameter(i32, "a");
     auto* b = probe->add_parameter(i32, "b");
     auto* c = probe->add_parameter(i32, "c");
@@ -265,6 +272,7 @@ TEST_CASE("KR232 allocates a third long-range value to R12") {
     auto* y = builder.create_add(b, module.constant_int(i32, 2), "y");
     auto* z = builder.create_add(c, module.constant_int(i32, 3), "z");
     auto* w = builder.create_add(d, module.constant_int(i32, 4), "w");
+    builder.create_call(barrier, {}, types.void_type(), "call");
     builder.create_br(tail);
     builder.set_insert_point(tail);
     auto* t = builder.create_add(x, y, "t");
@@ -295,6 +303,9 @@ TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
     const TypePtr i32 = types.int_type(32);
     Function* probe = module.add_function(
         "probe", types.function_type(i32, {i32}), Linkage::External);
+    Function* barrier = module.add_function(
+        "barrier", types.function_type(types.void_type(), {}), Linkage::External);
+    barrier->declaration = true;
     auto* seed = probe->add_parameter(i32, "seed");
     BasicBlock* entry = probe->add_block("entry");
     IRBuilder builder(types);
@@ -302,6 +313,7 @@ TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
     auto* status = builder.create_alloca(i32, 0, "status.addr");
     auto* value = builder.create_add(seed, module.constant_int(i32, 1), "status");
     builder.create_store(value, status);
+    builder.create_call(barrier, {}, types.void_type(), "call");
     auto* r1 = builder.create_add(value, value, "r1");
     auto* r2 = builder.create_add(r1, value, "r2");
     auto* r3 = builder.create_add(r2, value, "r3");

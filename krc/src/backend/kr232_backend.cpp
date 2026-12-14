@@ -837,12 +837,6 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
         }
         return true;
     };
-    for (const auto& [value, reg] : caller_kept) {
-        if (allocation.registers.count(value) == 0 &&
-            caller_range_is_safe(value, reg)) {
-            allocation.registers.emplace(value, reg);
-        }
-    }
     std::unordered_map<const ir::Value*, std::size_t> use_count;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
@@ -853,14 +847,14 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
             }
         }
     }
-    for (const auto& [value, reg] : allocation.registers) {
+    const auto eligible = [&](const ir::Value* value) {
         const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
         // A value used fewer than three times cannot repay a callee-saved
         // save/restore pair unless it is shared, so leave it in its frame slot.
         // This is the first profitability floor; direct-store and threaded-
         // result credits are recorded in the measurement below.
         if (use_count[value] < 3) {
-            continue;
+            return false;
         }
         if (instruction == nullptr || instruction->type == nullptr ||
             instruction->type->kind == ir::TypeKind::Void ||
@@ -868,16 +862,26 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
             instruction->opcode == ir::Opcode::Phi ||
             instruction->opcode == ir::Opcode::GetElementPtr ||
             protected_bases.count(value) != 0) {
-            continue;
+            return false;
         }
         if (instruction->type->kind != ir::TypeKind::Integer &&
             instruction->type->kind != ir::TypeKind::Pointer) {
-            continue;
+            return false;
         }
-        if (type_bytes(instruction->type) > 4u) {
-            continue;
+        return type_bytes(instruction->type) <= 4u;
+    };
+    // Caller-saved homes win over callee-saved ones for values that fit them:
+    // R2/R4/R5 cost no save/restore pair or frame slot, so a block-local value
+    // that would otherwise take R8/R9/R10/R12 should not pay that overhead.
+    for (const auto& [value, reg] : caller_kept) {
+        if (eligible(value) && caller_range_is_safe(value, reg)) {
+            kept.emplace(value, reg);
         }
-        kept.emplace(value, reg);
+    }
+    for (const auto& [value, reg] : allocation.registers) {
+        if (kept.count(value) == 0 && eligible(value)) {
+            kept.emplace(value, reg);
+        }
     }
     return kept;
 }
