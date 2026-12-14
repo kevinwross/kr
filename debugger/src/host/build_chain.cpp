@@ -4,6 +4,7 @@
 #include <cctype>
 #include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "krc/target/target.h"
@@ -76,6 +77,36 @@ bool discover_toolchain(const std::filesystem::path& prefix,
 bool gc_sections_enabled(const BuildOptions& options) {
     return options.gc_sections.value_or(options.target == "kr216" ||
                                         options.target == "kr232");
+}
+
+std::vector<std::filesystem::path> kr232_far_packages(
+    const ToolchainPaths& paths) {
+    std::vector<std::filesystem::path> packages;
+    const std::filesystem::path directory =
+        paths.sysroot / "kr232" / "lib" / "debug-runtime" / "far";
+    std::error_code code;
+    std::filesystem::directory_iterator iterator(directory, code);
+    if (code) {
+        return packages;
+    }
+    while (iterator != std::filesystem::directory_iterator()) {
+        std::error_code entry_code;
+        const std::filesystem::path candidate = iterator->path();
+        if (iterator->is_regular_file(entry_code) && !entry_code &&
+            candidate.extension() == ".kro") {
+            packages.push_back(candidate);
+        }
+        iterator.increment(code);
+        if (code) {
+            return {};
+        }
+    }
+    std::sort(packages.begin(), packages.end(),
+              [](const std::filesystem::path& left,
+                 const std::filesystem::path& right) {
+                  return left.generic_string() < right.generic_string();
+              });
+    return packages;
 }
 
 BuildChain::BuildChain(ToolchainPaths paths) : paths_(std::move(paths)) {}
@@ -387,6 +418,22 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                 link_ok = retried.exit_code == 0;
             }
             if (!link_ok) {
+                // Narrow prebuilt packages can overflow rel16 once the full
+                // runtime is linked wide (cons_putc -> __kr232_syscall6). The
+                // sysroot stages far-call package copies beside the runtime
+                // sources; use them for the full fallback while the fileio-only
+                // probe above keeps the narrow-first shape.
+                std::vector<std::string> fallback_runtime = runtime;
+                if (!runtime.empty()) {
+                    const auto far_packages = kr232_far_packages(paths_);
+                    if (!far_packages.empty()) {
+                        fallback_runtime.clear();
+                        fallback_runtime.push_back(runtime.front());
+                        for (const auto& package : far_packages) {
+                            fallback_runtime.push_back(package.string());
+                        }
+                    }
+                }
                 const auto libc_object = compile_with(
                     full_runtime / "libc_full.c", "debug-libc_full", true);
                 if (fileio_object.empty()) {
@@ -405,8 +452,8 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                     append(result.log, recompiled.output);
                     if (recompiled.exit_code == 0) {
                         std::vector<std::string> fallback = {object.string()};
-                        fallback.insert(fallback.end(), runtime.begin(),
-                                        runtime.end());
+                        fallback.insert(fallback.end(), fallback_runtime.begin(),
+                                        fallback_runtime.end());
                         fallback.push_back(libc_object.string());
                         fallback.push_back(fileio_object.string());
                         const auto eh_object =

@@ -194,10 +194,12 @@ one.
 
 ## Archives
 
-`krld` accepts Unix `ar` archives (`!<arch>\n`, 60-byte member headers, GNU long
-names) whose members are ordinary KRO objects. All archive members are currently
-linked eagerly, whether or not a symbol they define is referenced; there is no
-lazy member extraction and no archiver in the tree. The KRO kind `ArchiveMember`
-(2) is defined but no producer writes it: an archive is the `ar` container, not
-a KRO kind. See `docs/runtime-splitting-feasibility.md` for the measured effect
-and the section-GC alternative.
+`krld` and `krc image` accept Unix `ar` archives (`!<arch>\n`, 60-byte member
+headers, GNU long names) whose members are ordinary KRO objects. Both expand every
+member eagerly, whether or not a symbol it defines is referenced; there is no
+lazy member extraction and no archiver in the tree. With `--gc-sections` the
+linker then drops unreachable members and sections, so an unused archive member
+costs debug/file bytes but not loaded bytes; without GC it is included as before.
+The KRO kind `ArchiveMember` (2) is defined but no producer writes it: an archive
+is the `ar` container, not a KRO kind. See `docs/runtime-splitting-feasibility.md`
+for the measured effect and the section-GC alternative.

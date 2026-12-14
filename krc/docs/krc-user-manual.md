@@ -50,9 +50,9 @@ source.c ──krc -c──> source.<target>.kro ──krld──> program.kr32
 - `krld` also accepts `.s` assembly sources and assembles them itself. That is
   how the startup file joins the link without a separate assembler program.
 - `krc image` performs the same link as `krld`, from the same linker code, with
-  target-aware output naming and an optional listing. It exists so a build with a
-  single driver can link without a second executable; `krld` is the standalone
-  linker and the command this manual uses.
+  target-aware output naming, an optional listing, archives, and `--gc-sections`.
+  It exists so a build with a single driver can link without a second executable;
+  `krld` is the standalone linker and the command this manual uses.
 
 There is no separate assembler binary and no host linker involvement. Object
 and image formats are specified in [object.md](object.md); the symbol and debug
@@ -489,6 +489,15 @@ flag.
 A program that throws adds `targets/kr232/runtime/eh.s` to the link line; one
 that never throws needs no unwinder (the runtime table in section 2).
 
+The normal recipes do not make a program pay for the full library up front. The
+debugger and project builder first link the packages alone, then retry with
+`fileio_full` for file/console programs, and only then link `libc_full`. That
+last retry compiles the program and runtime wide and uses the far-call package
+copies staged under `kr232/lib/debug-runtime/far`; reusing the narrow packages
+would overflow rel16 inside the package layer (for example `cons_putc` →
+`__kr232_syscall6`). The external `vm/kr232/examples/stng` recipe compiles its
+packages wide for the same reason.
+
 ### Entry and base
 
 `krld`'s default entry `_start` and the KR232 startup work together: `crt0.s`
@@ -787,11 +796,14 @@ krc image [options] objects... -o image
 | `--map=FILE` | Write the deterministic map |
 | `--sym=FILE` | Write the KR32 symbol sidecar |
 | `-l [FILE]`, `--listing=FILE` | Write a linked listing |
+| `--gc-sections` | Drop sections the entry cannot reach (opt-in); same rules as `krld` |
 | `-o FILE` | Output image |
 
-Inputs may be KRO objects or `.s` assembly. With `-o` and no
-suffix, `krc image` appends `.kr32`, `.kr216`, or `.kr232` (or `.flat`
-under `--flat`). A suffix naming another target is refused:
+Inputs may be KRO objects, `.s` assembly, or `ar` archives. Archive members are
+expanded eagerly, exactly as `krld` reads them; `--gc-sections` then drops the
+members and sections the entry cannot reach. With `-o` and no suffix, `krc image`
+appends `.kr32`, `.kr216`, or `.kr232` (or `.flat` under `--flat`). A suffix
+naming another target is refused:
 
 ```
 krc image: 'program.kr216' says kr216 but --target is kr32
@@ -841,6 +853,12 @@ and `LinkRuntime` when given a kr216 runtime), KR232's recipes
 and KR232 builds pass `--gc-sections` by default. Pass `GC_SECTIONS=OFF` to a
 CMake helper or set `ld.gc_sections` false in the debugger to keep the full
 runtime; KR32 links remain opt-in.
+
+`LinkRuntime` serves KR32 and KR216 only. KR232's normal link owns a package
+directory plus a runtime-dependent fallback (packages, then `fileio_full`, then
+`libc_full` with far-call packages), so that retry contract stays in
+`BuildAndRunKr232`, `BuildAndRunStartrekng` and the debugger's build chains
+rather than in the single-recipe `LinkRuntime` helper.
 
 Inputs may be KRO objects, `.s` assembly, or archives. Content decides, not the
 suffix: an object named `program.s` still links. Mixing targets in one link is
@@ -1032,8 +1050,8 @@ A missing file input is reported before compilation:
   controls that exist.
 - **No library search path.** `-L` and a library `-l` do not exist; every runtime
   object is named on the link line. (`krc -l` is a listing request, not a
-  library.) `krld` reads KRO archives if one is given, but the toolchain ships no
-  archiver.
+  library.) `krld` and `krc image` read KRO archives if one is given, eagerly and
+  without lazy member extraction, but the toolchain ships no archiver.
 - **No separate assembler.** `krld` and `krc` assemble `.s` inputs themselves.
 - **No incremental build system.** `krc` compiles translation units; dependency
   tracking and rebuild decisions belong to the build system around it.

@@ -13,6 +13,7 @@
 #include "krc/target/target.h"
 #include "krc/toolchain.h"
 #include "krc/version.h"
+#include "linker/archive.h"
 
 #ifndef KRC_SYSROOT_DIR
 #define KRC_SYSROOT_DIR "sysroot"
@@ -261,10 +262,10 @@ bool add_define(std::string_view operand, std::vector<std::string>& defines,
 
 namespace {
 
-// `krc image` builds one image from objects and assembly sources: the command
-// the guest-artefact pipeline calls. It shares the linker, the flat writer and
-// the map renderer with `krld`, so the two cannot disagree about what an image
-// is; only the command line differs.
+// `krc image` builds one image from objects, assembly sources and archives: the
+// command the guest-artefact pipeline calls. It shares the linker, the flat
+// writer, the archive reader and the map renderer with `krld`, so the two cannot
+// disagree about what an image is; only the command line differs.
 int run_image(int argc, char** argv) {
     std::string target_name = "kr32";
     std::string entry = "_start";
@@ -277,6 +278,7 @@ int run_image(int argc, char** argv) {
     bool want_listing = false;
     std::vector<std::string> inputs;
     bool flat = false;
+    bool gc_sections = false;
     std::uint64_t base = 0;
     bool base_set = false;
 
@@ -306,8 +308,11 @@ int run_image(int argc, char** argv) {
                          "  --sym=FILE         Write the kr32 symbol sidecar\n"
                          "  -l [FILE]          Write a listing (default <output>.lst)\n"
                          "  --listing=FILE     Name the listing file\n"
+                         "  --gc-sections      Drop sections the entry cannot reach\n"
                          "  -o FILE            Output image\n"
-                         "  --help, -h         Print this help\n";
+                         "  --help, -h         Print this help\n"
+                         "\n"
+                         "Inputs may be KRO objects, .s assembly, or ar archives.\n";
             return 0;
         }
         if (argument == "-l") {
@@ -336,6 +341,10 @@ int run_image(int argc, char** argv) {
         }
         if (argument == "--flat") {
             flat = true;
+            continue;
+        }
+        if (argument == "--gc-sections") {
+            gc_sections = true;
             continue;
         }
         if (argument.starts_with("--source-root=")) {
@@ -433,6 +442,7 @@ int run_image(int argc, char** argv) {
     options.target = to_target(*parsed);
     options.entry = entry;
     options.base = base_set ? base : 0;
+    options.gc_sections = gc_sections;
     options.symbol_sidecar = !sym_path.empty();
     options.root_maps = std::move(root_maps);
     options.source_root = source_root;
@@ -447,6 +457,24 @@ int run_image(int argc, char** argv) {
         }
         std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(input),
                                         std::istreambuf_iterator<char>()};
+        // Archives are expanded eagerly, exactly as `krld` reads them; with
+        // --gc-sections the linker then drops members and sections the entry
+        // cannot reach. Content decides, not the suffix.
+        if (krc::linker::is_archive(bytes)) {
+            std::vector<krc::linker::ArchiveMember> members;
+            std::string archive_error;
+            if (!krc::linker::read_archive(bytes, members, archive_error)) {
+                std::cerr << "krc image: " << path << ": " << archive_error << '\n';
+                return 1;
+            }
+            for (const krc::linker::ArchiveMember& member : members) {
+                objects.push_back(toolchain::Object{
+                    path + "(" + member.name + ")",
+                    std::vector<std::uint8_t>(member.data.begin(), member.data.end())});
+                per_object_listing.push_back({});
+            }
+            continue;
+        }
         // The content decides, not the suffix (G7): an explicit path names a
         // file, and an object called program.s must still link.
         if (!toolchain::is_relocatable_object(bytes)) {

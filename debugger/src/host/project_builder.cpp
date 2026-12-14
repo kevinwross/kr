@@ -1463,14 +1463,30 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         wide_units.push_back(object.generic_string());
     }
 
+    // The sysroot's packages are narrow objects. A full far-call image can put
+    // package-internal calls (cons_putc -> __kr232_syscall6) out of rel16 range,
+    // so the full fallback uses the far-call package copies staged beside the
+    // runtime sources. Manual library_inputs are the caller's own objects and
+    // stay untouched; the fileio-only probe keeps the narrow packages above.
+    std::vector<std::string> fallback_libraries = plan.library_inputs;
+    if (profile.libraries == pm::AutoMode::Auto) {
+        const auto far_packages = kr232_far_packages(paths);
+        if (!far_packages.empty()) {
+            fallback_libraries.clear();
+            for (const fs::path& package : far_packages) {
+                fallback_libraries.push_back(package.generic_string());
+            }
+        }
+    }
+
     std::vector<std::string> link;
     link.push_back(paths.krld.generic_string());
     link.push_back("--target=" + plan.target);
     link.insert(link.end(), retry_runtime.begin(), retry_runtime.end());
     link.insert(link.end(), full_objects.begin(), full_objects.end());
     link.insert(link.end(), wide_units.begin(), wide_units.end());
-    link.insert(link.end(), plan.library_inputs.begin(),
-                plan.library_inputs.end());
+    link.insert(link.end(), fallback_libraries.begin(),
+                fallback_libraries.end());
     append_link_tail(link);
     if (options.progress) {
         options.progress("linking " + plan.image.filename().generic_string() +

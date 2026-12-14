@@ -94,7 +94,10 @@ a row and returns the listing and the linked sections. Each result has `ok`:
   (`debug_info`), and, when requested, `ast_dump`, `ir_dump` and `stats`.
 - `assemble` takes assembly text and returns `object` bytes and `listing` rows.
 - `link` takes object bytes and returns `image`, `sections`, `symbols`, `entry`
-  and `base`. It infers the target from the objects.
+  and `base`. It infers the target from the objects. Archives are a CLI
+  container, not a `link` input: `krld` and `krc image` expand `ar` members
+  eagerly before calling it, and `gc_sections` then drops unreachable members and
+  sections exactly as it does for objects named directly.
 
 `Options`:
 
@@ -115,10 +118,16 @@ a row and returns the listing and the linked sections. Each result has `ok`:
 | `source_root` | rewrite recorded source paths (ADR 0020). `compile`/`build` apply it to the debug bridge, the generated assembly and `source_name`, and require an absolute directory; `link` applies it to the bridge records it merges and accepts a relative root. A relative path is never rewritten, so passing the same root at both stages is idempotent |
 | `root_maps` | external header roots mapped to stable tokens, in match order (ADR 0020): `std::vector<frontend::RecordedPathMap>` whose `from` is an absolute directory and whose `to` is a non-empty relative prefix without `.`/`..`. Every stage applies them before `source_root`; the first match wins, and a malformed map is refused before a record is written. A host maps its staged or installed sysroot so headers under it record `sysroot/include/...` instead of a host path |
 | `record_absolute_paths` | opt out of the fail-closed recorded-path policy (ADR 0020's third amendment). `compile`/`build` are strict whenever `source_root` or a `root_maps` entry is set: an absolute path they would record unchanged because neither covers it — a header root, or `source_name` — is reported and the translation unit is refused, naming the path and the `root_maps` entry to add. Setting this true records such paths unchanged instead, for a debug session that wants the physical location; it changes no rewrite. `link` does not consult it and keeps its tolerant rewrite, because it may be given objects compiled without the policy |
-| `gc_sections` | drop sections the entry symbol cannot reach; roots are the entry and each `.init_array`/`.fini_array`; definitions resolve strong-over-weak, first-definition, locals within their own object; collected `.cpp_except` records are pruned |
+| `gc_sections` | drop sections the entry symbol cannot reach; roots are the entry and each `.init_array`/`.fini_array`; definitions resolve strong-over-weak, first-definition, locals within their own object; collected `.cpp_except` records are pruned; F/L/G debug records whose labels are gone and V/W/I records for collected functions are dropped, while no-GC links keep every debug record |
 | `section_addresses` | `NAME`/`ADDRESS` placements, as a `krld` layout file holds |
-| `far_calls` | KR232: emit the wide call form for a large runtime |
+| `far_calls` | KR232: emit the wide call form for a large runtime. The debugger/project full-runtime fallback links the far-call package copies staged under `kr232/lib/debug-runtime/far`; the external stng recipe compiles its packages wide to match |
 | `symbol_sidecar` | write the KR32 `.sym` sidecar |
+
+`cmake/LinkRuntime.cmake` wraps this facade for KR32 and KR216 only. KR232's
+normal link owns a package directory plus the runtime-dependent fallback
+(packages, then `fileio_full`, then `libc_full` with far-call packages), so that
+retry contract stays in `BuildAndRunKr232`, `BuildAndRunStartrekng` and the
+debugger's build chains.
 
 ## Ownership and errors
 

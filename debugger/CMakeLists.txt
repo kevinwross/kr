@@ -659,6 +659,36 @@ endif()
             -DEXE=$<TARGET_FILE:krdbg_demo>
             -DWORK=${CMAKE_BINARY_DIR}/settings-persist
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/settings_persist.cmake)
+    # G-226: the external stng build.cmake recipe and the native project builder
+    # must both produce a loadable image. The native full-runtime fallback links
+    # the far-call package copies in debug-runtime/far; the test row itself also
+    # asserts that link command. A throwaway prefix is assembled from this
+    # build's tools and staged sysroot so the rows run in a plain build tree.
+    set(KRDBG_STNG_SCRIPT
+        "${PROJECT_SOURCE_DIR}/../krc/tests/CheckKr232StngPaths.cmake")
+    if(TARGET krdbg_kr232_tests AND TARGET krc AND TARGET krld AND TARGET kr232
+       AND EXISTS "${KRDBG_STNG_SCRIPT}")
+        foreach(_stng_mode IN ITEMS external native)
+            if(_stng_mode STREQUAL "external")
+                set(_stng_filter kr232_scenario_stng_project)
+            else()
+                set(_stng_filter kr232_scenario_stng_native_project)
+            endif()
+            add_test(NAME krdbg_kr232_stng_${_stng_mode}
+                COMMAND ${CMAKE_COMMAND}
+                        -DKRC=$<TARGET_FILE:krc>
+                        -DKRLD=$<TARGET_FILE:krld>
+                        -DSYSROOT=${KRDBG_FIXTURE_SYSROOT}
+                        -DTEST_EXE=$<TARGET_FILE:krdbg_kr232_tests>
+                        -DFILTER=${_stng_filter}
+                        -DDEBUGGER_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                        -DWORK=${CMAKE_BINARY_DIR}/kr232-stng-${_stng_mode}
+                        -P "${KRDBG_STNG_SCRIPT}")
+            set_tests_properties(krdbg_kr232_stng_${_stng_mode} PROPERTIES
+                PASS_REGULAR_EXPRESSION "\\[ PASS \\] ${_stng_filter}"
+                TIMEOUT 600)
+        endforeach()
+    endif()
 endif()
 
 # The boundary check runs on every build and as its own CTest entry, so G0.8 can

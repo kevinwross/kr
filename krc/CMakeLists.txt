@@ -264,7 +264,8 @@ if(KRC_BUILD_TOOLS)
 
     add_executable(krc src/tools/krc/main.cpp)
 # The build stamp lives in the build tree, so the tool needs that include path.
-target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated")
+target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated"
+                                      "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(krc PRIVATE krc::toolchain)
     target_compile_definitions(krc PRIVATE
         KRC_SYSROOT_DIR="${KRC_STAGE_SYSROOT}")
@@ -332,6 +333,8 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated")
             display.c display_call.s)
         set(_kr232_package_commands
             COMMAND ${CMAKE_COMMAND} -E make_directory "${KRC_STAGE_RUNTIME_KR232}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/far"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/crt0.s"
                     "${KRC_STAGE_RUNTIME_KR232}/crt0.s")
@@ -345,7 +348,20 @@ target_include_directories(krc PRIVATE "${PROJECT_BINARY_DIR}/generated")
                         -o "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro.new"
                 COMMAND ${CMAKE_COMMAND} -E rename
                         "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro.new"
-                        "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro")
+                        "${KRC_STAGE_RUNTIME_KR232}/${_stem}.kro"
+                # A full-runtime fallback image is compiled wide; a narrow
+                # package's internal calls can then be too far from their
+                # targets (cons_putc -> __kr232_syscall6). Keep far-call copies
+                # beside the runtime sources so the debugger/project fallback
+                # links the same package set as the external stng recipe.
+                COMMAND $<TARGET_FILE:krc> --target=kr232 --far-calls -c
+                        "--sysroot=${KRC_STAGE_SYSROOT}"
+                        ${KRC_BUILD_PATH_REMAP_ARGS}
+                        "${CMAKE_CURRENT_SOURCE_DIR}/targets/kr232/runtime/${package}"
+                        -o "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/far/${_stem}.kro.new"
+                COMMAND ${CMAKE_COMMAND} -E rename
+                        "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/far/${_stem}.kro.new"
+                        "${KRC_STAGE_RUNTIME_KR232}/debug-runtime/far/${_stem}.kro")
         endforeach()
         # The full C/C++ runtime is staged beside the packages, but deliberately
         # not as a .kro: the debugger's source chain links the small package set

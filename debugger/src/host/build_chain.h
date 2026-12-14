@@ -44,6 +44,13 @@ struct BuildOptions {
 // value wins; otherwise kr216 and kr232 default on and kr32 off.
 [[nodiscard]] bool gc_sections_enabled(const BuildOptions& options);
 
+// The staged KR232 far-call package objects under
+// kr232/lib/debug-runtime/far, sorted by name. A full wide image can put a
+// narrow package's internal rel16 calls out of range; the full-runtime fallback
+// links these instead. Empty when the prefix predates the far-call copies.
+[[nodiscard]] std::vector<std::filesystem::path> kr232_far_packages(
+    const ToolchainPaths& paths);
+
 struct BuildResult {
     bool ok = false;
     std::filesystem::path image;

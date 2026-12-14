@@ -1952,6 +1952,24 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXPECT_USED_SYMBOL=gc_archive_used
                     -DEXPECT_UNUSED_SYMBOL=gc_archive_unused
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr216GcArchive.cmake)
+        # `krc image` shares the linker, so it accepts archives and --gc-sections
+        # the same way; both archive and direct-object pairs are checked.
+        add_test(NAME krc_run_kr216_image_gc_archive
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DMAKE_ARCHIVE=$<TARGET_FILE:krc_make_archive>
+                    -DMAIN=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_main.c
+                    -DUSED=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_used.c
+                    -DUNUSED=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_unused.c
+                    -DMODE=image
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_image_gc_archive
+                    -DEXPECT_EXIT=42
+                    -DEXPECT_USED_SYMBOL=gc_archive_used
+                    -DEXPECT_UNUSED_SYMBOL=gc_archive_unused
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr216GcArchive.cmake)
     endif()
 
     # <krc/display.h> and the SYS 5 runtime: a program that calls every wrapper and the stdio

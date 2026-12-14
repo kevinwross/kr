@@ -329,14 +329,20 @@ KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
     CHECK(built.ok);
     bool saw_libc = false;
     bool saw_fileio = false;
+    bool saw_far_packages = false;
     for (const std::vector<std::string>& command : built.commands) {
         for (const std::string& argument : command) {
             saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
             saw_fileio = saw_fileio || argument.find("fileio_full") != std::string::npos;
+            if (argument.find("debug-runtime") != std::string::npos &&
+                argument.find("far") != std::string::npos) {
+                saw_far_packages = true;
+            }
         }
     }
     CHECK(saw_fileio);
     CHECK(saw_libc);
+    CHECK(saw_far_packages);
     if (built.ok) {
         krdbg::kr232adapter::LoadedProgram loaded;
         krdbg::kr232adapter::Options adapter_options;

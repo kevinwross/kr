@@ -21,6 +21,13 @@ endif()
 # Optional: TARGET selects the target recipe: `kr32` (the default for the
 # historical callers) or `kr216`. When TARGET is omitted, a runtime or libc path
 # under a kr216 runtime selects kr216; everything else keeps the kr32 recipe.
+#
+# KR232 is deliberately not a LinkRuntime target. Its normal link has a package
+# directory plus a runtime-dependent fallback (packages only, then fileio_full,
+# then libc_full with far-call packages); that retry contract belongs to
+# BuildAndRunKr232, BuildAndRunStartrekng, and the debugger's build chains.
+# Folding it into this single-recipe helper would link all packages and the full
+# runtime unconditionally and lose the fileio-first/narrow-first savings.
 set(link_target "kr32")
 if(DEFINED TARGET AND NOT "${TARGET}" STREQUAL "")
     set(link_target "${TARGET}")
@@ -30,7 +37,8 @@ elseif("${RUNTIME}" MATCHES "(^|[/\\\\])kr216([/\\\\]|$)" OR
 endif()
 if(NOT link_target STREQUAL "kr32" AND NOT link_target STREQUAL "kr216")
     message(FATAL_ERROR
-            "LinkRuntime.cmake supports TARGET kr32 or kr216, not '${link_target}'")
+            "LinkRuntime.cmake supports TARGET kr32 or kr216, not '${link_target}'; "
+            "KR232 links use BuildAndRunKr232, BuildAndRunStartrekng, or the debugger build chains")
 endif()
 set(target_args)
 if(link_target STREQUAL "kr216")

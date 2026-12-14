@@ -842,6 +842,21 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
     CHECK(std::filesystem::exists(built.image, exists_error));
     CHECK(std::filesystem::file_size(built.image, exists_error) > 0U);
 
+    // G-226: the full-runtime retry must link the far-call package copies, not
+    // the narrow sysroot packages. A native stng image now places cons_putc and
+    // __kr232_syscall6 far enough apart that a narrow package call would overflow
+    // rel16; the link command names the staged debug-runtime/far objects.
+    bool saw_far_packages = false;
+    for (const std::vector<std::string>& command : built.commands) {
+        for (const std::string& argument : command) {
+            if (argument.find("debug-runtime") != std::string::npos &&
+                argument.find("far") != std::string::npos) {
+                saw_far_packages = true;
+            }
+        }
+    }
+    CHECK(saw_far_packages);
+
     // The cache engine ran for the planned compiles (the kr232 full-runtime retry
     // then discards its manifest because it recompiles the units with wide calls,
     // so the next build starts cold: that is the builder's documented contract for

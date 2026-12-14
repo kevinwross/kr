@@ -115,7 +115,9 @@ symbol index, unresolved-symbol worklist, pull order, `--whole-archive` escape a
 dependency closure, and has the known weak/startup hazard: `crt0.s`'s weak
 `__krc_run_atexit` can satisfy the reference and suppress libc's strong member,
 silently disabling atexit; KR232's weak unwinder stubs have the same shape.
-`krc image` also still rejects archives. Keep archives eager; pursue only with a
+`krc image` accepts `--gc-sections` (opt-in, like `krld`) and archives on the
+same eager-expansion terms as `krld` (task-121), so the CLI surface is aligned;
+lazy extraction remains deferred. Keep archives eager; pursue only with a
 managed-library spec and weak/startup tests.
 
 ### KR232 `.data` splitting — measured upper bound, deferred
