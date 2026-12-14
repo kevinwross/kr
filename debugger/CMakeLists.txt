@@ -664,10 +664,10 @@ endif()
     # the far-call package copies in debug-runtime/far; the test row itself also
     # asserts that link command. A throwaway prefix is assembled from this
     # build's tools and staged sysroot so the rows run in a plain build tree.
-    set(KRDBG_STNG_SCRIPT
+    set(KRDBG_KR232_CONTRACT_SCRIPT
         "${PROJECT_SOURCE_DIR}/../krc/tests/CheckKr232StngPaths.cmake")
     if(TARGET krdbg_kr232_tests AND TARGET krc AND TARGET krld AND TARGET kr232
-       AND EXISTS "${KRDBG_STNG_SCRIPT}")
+       AND EXISTS "${KRDBG_KR232_CONTRACT_SCRIPT}")
         foreach(_stng_mode IN ITEMS external native)
             if(_stng_mode STREQUAL "external")
                 set(_stng_filter kr232_scenario_stng_project)
@@ -683,11 +683,43 @@ endif()
                         -DFILTER=${_stng_filter}
                         -DDEBUGGER_DIR=${CMAKE_CURRENT_SOURCE_DIR}
                         -DWORK=${CMAKE_BINARY_DIR}/kr232-stng-${_stng_mode}
-                        -P "${KRDBG_STNG_SCRIPT}")
+                        -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
             set_tests_properties(krdbg_kr232_stng_${_stng_mode} PROPERTIES
                 PASS_REGULAR_EXPRESSION "\\[ PASS \\] ${_stng_filter}"
                 TIMEOUT 600)
         endforeach()
+        # The opt-out and far-required contract rows run through the normal
+        # debugger binaries with the same throwaway prefix. Without this row the
+        # executed host-build tests would skip in a gate that sets no
+        # KRDBG_KRC_PREFIX, leaving only the plan-level assertions.
+        add_test(NAME krdbg_kr232_build_chain_gc
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSYSROOT=${KRDBG_FIXTURE_SYSROOT}
+                    -DTEST_EXE=$<TARGET_FILE:krdbg_kr232_tests>
+                    -DFILTER=host_build_chain_
+                    -DDEBUGGER_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                    -DWORK=${CMAKE_BINARY_DIR}/kr232-build-chain-gc
+                    -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
+        set_tests_properties(krdbg_kr232_build_chain_gc PROPERTIES
+            PASS_REGULAR_EXPRESSION "\\[ PASS \\] host_build_chain_"
+            TIMEOUT 600)
+        if(TARGET krdbg_tests)
+            add_test(NAME krdbg_kr232_project_gc
+                COMMAND ${CMAKE_COMMAND}
+                        -DKRC=$<TARGET_FILE:krc>
+                        -DKRLD=$<TARGET_FILE:krld>
+                        -DSYSROOT=${KRDBG_FIXTURE_SYSROOT}
+                        -DTEST_EXE=$<TARGET_FILE:krdbg_tests>
+                        -DFILTER=project_builder_kr2
+                        -DDEBUGGER_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                        -DWORK=${CMAKE_BINARY_DIR}/kr232-project-gc
+                        -P "${KRDBG_KR232_CONTRACT_SCRIPT}")
+            set_tests_properties(krdbg_kr232_project_gc PROPERTIES
+                PASS_REGULAR_EXPRESSION "\\[ PASS \\] project_builder_kr2"
+                TIMEOUT 600)
+        endif()
     endif()
 endif()
 

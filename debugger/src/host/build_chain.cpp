@@ -421,18 +421,22 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                 // Narrow prebuilt packages can overflow rel16 once the full
                 // runtime is linked wide (cons_putc -> __kr232_syscall6). The
                 // sysroot stages far-call package copies beside the runtime
-                // sources; use them for the full fallback while the fileio-only
+                // sources; the full fallback requires them while the fileio-only
                 // probe above keeps the narrow-first shape.
-                std::vector<std::string> fallback_runtime = runtime;
+                const auto far_packages = kr232_far_packages(paths_);
+                if (far_packages.empty()) {
+                    result.error =
+                        "the staged KR232 far-call packages are missing at " +
+                        (full_runtime / "far").string() +
+                        "; refresh the toolchain prefix for the full-runtime fallback";
+                    return result;
+                }
+                std::vector<std::string> fallback_runtime;
                 if (!runtime.empty()) {
-                    const auto far_packages = kr232_far_packages(paths_);
-                    if (!far_packages.empty()) {
-                        fallback_runtime.clear();
-                        fallback_runtime.push_back(runtime.front());
-                        for (const auto& package : far_packages) {
-                            fallback_runtime.push_back(package.string());
-                        }
-                    }
+                    fallback_runtime.push_back(runtime.front());
+                }
+                for (const auto& package : far_packages) {
+                    fallback_runtime.push_back(package.string());
                 }
                 const auto libc_object = compile_with(
                     full_runtime / "libc_full.c", "debug-libc_full", true);

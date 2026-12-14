@@ -1,13 +1,16 @@
-# Runs one of the two stng build paths through the debugger test suite while
-# assembling a throwaway installed prefix from the build products:
+# Runs one KR232 debugger contract row while assembling a throwaway installed
+# prefix from the build products:
 #
-#   external: kr232_scenario_stng_project       -- vm/kr232/examples/stng/build.cmake
-#   native:   kr232_scenario_stng_native_project -- krdbg project builder (G-226)
+#   external stng: kr232_scenario_stng_project       -- build.cmake recipe
+#   native stng:   kr232_scenario_stng_native_project -- project builder (G-226)
+#   host build:    host_build_chain_*                 -- single-source chain
+#   project:       project_builder_*                  -- project builder opt-out/far
 #
-# Both paths link the far-call packages; the native full-runtime fallback takes
-# them from kr232/lib/debug-runtime/far, staged by the compiler build. Using the
-# debugger row as the oracle keeps the test's image load, source resolution and
-# breakpoint checks rather than reducing the proof to "the link returned zero".
+# The prefix carries kr232/lib/debug-runtime/far, staged by the compiler build;
+# the script fails before running the test if those far-call packages are absent.
+# Using the debugger row as the oracle keeps the test's image load, source
+# resolution and breakpoint checks rather than reducing the proof to "the link
+# returned zero".
 #
 # Required: KRC, KRLD, SYSROOT, TEST_EXE, FILTER, WORK, DEBUGGER_DIR
 cmake_minimum_required(VERSION 3.25)
@@ -46,7 +49,7 @@ execute_process(
     ERROR_VARIABLE err)
 message(STATUS "${out}${err}")
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "stng path '${FILTER}' failed with exit code ${result}")
+    message(FATAL_ERROR "debugger row '${FILTER}' failed with exit code ${result}")
 endif()
 if(NOT out MATCHES "\\[ PASS \\] ${FILTER}")
     message(FATAL_ERROR

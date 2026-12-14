@@ -128,6 +128,10 @@ if(KR216_BUILD_GUEST_TESTS)
     # One compiler-generated guest program: build it, run it headless and bounded,
     # then check the exit status, the screen text and (optionally) the trap report.
     function(add_guest_program_test name source expect_exit expect_display)
+        set(extra_args)
+        if(ARGC GREATER 4)
+            list(APPEND extra_args ${ARGN})
+        endif()
         add_test(NAME ${name}
             COMMAND ${CMAKE_COMMAND}
                     "-DKRC=${KRG_KRC}"
@@ -138,11 +142,18 @@ if(KR216_BUILD_GUEST_TESTS)
                     "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/${name}"
                     "-DEXPECT_EXIT=${expect_exit}"
                     "-DEXPECT_DISPLAY=${expect_display}"
+                    ${extra_args}
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildGuestProgram.cmake)
     endfunction()
 
+    # The default GC image drops unused runtime code; the explicit opt-out row
+    # below keeps it. `malloc` is in the full runtime but unreachable from hello.
     add_guest_program_test(kr216_guest_hello
-        "${PROJECT_SOURCE_DIR}/src216/hello.c" 0 "Hello, KR216!")
+        "${PROJECT_SOURCE_DIR}/src216/hello.c" 0 "Hello, KR216!"
+        "-DREJECT_SYMBOLS=function malloc")
+    add_guest_program_test(kr216_guest_gc_opt_out
+        "${PROJECT_SOURCE_DIR}/src216/hello.c" 0 "Hello, KR216!"
+        "-DGC_SECTIONS=OFF" "-DEXPECT_SYMBOLS=function malloc")
 
     # The hello image is the fixture for the command and display rows, so it runs
     # once and the later rows depend on it.
@@ -424,6 +435,20 @@ set_tests_properties(kr216_dbg_headless PROPERTIES
                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/kr216_guest_file_io"
                 "-DEXPECT_EXIT=42"
                 "-DEXPECT_DISPLAY=file ok"
+                "-DREJECT_SYMBOLS=function malloc"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/RunGuestFileIo.cmake)
+        add_test(NAME kr216_guest_file_io_nogc
+        COMMAND ${CMAKE_COMMAND}
+                "-DKRC=${KRG_KRC}"
+                "-DKRLD=${KRG_KRLD}"
+                "-DEMU=$<TARGET_FILE:kr216>"
+                "-DSOURCE_ROOT=${PROJECT_SOURCE_DIR}"
+                "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/guest_file_io.c"
+                "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/kr216_guest_file_io_nogc"
+                "-DEXPECT_EXIT=42"
+                "-DEXPECT_DISPLAY=file ok"
+                "-DGC_SECTIONS=OFF"
+                "-DEXPECT_SYMBOLS=function malloc"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/RunGuestFileIo.cmake)
 
         add_test(NAME kr216_guest_stdio

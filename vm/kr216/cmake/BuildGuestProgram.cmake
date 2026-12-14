@@ -2,9 +2,13 @@
 #
 # Required: KRC, KRLD, EMU, SOURCE_ROOT, SOURCE, WORK, EXPECT_EXIT
 # Optional: EXTRA_SOURCE, EXPECT_DISPLAY, EXPECT_CONSOLE_ABSENT, DISPLAY_INPUT, NO_CRT0,
-#           MAX_INSTRUCTIONS, EXPECT_OUTPUT, CHECK_SYMBOLS, EXPECT_TRAP,
-#           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
-#           OFF for the explicit no-GC control)
+#           MAX_INSTRUCTIONS, EXPECT_OUTPUT, CHECK_SYMBOLS, EXPECT_SYMBOLS,
+#           REJECT_SYMBOLS, EXPECT_TRAP, GC_SECTIONS (link with --gc-sections; ON
+#           by default on KR216; pass OFF for the explicit no-GC control)
+#
+# EXPECT_SYMBOLS and REJECT_SYMBOLS are substrings of `krc --dump-symbols`; the
+# GC rows use `function malloc` to prove the default drops unused runtime code
+# and GC_SECTIONS=OFF keeps the full runtime.
 #
 # EXPECT_TRAP is a semicolon-separated list of substrings that must appear in the
 # emulator's stderr trap report. It also generates the symbol listing from the image
@@ -181,7 +185,9 @@ if(DEFINED EXPECT_DISPLAY AND NOT EXPECT_DISPLAY STREQUAL "")
         endif()
     endforeach()
 endif()
-if(DEFINED CHECK_SYMBOLS AND CHECK_SYMBOLS)
+if((DEFINED CHECK_SYMBOLS AND CHECK_SYMBOLS) OR
+   (DEFINED EXPECT_SYMBOLS AND NOT EXPECT_SYMBOLS STREQUAL "") OR
+   (DEFINED REJECT_SYMBOLS AND NOT REJECT_SYMBOLS STREQUAL ""))
     execute_process(
         COMMAND "${KRC}" --dump-symbols "${image}"
         OUTPUT_VARIABLE symbols
@@ -190,13 +196,29 @@ if(DEFINED CHECK_SYMBOLS AND CHECK_SYMBOLS)
     if(NOT symbols_result EQUAL 0)
         message(FATAL_ERROR "krc --dump-symbols failed (${symbols_result}):\n${error_text}")
     endif()
-    if(NOT symbols MATCHES "KDBG target=4")
-        message(FATAL_ERROR "KDBG target 4 missing:\n${symbols}")
+    if(DEFINED CHECK_SYMBOLS AND CHECK_SYMBOLS)
+        if(NOT symbols MATCHES "KDBG target=4")
+            message(FATAL_ERROR "KDBG target 4 missing:\n${symbols}")
+        endif()
+        if(NOT symbols MATCHES "function main")
+            message(FATAL_ERROR "KDBG function main missing:\n${symbols}")
+        endif()
+        if(NOT symbols MATCHES "source 0")
+            message(FATAL_ERROR "KDBG source record missing:\n${symbols}")
+        endif()
     endif()
-    if(NOT symbols MATCHES "function main")
-        message(FATAL_ERROR "KDBG function main missing:\n${symbols}")
-    endif()
-    if(NOT symbols MATCHES "source 0")
-        message(FATAL_ERROR "KDBG source record missing:\n${symbols}")
-    endif()
+    foreach(expected IN LISTS EXPECT_SYMBOLS)
+        string(FIND "${symbols}" "${expected}" position)
+        if(position EQUAL -1)
+            message(FATAL_ERROR
+                "expected symbol text '${expected}' missing from ${image}:\n${symbols}")
+        endif()
+    endforeach()
+    foreach(unexpected IN LISTS REJECT_SYMBOLS)
+        string(FIND "${symbols}" "${unexpected}" position)
+        if(NOT position EQUAL -1)
+            message(FATAL_ERROR
+                "unexpected symbol text '${unexpected}' present in ${image}:\n${symbols}")
+        endif()
+    endforeach()
 endif()

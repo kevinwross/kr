@@ -311,9 +311,16 @@ no string interpolation of user paths beyond the documented placeholders.
 `vm/kr232/examples/stng/build.cmake` is the reference multi-file recipe:
 
 - 11 program units in link order;
-- 7 runtime units;
+- 6 runtime units: `crt0`, `fileio_full`, `libc_full`, `cons`, `display`,
+  `display_call`;
 - `--far-calls` on every compile;
 - `--entry=_start --base=0x200`.
+
+The native project build's full-runtime fallback requires the far-call package
+copies staged under `kr232/lib/debug-runtime/far` and fails with an error naming
+that directory when they are missing; the narrow package objects are kept for
+the package-only and fileio-first attempts. The native stng row opts out of GC to
+match the external `build.cmake` recipe, which links without `--gc-sections`.
 
 Acceptance for the pilot:
 

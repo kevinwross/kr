@@ -35,7 +35,9 @@ Each program is a CTest row, not a host build target. `tests/CMakeLists.txt` reg
 `cmake/BuildGuestProgram.cmake`, which compiles the program and the runtime with
 `krc --target=kr216`, links the objects with `krld --gc-sections`, and runs the image under
 `kr216`. GC is the default because the runtime is per-function sections; a row can pass
-`GC_SECTIONS=OFF` to keep the full runtime. The image lands in the build tree and is never
+`GC_SECTIONS=OFF` to keep the full runtime. The hello and file-API rows assert that the
+default image has no `malloc` symbol while `kr216_guest_gc_opt_out` and
+`kr216_guest_file_io_nogc` keep it. The image lands in the build tree and is never
 committed.
 
 The rows are opt-in: `-DKR216_BUILD_GUEST_TESTS=ON` at configure, because `krc` and `krld` come

@@ -13,8 +13,11 @@ this tree. It carries a `.kdbg` section used by the krdbg KR32 adapter tests.
 
 The image is checked in. The script rebuilds it from the checkout root and
 names the source relative to that root, so the recorded path resolves from a
-checkout without `--source-root`. `KRC`, `KRLD` and `KRC_SYSROOT` default to the
-Windows Debug component build; set them for another build:
+checkout without `--source-root`. The rebuild links without `--gc-sections`, the
+raw `krld` default: fixtures are the no-GC baseline, so the GC opt-out contract
+does not change their bytes, and every link carries no implicit GC flag.
+`KRC`, `KRLD` and `KRC_SYSROOT` default to the Windows Debug component build;
+set them for another build:
 
 ```powershell
 $env:KRC = "build/windows-msvc-debug/krc/host/bin/Debug/krc.exe"

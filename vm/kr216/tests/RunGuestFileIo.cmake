@@ -10,6 +10,7 @@
 #
 # Required: KRC, KRLD, EMU, SOURCE_ROOT, SOURCE, WORK, EXPECT_EXIT
 # Optional: EXPECT_DISPLAY (a literal substring of the dumped display text),
+#           EXPECT_SYMBOLS, REJECT_SYMBOLS (substrings of `krc --dump-symbols`),
 #           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
 #           OFF for the explicit no-GC control)
 
@@ -58,6 +59,33 @@ execute_process(
     RESULT_VARIABLE result OUTPUT_VARIABLE output_text ERROR_VARIABLE error_text)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "krld failed (${result}):\n${output_text}${error_text}")
+endif()
+
+# Optional symbol assertions prove the default link drops unused runtime code
+# and GC_SECTIONS=OFF keeps the full runtime, as the other guest rows do.
+if((DEFINED EXPECT_SYMBOLS AND NOT EXPECT_SYMBOLS STREQUAL "") OR
+   (DEFINED REJECT_SYMBOLS AND NOT REJECT_SYMBOLS STREQUAL ""))
+    execute_process(
+        COMMAND "${KRC}" --dump-symbols "${image}"
+        OUTPUT_VARIABLE symbols ERROR_VARIABLE symbols_error
+        RESULT_VARIABLE symbols_result)
+    if(NOT symbols_result EQUAL 0)
+        message(FATAL_ERROR "krc --dump-symbols failed (${symbols_result}):\n${symbols_error}")
+    endif()
+    foreach(expected IN LISTS EXPECT_SYMBOLS)
+        string(FIND "${symbols}" "${expected}" position)
+        if(position EQUAL -1)
+            message(FATAL_ERROR
+                "expected symbol text '${expected}' missing from ${image}:\n${symbols}")
+        endif()
+    endforeach()
+    foreach(unexpected IN LISTS REJECT_SYMBOLS)
+        string(FIND "${symbols}" "${unexpected}" position)
+        if(NOT position EQUAL -1)
+            message(FATAL_ERROR
+                "unexpected symbol text '${unexpected}' present in ${image}:\n${symbols}")
+        endif()
+    endforeach()
 endif()
 
 # The sandbox root is recreated for every run so a file left by an earlier run cannot

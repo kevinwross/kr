@@ -129,8 +129,9 @@ struct ProjectBuildOptions {
     std::string source_root;
     bool listings = true;
     bool map = true;
-    // `--gc-sections` for the link. Unset uses the target default: on for kr216
-    // and kr232, off for kr32. An explicit false is the no-GC opt-out.
+    // `--gc-sections` for the link and for the KR232 fileio/full-runtime
+    // retries. Unset uses the target default: on for kr216 and kr232, off for
+    // kr32. An explicit false is the no-GC opt-out.
     std::optional<bool> gc_sections;
     // Reuse unchanged objects from the target/config cache. Off forces a full
     // rebuild and drops the stale manifest once the compiles succeed.

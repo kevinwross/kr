@@ -1987,6 +1987,17 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_display.c
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr216_display_link
                 "-DEXPECT_SYMBOLS=${kr216_display_symbols}"
+                "-DREJECT_SYMBOLS=function malloc"
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkKr216Display.cmake)
+    add_test(NAME krc_kr216_display_link_nogc
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_display.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr216_display_link_nogc
+                "-DEXPECT_SYMBOLS=${kr216_display_symbols};function malloc"
+                -DGC_SECTIONS=OFF
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkKr216Display.cmake)
 
     # LinkRuntime.cmake also serves KR216 (TARGET=kr216, or inferred from the

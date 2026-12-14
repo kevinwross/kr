@@ -1337,8 +1337,8 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     };
     const pm::TargetProfile& profile = profile_it->second;
     // Append the link tail shared by the fileio-only retry and the full-runtime
-    // retry. The initial plan's image, entry, base, map and source-root are the
-    // same; only the objects before them change.
+    // retry. The initial plan's image, entry, base, GC choice, map and
+    // source-root are the same; only the objects before them change.
     const auto append_link_tail = [&](std::vector<std::string>& argv) {
         argv.push_back("-o");
         argv.push_back(plan.image.generic_string());
@@ -1346,6 +1346,10 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
                                                            : profile.entry));
         if (!profile.base.empty()) {
             argv.push_back("--base=" + profile.base);
+        }
+        if (options.gc_sections.value_or(options.target == "kr216" ||
+                                         options.target == "kr232")) {
+            argv.push_back("--gc-sections");
         }
         if (!plan.map.empty()) {
             argv.push_back("--map=" + plan.map.generic_string());
@@ -1389,6 +1393,27 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
             log += fileio_log;
             std::error_code fileio_code;
             return fs::exists(plan.image, fileio_code) && !fileio_code;
+        }
+    }
+
+    // The sysroot's packages are narrow objects. A full far-call image can put
+    // package-internal calls (cons_putc -> __kr232_syscall6) out of rel16 range,
+    // so the full fallback requires the far-call package copies staged beside
+    // the runtime sources. The fileio-only probe above keeps the narrow packages
+    // and succeeds without them; manual library_inputs are the caller's own
+    // objects and stay untouched.
+    std::vector<std::string> fallback_libraries = plan.library_inputs;
+    if (profile.libraries == pm::AutoMode::Auto) {
+        const auto far_packages = kr232_far_packages(paths);
+        if (far_packages.empty()) {
+            retry_error = "the staged KR232 far-call packages are missing at " +
+                          (full_runtime / "far").generic_string() +
+                          "; refresh the toolchain prefix for the full-runtime fallback";
+            return false;
+        }
+        fallback_libraries.clear();
+        for (const fs::path& package : far_packages) {
+            fallback_libraries.push_back(package.generic_string());
         }
     }
 
@@ -1461,22 +1486,6 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
             return false;
         }
         wide_units.push_back(object.generic_string());
-    }
-
-    // The sysroot's packages are narrow objects. A full far-call image can put
-    // package-internal calls (cons_putc -> __kr232_syscall6) out of rel16 range,
-    // so the full fallback uses the far-call package copies staged beside the
-    // runtime sources. Manual library_inputs are the caller's own objects and
-    // stay untouched; the fileio-only probe keeps the narrow packages above.
-    std::vector<std::string> fallback_libraries = plan.library_inputs;
-    if (profile.libraries == pm::AutoMode::Auto) {
-        const auto far_packages = kr232_far_packages(paths);
-        if (!far_packages.empty()) {
-            fallback_libraries.clear();
-            for (const fs::path& package : far_packages) {
-                fallback_libraries.push_back(package.generic_string());
-            }
-        }
     }
 
     std::vector<std::string> link;

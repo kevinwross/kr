@@ -953,6 +953,30 @@ KRDBG_TEST(project_builder_kr232_full_runtime_retry_recompiles_crt0_wide) {
     // full-runtime link must not leave its undefined-symbol failure in the
     // log the Build tab presents as the result.
     CHECK(built.log.find("undefined symbol") == std::string::npos);
+
+    // The retry links inherit the plan's default GC choice and the staged
+    // far-call package copies; before this was fixed the retry silently linked
+    // without --gc-sections and with the narrow packages.
+    bool saw_link = false;
+    bool all_links_gc = true;
+    bool saw_far = false;
+    for (const std::vector<std::string>& command : built.commands) {
+        if (command.empty() ||
+            command.front().find("krld") == std::string::npos) {
+            continue;
+        }
+        saw_link = true;
+        all_links_gc =
+            all_links_gc && has_token(command, "--gc-sections");
+        for (const std::string& argument : command) {
+            saw_far = saw_far ||
+                      (argument.find("debug-runtime") != std::string::npos &&
+                       argument.find("far") != std::string::npos);
+        }
+    }
+    CHECK(saw_link);
+    CHECK(all_links_gc);
+    CHECK(saw_far);
 }
 
 // A putchar-only project needs fileio_full.s, not libc_full.c: the retry must
@@ -1006,6 +1030,191 @@ KRDBG_TEST(project_builder_kr232_putchar_uses_fileio_only_retry) {
     }
     CHECK(!saw_libc);
     CHECK(built.cache.manifest_discarded);
+}
+
+KRDBG_TEST(project_builder_kr232_full_runtime_retry_honours_gc_opt_out) {
+    const auto toolchain = installed_toolchain();
+    if (!toolchain.has_value()) {
+        return;
+    }
+    TempDir temp;
+    temp.write("main.c",
+               "extern char *strcpy(char *destination, const char *source);\n"
+               "static char buffer[32];\n"
+               "int main(void) { strcpy(buffer, \"startrek\"); return buffer[0]; }\n");
+    write_project_document(
+        temp, R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "runtime-retry-opt-out",
+  "sources": ["main.c"],
+  "targets": { "kr232": { "runtime": "auto", "libraries": "auto" } }
+})json");
+    const host::ProjectBuilder builder(*toolchain);
+    host::ProjectBuildOptions options = build_options_for("kr232", temp.text());
+    options.gc_sections = false;
+    const host::ProjectBuildResult built = builder.build(temp.text(), options);
+    CHECK(built.ok);
+    if (!built.ok) {
+        CHECK_EQ(built.error, std::string{});
+        return;
+    }
+    std::error_code code;
+    CHECK(fs::exists(built.image, code));
+    CHECK(!code);
+    CHECK(built.log.find("undefined symbol") == std::string::npos);
+    bool saw_link = false;
+    bool saw_gc = false;
+    bool saw_far = false;
+    for (const std::vector<std::string>& command : built.commands) {
+        if (command.empty() ||
+            command.front().find("krld") == std::string::npos) {
+            continue;
+        }
+        saw_link = true;
+        saw_gc = saw_gc || has_token(command, "--gc-sections");
+        for (const std::string& argument : command) {
+            saw_far = saw_far ||
+                      (argument.find("debug-runtime") != std::string::npos &&
+                       argument.find("far") != std::string::npos);
+        }
+    }
+    CHECK(saw_link);
+    CHECK(!saw_gc);
+    CHECK(saw_far);
+}
+
+KRDBG_TEST(project_builder_kr232_full_fallback_requires_far_packages) {
+    const auto toolchain = installed_toolchain();
+    if (!toolchain.has_value()) {
+        return;
+    }
+    TempDir missing;
+    std::error_code code;
+    fs::create_directories(missing.path / "sysroot" / "kr232" / "lib" /
+                               "debug-runtime",
+                           code);
+    CHECK(!code);
+    for (const char* relative :
+         {"kr232/lib/crt0.s", "kr232/lib/debug-runtime/fileio_full.s"}) {
+        std::error_code copy_error;
+        fs::copy_file(toolchain->sysroot / relative,
+                      missing.path / "sysroot" / relative,
+                      fs::copy_options::overwrite_existing, copy_error);
+        CHECK(!copy_error);
+    }
+    host::ToolchainPaths paths = *toolchain;
+    paths.sysroot = missing.path / "sysroot";
+    const auto write_project = [&](TempDir& temp, const std::string& source_name,
+                                   const std::string& source) {
+        temp.write(source_name, source);
+        write_project_document(
+            temp, R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "far-required",
+  "sources": ["main.c"],
+  "targets": { "kr232": { "runtime": "auto", "libraries": "auto" } }
+})json");
+    };
+    write_project(missing, "main.c",
+                  "extern void *malloc(unsigned int);\n"
+                  "int main(void) { return malloc(4) == 0; }\n");
+    const host::ProjectBuilder builder(paths);
+    const host::ProjectBuildResult failed = builder.build(
+        missing.text(), build_options_for("kr232", missing.text()));
+    CHECK(!failed.ok);
+    CHECK(failed.error.find("far") != std::string::npos);
+    CHECK(failed.error.find("debug-runtime") != std::string::npos);
+
+    // A fileio-only program keeps the narrow-first retry and needs no far
+    // packages, because it never reaches the full-runtime fallback.
+    TempDir fileio;
+    write_project(fileio, "main.c",
+                  "int putchar(int ch);\n"
+                  "int main(void) { return putchar('x') == 0; }\n");
+    const host::ProjectBuildResult loaded = builder.build(
+        fileio.text(), build_options_for("kr232", fileio.text()));
+    CHECK(loaded.ok);
+    if (loaded.ok) {
+        bool saw_fileio = false;
+        bool saw_libc = false;
+        for (const std::vector<std::string>& command : loaded.commands) {
+            for (const std::string& argument : command) {
+                saw_fileio =
+                    saw_fileio || argument.find("fileio_full") != std::string::npos;
+                saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
+            }
+        }
+        CHECK(saw_fileio);
+        CHECK(!saw_libc);
+    }
+}
+
+KRDBG_TEST(project_builder_kr216_gc_opt_out_is_executed) {
+    const auto toolchain = installed_toolchain();
+    if (!toolchain.has_value()) {
+        return;
+    }
+    TempDir temp;
+    temp.write("main.c", "int main(void) { return 0; }\n");
+    write_project_document(
+        temp, R"json({
+  "format": "krproj",
+  "version": 1,
+  "name": "kr216-gc-opt-out",
+  "sources": ["main.c"],
+  "targets": { "kr216": {} }
+})json");
+    const host::ProjectBuilder builder(*toolchain);
+    const host::ProjectBuildOptions options = build_options_for("kr216", temp.text());
+    const host::ProjectBuildResult defaulted = builder.build(temp.text(), options);
+    CHECK(defaulted.ok);
+    if (!defaulted.ok) {
+        return;
+    }
+    const auto link_has_gc = [](const host::ProjectBuildResult& result) {
+        bool saw_link = false;
+        bool saw_gc = false;
+        for (const std::vector<std::string>& command : result.commands) {
+            if (command.empty() ||
+                command.front().find("krld") == std::string::npos) {
+                continue;
+            }
+            saw_link = true;
+            saw_gc = saw_gc || has_token(command, "--gc-sections");
+        }
+        return saw_link && saw_gc;
+    };
+    CHECK(link_has_gc(defaulted));
+    std::error_code size_error;
+    const auto default_size =
+        fs::file_size(defaulted.image, size_error);
+    CHECK(!size_error);
+
+    host::ProjectBuildOptions opted_out = options;
+    opted_out.gc_sections = false;
+    const host::ProjectBuildResult no_gc = builder.build(temp.text(), opted_out);
+    CHECK(no_gc.ok);
+    if (!no_gc.ok) {
+        return;
+    }
+    bool saw_link = false;
+    bool saw_gc = false;
+    for (const std::vector<std::string>& command : no_gc.commands) {
+        if (command.empty() ||
+            command.front().find("krld") == std::string::npos) {
+            continue;
+        }
+        saw_link = true;
+        saw_gc = saw_gc || has_token(command, "--gc-sections");
+    }
+    CHECK(saw_link);
+    CHECK(!saw_gc);
+    size_error.clear();
+    const auto no_gc_size = fs::file_size(no_gc.image, size_error);
+    CHECK(!size_error);
+    CHECK(no_gc_size > default_size);
 }
 
 KRDBG_TEST(project_builder_runs_a_confirmed_external_command_with_placeholders) {

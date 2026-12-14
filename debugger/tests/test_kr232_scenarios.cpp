@@ -808,6 +808,11 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
     host::ProjectBuildOptions options;
     options.target = "kr232";
     options.source_root = loaded.location.root;
+    // The external build.cmake recipe links without --gc-sections, so the native
+    // path opts out as well: the two pilots must keep the same eleven program
+    // units and all of their sources in KDBG. The project-builder GC tests cover
+    // the default-on retry separately.
+    options.gc_sections = false;
     const host::ProjectBuildPlan plan = builder.plan(
         loaded.project, loaded.location, options,
         host::ProjectBuildMode::Native);
@@ -847,15 +852,18 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
     // __kr232_syscall6 far enough apart that a narrow package call would overflow
     // rel16; the link command names the staged debug-runtime/far objects.
     bool saw_far_packages = false;
+    bool saw_gc = false;
     for (const std::vector<std::string>& command : built.commands) {
         for (const std::string& argument : command) {
             if (argument.find("debug-runtime") != std::string::npos &&
                 argument.find("far") != std::string::npos) {
                 saw_far_packages = true;
             }
+            saw_gc = saw_gc || argument == "--gc-sections";
         }
     }
     CHECK(saw_far_packages);
+    CHECK(!saw_gc);
 
     // The cache engine ran for the planned compiles (the kr232 full-runtime retry
     // then discards its manifest because it recompiles the units with wide calls,

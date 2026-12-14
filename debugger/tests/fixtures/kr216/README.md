@@ -31,6 +31,12 @@ the kr216 assembler emits no KDBG records for `.s` text (the kr216 producer is a
 C/C++ backend), so a `.s`-only image has physical disassembly but no line table.
 That limit is stated in `docs/debugging-kr216.md` as well.
 
+Fixture links are the no-GC baseline: `regenerate.ps1` and `CheckFixtureDrift.cmake`
+invoke `krld` without `--gc-sections` (the raw default), so the GC opt-out
+contract does not change their bytes. Each compile names an explicit `-O0`/`-O1`
+level and a checkout-relative source path, which keeps regeneration byte-stable
+across hosts.
+
 ## Regenerate
 
 From the repository root, with `krc` and `krld` from the matching tree revision.

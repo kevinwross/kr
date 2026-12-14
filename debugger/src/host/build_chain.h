@@ -32,7 +32,8 @@ struct BuildOptions {
     bool map = false;
     // Unset uses the target default: gc_sections_enabled() turns it on for
     // kr216 and kr232 and leaves kr32 off. An explicit true or false is the
-    // caller's (or the user's setting) override, so false is the opt-out.
+    // caller's (or the user's setting) override, so false is the opt-out; the
+    // KR232 fileio and full-runtime retries inherit the same choice.
     std::optional<bool> gc_sections;
     // Passed to krc as -l on every compile, writing a listing beside each
     // object.
@@ -46,8 +47,9 @@ struct BuildOptions {
 
 // The staged KR232 far-call package objects under
 // kr232/lib/debug-runtime/far, sorted by name. A full wide image can put a
-// narrow package's internal rel16 calls out of range; the full-runtime fallback
-// links these instead. Empty when the prefix predates the far-call copies.
+// narrow package's internal rel16 calls out of range, so the full-runtime
+// fallback requires these and fails with a message naming the directory when
+// they are missing. The fileio-first retry does not need them.
 [[nodiscard]] std::vector<std::filesystem::path> kr232_far_packages(
     const ToolchainPaths& paths);
 

@@ -7,6 +7,7 @@
 #
 # Required: KRC, KRLD, RUNTIME, SOURCE, WORK
 # Optional: EXPECT_SYMBOLS (a ;-separated list the symbol dump must contain),
+#           REJECT_SYMBOLS (a ;-separated list the symbol dump must not contain),
 #           GC_SECTIONS (link with --gc-sections; ON by default on KR216; pass
 #           OFF for a no-GC control)
 
@@ -73,6 +74,15 @@ if(DEFINED EXPECT_SYMBOLS AND NOT EXPECT_SYMBOLS STREQUAL "")
         string(FIND "${symbols}" "${symbol}" position)
         if(position EQUAL -1)
             message(FATAL_ERROR "the linked image does not name '${symbol}':\n${symbols}")
+        endif()
+    endforeach()
+endif()
+if(DEFINED REJECT_SYMBOLS AND NOT REJECT_SYMBOLS STREQUAL "")
+    foreach(symbol IN LISTS REJECT_SYMBOLS)
+        string(FIND "${symbols}" "${symbol}" position)
+        if(NOT position EQUAL -1)
+            message(FATAL_ERROR
+                "the linked image names '${symbol}', which GC should have dropped:\n${symbols}")
         endif()
     endforeach()
 endif()

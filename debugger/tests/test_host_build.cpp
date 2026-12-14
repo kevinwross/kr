@@ -3,6 +3,8 @@
 #include "build_chain.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -128,14 +130,25 @@ KRDBG_TEST(host_build_chain_defaults_gc_sections_for_kr216_and_kr232) {
     };
     const krdbg::host::BuildResult defaulted = chain.build(source, build);
     CHECK(defaulted.ok);
+    std::uintmax_t default_size = 0;
     if (defaulted.ok) {
         CHECK(link_has_gc(defaulted));
+        std::error_code size_error;
+        default_size = std::filesystem::file_size(defaulted.image, size_error);
+        CHECK(!size_error);
     }
     build.gc_sections = false;
     const krdbg::host::BuildResult opted_out = chain.build(source, build);
     CHECK(opted_out.ok);
     if (opted_out.ok) {
         CHECK(!link_has_gc(opted_out));
+        std::error_code size_error;
+        const auto opted_out_size =
+            std::filesystem::file_size(opted_out.image, size_error);
+        CHECK(!size_error);
+        // The opt-out keeps the full KR216 runtime while the default GC image
+        // holds only what the fixture reaches, so the image must be larger.
+        CHECK(opted_out_size > default_size);
     }
 }
 
@@ -330,10 +343,12 @@ KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
     bool saw_libc = false;
     bool saw_fileio = false;
     bool saw_far_packages = false;
+    bool saw_gc = false;
     for (const std::vector<std::string>& command : built.commands) {
         for (const std::string& argument : command) {
             saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
             saw_fileio = saw_fileio || argument.find("fileio_full") != std::string::npos;
+            saw_gc = saw_gc || argument == "--gc-sections";
             if (argument.find("debug-runtime") != std::string::npos &&
                 argument.find("far") != std::string::npos) {
                 saw_far_packages = true;
@@ -343,6 +358,8 @@ KRDBG_TEST(host_build_chain_falls_back_to_the_full_kr232_runtime) {
     CHECK(saw_fileio);
     CHECK(saw_libc);
     CHECK(saw_far_packages);
+    CHECK(saw_gc);
+    CHECK(!krdbg::host::kr232_far_packages(paths).empty());
     if (built.ok) {
         krdbg::kr232adapter::LoadedProgram loaded;
         krdbg::kr232adapter::Options adapter_options;
@@ -407,5 +424,159 @@ KRDBG_TEST(host_build_chain_prefers_fileio_before_libc_for_kr232) {
     }
     CHECK(!opted_out_libc);
     CHECK(!opted_out_gc);
+}
+
+KRDBG_TEST(host_build_chain_kr232_gc_opt_out_full_runtime) {
+    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    if (!krdbg::host::discover_toolchain(prefix, paths, error)) {
+        return;
+    }
+    krdbg::host::BuildChain chain(paths);
+    const std::string root = source_root().string();
+    const std::filesystem::path source =
+        source_root() / "tests" / "fixtures" / "kr232" / "host_build_malloc.c";
+    const auto links = [](const krdbg::host::BuildResult& result,
+                          bool& saw_link, bool& all_gc, bool& saw_far) {
+        saw_link = false;
+        all_gc = true;
+        saw_far = false;
+        for (const std::vector<std::string>& command : result.commands) {
+            if (command.empty() ||
+                command.front().find("krld") == std::string::npos) {
+                continue;
+            }
+            saw_link = true;
+            const bool gc = std::find(command.begin(), command.end(),
+                                      "--gc-sections") != command.end();
+            all_gc = all_gc && gc;
+            for (const std::string& argument : command) {
+                if (argument.find("debug-runtime") != std::string::npos &&
+                    argument.find("far") != std::string::npos) {
+                    saw_far = true;
+                }
+            }
+        }
+    };
+    krdbg::host::BuildOptions build = build_options("kr232", root);
+    const krdbg::host::BuildResult defaulted = chain.build(source, build);
+    CHECK(defaulted.ok);
+    bool default_link = false;
+    bool default_gc = false;
+    bool default_far = false;
+    links(defaulted, default_link, default_gc, default_far);
+    CHECK(default_link);
+    CHECK(default_gc);
+    CHECK(default_far);
+    std::uintmax_t default_size = 0;
+    if (defaulted.ok) {
+        std::error_code size_error;
+        default_size = std::filesystem::file_size(defaulted.image, size_error);
+        CHECK(!size_error);
+    }
+
+    // The full-runtime fallback must carry the same opt-out as the plan link;
+    // before this was fixed its retry link silently dropped --gc-sections.
+    build.gc_sections = false;
+    const krdbg::host::BuildResult opted_out = chain.build(source, build);
+    CHECK(opted_out.ok);
+    bool opt_out_link = false;
+    bool opt_out_gc = false;
+    bool opt_out_far = false;
+    links(opted_out, opt_out_link, opt_out_gc, opt_out_far);
+    CHECK(opt_out_link);
+    CHECK(!opt_out_gc);
+    CHECK(opt_out_far);
+    if (opted_out.ok) {
+        std::error_code size_error;
+        const auto opt_out_size =
+            std::filesystem::file_size(opted_out.image, size_error);
+        CHECK(!size_error);
+        CHECK(opt_out_size > default_size);
+    }
+}
+
+KRDBG_TEST(host_build_chain_kr232_far_packages_required_for_full_fallback) {
+    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    if (!krdbg::host::discover_toolchain(prefix, paths, error)) {
+        return;
+    }
+    // A per-run stamp keeps two debugger test binaries from sharing this
+    // temporary sysroot if a prefix-bearing gate runs them concurrently.
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path temp_root =
+        std::filesystem::path("build") / "m5-host" /
+        ("kr232-far-required-" + std::to_string(stamp));
+    std::error_code code;
+    std::filesystem::remove_all(temp_root, code);
+    const std::filesystem::path sysroot = temp_root / "sysroot";
+    std::filesystem::create_directories(sysroot / "kr232" / "lib" /
+                                        "debug-runtime", code);
+    CHECK(!code);
+    for (const char* relative :
+         {"kr232/lib/crt0.s", "kr232/lib/debug-runtime/fileio_full.s",
+          "kr232/lib/debug-runtime/libc_full.c",
+          "kr232/lib/debug-runtime/eh.s"}) {
+        std::error_code copy_error;
+        std::filesystem::copy_file(
+            paths.sysroot / relative, sysroot / relative,
+            std::filesystem::copy_options::overwrite_existing, copy_error);
+        CHECK(!copy_error);
+    }
+    const auto write = [&](const std::filesystem::path& file,
+                           const std::string& text) {
+        std::ofstream output(file, std::ios::binary);
+        output << text;
+        CHECK(output.good());
+    };
+    write(temp_root / "malloc.c",
+          "extern void *malloc(unsigned int);\n"
+          "int main(void) { return malloc(4) == 0; }\n");
+    write(temp_root / "putchar.c",
+          "int putchar(int ch);\n"
+          "int main(void) { return putchar('x') == 0; }\n");
+
+    krdbg::host::ToolchainPaths far_missing = paths;
+    far_missing.sysroot = sysroot;
+    CHECK(krdbg::host::kr232_far_packages(far_missing).empty());
+    krdbg::host::BuildChain chain(far_missing);
+
+    // A full-runtime fallback without the staged far-call packages must fail
+    // and name the missing directory instead of silently using narrow packages.
+    const krdbg::host::BuildResult full = chain.build(
+        temp_root / "malloc.c", build_options("kr232", temp_root.string()));
+    CHECK(!full.ok);
+    CHECK(full.error.find("far") != std::string::npos);
+    CHECK(full.error.find("debug-runtime") != std::string::npos);
+
+    // Narrow-first is preserved: putchar is fileio_full alone and needs no far
+    // packages or full runtime.
+    const krdbg::host::BuildResult fileio = chain.build(
+        temp_root / "putchar.c", build_options("kr232", temp_root.string()));
+    CHECK(fileio.ok);
+    if (fileio.ok) {
+        bool saw_fileio = false;
+        bool saw_libc = false;
+        for (const std::vector<std::string>& command : fileio.commands) {
+            for (const std::string& argument : command) {
+                saw_fileio =
+                    saw_fileio || argument.find("fileio_full") != std::string::npos;
+                saw_libc = saw_libc || argument.find("libc_full") != std::string::npos;
+            }
+        }
+        CHECK(saw_fileio);
+        CHECK(!saw_libc);
+    }
+    std::filesystem::remove_all(temp_root, code);
 }
 #endif

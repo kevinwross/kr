@@ -492,11 +492,14 @@ that never throws needs no unwinder (the runtime table in section 2).
 The normal recipes do not make a program pay for the full library up front. The
 debugger and project builder first link the packages alone, then retry with
 `fileio_full` for file/console programs, and only then link `libc_full`. That
-last retry compiles the program and runtime wide and uses the far-call package
-copies staged under `kr232/lib/debug-runtime/far`; reusing the narrow packages
-would overflow rel16 inside the package layer (for example `cons_putc` →
-`__kr232_syscall6`). The external `vm/kr232/examples/stng` recipe compiles its
-packages wide for the same reason.
+last retry compiles the program and runtime wide and requires the far-call
+package copies staged under `kr232/lib/debug-runtime/far`; reusing the narrow
+packages would overflow rel16 inside the package layer (for example `cons_putc`
+→ `__kr232_syscall6`). A prefix without those copies fails the full retry with a
+message naming the far directory; the fileio-only retry does not need them. The
+external `vm/kr232/examples/stng` recipe compiles its packages wide for the same
+reason, and the native stng row opts out of GC to match that recipe's eleven
+retained sources.
 
 ### Entry and base
 
@@ -848,17 +851,22 @@ section was collected; records for retained functions stay. With GC off every
 debug record is merged unchanged.
 
 KR216's guest link recipes (`BuildAndRunKr216`, the VM's `BuildGuestProgram`,
-and `LinkRuntime` when given a kr216 runtime), KR232's recipes
-(`BuildAndRunKr232`, `BuildAndRunStartrekng` for kr232) and the debugger's KR216
-and KR232 builds pass `--gc-sections` by default. Pass `GC_SECTIONS=OFF` to a
-CMake helper or set `ld.gc_sections` false in the debugger to keep the full
-runtime; KR32 links remain opt-in.
+`RunGuestFileIo`, and `LinkRuntime` when given a kr216 runtime),
+`LinkKr216Display`, KR232's recipes (`BuildAndRunKr232`,
+`BuildAndRunStartrekng` for kr232) and the debugger's KR216 and KR232 builds pass
+`--gc-sections` by default. Pass `GC_SECTIONS=OFF` to a CMake helper or set
+`ld.gc_sections` false in the debugger to keep the full runtime; KR32 links
+remain opt-in. The KR232 fileio-first and full-runtime retries inherit the
+debugger's GC choice: the opt-out omits `--gc-sections` on every retry link too.
 
 `LinkRuntime` serves KR32 and KR216 only. KR232's normal link owns a package
 directory plus a runtime-dependent fallback (packages, then `fileio_full`, then
 `libc_full` with far-call packages), so that retry contract stays in
 `BuildAndRunKr232`, `BuildAndRunStartrekng` and the debugger's build chains
-rather than in the single-recipe `LinkRuntime` helper.
+rather than in the single-recipe `LinkRuntime` helper. The full-runtime retry
+requires the far-call package copies under `kr232/lib/debug-runtime/far`; a
+prefix without them fails the retry with an error naming that directory. The
+fileio-only retry before it keeps the narrow packages and needs no far copies.
 
 Inputs may be KRO objects, `.s` assembly, or archives. Content decides, not the
 suffix: an object named `program.s` still links. Mixing targets in one link is
