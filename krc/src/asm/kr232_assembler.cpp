@@ -110,7 +110,6 @@ struct Relaxation {
 // this order (the linker merges them by name).
 constexpr std::uint32_t kTextSection = 0;
 constexpr std::uint32_t kDataSection = 1;
-constexpr std::uint32_t kDebugSection = 2;
 constexpr std::uint32_t kExceptionSection = 3;
 
 bool assemble_once(std::string_view source, std::string_view file_name,
