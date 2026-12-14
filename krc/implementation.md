@@ -495,6 +495,32 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-14T12:05:00-08:00 — allocator + runtime-GC final gate (Windows + WSL + ARM64 split)
+Revision: 9dcc60e
+
+windows-msvc-debug    PASS 1316/1316
+windows-msvc-release  PASS 1316/1316
+linux-gcc-debug       PASS 1316/1316
+linux-clang-debug     PASS 1316/1316
+linux-sanitize        PASS 1314/1314
+ARM64 Bitsmack        PASS linux-gcc-debug 1314/1314, linux-clang-debug 1314/1314, linux-sanitize 1312/1312, linux-gcc-release 1314/1314
+ARM64 Bitscratch      PASS linux-gcc-debug 1314/1314 (independent GCC 12.2 confirmation)
+
+not verified: linux-gcc-release on x86_64; ARM64 linux-sanitize and linux-gcc-release on Bitscratch
+(Bitscratch has only Clang 14.0.6 and GCC 12.2.0; Clang 14 rejects a valid C++20
+structured-binding lambda capture in machine_liveness.cpp and GCC 12's -O3
+-Werror=restrict trips a libstdc++ false positive in krcm quote(). Both reproduce
+with unchanged source and pass on Bitsmack's Clang 19.1.7/GCC 14.2.0, which ran all
+four ARM64 gates from clean builds. No source workaround was added.)
+
+The gate covers the caller-first/weighted/CFG allocator work and the runtime-GC
+batch (linker fixes, KR216 opt-out default, KR232 opt-out default with per-function
+.text.<fn> sections and fileio-first fallback). Windows Debug/Release and WSL
+gcc/clang run 1316 rows; sanitize runs 1314 because the two release path-hygiene
+rows are omitted; ARM64 omits the two x64-only visual goldens (1314, sanitize 1312).
+The KR232 GC/per-function section rows and the regenerated debugger fixtures/goldens
+are included. All rows passed; no source fix was needed after the clean gates.
+
 2026-12-14T08:48:00-08:00 — KR32 atomics batch (Windows + WSL + ARM64, Bitscratch)
 Revision: 570df52 (code tip 5735052; 570df52 is the aggregate-test leak fix)
 
