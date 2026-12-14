@@ -53,17 +53,19 @@ The prototype exposed two defects and a coverage gap:
    and are targets only from already-reachable sections. Weak/strong startup,
    `atexit` and KR232 unwinder stubs resolve by the canonical rules independent
    of input order.
-5. **Debug data follows retained objects.** `merge_debug_records` skips
-   collected objects; objects that keep any section keep their debug payload.
-   Per-function V/W/type/source records inside a kept object are still merged and
-   are filtered by the normal symbol/function tables at KDBG attach.
+5. **Debug data follows retained functions.** `merge_debug_records` skips
+   collected objects, and V/W/I records inside a retained object are attributed
+   to their function's text section and dropped when GC removes that section.
+   F/L/G records already disappear with their labels; no-GC links stay
+   byte-identical. A non-clone KR216 display-name collision can still leave a
+   dropped definition's V/W records addressable under the shared display name.
 6. **GC defaults are per target and opt-out where enabled.** KR216 and KR232
    turn `--gc-sections` on by default in their build recipes, the display/guest
    builders and the debugger/project build chain; `GC_SECTIONS=OFF` or
    `ld.gc_sections=false` opts out, and explicit no-GC rows keep the escape hatch
    tested. KR32 and the raw `krld --gc-sections` flag remain opt-in until
    function sections or a lazy archive justify the churn.
-7. **KR232 function sections.** The KR232 backend emits `.text.<symbol>` per
+7. **KR232 function sections and far-package fallback.** The KR232 backend emits `.text.<symbol>` per
    function and returns to the named section after `.cpp_except`; the assembler
    accepts dynamic text sections and records real section names, and the object
    writer drops the empty base `.text` when named sections exist. `.cpp_except`

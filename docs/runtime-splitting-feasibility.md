@@ -37,17 +37,26 @@ KR232 retained loaded bytes: full `printf`/`malloc` 59,504 → 16,466 (72.3%),
 link still overflows rel16; with GC narrow calls link (16,276 B vs 16,466 far).
 KR32 and the raw `krld --gc-sections` flag remain opt-in.
 
-**Final scope and deferrals.** KR216 and KR232 default to GC with explicit
-opt-outs; KR32 and the raw `krld` flag stay opt-in until KR32 function sections
-justify the image churn. Archives remain eager (no archiver or lazy extraction);
-`.data` remains one section per object; debug records for V/W inside a kept
-object still merge, so files stay debug-heavy; per-function section/dynamic
-section support for KR32 is deferred. Pre-existing failures left untouched:
-KR216 `exceptions.cpp` exits 126 with and without GC; the KR232 `stng` project
-fixture duplicates `__krc_memory_request` between `syscall.s` and
-`fileio_full.s`; the debugger host-build line-step assertions fail with GC off
-as well. The measured tables in §3 remain useful as the planning baseline; the
-implementation update above records the final numbers.
+**Follow-through (tasks 120/121/123/125).** V/W/I debug records are attributed to
+their function's text section and dropped when GC removes it, so loaded bytes stay
+unchanged while files shrink (KR232 full GC 187,450→154,287 B; KR216 `puts`
+24,104→7,150 B); no-GC links remain byte-identical. `krc image` now accepts
+`--gc-sections` and eager `ar` archives and is byte-identical to `krld`; the
+archive no-GC image is 137,459 B, archive GC 1,301 B. KR232's native stng project
+now uses far-call package copies staged under `debug-runtime/far` for the
+full-runtime fallback; the fileio-first attempt keeps narrow packages, and an
+absent `far` directory fails with a named error. Opt-outs are now executed for
+the VM guest, display, debugger single-source and project retries. Pre-existing
+failures were cleared: KR216's `exceptions.cpp` exit 126 was a hardcoded 4-byte
+vptr layout on a 2-byte-pointer target (G-225 fixed); stng's duplicate
+`__krc_memory_request` was a redundant `syscall.s` input; the host-build duplicate
+block and end-of-program line-step expectation were corrected. Ordinary member
+access on a call-returned record was a separate pre-existing miscompile (G-227
+fixed). KR32/raw `krld` remain opt-in; archives remain eager; `.data` remains one
+section per object; KR32 function/dynamic sections are deferred; a KR216
+non-clone display-name collision can still leave dropped V/W records under the
+shared display name. The measured tables in §3 remain the planning baseline; the
+implementation updates record the final numbers.
 
 ## Verdict
 
@@ -679,8 +688,10 @@ Additional GC/root questions to decide before enabling broadly:
    linker logic: archive symbol scanning/index, undefined-symbol worklist, member
    pull order, weak/strong resolution, `--whole-archive`-like escape, dependency
    closure (packages), and deterministic order. None exists.
-2. **No archiver and no `krc image` support.** `ar` is external and not produced by
-   this tree; `krc image` rejects archives. A "managed" file would need producer,
+2. **No archiver; `krc image` accepts eager archives.** `ar` is external and not
+   produced by this tree; `krc image` now expands archive members eagerly and
+   supports `--gc-sections`, but lazy extraction and `--whole-archive` do not
+   exist. A "managed" file would need producer,
    consumer, index, deterministic timestamps/order, CRC/build-ID considerations,
    install/staging and release-verifier coverage. The KRO `ArchiveMember` kind is
    defined but unused; the current archive is the `ar` container.
