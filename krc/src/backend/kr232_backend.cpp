@@ -1081,16 +1081,31 @@ CallerLiveness compute_caller_liveness(const ir::Function& function) {
     return liveness;
 }
 
-// A caller-saved home is safe when no instruction writes its register while the
-// value is still live, and a clobbering use reads the value before the write.
-// The definition is exempt: its own lowering writes the result into the home
-// after any argument setup or copy loop it performs.
-bool caller_home_is_safe(const ir::Function& function, const ir::Value* value,
-                         unsigned reg, const CallerLiveness& liveness,
-                         bool returns_record, bool returns_float) {
+// What a caller-saved home needs to survive the emitter's fixed writes. An
+// empty point list with `unsafe == false` means the home is safe without a
+// spill. Each point is a Call whose clobbers would overwrite the home while the
+// value is live: the emitter spills the home to the value's frame slot before
+// that call and reloads it after. `unsafe` means a clobber that cannot be
+// wrapped -- an aggregate Store's R5 copy counter, or an Invoke, Resume or Ret
+// with a live value -- or a use whose argument setup overwrites the home before
+// the value is read, which a spill before the setup cannot repair. The
+// definition is exempt: its own lowering writes the result into the home after
+// any argument setup or copy loop it performs.
+struct CallerSpillAnalysis {
+    std::vector<const ir::Instruction*> points;
+    bool unsafe = false;
+};
+
+CallerSpillAnalysis caller_spill_analysis(const ir::Function& function,
+                                          const ir::Value* value, unsigned reg,
+                                          const CallerLiveness& liveness,
+                                          bool returns_record,
+                                          bool returns_float) {
+    CallerSpillAnalysis analysis;
     const auto* definition = dynamic_cast<const ir::Instruction*>(value);
     if (definition == nullptr) {
-        return false;
+        analysis.unsafe = true;
+        return analysis;
     }
     for (const auto& block : function.blocks) {
         if (block == nullptr) {
@@ -1105,30 +1120,41 @@ bool caller_home_is_safe(const ir::Function& function, const ir::Value* value,
                 continue;
             }
             const auto live = liveness.live_after.find(member.get());
-            if (live != liveness.live_after.end() &&
-                live->second.count(value) != 0) {
-                return false;
+            const bool live_after = live != liveness.live_after.end() &&
+                                    live->second.count(value) != 0;
+            const bool used =
+                std::find(member->operands.begin(), member->operands.end(),
+                          value) != member->operands.end();
+            const bool call = member->opcode == ir::Opcode::Call ||
+                              member->opcode == ir::Opcode::Invoke;
+            if (call && used && !call_reads_before_clobber(*member, value, reg)) {
+                analysis.unsafe = true;
+                return analysis;
             }
-            if (member->opcode != ir::Opcode::Call &&
-                member->opcode != ir::Opcode::Invoke) {
-                // Ret, Resume and aggregate Store read their operands before
-                // they write R2/R4/R5.
+            if (!live_after) {
                 continue;
             }
-            const bool used = std::find(member->operands.begin(),
-                                        member->operands.end(),
-                                        value) != member->operands.end();
-            if (used && !call_reads_before_clobber(*member, value, reg)) {
-                return false;
+            // Only a call is wrapped here. An aggregate Store's R5 copy counter is
+            // not a call site; a value live across it stays callee/frame as before.
+            // Ret and Resume have no successors, so a live-after is unexpected;
+            // Invoke only occurs in EH functions, which allocate no caller homes.
+            if (member->opcode != ir::Opcode::Call) {
+                analysis.unsafe = true;
+                return analysis;
             }
+            analysis.points.push_back(member.get());
         }
     }
-    return true;
+    return analysis;
 }
 
 std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
-    const ir::Function& function, OptimizationLevel level) {
+    const ir::Function& function, OptimizationLevel level,
+    const std::unordered_map<const ir::Value*, std::uint32_t>& slots,
+    std::unordered_map<const ir::Instruction*, std::vector<const ir::Value*>>&
+        spill_plan) {
     std::unordered_map<const ir::Value*, std::uint32_t> kept;
+    spill_plan.clear();
     const auto protected_bases = store_address_bases(function);
     // Allocation starts at -O1. Allocated source variables still write their
     // frame home (debug_home_values), so the debugger's frame-based reads stay
@@ -1240,13 +1266,23 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     // Caller-saved homes win over callee-saved ones for values that fit them:
     // R2/R4/R5 cost no save/restore pair or frame slot, so a value that would
     // otherwise take R8/R9/R10/R12 should not pay that overhead. A caller home
-    // is kept only when the emitter's fixed writes cannot overwrite it while the
-    // value is live and every clobbering use reads the value before its write.
+    // is kept without a spill when the emitter's fixed writes cannot overwrite it
+    // while the value is live and every clobbering use reads the value before its
+    // write; otherwise each live-across clobber is a spill/reload candidate.
+    std::unordered_map<const ir::Value*, CallerSpillAnalysis> caller_analysis;
     for (const auto& [value, reg] : caller_allocation.registers) {
-        if (structurally_eligible(value) &&
-            benefit_of(value) > debug_cost_of(value) &&
-            caller_home_is_safe(function, value, reg, caller_liveness,
-                                returns_record, returns_float)) {
+        if (!structurally_eligible(value) ||
+            benefit_of(value) <= debug_cost_of(value)) {
+            continue;
+        }
+        caller_analysis.emplace(
+            value, caller_spill_analysis(function, value, reg, caller_liveness,
+                                         returns_record, returns_float));
+    }
+    for (const auto& [value, reg] : caller_allocation.registers) {
+        const auto analysis = caller_analysis.find(value);
+        if (analysis != caller_analysis.end() && !analysis->second.unsafe &&
+            analysis->second.points.empty()) {
             kept.emplace(value, reg);
         }
     }
@@ -1274,6 +1310,86 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
             kept.emplace(value, reg);
         }
     }
+    // Spill/reload fallback. A callee colour that is the sole home of one value
+    // may be replaced by a caller home with a spill/reload pair when the pair
+    // costs less than the colour's 5-unit save/restore/frame charge; a colour
+    // shared by several values is kept, because moving one value does not free
+    // the colour. A value the baseline leaves in its frame slot is not promoted:
+    // measured on the allocator corpus, the spill pair costs more instructions
+    // and VM steps than the weighted credit repays, so frame-resident values
+    // stay in the frame. Every other baseline home stays as the weighted model
+    // chose it.
+    const auto spill_cost_of = [&](const ir::Value* value,
+                                   std::size_t point_count) -> int {
+        const auto slot = slots.find(value);
+        if (slot == slots.end()) {
+            return -1;
+        }
+        // A non-debug value needs a store and a load at every point: two
+        // instructions, 4 units. A debug-homed value already writes its frame
+        // slot at the definition and no other value shares that slot over its
+        // live range, so only the reload is needed: one instruction, 2 units. A
+        // slot beyond the 128-byte displacement reaches each access through R7
+        // with two extra instructions: +4 units per access, so a deep store and
+        // load pair is 12 units and a deep reload is 6.
+        const bool deep = (4u + 4u * slot->second) > 128u;
+        const bool debug_home = debug_sources.count(value) != 0;
+        const int per_point = debug_home ? (deep ? 6 : 2) : (deep ? 12 : 4);
+        return static_cast<int>(point_count) * per_point;
+    };
+    std::vector<std::pair<const ir::Value*, std::vector<const ir::Instruction*>>>
+        spilled;
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr) {
+                continue;
+            }
+            const auto analysis = caller_analysis.find(instruction.get());
+            if (analysis == caller_analysis.end() ||
+                analysis->second.unsafe ||
+                analysis->second.points.empty()) {
+                continue;
+            }
+            const auto caller_reg =
+                caller_allocation.registers.find(instruction.get());
+            if (caller_reg == caller_allocation.registers.end()) {
+                continue;
+            }
+            const int spill_cost = spill_cost_of(
+                instruction.get(), analysis->second.points.size());
+            if (spill_cost < 0 ||
+                benefit_of(instruction.get()) - debug_cost_of(instruction.get()) <=
+                    spill_cost) {
+                continue;
+            }
+            const auto held = kept.find(instruction.get());
+            if (held == kept.end()) {
+                // A frame-resident value stays in the frame; see the note above.
+                continue;
+            }
+            // The baseline kept it only as a callee home (a caller-safe home has
+            // no spill points). Moving it is a win only if it is the colour's
+            // sole value and the spill pair undercuts the charge.
+            const std::uint32_t reg = held->second;
+            if (reg < 8 || reg > 12 || reg == 11) {
+                continue;
+            }
+            const auto slot = static_cast<std::size_t>(reg - 8);
+            if (callee_values[slot].size() != 1 || spill_cost >= 5) {
+                continue;
+            }
+            held->second = caller_reg->second;
+            spilled.emplace_back(instruction.get(), analysis->second.points);
+        }
+    }
+    for (const auto& [value, points] : spilled) {
+        for (const auto* point : points) {
+            spill_plan[point].push_back(value);
+        }
+    }
     return kept;
 }
 
@@ -1293,6 +1409,10 @@ struct FunctionFrameLayout {
     std::uint32_t eh_scratch_slot = 0;
     std::unordered_map<const ir::Value*, std::uint32_t> registers;
     std::unordered_set<const ir::Value*> debug_home_values;
+    // Caller-homed values the emitter stores to their frame slot before a
+    // clobbering instruction and reloads after it, keyed by that instruction.
+    std::unordered_map<const ir::Instruction*, std::vector<const ir::Value*>>
+        caller_spills;
     // R8..R12 indexed by register-8 (R11 is flags and never set); only the
     // registers set in this mask are callee-saved homes needing a save slot.
     std::array<std::uint32_t, 5> saved_register_slots{};
@@ -1450,7 +1570,8 @@ FunctionFrameLayout layout_function(const ir::Function& function,
         layout.eh_scratch_slot = next_slot;
         next_slot += 2u;
     }
-    layout.registers = allocate_kr232_values(function, level);
+    layout.registers = allocate_kr232_values(
+        function, level, layout.slots, layout.caller_spills);
     for (const auto& [value, reg] : layout.registers) {
         (void)value;
         if (reg >= 8 && reg <= 12 && reg != 11) {
@@ -2920,6 +3041,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         const std::uint32_t eh_scratch_slot = layout.eh_scratch_slot;
         const auto& coalesced_stores = layout.coalesced_stores;
         const auto& aggregate_destination = layout.aggregate_destination;
+        const auto& caller_spills = layout.caller_spills;
         // An object of more than one word occupies a run of slots, and a slot's
         // address falls as its index rises, so the object's lowest byte sits at the
         // LAST slot of its run. Using the first slot put a twelve-byte local array
@@ -2970,6 +3092,37 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 return;
             }
             out << "  " << opcode << " [r13-" << offset << "], " << source << "\n";
+        };
+        // Save or restore every caller-homed value a clobbering instruction would
+        // overwrite. The frame slot is the value's existing slot -- and its debug
+        // home when it has one -- so a spill changes no frame offset or debug
+        // record. The definition is never a point: its own lowering writes the
+        // result into the home after any argument setup or copy loop. The emitter
+        // only records points for calls; the allocator refuses any other wrapped
+        // clobber.
+        const auto emit_caller_spill = [&](const ir::Instruction* instruction,
+                                           bool reload) -> bool {
+            const auto found = caller_spills.find(instruction);
+            if (found == caller_spills.end()) {
+                return true;
+            }
+            for (const auto* value : found->second) {
+                const auto home = layout.registers.find(value);
+                const auto slot = slot_of.find(value);
+                if (home == layout.registers.end() || slot == slot_of.end()) {
+                    error = "kr232 backend: caller spill has no home or slot";
+                    return false;
+                }
+                const std::string reg = "r" + std::to_string(home->second);
+                if (reload) {
+                    frame_load("ld", slot->second, reg);
+                } else if (layout.debug_home_values.count(value) == 0) {
+                    // A debug home already holds the value from its definition
+                    // and is not reused before the value's last use.
+                    frame_store("st", slot->second, reg);
+                }
+            }
+            return true;
         };
         const std::uint32_t frame = layout.frame;
         // The debugger-facing description of this function. The display name is
@@ -4143,6 +4296,12 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: call without a callee";
                             return std::nullopt;
                         }
+                        // Spill before the argument setup writes R2/R4/R5; a value
+                        // that is also an argument has already been proven to be
+                        // read before that overwrite.
+                        if (!emit_caller_spill(instruction.get(), false)) {
+                            return std::nullopt;
+                        }
                         // The region labels are named from the per-function tag so
                         // they are unique in the object and the linker's
                         // name-keyed table cannot bind one function's region to
@@ -4207,6 +4366,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 instruction->type->kind != ir::TypeKind::Void) {
                                 out << "  mov r" << kValueReg << ", r2\n";
                                 store_result(instruction.get(), kValueReg);
+                            }
+                            // Reload after the result has been captured; R2 may
+                            // hold the return value before this point.
+                            if (!emit_caller_spill(instruction.get(), true)) {
+                                return std::nullopt;
                             }
                             record_region();
                             emit_normal_edge();
@@ -4292,6 +4456,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                    instruction->type->kind != ir::TypeKind::Void) {
                             out << "  mov r" << kValueReg << ", r2\n";
                             store_result(instruction.get(), kValueReg);
+                        }
+                        // Reload after the result has been captured; R2 may hold
+                        // the return value before this point.
+                        if (!emit_caller_spill(instruction.get(), true)) {
+                            return std::nullopt;
                         }
                         record_region();
                         emit_normal_edge();

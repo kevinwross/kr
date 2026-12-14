@@ -2,7 +2,8 @@
 
 // The shared value allocator. KR32 uses it for caller-saved homes; KR232 uses it
 // for its long-range callee-saved pool (R8/R9/R10/R12), caller homes (R2/R4/R5;
-// its backend filters those through a per-instruction CFG clobber model), and a
+// its backend filters those through a per-instruction CFG clobber model and
+// spills a callee colour's sole owner around calls when that is cheaper), and a
 // weighted profitability model. KR216 remains frame-per-value: its two-operand
 // lowering and scratch budget make a register home neutral there. The liveness
 // model is the same for every caller; each backend decides which values it can

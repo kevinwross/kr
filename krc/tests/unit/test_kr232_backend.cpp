@@ -100,6 +100,30 @@ std::size_t count_occurrences(std::string_view text, std::string_view needle) {
     return count;
 }
 
+// True when `assembly` stores `home` to a frame slot before the call marker and
+// reloads that same slot into `home` after it: the non-debug spill pair.
+bool has_spill_pair(std::string_view assembly, std::string_view call,
+                    std::string_view home) {
+    const auto call_at = assembly.find(call);
+    if (call_at == std::string_view::npos) {
+        return false;
+    }
+    const std::string reload = "ld " + std::string(home) + ", [r13-";
+    const auto load_at = assembly.find(reload, call_at);
+    if (load_at == std::string_view::npos) {
+        return false;
+    }
+    auto slot_start = load_at + reload.size();
+    auto slot_end = slot_start;
+    while (slot_end < assembly.size() && assembly[slot_end] >= '0' &&
+           assembly[slot_end] <= '9') {
+        ++slot_end;
+    }
+    const std::string slot(assembly.substr(slot_start, slot_end - slot_start));
+    const std::string store = "st [r13-" + slot + "], " + std::string(home);
+    return assembly.substr(0, call_at).find(store) != std::string_view::npos;
+}
+
 // The `N` of every `enter #N, #0` line, in emission order.
 std::vector<std::uint32_t> emitted_enter_bytes(std::string_view assembly) {
     std::vector<std::uint32_t> frames;
@@ -251,10 +275,181 @@ TEST_CASE("KR232 coalesces a call result into a never-read local") {
     CHECK(emitted.text.find("call produce") != std::string::npos);
 }
 
-// A value that crosses a call and is the base of two constant-offset stores
-// earns enough direct-store credit to pay for a callee-saved colour. The
-// function saves and restores that register around its body.
+// A value that crosses two calls and is the base of two constant-offset stores
+// earns enough direct-store credit to pay for a callee-saved colour, but two
+// spill pairs would cost more than the colour, so the function saves and
+// restores that register around its body.
 TEST_CASE("KR232 allocates a cross-call direct store base to a callee-saved register") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {pointer}), Linkage::External);
+    Function* barrier = module.add_function(
+        "barrier", types.function_type(types.void_type(), {}), Linkage::External);
+    barrier->declaration = true;
+    auto* base = probe->add_parameter(pointer, "base");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create(krc::ir::Opcode::BitCast, pointer, {base}, "value");
+    // Two calls make the spill pair cost 8 units, more than the 5-unit callee
+    // save/restore/frame charge, so the long-range home stays.
+    builder.create_call(barrier, {}, types.void_type(), "call");
+    builder.create_call(barrier, {}, types.void_type(), "call2");
+    auto* first = builder.create_gep(
+        i32, value, {module.constant_int(i32, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 1), first);
+    auto* second = builder.create_gep(
+        i32, value, {module.constant_int(i32, 1)}, false, "second");
+    builder.create_store(module.constant_int(i32, 2), second);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const bool has_callee_saved_home =
+        emitted.text.find("ld r8, [r13-") != std::string::npos ||
+        emitted.text.find("ld r9, [r13-") != std::string::npos ||
+        emitted.text.find("ld r10, [r13-") != std::string::npos ||
+        emitted.text.find("ld r12, [r13-") != std::string::npos;
+    CHECK(has_callee_saved_home);
+}
+
+// One call makes the spill pair (4 units) cheaper than the callee colour's
+// 5-unit save/restore/frame charge: the same base takes a caller home, with a
+// store before the call and a reload after it. The value is also the call's
+// first argument, so the spill must happen after the argument is read and the
+// reload after the result has been captured from R2.
+TEST_CASE("KR232 spills a cross-call base that is also a call argument") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {pointer}), Linkage::External);
+    Function* consume = module.add_function(
+        "consume", types.function_type(types.void_type(), {pointer}),
+        Linkage::External);
+    consume->declaration = true;
+    auto* base = probe->add_parameter(pointer, "base");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create(krc::ir::Opcode::BitCast, pointer, {base}, "value");
+    builder.create_call(consume, {value}, types.void_type(), "call");
+    auto* first = builder.create_gep(
+        i32, value, {module.constant_int(i32, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 1), first);
+    auto* second = builder.create_gep(
+        i32, value, {module.constant_int(i32, 1)}, false, "second");
+    builder.create_store(module.constant_int(i32, 2), second);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    CHECK(emitted.text.find("ld r8, [r13-") == std::string::npos);
+    CHECK(emitted.text.find("ld r9, [r13-") == std::string::npos);
+    CHECK(emitted.text.find("ld r10, [r13-") == std::string::npos);
+    CHECK(emitted.text.find("ld r12, [r13-") == std::string::npos);
+    CHECK(has_spill_pair(emitted.text, "call consume", home));
+}
+
+// A scalar call returns in R2 and is moved to R6 before its home is written.
+// The spilled value's reload must come after that capture; a reload placed
+// before it would turn the return value into the spilled value.
+TEST_CASE("KR232 reloads a caller home after a scalar call result is captured") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    Function* produce = module.add_function(
+        "produce", types.function_type(i32, {}), Linkage::External);
+    produce->declaration = true;
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {pointer}), Linkage::External);
+    auto* base = probe->add_parameter(pointer, "base");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create(krc::ir::Opcode::BitCast, pointer, {base}, "value");
+    auto* result = builder.create_call(produce, {}, i32, "result");
+    auto* first = builder.create_gep(
+        i32, value, {module.constant_int(i32, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 1), first);
+    auto* second = builder.create_gep(
+        i32, value, {module.constant_int(i32, 1)}, false, "second");
+    builder.create_store(module.constant_int(i32, 2), second);
+    builder.create_ret(result);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    const auto call = emitted.text.find("call produce");
+    REQUIRE(call != std::string::npos);
+    const auto capture = emitted.text.find("mov r6, r2", call);
+    REQUIRE(capture != std::string::npos);
+    const auto reload = emitted.text.find("ld " + home + ", [r13-", call);
+    REQUIRE(reload != std::string::npos);
+    CHECK(capture < reload);
+    CHECK(has_spill_pair(emitted.text, "call produce", home));
+}
+
+// The indirect-call lowering has its own call site and result path; the spill
+// store goes before the argument setup and the reload after the call, so a
+// callee pointer in R7 and the argument registers are not disturbed.
+TEST_CASE("KR232 spills a caller home around an indirect call") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    const TypePtr function_type =
+        types.function_type(types.void_type(), {pointer});
+    const TypePtr function_pointer = types.pointer_type(function_type);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {pointer, function_pointer}),
+        Linkage::External);
+    auto* base = probe->add_parameter(pointer, "base");
+    auto* target = probe->add_parameter(function_pointer, "target");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* value = builder.create(krc::ir::Opcode::BitCast, pointer, {base}, "value");
+    builder.create_call(target, {value}, types.void_type(), "call");
+    auto* first = builder.create_gep(
+        i32, value, {module.constant_int(i32, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 1), first);
+    auto* second = builder.create_gep(
+        i32, value, {module.constant_int(i32, 1)}, false, "second");
+    builder.create_store(module.constant_int(i32, 2), second);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    REQUIRE(emitted.text.find("call r7") != std::string::npos);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    CHECK(has_spill_pair(emitted.text, "call r7", home));
+}
+
+// A frame-resident value with one direct-store credit and the reuse tie-breaker
+// has a 5-unit credit, enough that a spill pair (4 units) could look profitable
+// if frame values were promoted. Promoting frame values measured worse in
+// instructions and VM steps on the corpus, so the spill fallback only converts a
+// callee colour's sole owner; this value stays in its frame slot.
+TEST_CASE("KR232 does not promote a frame-resident value to a spill home") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
@@ -275,22 +470,31 @@ TEST_CASE("KR232 allocates a cross-call direct store base to a callee-saved regi
     builder.create_store(module.constant_int(i32, 1), first);
     auto* second = builder.create_gep(
         i32, value, {module.constant_int(i32, 1)}, false, "second");
-    builder.create_store(module.constant_int(i32, 2), second);
+    builder.create_load(i32, second, false, 0, "second.load");
+    auto* third = builder.create_gep(
+        i32, value, {module.constant_int(i32, 2)}, false, "third");
+    builder.create_load(i32, third, false, 0, "third.load");
     builder.create_ret(module.constant_int(i32, 0));
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    const bool has_callee_saved_home =
-        emitted.text.find("ld r8, [r13-") != std::string::npos ||
-        emitted.text.find("ld r9, [r13-") != std::string::npos ||
-        emitted.text.find("ld r10, [r13-") != std::string::npos ||
-        emitted.text.find("ld r12, [r13-") != std::string::npos;
-    CHECK(has_callee_saved_home);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    CHECK_FALSE(has_spill_pair(emitted.text, "call barrier", home));
+    CHECK(emitted.text.find("ld r8, [r13-") == std::string::npos);
+    CHECK(emitted.text.find("ld r9, [r13-") == std::string::npos);
+    CHECK(emitted.text.find("ld r10, [r13-") == std::string::npos);
+    CHECK(emitted.text.find("ld r12, [r13-") == std::string::npos);
 }
 
-// Four direct-store bases live across a call: the long-range pool needs R8,
-// R9, R10 and R12, and the third/fourth homes survive with their own saves.
-TEST_CASE("KR232 allocates a third long-range value to R12") {
+// Four direct-store bases live across one call. The caller pool proposes three
+// homes and the spill/reload pair is cheaper than a callee colour for each, so
+// those three become caller homes with a spill pair; the fourth value has no
+// caller colour and keeps the last long-range home (R12).
+TEST_CASE("KR232 spills three long-range values and keeps the fourth in R12") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
@@ -332,8 +536,25 @@ TEST_CASE("KR232 allocates a third long-range value to R12") {
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
-    CHECK(emitted.text.find("r12") != std::string::npos);
-    CHECK(emitted.text.find("ld r8, [r13-") != std::string::npos);
+    const auto proposed = proposed_caller_colours(*probe);
+    int spilled = 0;
+    bool spilled_r5 = false;
+    for (const krc::ir::Value* value : {x, y, z, w}) {
+        const auto colour = proposed.find(value);
+        if (colour == proposed.end() || colour->second < 2 ||
+            colour->second > 5) {
+            continue;
+        }
+        ++spilled;
+        if (colour->second == 5) {
+            spilled_r5 = true;
+        }
+        const std::string home = "r" + std::to_string(colour->second);
+        CHECK(has_spill_pair(emitted.text, "call barrier", home));
+    }
+    CHECK(spilled == 3);
+    CHECK(spilled_r5);
+    // The fourth value has no caller colour and keeps the last callee home.
     CHECK(emitted.text.find("ld r12, [r13-") != std::string::npos);
 }
 
@@ -382,9 +603,9 @@ TEST_CASE("KR232 keeps a caller home across blocks when the call is on another p
     CHECK(emitted.text.find("call barrier") != std::string::npos);
 }
 
-// The call is on every path from the definition to the use, so its caller-saved
-// clobber makes a caller home unsafe even though the definition and use are in
-// one block and the value is threaded and profitable.
+// The call is on every path from the definition to the use. Without a spill the
+// caller home is unsafe; with a spill pair it would cost 4 units, more than the
+// threaded value's 2-unit credit, so the value stays in its frame slot.
 TEST_CASE("KR232 refuses a caller home when every path to a use crosses a call") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
@@ -426,7 +647,9 @@ TEST_CASE("KR232 refuses a caller home when every path to a use crosses a call")
 // The emitter fuses a single-use ICmp into the CondBr that consumes it: the ICmp
 // is skipped and its operands are read at the branch. A call between the ICmp
 // and the branch therefore still clobbers a caller home the compare operand
-// needs, so the deferred read extends the value's live range to the branch.
+// needs, so the deferred read extends the value's live range to the branch. The
+// value's 2-unit threaded credit does not repay a 4-unit spill pair, so it stays
+// in its frame slot.
 TEST_CASE("KR232 refuses a caller home when a fused compare reads it after a call") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
@@ -626,7 +849,8 @@ TEST_CASE("KR232 threads a block-local result into R5") {
 // The emitter fills R2, R3, R4 and R5 in integer argument order. A value homed
 // in a register that an earlier argument overwrites would be read as the wrong
 // word; the clobber model refuses that home even though the call is the value's
-// only use. This is the argument-setup half of the use-instruction rule.
+// only use. A spill before the setup cannot repair an overwrite that happens
+// before the value is read. This is the argument-setup half of the use rule.
 TEST_CASE("KR232 does not keep an argument value in a register an earlier argument overwrites") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
@@ -665,7 +889,8 @@ TEST_CASE("KR232 does not keep an argument value in a register an earlier argume
 // An indirect call materialises its callee pointer into R7 after every argument
 // is in place. With four integer arguments that fills R2-R5, so a callee pointer
 // homed in any caller register would already have been overwritten by the time
-// it is read; the callee home must fall back to the frame/scratch path.
+// it is read; a spill before the setup cannot repair that, so the callee home
+// must fall back to the frame/scratch path.
 TEST_CASE("KR232 does not keep an indirect callee in a register an argument overwrites") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
@@ -708,9 +933,11 @@ TEST_CASE("KR232 does not keep an indirect callee in a register an argument over
     CHECK(before_call.find("mov r7, r6") != std::string::npos);
 }
 
-// Allocation is active at -O1, and an allocated source variable still writes
-// its frame home so the debugger's frame-based read remains valid.
-TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
+// Allocation is active at -O1, and a debug-homed source value that crosses a
+// call keeps its frame home: the home is written once at the definition, the
+// spill pair's store is unnecessary, and a reload restores the caller home
+// after the call. The debugger's frame-based read stays valid throughout.
+TEST_CASE("KR232 spills a debug-homed source around a call and keeps its frame home") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
@@ -740,12 +967,17 @@ TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
         emit_assembly(module, krc::backend::OptimizationLevel::O1);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
     const std::string& text = emitted.text;
-    const bool allocated =
-        text.find("ld r8, [r13-") != std::string::npos ||
-        text.find("ld r9, [r13-") != std::string::npos ||
-        text.find("ld r10, [r13-") != std::string::npos ||
-        text.find("ld r12, [r13-") != std::string::npos;
-    CHECK(allocated);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(value);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    // The callee colour is replaced by the caller home plus a reload; the old
+    // save/restore pair is gone.
+    CHECK(text.find("ld r8, [r13-") == std::string::npos);
+    CHECK(text.find("ld r9, [r13-") == std::string::npos);
+    CHECK(text.find("ld r10, [r13-") == std::string::npos);
+    CHECK(text.find("ld r12, [r13-") == std::string::npos);
     const auto debug = text.find(".debug_var probe status -");
     REQUIRE(debug != std::string::npos);
     std::size_t at = debug + std::string(".debug_var probe status -").size();
@@ -755,7 +987,17 @@ TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
         ++offset_end;
     }
     const std::string offset = text.substr(at, offset_end - at);
-    CHECK(text.find("st [r13-" + offset + "]") != std::string::npos);
+    // The debug home is written once at the definition, before the call; the
+    // spill pair adds no second store because the home already holds the value.
+    CHECK(count_occurrences(text, "st [r13-" + offset + "], " + home) == 1u);
+    const auto call = text.find("call barrier");
+    REQUIRE(call != std::string::npos);
+    const auto debug_store = text.find("st [r13-" + offset + "], " + home);
+    REQUIRE(debug_store != std::string::npos);
+    CHECK(debug_store < call);
+    const std::string after_call = text.substr(call);
+    CHECK(after_call.find("ld " + home + ", [r13-" + offset + "]") !=
+          std::string::npos);
 }
 
 // A shadowed declaration's `<variable>.addr.<n>` name is coalesced the same way
@@ -1253,7 +1495,11 @@ TEST_CASE("KR232 stats report the emitted frame") {
     REQUIRE(stats.count("helper") == 1u);
     CHECK(stats.at("helper") == 0u);
     std::uint32_t total = 0;
-    for (const auto& [symbol, frame] : emitted) {
+    // Named references rather than a structured binding: Clang 14 rejects capturing
+    // a structured binding in CAPTURE's lambda.
+    for (const auto& entry : emitted) {
+        const std::string& symbol = entry.first;
+        const std::uint32_t frame = entry.second;
         CAPTURE(symbol);
         REQUIRE(stats.count(symbol) == 1u);
         CHECK(stats.at(symbol) == frame);
