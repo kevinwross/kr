@@ -757,8 +757,35 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     if (!allocate_registers(function, {2, 4, 5}, caller_allocation, error)) {
         return kept;
     }
+    bool caller_function_safe = true;
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (is_call_opcode(instruction->opcode) ||
+                instruction->opcode == ir::Opcode::Invoke ||
+                instruction->opcode == ir::Opcode::LandingPad) {
+                caller_function_safe = false;
+            }
+            if (instruction->opcode == ir::Opcode::Load &&
+                instruction->type != nullptr && type_bytes(instruction->type) > 4u) {
+                caller_function_safe = false;
+            }
+            if (instruction->opcode == ir::Opcode::Store &&
+                !instruction->operands.empty() && instruction->operands[0] != nullptr &&
+                instruction->operands[0]->type != nullptr &&
+                type_bytes(instruction->operands[0]->type) > 4u) {
+                caller_function_safe = false;
+            }
+        }
+    }
     std::unordered_map<const ir::Value*, std::uint32_t> caller_kept;
-    keep_local_allocations(function, caller_allocation, {}, caller_kept);
+    if (caller_function_safe) {
+        // A call/aggregate-free function can keep a caller-saved value across
+        // ordinary blocks: only R2/R4/R5 argument setup at calls or aggregate
+        // copies can write those registers, and none occurs here.
+        caller_kept = caller_allocation.registers;
+    } else {
+        keep_local_allocations(function, caller_allocation, {}, caller_kept);
+    }
     std::unordered_map<const ir::Instruction*, std::size_t> caller_position;
     std::size_t next_caller_position = 0;
     for (const auto& block : function.blocks) {
@@ -3480,15 +3507,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: binary operation without two operands";
                             return std::nullopt;
                         }
-                        // Thread the result only into a callee-saved home. R2/R4/R5
-                        // are also argument registers, and the lowering's fixed
-                        // scratch ordering is not yet modelled tightly enough to
-                        // write a caller-saved home in place.
                         const auto home = layout.registers.find(instruction.get());
                         unsigned destination =
-                            home != layout.registers.end() && home->second >= 8
-                                ? home->second
-                                : kValueReg;
+                            home != layout.registers.end() ? home->second
+                                                           : kValueReg;
                         // The result may legally share a colour with an operand
                         // whose last use is this instruction. Threading would
                         // materialise that operand into the destination and
