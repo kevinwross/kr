@@ -749,10 +749,11 @@ KRDBG_TEST(kr232_adapter_unwinds_two_frames) {
     session.add_address_breakpoint(inner_begin);
     (void)session.run(1000000);
     CHECK_EQ(session.pc(), inner_begin);
-    // Step past ENTER so inner's frame exists on the stack.
-    // The prologue reaches the parameter store a few instructions in: ENTER, then
-    // the frame-relative address and the store itself.
-    for (int step = 0; step < 6; ++step) {
+    // Step through ENTER and the parameter store, stopping before the body:
+    // the frame exists and the local is stored. The weighted allocator shortened
+    // this prologue, so a fixed six-step count would step past the frame the test
+    // inspects.
+    for (int step = 0; step < 2; ++step) {
         (void)raw->step_instruction();
     }
 

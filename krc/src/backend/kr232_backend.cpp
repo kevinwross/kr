@@ -721,6 +721,79 @@ std::unordered_set<const ir::Value*> store_address_bases(
     return protected_values;
 }
 
+// The value a folded store reads as its base, together with every pointer cast
+// on the way to it. A direct [home+offset] store is available when any value in
+// this chain has a register home, so each store credits the whole chain and the
+// profitability pass counts only the candidate that actually owns a home.
+std::unordered_map<const ir::Value*, std::size_t> store_base_credits(
+    const ir::Function& function,
+    std::unordered_map<const ir::Value*, std::size_t>& use_count) {
+    std::unordered_map<const ir::Value*, std::size_t> credits;
+    const auto follow_casts = [](const ir::Value* value) {
+        const auto* at = dynamic_cast<const ir::Instruction*>(value);
+        while (at != nullptr && at->opcode == ir::Opcode::BitCast &&
+               at->operands.size() == 1) {
+            at = dynamic_cast<const ir::Instruction*>(at->operands[0]);
+        }
+        return static_cast<const ir::Value*>(at);
+    };
+    for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            if (instruction->opcode != ir::Opcode::Store ||
+                instruction->operands.size() < 2) {
+                continue;
+            }
+            const auto* address = dynamic_cast<const ir::Instruction*>(
+                follow_casts(instruction->operands[1]));
+            if (address == nullptr ||
+                address->opcode != ir::Opcode::GetElementPtr ||
+                address->operands.size() < 2 ||
+                dynamic_cast<const ir::ConstantInt*>(address->operands[1]) ==
+                    nullptr) {
+                continue;
+            }
+            const auto* base = address->operands[0];
+            while (base != nullptr) {
+                const auto* cast = dynamic_cast<const ir::Instruction*>(base);
+                // A single-use pointer cast in the folded chain is elided by the
+                // emitter and never defines a register; crediting it would keep a
+                // value with no home and let a later store read an unset register.
+                const bool elided_cast =
+                    cast != nullptr && cast->opcode == ir::Opcode::BitCast &&
+                    cast->operands.size() == 1 && use_count[base] <= 1;
+                if (!elided_cast) {
+                    ++credits[base];
+                }
+                if (cast == nullptr || cast->opcode != ir::Opcode::BitCast ||
+                    cast->operands.size() != 1) {
+                    break;
+                }
+                base = cast->operands[0];
+            }
+        }
+    }
+    return credits;
+}
+
+bool threaded_binary_opcode(ir::Opcode opcode) {
+    switch (opcode) {
+    case ir::Opcode::Add:
+    case ir::Opcode::Sub:
+    case ir::Opcode::Mul:
+    case ir::Opcode::And:
+    case ir::Opcode::Or:
+    case ir::Opcode::Xor:
+    case ir::Opcode::Shl:
+    case ir::Opcode::LShr:
+    case ir::Opcode::AShr:
+    case ir::Opcode::UDiv:
+    case ir::Opcode::SDiv:
+        return true;
+    default:
+        return false;
+    }
+}
+
 std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     const ir::Function& function, OptimizationLevel level) {
     std::unordered_map<const ir::Value*, std::uint32_t> kept;
@@ -847,15 +920,49 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
             }
         }
     }
-    const auto eligible = [&](const ir::Value* value) {
-        const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
-        // A value used fewer than three times cannot repay a callee-saved
-        // save/restore pair unless it is shared, so leave it in its frame slot.
-        // This is the first profitability floor; direct-store and threaded-
-        // result credits are recorded in the measurement below.
-        if (use_count[value] < 3) {
-            return false;
+    const auto debug_sources = [&]() {
+        std::unordered_set<const ir::Value*> sources;
+        for (const auto& [alloca, alias] : ssa_alloca_aliases(function)) {
+            (void)alloca;
+            if (alias.source != nullptr) {
+                sources.insert(alias.source);
+            }
         }
+        return sources;
+    }();
+    auto direct_credits = store_base_credits(function, use_count);
+    // Weighted profitability. Raw instruction weights are 2 and a frame word is
+    // 1: a callee-saved colour costs 2 instructions + 4 bytes (5 units), a direct
+    // folded-base store saves two address instructions (4 units), a threaded
+    // non-debug binary result saves one store (2 units), and reuse beyond the
+    // first two uses is a small tie-breaker (1 unit). A debug source that is not
+    // threaded must still write its frame home, which costs one extra store (2
+    // units). A callee colour must beat its whole charge; a caller colour only
+    // has to beat its own debug write-through cost, since it costs no save/frame.
+    const auto benefit_of = [&](const ir::Value* value) {
+        const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
+        if (instruction == nullptr) {
+            return 0;
+        }
+        const bool debug = debug_sources.count(value) != 0;
+        const bool threaded =
+            !debug && threaded_binary_opcode(instruction->opcode);
+        int benefit = static_cast<int>(direct_credits[value]) * 4 +
+                      (threaded ? 2 : 0) +
+                      (use_count[value] >= 3 ? 1 : 0);
+        return benefit;
+    };
+    const auto debug_cost_of = [&](const ir::Value* value) {
+        const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
+        if (instruction == nullptr || debug_sources.count(value) == 0) {
+            return 0;
+        }
+        // A debug binary result threaded into its home avoids the extra
+        // home-then-frame copy; every other debug value pays one store.
+        return threaded_binary_opcode(instruction->opcode) ? 0 : 2;
+    };
+    const auto structurally_eligible = [&](const ir::Value* value) {
+        const auto* instruction = dynamic_cast<const ir::Instruction*>(value);
         if (instruction == nullptr || instruction->type == nullptr ||
             instruction->type->kind == ir::TypeKind::Void ||
             instruction->opcode == ir::Opcode::Alloca ||
@@ -874,12 +981,33 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
     // R2/R4/R5 cost no save/restore pair or frame slot, so a block-local value
     // that would otherwise take R8/R9/R10/R12 should not pay that overhead.
     for (const auto& [value, reg] : caller_kept) {
-        if (eligible(value) && caller_range_is_safe(value, reg)) {
+        if (structurally_eligible(value) &&
+            caller_range_is_safe(value, reg) &&
+            benefit_of(value) > debug_cost_of(value)) {
             kept.emplace(value, reg);
         }
     }
+    // Callee-saved colours are charged as a whole: a colour already used by one
+    // profitable value can carry a second value cheaply, so group the candidate
+    // values by register and keep the colour only when the group's net credit
+    // beats its 5-unit save/restore/frame cost.
+    std::array<int, 5> callee_net{};
+    std::array<std::vector<const ir::Value*>, 5> callee_values;
     for (const auto& [value, reg] : allocation.registers) {
-        if (kept.count(value) == 0 && eligible(value)) {
+        if (reg < 8 || reg > 12 || reg == 11 || !structurally_eligible(value) ||
+            kept.count(value) != 0) {
+            continue;
+        }
+        const auto slot = static_cast<std::size_t>(reg - 8);
+        callee_net[slot] += benefit_of(value) - debug_cost_of(value);
+        callee_values[slot].push_back(value);
+    }
+    for (std::size_t slot = 0; slot < 5; ++slot) {
+        if (callee_net[slot] <= 5) {
+            continue;
+        }
+        const auto reg = static_cast<std::uint32_t>(8 + slot);
+        for (const auto* value : callee_values[slot]) {
             kept.emplace(value, reg);
         }
     }

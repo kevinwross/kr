@@ -212,32 +212,32 @@ TEST_CASE("KR232 coalesces a call result into a never-read local") {
     CHECK(emitted.text.find("call produce") != std::string::npos);
 }
 
-// A value that crosses both a block boundary and a call cannot take a
-// caller-saved home; the callee-saved pool keeps it in a register and the
+// A value that crosses a call and is the base of two constant-offset stores
+// earns enough direct-store credit to pay for a callee-saved colour. The
 // function saves and restores that register around its body.
-TEST_CASE("KR232 allocates a cross-block value to a callee-saved register") {
+TEST_CASE("KR232 allocates a cross-call direct store base to a callee-saved register") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
     Function* probe = module.add_function(
-        "probe", types.function_type(i32, {i32}), Linkage::External);
+        "probe", types.function_type(i32, {pointer}), Linkage::External);
     Function* barrier = module.add_function(
         "barrier", types.function_type(types.void_type(), {}), Linkage::External);
     barrier->declaration = true;
-    auto* seed = probe->add_parameter(i32, "seed");
+    auto* base = probe->add_parameter(pointer, "base");
     BasicBlock* entry = probe->add_block("entry");
-    BasicBlock* tail = probe->add_block("tail");
     IRBuilder builder(types);
     builder.set_insert_point(entry);
-    auto* value = builder.create_add(seed, module.constant_int(i32, 1), "value");
+    auto* value = builder.create(krc::ir::Opcode::BitCast, pointer, {base}, "value");
     builder.create_call(barrier, {}, types.void_type(), "call");
-    builder.create_br(tail);
-    builder.set_insert_point(tail);
-    auto* r1 = builder.create_add(value, value, "r1");
-    auto* r2 = builder.create_add(r1, value, "r2");
-    auto* r3 = builder.create_add(r2, value, "r3");
-    auto* result = builder.create_add(r3, value, "result");
-    builder.create_ret(result);
+    auto* first = builder.create_gep(
+        i32, value, {module.constant_int(i32, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 1), first);
+    auto* second = builder.create_gep(
+        i32, value, {module.constant_int(i32, 1)}, false, "second");
+    builder.create_store(module.constant_int(i32, 2), second);
+    builder.create_ret(module.constant_int(i32, 0));
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
@@ -249,44 +249,47 @@ TEST_CASE("KR232 allocates a cross-block value to a callee-saved register") {
     CHECK(has_callee_saved_home);
 }
 
-// Three values live across a block boundary: the long-range pool needs R9,
-// R10 and R12, and the third home must survive with its own save/restore.
+// Four direct-store bases live across a call: the long-range pool needs R8,
+// R9, R10 and R12, and the third/fourth homes survive with their own saves.
 TEST_CASE("KR232 allocates a third long-range value to R12") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
     Function* probe = module.add_function(
-        "probe", types.function_type(i32, {i32, i32, i32, i32}), Linkage::External);
+        "probe", types.function_type(i32, {pointer, pointer, pointer, pointer}),
+        Linkage::External);
     Function* barrier = module.add_function(
         "barrier", types.function_type(types.void_type(), {}), Linkage::External);
     barrier->declaration = true;
-    auto* a = probe->add_parameter(i32, "a");
-    auto* b = probe->add_parameter(i32, "b");
-    auto* c = probe->add_parameter(i32, "c");
-    auto* d = probe->add_parameter(i32, "d");
+    auto* a = probe->add_parameter(pointer, "a");
+    auto* b = probe->add_parameter(pointer, "b");
+    auto* c = probe->add_parameter(pointer, "c");
+    auto* d = probe->add_parameter(pointer, "d");
     BasicBlock* entry = probe->add_block("entry");
-    BasicBlock* tail = probe->add_block("tail");
     IRBuilder builder(types);
     builder.set_insert_point(entry);
-    auto* x = builder.create_add(a, module.constant_int(i32, 1), "x");
-    auto* y = builder.create_add(b, module.constant_int(i32, 2), "y");
-    auto* z = builder.create_add(c, module.constant_int(i32, 3), "z");
-    auto* w = builder.create_add(d, module.constant_int(i32, 4), "w");
+    const auto cast = [&](krc::ir::Value* source) {
+        return builder.create(krc::ir::Opcode::BitCast, pointer, {source}, "base");
+    };
+    auto* x = cast(a);
+    auto* y = cast(b);
+    auto* z = cast(c);
+    auto* w = cast(d);
     builder.create_call(barrier, {}, types.void_type(), "call");
-    builder.create_br(tail);
-    builder.set_insert_point(tail);
-    auto* t = builder.create_add(x, y, "t");
-    t = builder.create_add(t, z, "t.z");
-    t = builder.create_add(t, w, "t.w");
-    t = builder.create_add(t, x, "t.x2");
-    t = builder.create_add(t, y, "t.y2");
-    t = builder.create_add(t, z, "t.z2");
-    t = builder.create_add(t, w, "t.w2");
-    t = builder.create_add(t, x, "t.x3");
-    t = builder.create_add(t, y, "t.y3");
-    t = builder.create_add(t, z, "t.z3");
-    t = builder.create_add(t, w, "t.w3");
-    builder.create_ret(t);
+    const auto two_stores = [&](krc::ir::Value* base) {
+        auto* first = builder.create_gep(
+            i32, base, {module.constant_int(i32, 0)}, false, "first");
+        builder.create_store(module.constant_int(i32, 1), first);
+        auto* second = builder.create_gep(
+            i32, base, {module.constant_int(i32, 1)}, false, "second");
+        builder.create_store(module.constant_int(i32, 2), second);
+    };
+    two_stores(x);
+    two_stores(y);
+    two_stores(z);
+    two_stores(w);
+    builder.create_ret(module.constant_int(i32, 0));
 
     const Emitted emitted = emit_assembly(module);
     REQUIRE_MESSAGE(emitted.ok, emitted.error);
@@ -301,23 +304,27 @@ TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
     Function* probe = module.add_function(
-        "probe", types.function_type(i32, {i32}), Linkage::External);
+        "probe", types.function_type(i32, {pointer}), Linkage::External);
     Function* barrier = module.add_function(
         "barrier", types.function_type(types.void_type(), {}), Linkage::External);
     barrier->declaration = true;
-    auto* seed = probe->add_parameter(i32, "seed");
+    auto* base = probe->add_parameter(pointer, "base");
     BasicBlock* entry = probe->add_block("entry");
     IRBuilder builder(types);
     builder.set_insert_point(entry);
-    auto* status = builder.create_alloca(i32, 0, "status.addr");
-    auto* value = builder.create_add(seed, module.constant_int(i32, 1), "status");
+    auto* status = builder.create_alloca(pointer, 0, "status.addr");
+    auto* value = builder.create(krc::ir::Opcode::BitCast, pointer, {base}, "status");
     builder.create_store(value, status);
     builder.create_call(barrier, {}, types.void_type(), "call");
-    auto* r1 = builder.create_add(value, value, "r1");
-    auto* r2 = builder.create_add(r1, value, "r2");
-    auto* r3 = builder.create_add(r2, value, "r3");
-    builder.create_ret(r3);
+    auto* first = builder.create_gep(
+        i32, value, {module.constant_int(i32, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 1), first);
+    auto* second = builder.create_gep(
+        i32, value, {module.constant_int(i32, 1)}, false, "second");
+    builder.create_store(module.constant_int(i32, 2), second);
+    builder.create_ret(module.constant_int(i32, 0));
 
     const Emitted emitted =
         emit_assembly(module, krc::backend::OptimizationLevel::O1);
@@ -332,11 +339,12 @@ TEST_CASE("KR232 allocates at O1 and keeps debug frame homes") {
     const auto debug = text.find(".debug_var probe status -");
     REQUIRE(debug != std::string::npos);
     std::size_t at = debug + std::string(".debug_var probe status -").size();
-    std::size_t end = at;
-    while (end < text.size() && text[end] >= '0' && text[end] <= '9') {
-        ++end;
+    std::size_t offset_end = at;
+    while (offset_end < text.size() && text[offset_end] >= '0' &&
+           text[offset_end] <= '9') {
+        ++offset_end;
     }
-    const std::string offset = text.substr(at, end - at);
+    const std::string offset = text.substr(at, offset_end - at);
     CHECK(text.find("st [r13-" + offset + "]") != std::string::npos);
 }
 
