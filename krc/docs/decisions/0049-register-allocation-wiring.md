@@ -1,7 +1,10 @@
 # 0049 — Wiring the register allocator
 
 **Status:** accepted 2026-11-18, after operator review; point 2 superseded by
-[ADR 0060](0060-o1-default.md) on 2026-11-24.
+[ADR 0060](0060-o1-default.md) on 2026-11-24. **Wiring update (2026-12-14):** KR32
+uses the allocator for caller-saved homes and KR232 uses it for R8/R9/R10/R12
+callee-saved homes plus block-local R2/R4/R5 caller homes (O1–Os); KR216 remains
+frame-per-value. See `implementation.md` entries from 2026-12-13/14.
 **Date:** 2026-11-18.
 **Relates to:** `D-049` (optimisation contract), [ADR 0016](0016-kr16-scalar-abi.md),
 `src/backend/register_allocator.cpp`.

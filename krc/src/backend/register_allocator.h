@@ -1,13 +1,11 @@
 #pragma once
 
-// NOT WIRED IN, deliberately. `allocate_registers` has no caller in the compiler: both
-// backends emit assembly from a frame layout, so every value is memory-resident by
-// construction and this pass is built and unit-tested but never run. It stays as the
-// starting point for register allocation rather than being deleted, and it is recorded
-// here so its presence is not read as evidence that locals are register-allocated.
-// Wiring it changes how every value in every function is emitted on two targets, which
-// is a feature with its own gate rather than a change to fold into another one.
-// See implementation.md, 2026-11-17.
+// The shared value allocator. KR32 uses it for caller-saved homes; KR232 uses it
+// for its long-range callee-saved pool (R8/R9/R10/R12), block-local caller homes
+// (R2/R4/R5), and a use-count profitability floor. KR216 remains frame-per-value:
+// its two-operand lowering and scratch budget make a register home neutral there.
+// The liveness model is the same for every caller; each backend decides which
+// values it can honour and how it saves the chosen colours.
 
 #include <cstdint>
 #include <string>
@@ -45,7 +43,7 @@ struct RegisterAllocation {
 // than guessed.
 //
 // The KR32 backend derives its candidate set this way, so the safety argument
-// lives here rather than being restated in an emitter. KR16 does not use it: that
+// lives here rather than being restated in an emitter. KR216 does not use it: that
 // target has one spare register, a two-operand ALU and four scratch registers
 // already spoken for, so an allocated value cannot be written in place without
 // first reloading its operands through scratch registers — four instructions

@@ -59,7 +59,7 @@ sibling project did, and §5 explains why its order was right for it and wrong h
 | Both backends emit **text** instruction by instruction, appending to a `std::string`. | `Kr32Backend::emit_function`/`emit_instruction` (`kr32_backend.cpp:958`, `:1155`); `kr16_backend.cpp` has the same shape. |
 | Every IR value with a type gets its own frame slot, unconditionally. | `kr32_backend.cpp:296-305`: `layout.slots.emplace(instruction.get(), offset)` for every non-void result. |
 | So every IR instruction costs a store, and every operand use costs a load. | §3 measurement: 3.74 machine instructions per IR instruction. |
-| The graph-colouring allocator is built, unit-tested and **deliberately unwired**. | `src/backend/register_allocator.h:3-10`: "NOT WIRED IN, deliberately ... every value is memory-resident by construction". |
+| The graph-colouring allocator is wired for KR32 and KR232; KR216 remains frame-per-value. | `src/backend/register_allocator.h`; KR232 uses R8/R9/R10/R12 as long-range homes and R2/R4/R5 block-locally, with a use-count profitability floor. |
 | The backends have no `phi` lowering; IRGen avoids `phi` entirely by staging across branches in `alloca` slots. | `docs/ir.md:80-84`: "have no `phi` lowering: a value that has to cross a branch is carried in an `alloca` slot". |
 | `-c` assembles the same emitted text, so a text-level transformation reaches both products. | `src/tools/krc/main.cpp:528-539` (`assemble(*assembly, ...)` inside the `emit_object` path). |
 | Each function ends with a `.cpp_except` descriptor holding its **frame size** and region labels. | `kr32_backend.cpp:1137-1152`. |
