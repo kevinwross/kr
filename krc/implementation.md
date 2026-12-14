@@ -495,6 +495,31 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-14T08:48:00-08:00 — KR32 atomics batch (Windows + WSL + ARM64, Bitscratch)
+Revision: 570df52 (code tip 5735052; 570df52 is the aggregate-test leak fix)
+
+windows-msvc-debug    PASS 1294/1294
+windows-msvc-release  PASS 1294/1294
+linux-gcc-debug       PASS 1294/1294
+linux-clang-debug     PASS 1294/1294
+linux-sanitize        PASS 1292/1292
+linux-gcc-debug (ARM64, Bitscratch) PASS 1292/1292
+
+not verified: linux-gcc-release, ARM64 linux-clang-debug and linux-sanitize (the goal runs
+ARM64 gcc only; Bitscratch carries the gcc tree only)
+
+The batch adds the KR32 LL/SC/FENCE assembler, IR/backend atomic intrinsics, C11/C++
+atomics and the runtime lock fallback. Windows Debug/Release and WSL gcc/clang ran 1294
+rows; sanitize (1292 because the two release path-hygiene rows are omitted) and the ARM64
+gcc run (1292 because the two x64-only visual goldens are omitted) carried the test-only
+follow-up 570df52, which moved the aggregate atomic rejection test off a failed
+`std::atomic<Pair>` template instantiation that exposed the pre-existing ASan Type leak
+G-224. The Windows Debug/Release rows were rerun at 570df52. Bitsmack was offline; Bitscratch
+(Pi 4, aarch64, g++ 12.2.0, CMake 3.31.6 from `~/.local/opt`) ran one fresh uncontended
+gcc gate after stopping two overlapping exploratory runs. The sanitizer and ARM64 totals
+include the 28 new atomic rows and exclude the documented per-configuration rows. The
+canonical `bin`/`bin/debug` collections were refreshed at 570df52 (78 sysroot files).
+
 2026-12-05T01:00:00-08:00 — native ARM64 gate (BitWhiz, authorized run)
 Revision: 05cb983
 
