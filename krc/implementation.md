@@ -495,6 +495,36 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T04:36:00-08:00 — x64 final gate for the review batch (Windows + WSL, clean)
+Revision: e9a8482
+
+windows-msvc-debug    PASS 1395/1395
+windows-msvc-release  PASS 1395/1395
+linux-gcc-debug       PASS 1395/1395
+linux-clang-debug     PASS 1395/1395
+linux-sanitize        PASS 1393/1393
+linux-gcc-release     PASS 1395/1395
+
+not verified: ARM64 (builds are suspended; last ARM64-verified tip is 037fc2f)
+not run end-to-end: scripts/gate-x64.ps1 full clean run — the working tree
+intentionally retains the user's two experimental files
+(vm/kr232/examples/formtest.cpp and vm/kr232/examples/display-resize-test.cpp),
+which the clean-tree preflight refuses; its plan/synthetic paths were verified
+earlier and the same six clean rows were run directly here.
+
+All six rows are clean builds, one suite at a time, at e9a8482. Default rows are
+1395 (krc_ 1145, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 40, kr32_ 59, krdbg_ 40,
+other 3); sanitize is 1393 because the two release path-hygiene rows are omitted
+(kr232_ 38), and the 1393/1395 counts include the new KR216 CMP row and six KR32
+allocation-home rows. The gate covers all eight review items: KR216 branch-over-
+branch folding, literal typing/unsigned interning/R0-R1 constants and the 0xC9
+CMP sign-encoding fix; KR232 direct constants, parameter-home coalescing,
+alias-aware frame forwarding and the R6-stale fix; shared eligible-value
+filtering with KR32 cross-block R12-R15 homes and parameter coalescing; the
+debugger images-and-sources default LOAD filter, raw `.s` target fix and KR32
+CORE FP alias removal. Fixtures for KR216/KR232 and all affected debugger
+goldens/memory spans were regenerated in this batch. No failures.
+
 2026-12-14T20:22:00-08:00 — x64 final gate for the ten-item priority list (Windows + WSL, clean)
 Revision: a6c95a8
 
