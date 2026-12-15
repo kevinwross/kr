@@ -35,9 +35,13 @@ public:
             waiting_ = false;
             return false;
         }
-        const auto remaining =
-            std::chrono::duration_cast<std::chrono::milliseconds>(deadline_ - now);
-        const auto wait = std::min(remaining, slice);
+        // Sleep the exact remaining time, not a floor to whole milliseconds:
+        // a sub-millisecond remainder must still yield. Flooring made
+        // wait_slice() return true without sleeping for that remainder, so a
+        // caller looped until the deadline in a tight spin (deterministic on
+        // Linux, where the krdbg_unit sleep-gate test hit its slice cap).
+        const auto remaining = deadline_ - now;
+        const auto wait = std::min<Clock::duration>(remaining, slice);
         if (wait.count() > 0) {
             std::this_thread::sleep_for(wait);
         }
