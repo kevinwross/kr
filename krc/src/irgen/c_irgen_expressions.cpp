@@ -2266,10 +2266,11 @@ ir::GlobalVariable* CIRGen::atomic_compare_mask(ir::TypePtr type) {
     const auto mask_type = module_->types().array_type(
         module_->types().int_type(8, false),
         std::max<std::size_t>(1, mask.size()));
-    std::vector<std::uint8_t> initializer = mask;
-    if (initializer.empty()) {
-        initializer.push_back(0);
-    }
+    // Build the copy at its final size; a copy followed by a conditional
+    // push_back trips GCC 15's -O3 -Wfree-nonheap-object false positive.
+    std::vector<std::uint8_t> initializer(
+        std::max<std::size_t>(1, mask.size()), 0);
+    std::copy(mask.begin(), mask.end(), initializer.begin());
     auto* global = module_->add_global(
         ".atomic.mask." + std::to_string(atomic_mask_counter_++), mask_type, true, 1);
     global->initializer = module_->constant_data_array(mask_type, std::move(initializer));
