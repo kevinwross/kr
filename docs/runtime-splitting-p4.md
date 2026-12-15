@@ -263,3 +263,15 @@ implementation. `krc image` still reads layout files only in the `--layout=FILE`
 form (matching `krld`) and applies them before assembling inputs; the resulting
 image/layout contract is identical. The feasibility report and implementation log
 are updated by root/task-113, not here.
+
+## Small-image decision (task-132, P5)
+
+KR232 `.data` remains one section per object. Measured retained data is 1,387–1,449 B:
+8.8% of the full `printf`/`malloc` GC image (16,466 B), 74.3% of `malloc`-only
+(1,867 B), 43.9% of weak/strong (3,262 B), 39.3% of unused-descriptor (3,581 B)
+and 2.1% of `putchar` (235 B). The upper bound for data splitting is that whole
+section, and it would add data-symbol/weak/debug handling to the KR232 backend and
+assembler. Narrow-first linking with GC saves 190 B on full `printf`/`malloc`
+(16,276 vs 16,466) and 9 B on `malloc`-only; without GC narrow full-runtime linking
+still overflows rel16. With no explicit small-image target, both changes are
+declined on measurement; revisit only if a minimum-image requirement is set.
