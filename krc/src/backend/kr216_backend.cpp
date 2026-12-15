@@ -197,9 +197,10 @@ struct ByteSlotPlan {
     std::uint32_t next_offset = 0;
 };
 
-// A store whose address is a constant-offset GEP with one use is emitted as a
-// memory operand off the GEP's base, and the GEP itself is never materialized.
-// The base's value therefore has to stay live until the store.
+// A memory access whose address is a constant-offset GEP with one use is emitted
+// as a memory operand off the GEP's base, and the GEP itself is never materialized.
+// The base's value therefore has to stay live until the access. Both loads and
+// stores fold; a loaded value's type has to fit the word loads this backend emits.
 struct FoldedGeps {
     // GEP instruction -> (fully resolved base value, constant byte offset).
     std::unordered_map<const ir::Instruction*,
@@ -236,16 +237,35 @@ FoldedGeps collect_folded_geps(const ir::Function& function, bool fold_casts) {
     FoldedGeps folded;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
-            if (instruction->opcode != ir::Opcode::Store) {
+            // The GEP is the address operand of a store or a scalar load. A
+            // load's type must be one the word-load path emits; stores keep the
+            // narrower stored-value restriction they always had.
+            const ir::Instruction* gep = nullptr;
+            bool load_user = false;
+            if (instruction->opcode == ir::Opcode::Store &&
+                instruction->operands.size() > 1) {
+                const auto* type = instruction->operands[0] != nullptr
+                                       ? instruction->operands[0]->type
+                                       : nullptr;
+                if (!type || ir::is_float(type) || is_aggregate(type) ||
+                    type_size(type) > 4) {
+                    continue;
+                }
+                gep = dynamic_cast<const ir::Instruction*>(
+                    instruction->operands[1]);
+            } else if (instruction->opcode == ir::Opcode::Load &&
+                       !instruction->operands.empty()) {
+                const auto* type = instruction->type;
+                if (!type || ir::is_float(type) || is_aggregate(type) ||
+                    type_size(type) > 4 || type_size(type) == 0) {
+                    continue;
+                }
+                load_user = true;
+                gep = dynamic_cast<const ir::Instruction*>(
+                    instruction->operands[0]);
+            } else {
                 continue;
             }
-            const auto* type = instruction->operands[0]->type;
-            if (!type || ir::is_float(type) || is_aggregate(type) ||
-                type_size(type) > 4) {
-                continue;
-            }
-            const auto* gep = dynamic_cast<const ir::Instruction*>(
-                instruction->operands[1]);
             if (!gep || gep->opcode != ir::Opcode::GetElementPtr ||
                 gep->operands.size() != 2 || !gep->source_type ||
                 address_uses[gep] != 1) {
@@ -259,6 +279,16 @@ FoldedGeps collect_folded_geps(const ir::Function& function, bool fold_casts) {
             const auto offset = static_cast<std::int64_t>(index->value);
             if (offset < -32768 || offset > 32767) {
                 continue;
+            }
+            if (load_user) {
+                // The assembler's bracketed displacement spelling for LD/LDB
+                // is `[Rb+d8]` (non-negative); every word the load touches has
+                // to stay in that range, so a negative offset keeps the GEP.
+                const auto width = static_cast<std::int64_t>(
+                    type_size(instruction->type));
+                if (offset < 0 || offset + width - 1 > 127) {
+                    continue;
+                }
             }
             const ir::Value* base = gep->operands[0];
             const ir::Instruction* expected_next = gep;
@@ -286,50 +316,104 @@ FoldedGeps collect_folded_geps(const ir::Function& function, bool fold_casts) {
     return folded;
 }
 
-// An integer bitcast whose source and result have the same width is the same
-// machine word under another signedness. The emitter treats it as a rename of
-// its operand: the cast owns no frame word and emits no code, every read of it
-// resolves to the operand, and a cast of a constant resolves to that constant.
-// Storage and arithmetic are word-based, comparisons name their predicate and
-// extensions name their opcode, so the signedness the cast records reaches no
-// instruction. This is a lowering decision, not an IR rewrite: the verifier
-// still requires the cast for its type rules.
-struct FoldedIntegerCasts {
+// Identity-valued instructions the emitter resolves to another value instead of
+// giving them a frame home: an integer bitcast whose source and result have the
+// same width (the same machine word under another signedness), a pointer-to-
+// pointer bitcast (both pointers are one kr216 word), and a getelementptr whose
+// constant indices are all zero (the address of the base object). Storage and
+// arithmetic are word-based, comparisons name their predicate, extensions name
+// their opcode and memory accesses name their pointer, so the type change the
+// cast records reaches no instruction. This is a lowering decision, not an IR
+// rewrite: the verifier still requires the instruction for its type rules.
+//
+// `constants` holds the value of an identity cast of a literal or null, so a
+// consumer can name a constant register or immediate without a load.
+struct FoldedRenames {
     std::unordered_map<const ir::Instruction*, const ir::Value*> renames;
     std::unordered_map<const ir::Instruction*, std::int64_t> constants;
 };
 
-FoldedIntegerCasts collect_folded_integer_casts(const ir::Function& function) {
-    FoldedIntegerCasts folded;
+FoldedRenames collect_folded_renames(const ir::Function& function) {
+    FoldedRenames folded;
     for (const auto& block : function.blocks) {
         if (!block) {
             continue;
         }
         for (const auto& instruction : block->instructions) {
-            if (!instruction || instruction->opcode != ir::Opcode::BitCast ||
-                instruction->operands.size() != 1 ||
-                instruction->operands[0] == nullptr ||
-                instruction->type == nullptr ||
-                instruction->operands[0]->type == nullptr ||
-                !ir::is_integer(instruction->type) ||
-                !ir::is_integer(instruction->operands[0]->type) ||
-                instruction->type->bits != instruction->operands[0]->type->bits ||
-                instruction->type->bits == 0 || instruction->type->bits > 64) {
+            if (!instruction || instruction->operands.empty()) {
                 continue;
             }
-            const ir::Value* operand = instruction->operands[0];
-            if (operand->kind == ir::ValueKind::ConstantInt) {
-                folded.constants.emplace(
-                    instruction.get(),
-                    static_cast<const ir::ConstantInt*>(operand)->value);
+            if (instruction->opcode == ir::Opcode::BitCast) {
+                if (instruction->operands.size() != 1 ||
+                    instruction->operands[0] == nullptr ||
+                    instruction->type == nullptr ||
+                    instruction->operands[0]->type == nullptr) {
+                    continue;
+                }
+                const ir::Value* operand = instruction->operands[0];
+                const bool integer_same_width =
+                    ir::is_integer(instruction->type) &&
+                    ir::is_integer(operand->type) &&
+                    instruction->type->bits == operand->type->bits &&
+                    instruction->type->bits > 0 &&
+                    instruction->type->bits <= 64;
+                const bool pointer_same_size =
+                    instruction->type->kind == ir::TypeKind::Pointer &&
+                    operand->type->kind == ir::TypeKind::Pointer &&
+                    type_size(instruction->type) == type_size(operand->type);
+                if (!integer_same_width && !pointer_same_size) {
+                    continue;
+                }
+                if (operand->kind == ir::ValueKind::ConstantInt) {
+                    folded.constants.emplace(
+                        instruction.get(),
+                        static_cast<const ir::ConstantInt*>(operand)->value);
+                    continue;
+                }
+                if (operand->kind == ir::ValueKind::ConstantNull ||
+                    operand->kind == ir::ValueKind::ConstantUndef) {
+                    folded.constants.emplace(instruction.get(), 0);
+                    continue;
+                }
+                if (operand->kind == ir::ValueKind::Instruction ||
+                    operand->kind == ir::ValueKind::Parameter ||
+                    operand->kind == ir::ValueKind::Global ||
+                    operand->kind == ir::ValueKind::Function) {
+                    folded.renames.emplace(instruction.get(), operand);
+                }
                 continue;
             }
-            if (operand->kind == ir::ValueKind::Instruction) {
-                folded.renames.emplace(instruction.get(), operand);
+            if (instruction->opcode == ir::Opcode::GetElementPtr) {
+                if (instruction->operands.size() < 2 ||
+                    instruction->operands[0] == nullptr ||
+                    instruction->operands[0]->type == nullptr ||
+                    instruction->type == nullptr ||
+                    instruction->type->kind != ir::TypeKind::Pointer ||
+                    instruction->operands[0]->type->kind != ir::TypeKind::Pointer) {
+                    continue;
+                }
+                // A GEP whose indices all select the base object is the base
+                // address under (possibly) another pointer type. A nonzero
+                // index, or one the front end did not fold to a constant,
+                // leaves the GEP a real address calculation.
+                bool zero_offset = true;
+                for (std::size_t index = 1;
+                     index < instruction->operands.size(); ++index) {
+                    const auto* constant = dynamic_cast<const ir::ConstantInt*>(
+                        instruction->operands[index]);
+                    if (constant == nullptr || constant->value != 0) {
+                        zero_offset = false;
+                        break;
+                    }
+                }
+                if (zero_offset) {
+                    folded.renames.emplace(instruction.get(),
+                                           instruction->operands[0]);
+                }
             }
         }
     }
-    // A chain of casts is still one rename, or one constant when it ends at a
+    // A chain of renames is still one rename, or one constant when it ends at a
     // literal. Resolve chains here so every read has one step to follow.
     for (int pass = 0; pass < 64; ++pass) {
         bool changed = false;
@@ -358,83 +442,66 @@ FoldedIntegerCasts collect_folded_integer_casts(const ir::Function& function) {
 
 ByteSlotPlan plan_two_byte_value_slots(
     const ir::Function& function, std::uint32_t base, const FoldedGeps& folded,
-    const FoldedIntegerCasts& integer_casts) {
+    const FoldedRenames& folded_renames) {
     std::unordered_map<const ir::Value*, std::size_t> first;
     std::unordered_map<const ir::Value*, std::size_t> last;
-    // A read that names an elided integer bitcast reads its operand where the
-    // consumer stands, not where the cast stands. Liveness follows the resolved
-    // value, or the operand's colour could be reused before the real read and
-    // the consumer would read a later value from the same slot.
+    // A read that names an elided rename reads its operand where the consumer
+    // stands, not where the elided instruction stands. Liveness follows the
+    // resolved value, or the operand's colour could be reused before the real
+    // read and the consumer would read a later value from the same slot.
     const auto live_value = [&](const ir::Value* value) -> const ir::Value* {
         std::size_t guard = 0;
         while (value != nullptr && value->kind == ir::ValueKind::Instruction &&
                guard++ < 64) {
             const auto* instruction = static_cast<const ir::Instruction*>(value);
-            const auto rename = integer_casts.renames.find(instruction);
-            if (rename == integer_casts.renames.end()) {
+            const auto rename = folded_renames.renames.find(instruction);
+            if (rename == folded_renames.renames.end()) {
                 break;
             }
             value = rename->second;
         }
         return value;
     };
+    const auto record_use = [&](const ir::Value* value, std::size_t at) {
+        const auto* live = live_value(value);
+        if (live == nullptr) {
+            return;
+        }
+        const auto inserted = first.emplace(live, at);
+        if (inserted.second) {
+            last[live] = at;
+        } else {
+            last[live] = std::max(last[live], at);
+        }
+    };
     std::size_t position = 0;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (folded.elided_casts.count(instruction.get()) == 0 &&
-                integer_casts.renames.count(instruction.get()) == 0 &&
-                integer_casts.constants.count(instruction.get()) == 0 &&
+                folded.locations.count(instruction.get()) == 0 &&
+                folded_renames.renames.count(instruction.get()) == 0 &&
+                folded_renames.constants.count(instruction.get()) == 0 &&
                 instruction->opcode != ir::Opcode::Alloca &&
                 instruction->type && !ir::is_void(instruction->type)) {
                 first[instruction.get()] = position;
                 last[instruction.get()] = position;
             }
             for (const auto* operand : instruction->operands) {
-                const auto* live = live_value(operand);
-                if (live == nullptr) {
-                    continue;
-                }
-                const auto inserted = first.emplace(live, position);
-                if (inserted.second) {
-                    last[live] = position;
-                } else {
-                    last[live] = std::max(last[live], position);
+                record_use(operand, position);
+                // A folded address reads its base value, not the GEP's home, so
+                // the base is live at the access even though no operand names it.
+                if (operand != nullptr &&
+                    operand->kind == ir::ValueKind::Instruction) {
+                    const auto* address =
+                        static_cast<const ir::Instruction*>(operand);
+                    const auto located = folded.locations.find(address);
+                    if (located != folded.locations.end()) {
+                        record_use(located->second.first, position);
+                    }
                 }
             }
             for (const auto& incoming : instruction->incoming) {
-                const auto* live = live_value(incoming.first);
-                if (live == nullptr) {
-                    continue;
-                }
-                const auto inserted = first.emplace(live, position);
-                if (inserted.second) {
-                    last[live] = position;
-                } else {
-                    last[live] = std::max(last[live], position);
-                }
-            }
-            ++position;
-        }
-    }
-
-    // A folded store reads its base value at the store's position, so the base is
-    // live until then even though no operand names it at that point.
-    position = 0;
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block->instructions) {
-            if (instruction->opcode == ir::Opcode::Store &&
-                instruction->operands.size() > 1) {
-                const auto* address = dynamic_cast<const ir::Instruction*>(
-                    instruction->operands[1]);
-                const auto it = address != nullptr ? folded.locations.find(address)
-                                                   : folded.locations.end();
-                if (it != folded.locations.end()) {
-                    const auto* live_base = live_value(it->second.first);
-                    const auto live = last.find(live_base);
-                    if (live != last.end()) {
-                        live->second = std::max(live->second, position);
-                    }
-                }
+                record_use(incoming.first, position);
             }
             ++position;
         }
@@ -451,8 +518,9 @@ ByteSlotPlan plan_two_byte_value_slots(
          ++block_index) {
         for (const auto& instruction : function.blocks[block_index]->instructions) {
             if (folded.elided_casts.count(instruction.get()) != 0 ||
-                integer_casts.renames.count(instruction.get()) != 0 ||
-                integer_casts.constants.count(instruction.get()) != 0 ||
+                folded.locations.count(instruction.get()) != 0 ||
+                folded_renames.renames.count(instruction.get()) != 0 ||
+                folded_renames.constants.count(instruction.get()) != 0 ||
                 instruction->opcode == ir::Opcode::Alloca ||
                 !instruction->type || ir::is_void(instruction->type) ||
                 type_size(instruction->type) != kSlotSize) {
@@ -748,11 +816,11 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
         }
     }
     const auto folded_geps = collect_folded_geps(function, false);
-    const auto integer_casts = collect_folded_integer_casts(function);
+    const auto folded_renames = collect_folded_renames(function);
     // The last owner of each colour, from a plan run at any base: the reuse
     // decision compares colour indices, so the answer is base-independent.
     const auto plan =
-        plan_two_byte_value_slots(function, 0, folded_geps, integer_casts);
+        plan_two_byte_value_slots(function, 0, folded_geps, folded_renames);
 
     std::unordered_map<const ir::Instruction*, std::size_t> position;
     std::size_t next_position = 0;
@@ -829,33 +897,73 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
                 continue;
             }
             // Clause: the stored value is an SSA instruction defined immediately
-            // before the store in the same block.
+            // before the store in the same block. An identity value there (an
+            // integer or pointer bitcast, or a zero-offset GEP) is a rename: the
+            // variable takes the frame home of the instruction it resolves to.
+            // The *rename* must be adjacent to the store, as before; the resolved
+            // source may be defined earlier because the plan's liveness follows
+            // the store's read through the rename.
             const ir::Value* stored = store_instruction->operands[0];
             if (stored == nullptr ||
                 stored->kind != ir::ValueKind::Instruction) {
                 continue;
             }
-            const auto* source = dynamic_cast<const ir::Instruction*>(stored);
-            if (source == nullptr || source->parent != store_instruction->parent ||
-                !stores_result_in_home(source->opcode)) {
+            const auto* stored_instruction =
+                static_cast<const ir::Instruction*>(stored);
+            if (stored_instruction->parent != store_instruction->parent) {
                 continue;
             }
-            // An integer bitcast that the emitter resolves to its operand owns no
-            // frame word, so it cannot be the home of a pinned variable.
-            if (integer_casts.renames.count(source) != 0 ||
-                integer_casts.constants.count(source) != 0) {
-                continue;
-            }
-            const auto definition = position.find(source);
+            const auto definition = position.find(stored_instruction);
             const auto use = position.find(store_instruction);
             if (definition == position.end() || use == position.end() ||
                 definition->second + 1 != use->second) {
                 continue;
             }
+            // Resolve identity renames to the instruction that owns the home. A
+            // chain ending at a literal owns no frame word and is refused.
+            const ir::Value* resolved = stored_instruction;
+            for (std::size_t guard = 0; guard < 64; ++guard) {
+                if (resolved == nullptr ||
+                    resolved->kind != ir::ValueKind::Instruction) {
+                    break;
+                }
+                const auto* resolved_instruction =
+                    static_cast<const ir::Instruction*>(resolved);
+                if (folded_renames.constants.count(resolved_instruction) != 0) {
+                    resolved = nullptr;
+                    break;
+                }
+                const auto rename =
+                    folded_renames.renames.find(resolved_instruction);
+                if (rename == folded_renames.renames.end()) {
+                    break;
+                }
+                resolved = rename->second;
+            }
+            if (resolved == nullptr ||
+                resolved->kind != ir::ValueKind::Instruction) {
+                continue;
+            }
+            const auto* source = static_cast<const ir::Instruction*>(resolved);
+            if (source->parent != store_instruction->parent ||
+                !stores_result_in_home(source->opcode) ||
+                folded_renames.renames.count(source) != 0 ||
+                folded_renames.constants.count(source) != 0 ||
+                folded_geps.locations.count(source) != 0) {
+                continue;
+            }
             // Clause: one kr216 word, not floating point, a record, an array or a
-            // wider integer, and the stored value has exactly the allocated type.
+            // wider integer. A same-size rename (a pointer cast to another
+            // pointer type) has the same word representation; a value stored
+            // without a rename still has to carry the exact allocated type.
             if (!is_one_word_value(instruction->allocated_type) ||
                 source->type == nullptr ||
+                !is_one_word_value(source->type) ||
+                type_size(source->type) !=
+                    type_size(instruction->allocated_type)) {
+                continue;
+            }
+            if (source == stored_instruction &&
                 !ir::same_type(source->type, instruction->allocated_type)) {
                 continue;
             }
@@ -997,9 +1105,9 @@ Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& func
         offset += std::max<std::uint32_t>(kSlotSize, type_size(parameter->type));
     }
     const auto folded_geps = collect_folded_geps(function, optimizes(level_));
-    const auto integer_casts = collect_folded_integer_casts(function);
+    const auto folded_renames = collect_folded_renames(function);
     const auto plan =
-        plan_two_byte_value_slots(function, offset, folded_geps, integer_casts);
+        plan_two_byte_value_slots(function, offset, folded_geps, folded_renames);
     for (const auto& [instruction, slot] : plan.slots) {
         layout.slots[instruction] = slot;
     }
@@ -1007,8 +1115,9 @@ Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& func
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction->opcode == ir::Opcode::Alloca ||
-                integer_casts.renames.count(instruction.get()) != 0 ||
-                integer_casts.constants.count(instruction.get()) != 0 ||
+                folded_geps.locations.count(instruction.get()) != 0 ||
+                folded_renames.renames.count(instruction.get()) != 0 ||
+                folded_renames.constants.count(instruction.get()) != 0 ||
                 !instruction->type || ir::is_void(instruction->type) ||
                 type_size(instruction->type) == kSlotSize) {
                 continue;
@@ -1255,7 +1364,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         out += width == 8 ? "    FLD " + std::string(reg) + ", [R2]\n"
                           : "    FLDS " + std::string(reg) + ", [R2]\n";
     };
-    const auto folded_casts = collect_folded_integer_casts(function);
+    const auto folded_casts = collect_folded_renames(function);
     // The value a read names after following the integer bitcasts the emitter
     // treats as renames. A read of a cast is a read of its operand.
     const auto resolve_elided = [&](const ir::Value* value) -> const ir::Value* {
@@ -1353,7 +1462,20 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             return;
         }
         value = resolve_elided(value);
-        if (value->kind == ir::ValueKind::Global) {
+        if (value->kind == ir::ValueKind::ConstantInt) {
+            const auto constant = static_cast<const ir::ConstantInt*>(value)->value;
+            const auto word = static_cast<std::uint16_t>(
+                (static_cast<std::uint64_t>(constant) >> (word_index * 16)) & 0xFFFF);
+            out += "    LD " + std::string(reg) + ", #" + std::to_string(word) + "\n";
+            return;
+        }
+        if (value->kind == ir::ValueKind::ConstantNull ||
+            value->kind == ir::ValueKind::ConstantUndef) {
+            out += "    LD " + std::string(reg) + ", #0\n";
+            return;
+        }
+        if (value->kind == ir::ValueKind::Global ||
+            value->kind == ir::ValueKind::Function) {
             out += "    LD " + std::string(reg) + ", #" + value->name + "\n";
             return;
         }
@@ -1593,23 +1715,23 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     };
     std::size_t synthetic_label = 0;
     std::size_t debug_label_counter = 0;
-    // The folded-store path loads the GEP base into R3. Consecutive folded
-    // stores with the same base can share it: the value loads go to R2 and the
-    // GEPs themselves emit no code. Any other instruction may write R3, so it
-    // drops the cache.
+    // A folded load or store loads the GEP base into R3. Consecutive folded
+    // accesses with the same base can share it: data loads go to R2 and the GEPs
+    // themselves emit no code. Any other instruction may write R3, so it drops
+    // the cache.
     const ir::Value* cached_folded_base = nullptr;
     for (const auto& block : function.blocks) {
         cached_folded_base = nullptr;
         out += label_for(*block) + ":\n";
         for (const auto& instruction : block->instructions) {
-            const bool elided_cast =
-                instruction->opcode == ir::Opcode::BitCast &&
-                (folded_geps.elided_casts.count(instruction.get()) != 0 ||
-                 folded_casts.renames.count(instruction.get()) != 0 ||
-                 folded_casts.constants.count(instruction.get()) != 0);
+            const bool elided_value =
+                folded_geps.elided_casts.count(instruction.get()) != 0 ||
+                folded_casts.renames.count(instruction.get()) != 0 ||
+                folded_casts.constants.count(instruction.get()) != 0;
             const bool folded_gep =
                 instruction->opcode == ir::Opcode::GetElementPtr &&
-                folded_geps.locations.count(instruction.get()) != 0;
+                (folded_geps.locations.count(instruction.get()) != 0 ||
+                 folded_casts.renames.count(instruction.get()) != 0);
             const bool folded_store =
                 instruction->opcode == ir::Opcode::Store &&
                 dynamic_cast<const ir::Instruction*>(
@@ -1619,7 +1741,15 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 folded_geps.locations.count(
                     dynamic_cast<const ir::Instruction*>(
                         instruction->operands[1])) != 0;
-            if (!folded_gep && !folded_store && !elided_cast) {
+            const bool folded_load =
+                instruction->opcode == ir::Opcode::Load &&
+                !instruction->operands.empty() &&
+                dynamic_cast<const ir::Instruction*>(
+                    instruction->operands[0]) != nullptr &&
+                folded_geps.locations.count(
+                    dynamic_cast<const ir::Instruction*>(
+                        instruction->operands[0])) != 0;
+            if (!folded_gep && !folded_store && !folded_load && !elided_value) {
                 cached_folded_base = nullptr;
             }
             // A coalesced store has no code of its own: a parameter alloca's ABI
@@ -1653,6 +1783,45 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 if (is_aggregate(instruction->type)) {
                     load_word(instruction->operands[0], "R7");
                     copy_from_pointer("R7", slot(instruction.get()), size);
+                    break;
+                }
+                const auto* address_instruction =
+                    dynamic_cast<const ir::Instruction*>(instruction->operands[0]);
+                const auto folded =
+                    address_instruction != nullptr
+                        ? folded_geps.locations.find(address_instruction)
+                        : folded_geps.locations.end();
+                if (folded != folded_geps.locations.end()) {
+                    // The GEP is a constant offset from a base pointer. Keep the
+                    // previous folded base in R3 when it is the same, load the
+                    // base when it is not, and spell the access as `[R3+off]`.
+                    if (cached_folded_base != folded->second.first) {
+                        load_word(folded->second.first, "R3");
+                        cached_folded_base = folded->second.first;
+                    }
+                    const auto base_offset = folded->second.second;
+                    if (size == 1) {
+                        out += std::string(instruction->type &&
+                                                   instruction->type->is_signed
+                                               ? "    LDBS R2, "
+                                               : "    LDBU R2, ") +
+                               memory_operand("R3", base_offset) + "\n";
+                        store_word(*instruction, "R2");
+                    } else {
+                        out += "    LD R2, " +
+                               memory_operand("R3", base_offset) + "\n";
+                        store_word(*instruction, "R2");
+                        for (std::uint32_t offset = 2; offset < size; offset += 2) {
+                            out += "    LD R2, " +
+                                   memory_operand("R3", base_offset + offset) +
+                                   "\n";
+                            if (offset == 2) {
+                                store_word(*instruction, "R2", true);
+                            } else {
+                                frame_store(slot(instruction.get()) + offset, "R2");
+                            }
+                        }
+                    }
                     break;
                 }
                 load_word(instruction->operands[0], "R3");
@@ -2513,7 +2682,8 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 break;
             }
             case ir::Opcode::GetElementPtr: {
-                if (folded_geps.locations.count(instruction.get()) != 0) {
+                if (folded_geps.locations.count(instruction.get()) != 0 ||
+                    folded_casts.renames.count(instruction.get()) != 0) {
                     break;
                 }
                 const bool dynamic_index =
@@ -2755,8 +2925,10 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                    std::to_string(eh_regions_.size());
                     out += region_start + ":\n";
                 }
-                if (callee && callee->kind == ir::ValueKind::Function) {
-                    out += "    CALL " + callee->name + "\n";
+                const ir::Value* direct_callee = resolve_elided(callee);
+                if (direct_callee != nullptr &&
+                    direct_callee->kind == ir::ValueKind::Function) {
+                    out += "    CALL " + direct_callee->name + "\n";
                 } else {
                     load_word(callee, "R7", false, pushed_words * 2);
                     out += "    CALL R7\n";
@@ -2770,9 +2942,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         // protected region: the unwinder would re-enter the pad
                         // instead of continuing in the caller.
                         const bool self_resume =
-                            callee != nullptr &&
-                            callee->kind == ir::ValueKind::Function &&
-                            callee->name == "_Unwind_Resume" &&
+                            direct_callee != nullptr &&
+                            direct_callee->kind == ir::ValueKind::Function &&
+                            direct_callee->name == "_Unwind_Resume" &&
                             instruction->successors[1] == block.get();
                         if (!self_resume) {
                             eh_regions_.push_back(
@@ -4030,11 +4202,13 @@ std::string fold_bool_stores(std::string_view assembly) {
 }
 
 // A frame store leaves its value in the register that held it, so an immediately
-// following reload of the same word into the same register is redundant: the
-// frame-per-value emitter produces `ST [SP+k], Rx` and then `LD Rx, [SP+k]` when
-// the next instruction's first operand is the value just stored. The store stays
-// (a later load through the frame must still observe it) and only the reload is
-// dropped.
+// following reload of the same word is redundant: the frame-per-value emitter
+// produces `ST [SP+k], Rx` and then `LD Rx, [SP+k]` (same register) or
+// `LD Ry, [SP+k]` (another register, e.g. the folded-store base loaded into R3
+// while R2 still holds the call result). The store stays (a later load through
+// the frame must still observe it); the same-register reload is dropped and a
+// different-register reload becomes `MOV Ry, Rx`, which reads no memory and is
+// one byte smaller than a displacement load.
 //
 // Adjacency is literal in the instruction stream. The emitter writes a label at
 // every block start, so a branch target between the store and the reload breaks
@@ -4074,6 +4248,7 @@ std::string eliminate_kr216_redundant_frame_loads(std::string_view assembly) {
         return at;
     };
     std::vector<bool> dead(lines.size(), false);
+    std::vector<std::string> replacements(lines.size());
     for (std::size_t index = 0; index < lines.size(); ++index) {
         const auto store = trim(lines[index]);
         const auto store_space = store.find_first_of(" \t");
@@ -4113,17 +4288,32 @@ std::string eliminate_kr216_redundant_frame_loads(std::string_view assembly) {
         if (load_comma == std::string_view::npos) {
             continue;
         }
-        if (trim(load_text.substr(load_space, load_comma - load_space)) != value) {
-            continue;
-        }
+        const auto destination =
+            trim(load_text.substr(load_space, load_comma - load_space));
         if (trim(load_text.substr(load_comma + 1)) != address) {
             continue;
         }
-        dead[load] = true;
+        if (destination == value) {
+            dead[load] = true;
+            continue;
+        }
+        // Writing R0 or R1 discards the value, so a load into a constant
+        // register cannot be forwarded; leave it alone.
+        if (destination.size() < 2 || destination.front() != 'R' ||
+            destination == "R0" || destination == "R1") {
+            continue;
+        }
+        replacements[load] = "    MOV " + std::string(destination) + ", " +
+                             std::string(value);
     }
     std::string result;
     for (std::size_t index = 0; index < lines.size(); ++index) {
         if (dead[index]) {
+            continue;
+        }
+        if (!replacements[index].empty()) {
+            result += replacements[index];
+            result += '\n';
             continue;
         }
         result += lines[index];

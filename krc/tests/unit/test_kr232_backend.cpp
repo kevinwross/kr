@@ -100,6 +100,41 @@ std::size_t count_occurrences(std::string_view text, std::string_view needle) {
     return count;
 }
 
+// True when some emitted line contains both needles. Used to assert an
+// instruction shape without depending on the allocator's chosen register.
+bool has_line_with(std::string_view text, std::string_view first,
+                   std::string_view second) {
+    std::istringstream stream{std::string(text)};
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.find(first) != std::string::npos &&
+            line.find(second) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// True when a load of `mnemonic` ends in the given displacement (for example
+// "ldbu " and "+1]"). Frame accesses through r13 are excluded, so a "-4]"
+// displacement cannot be satisfied by a parameter or local slot.
+bool has_direct_load(std::string_view text, std::string_view mnemonic,
+                     std::string_view suffix) {
+    std::istringstream stream{std::string(text)};
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (line.find(mnemonic) == std::string::npos ||
+            line.find("[r13") != std::string::npos) {
+            continue;
+        }
+        if (line.size() >= suffix.size() &&
+            line.compare(line.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // True when `assembly` stores `home` to a frame slot before the call marker and
 // reloads that same slot into `home` after it: the non-debug spill pair.
 bool has_spill_pair(std::string_view assembly, std::string_view call,
@@ -598,9 +633,16 @@ TEST_CASE("KR232 keeps a caller home across blocks when the call is on another p
     REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
     const std::string home = "r" + std::to_string(colour->second);
     // The threaded add writes the caller home in the entry block and the use
-    // block reads it from there; the call arm never saves or reloads it.
+    // block reads it from there; the call arm never saves or reloads it. The
+    // multiply names the home directly as its second operand instead of
+    // copying it into R3 first.
     CHECK(emitted.text.find("add " + home + ", r3") != std::string::npos);
-    CHECK(emitted.text.find("mov r3, " + home) != std::string::npos);
+    const auto multiply = emitted.text.find("mul ");
+    REQUIRE(multiply != std::string::npos);
+    const auto multiply_end = emitted.text.find('\n', multiply);
+    CHECK(emitted.text.substr(multiply, multiply_end - multiply)
+              .find(home) != std::string::npos);
+    CHECK(emitted.text.find("mov r3, " + home) == std::string::npos);
     CHECK(emitted.text.find("call barrier") != std::string::npos);
 }
 
@@ -845,7 +887,19 @@ TEST_CASE("KR232 threads a block-local result into R5") {
         }
         threaded_r5 = true;
         CHECK(emitted.text.find("add r5, r3") != std::string::npos);
-        CHECK(emitted.text.find("mov r3, r5") != std::string::npos);
+        // The later add reads the R5 home directly as its second operand; the
+        // old form copied it into R3 first.
+        bool consumed_directly = false;
+        std::istringstream stream{emitted.text};
+        std::string line;
+        while (std::getline(stream, line)) {
+            if (line.rfind("  add ", 0) == 0 &&
+                line.find(", r5") != std::string::npos) {
+                consumed_directly = true;
+            }
+        }
+        CHECK(consumed_directly);
+        CHECK(emitted.text.find("mov r3, r5") == std::string::npos);
     }
     CHECK(threaded_r5);
 }
@@ -1638,4 +1692,350 @@ TEST_CASE("KR232 stats report the emitted frame") {
     std::sort(enters.begin(), enters.end());
     std::sort(directive_frames.begin(), directive_frames.end());
     CHECK(enters == directive_frames);
+}
+
+// Observation #1: a single-use constant-offset GEP immediately before a load
+// folds its offset into the load's displacement. All five load mnemonics take
+// the folded form, including signed d16/d32 and a negative index.
+TEST_CASE("KR232 folds constant GEP offsets into load addressing") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8, true);
+    const TypePtr i8u = types.int_type(8, false);
+    const TypePtr i16 = types.int_type(16, true);
+    const TypePtr i16u = types.int_type(16, false);
+    const TypePtr i32 = types.int_type(32);
+
+    {
+        Function* probe = module.add_function(
+            "load_bytes", types.function_type(i32, {types.pointer_type(i8)}),
+            Linkage::External);
+        auto* base = probe->add_parameter(types.pointer_type(i8), "base");
+        BasicBlock* entry = probe->add_block("entry");
+        IRBuilder builder(types);
+        builder.set_insert_point(entry);
+        auto* first = builder.create_gep(
+            i8, base, {module.constant_int(i32, 1)}, false, "first");
+        auto* first_value =
+            builder.create_load(i8u, first, false, 0, "first_value");
+        auto* zero =
+            builder.create(krc::ir::Opcode::ZExt, i32, {first_value}, "zero");
+        auto* second = builder.create_gep(
+            i8, base, {module.constant_int(i32, 2)}, false, "second");
+        auto* second_value =
+            builder.create_load(i8, second, false, 0, "second_value");
+        auto* sign =
+            builder.create(krc::ir::Opcode::SExt, i32, {second_value}, "sign");
+        builder.create_ret(builder.create_add(zero, sign, "sum"));
+    }
+    {
+        Function* probe = module.add_function(
+            "load_halves", types.function_type(i32, {types.pointer_type(i16)}),
+            Linkage::External);
+        auto* base = probe->add_parameter(types.pointer_type(i16), "base");
+        BasicBlock* entry = probe->add_block("entry");
+        IRBuilder builder(types);
+        builder.set_insert_point(entry);
+        auto* first = builder.create_gep(
+            i16, base, {module.constant_int(i32, 2)}, false, "first");
+        auto* first_value =
+            builder.create_load(i16u, first, false, 0, "first_value");
+        auto* zero =
+            builder.create(krc::ir::Opcode::ZExt, i32, {first_value}, "zero");
+        auto* second = builder.create_gep(
+            i16, base, {module.constant_int(i32, 3)}, false, "second");
+        auto* second_value =
+            builder.create_load(i16, second, false, 0, "second_value");
+        auto* sign =
+            builder.create(krc::ir::Opcode::SExt, i32, {second_value}, "sign");
+        builder.create_ret(builder.create_add(zero, sign, "sum"));
+    }
+    {
+        Function* probe = module.add_function(
+            "load_words", types.function_type(i32, {types.pointer_type(i32)}),
+            Linkage::External);
+        auto* base = probe->add_parameter(types.pointer_type(i32), "base");
+        BasicBlock* entry = probe->add_block("entry");
+        IRBuilder builder(types);
+        builder.set_insert_point(entry);
+        auto* first = builder.create_gep(
+            i32, base, {module.constant_int(i32, 2)}, false, "first");
+        auto* first_value = builder.create_load(i32, first, false, 0, "first_value");
+        auto* second = builder.create_gep(
+            i32, base, {module.constant_int(i32, -1)}, false, "second");
+        auto* second_value =
+            builder.create_load(i32, second, false, 0, "second_value");
+        auto* third = builder.create_gep(
+            i32, base, {module.constant_int(i32, 250)}, false, "third");
+        auto* third_value = builder.create_load(i32, third, false, 0, "third_value");
+        auto* fourth = builder.create_gep(
+            i32, base, {module.constant_int(i32, 25000)}, false, "fourth");
+        auto* fourth_value =
+            builder.create_load(i32, fourth, false, 0, "fourth_value");
+        auto* sum = builder.create_add(first_value, second_value, "sum");
+        sum = builder.create_add(sum, third_value, "sum2");
+        sum = builder.create_add(sum, fourth_value, "sum3");
+        builder.create_ret(sum);
+    }
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const std::string& text = emitted.text;
+    CHECK(has_direct_load(text, "ldbu ", "+1]"));
+    CHECK(has_direct_load(text, "ldbs ", "+2]"));
+    CHECK(has_direct_load(text, "ldhu ", "+4]"));
+    CHECK(has_direct_load(text, "ldhs ", "+6]"));
+    CHECK(has_direct_load(text, "ld ", "+8]"));
+    CHECK(has_direct_load(text, "ld ", "-4]"));
+    CHECK(has_direct_load(text, "ld ", "+1000]"));
+    CHECK(has_direct_load(text, "ld ", "+100000]"));
+}
+
+// A struct member and an array element can arrive as a chain of two constant
+// GEPs. Both offsets fold into the load, so no intermediate address is computed.
+TEST_CASE("KR232 folds a chain of constant GEPs into one load displacement") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8, true);
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {types.pointer_type(i8)}),
+        Linkage::External);
+    auto* base = probe->add_parameter(types.pointer_type(i8), "base");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* member = builder.create_gep(
+        i8, base, {module.constant_int(i32, 10)}, false, "member");
+    auto* element = builder.create_gep(
+        i8, member, {module.constant_int(i32, 1)}, false, "element");
+    auto* value = builder.create_load(i8, element, false, 0, "value");
+    auto* extended =
+        builder.create(krc::ir::Opcode::SExt, i32, {value}, "extended");
+    builder.create_ret(extended);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(has_direct_load(emitted.text, "ldbs ", "+11]"));
+    CHECK(emitted.text.find("add ") == std::string::npos);
+}
+
+// An alloca base has no register home, but its frame address is known: a
+// constant GEP on it becomes the direct [r13-N] form with no LEA or ADD.
+TEST_CASE("KR232 folds an alloca-base GEP into a direct frame load") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr array = types.array_type(i32, 2);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {}), Linkage::External);
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* slot = builder.create_alloca(array, 4, "slot");
+    auto* element = builder.create_gep(
+        array, slot, {module.constant_int(i32, 0), module.constant_int(i32, 1)},
+        false, "element");
+    auto* value = builder.create_load(i32, element, false, 0, "value");
+    builder.create_ret(value);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const std::string& text = emitted.text;
+    // The two-word alloca sits at FP-20..FP-13, so its second element is
+    // FP-16; the load names that frame slot directly.
+    CHECK(text.find("ld r2, [r13-16]") != std::string::npos);
+    CHECK(text.find("lea ") == std::string::npos);
+    CHECK(text.find("add r") == std::string::npos);
+}
+
+// A GEP with another use must keep its own computation: both loads then read
+// the same address value. The folded form would have changed the first load.
+TEST_CASE("KR232 does not fold a GEP shared by two loads") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {types.pointer_type(i32)}),
+        Linkage::External);
+    auto* base = probe->add_parameter(types.pointer_type(i32), "base");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* element = builder.create_gep(
+        i32, base, {module.constant_int(i32, 1)}, false, "element");
+    auto* first = builder.create_load(i32, element, false, 0, "first");
+    auto* second = builder.create_load(i32, element, false, 0, "second");
+    builder.create_ret(builder.create_add(first, second, "sum"));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(has_line_with(emitted.text, "add ", "#4"));
+    CHECK_FALSE(has_direct_load(emitted.text, "ld ", "+4]"));
+}
+
+// The load must immediately follow the GEP for the fold: another instruction
+// between them could reuse the base's home or slot before the load runs.
+TEST_CASE("KR232 does not fold a GEP separated from its load") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {types.pointer_type(i32)}),
+        Linkage::External);
+    auto* base = probe->add_parameter(types.pointer_type(i32), "base");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* element = builder.create_gep(
+        i32, base, {module.constant_int(i32, 1)}, false, "element");
+    auto* first = builder.create_load(i32, base, false, 0, "first");
+    auto* second = builder.create_load(i32, element, false, 0, "second");
+    builder.create_ret(builder.create_add(first, second, "sum"));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(has_line_with(emitted.text, "add ", "#4"));
+    CHECK_FALSE(has_direct_load(emitted.text, "ld ", "+4]"));
+}
+
+// A variable index has no constant byte offset to name; the scaled index is
+// still computed and added at run time.
+TEST_CASE("KR232 does not fold a dynamic-index GEP into a load") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe",
+        types.function_type(
+            i32, {types.pointer_type(i32), i32}),
+        Linkage::External);
+    auto* base = probe->add_parameter(types.pointer_type(i32), "base");
+    auto* index = probe->add_parameter(i32, "index");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* element =
+        builder.create_gep(i32, base, {index}, false, "element");
+    auto* value = builder.create_load(i32, element, false, 0, "value");
+    builder.create_ret(value);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(has_line_with(emitted.text, "shl ", "#2"));
+    CHECK_FALSE(has_direct_load(emitted.text, "ld ", "+4]"));
+}
+
+// Observation #3: a load result with an allocated home is loaded straight into
+// that home, and a folded GEP whose base has a home names it as the base
+// register of the displacement form. Three constant GEP loads give the pointer
+// base enough uses to earn a caller home.
+TEST_CASE("KR232 loads into an allocated home and folds a base-home GEP") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8);
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i8);
+    auto* slot = module.add_global("pointer_slot", pointer);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {}), Linkage::External);
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* base = builder.create_load(pointer, slot, false, 0, "base");
+    auto* first = builder.create_gep(
+        i8, base, {module.constant_int(i32, 0)}, false, "first");
+    auto* first_value = builder.create_load(i32, first, false, 0, "first_value");
+    auto* second = builder.create_gep(
+        i8, base, {module.constant_int(i32, 4)}, false, "second");
+    auto* second_value =
+        builder.create_load(i32, second, false, 0, "second_value");
+    auto* third = builder.create_gep(
+        i8, base, {module.constant_int(i32, 8)}, false, "third");
+    auto* third_value = builder.create_load(i32, third, false, 0, "third_value");
+    auto* sum = builder.create_add(first_value, second_value, "sum");
+    sum = builder.create_add(sum, third_value, "sum2");
+    builder.create_ret(sum);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    const auto proposed = proposed_caller_colours(*probe);
+    const auto colour = proposed.find(base);
+    REQUIRE(colour != proposed.end());
+    REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+    const std::string home = "r" + std::to_string(colour->second);
+    // The base load writes its home directly instead of moving R6 into it.
+    CHECK(emitted.text.find("ld " + home + ", [r7]") != std::string::npos);
+    CHECK(emitted.text.find("mov " + home + ", r6") == std::string::npos);
+    // The folded loads name the home base and their displacements.
+    CHECK(has_line_with(emitted.text, "ld ", "[" + home + "+4]"));
+    CHECK(has_line_with(emitted.text, "ld ", "[" + home + "+8]"));
+    CHECK_FALSE(has_line_with(emitted.text, "add ", "#4"));
+    CHECK_FALSE(has_line_with(emitted.text, "add ", "#8"));
+}
+
+// Observation #3: an allocated home is read directly by compares and stores
+// instead of being copied into a scratch register first.
+TEST_CASE("KR232 uses an allocated home directly in compares and stores") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+
+    // Compare: `cmp home, r0` instead of `mov r6, home; cmp r6, r0`.
+    {
+        Function* probe = module.add_function(
+            "compare", types.function_type(i32, {i32, i32}), Linkage::External);
+        auto* a = probe->add_parameter(i32, "a");
+        auto* b = probe->add_parameter(i32, "b");
+        BasicBlock* entry = probe->add_block("entry");
+        BasicBlock* yes = probe->add_block("yes");
+        BasicBlock* no = probe->add_block("no");
+        IRBuilder builder(types);
+        builder.set_insert_point(entry);
+        auto* sum = builder.create_add(a, b, "sum");
+        auto* cmp = builder.create_icmp(krc::ir::ICmpPredicate::Ne, sum,
+                                        module.constant_int(i32, 0));
+        builder.create_cond_br(cmp, yes, no);
+        builder.set_insert_point(yes);
+        builder.create_ret(module.constant_int(i32, 1));
+        builder.set_insert_point(no);
+        builder.create_ret(module.constant_int(i32, 0));
+
+        const Emitted emitted = emit_assembly(module);
+        REQUIRE_MESSAGE(emitted.ok, emitted.error);
+        const auto proposed = proposed_caller_colours(*probe);
+        const auto colour = proposed.find(sum);
+        REQUIRE(colour != proposed.end());
+        REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+        const std::string home = "r" + std::to_string(colour->second);
+        CHECK(emitted.text.find("cmp " + home + ", r0") != std::string::npos);
+        CHECK(emitted.text.find("mov r6, " + home) == std::string::npos);
+    }
+
+    // Store: `st [r7], home` instead of `mov r6, home; st [r7], r6`.
+    {
+        Function* probe = module.add_function(
+            "store", types.function_type(i32, {pointer, i32, i32}),
+            Linkage::External);
+        auto* out = probe->add_parameter(pointer, "out");
+        auto* a = probe->add_parameter(i32, "a");
+        auto* b = probe->add_parameter(i32, "b");
+        BasicBlock* entry = probe->add_block("entry");
+        IRBuilder builder(types);
+        builder.set_insert_point(entry);
+        auto* sum = builder.create_add(a, b, "sum");
+        builder.create_store(sum, out);
+        builder.create_ret(module.constant_int(i32, 0));
+
+        const Emitted emitted = emit_assembly(module);
+        REQUIRE_MESSAGE(emitted.ok, emitted.error);
+        const auto proposed = proposed_caller_colours(*probe);
+        const auto colour = proposed.find(sum);
+        REQUIRE(colour != proposed.end());
+        REQUIRE((colour->second == 2 || colour->second == 4 || colour->second == 5));
+        const std::string home = "r" + std::to_string(colour->second);
+        CHECK(emitted.text.find("st [r7], " + home) != std::string::npos);
+        CHECK(emitted.text.find("mov r6, " + home) == std::string::npos);
+    }
 }

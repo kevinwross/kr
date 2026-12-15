@@ -3722,6 +3722,20 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
             return nullptr;
         };
+        // The register home the allocator gave a value, if any. Only R2/R4/R5
+        // and R8/R9/R10/R12 are allocation colours, so a home is never one of
+        // the fixed scratches R6/R7 or a constant register.
+        const auto allocated_home = [&](const ir::Value* value)
+            -> std::optional<unsigned> {
+            if (value == nullptr) {
+                return std::nullopt;
+            }
+            const auto found = layout.registers.find(value);
+            if (found == layout.registers.end()) {
+                return std::nullopt;
+            }
+            return found->second;
+        };
         const auto zero_into = [&](unsigned reg) {
             if (reg != 0) {
                 out << "  mov r" << reg << ", r0\n";
@@ -3795,17 +3809,33 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             if (const char* constant = constant_register(value)) {
                 return constant[1] == '0' ? 0u : 1u;
             }
+            if (const auto home = allocated_home(value)) {
+                return *home;
+            }
             materialize(value, kSecondReg);
             return kSecondReg;
         };
         // The left side of a compare: a constant register when the value is 0
-        // or 1, otherwise the value scratch loaded by `materialize`.
+        // or 1, its allocated home when it has one, otherwise the value scratch
+        // loaded by `materialize`.
         const auto compare_first_register = [&](const ir::Value* value) -> unsigned {
             if (const char* constant = constant_register(value)) {
                 return constant[1] == '0' ? 0u : 1u;
             }
+            if (const auto home = allocated_home(value)) {
+                return *home;
+            }
             materialize(value, kValueReg);
             return kValueReg;
+        };
+        const auto displacement_suffix = [](std::int64_t value) -> std::string {
+            if (value > 0) {
+                return "+" + std::to_string(value);
+            }
+            if (value < 0) {
+                return "-" + std::to_string(-value);
+            }
+            return {};
         };
         // A load or store address: FP-relative for an alloca, R8 for a computed
         // pointer. Naming R8 keeps the address out of the value register.
@@ -3882,6 +3912,19 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 }
             }
         }
+        // All uses, including PHI incoming edges, which are not in `operands`.
+        // A folded load requires its GEP (and any cast it elides) to have no
+        // other use anywhere.
+        std::unordered_map<const ir::Value*, std::size_t> value_uses = address_uses;
+        for (const auto& block : function->blocks) {
+            for (const auto& instruction : block->instructions) {
+                for (const auto& incoming : instruction->incoming) {
+                    if (incoming.first != nullptr) {
+                        ++value_uses[incoming.first];
+                    }
+                }
+            }
+        }
         std::unordered_map<const ir::Instruction*, const ir::Instruction*>
             instruction_previous;
         for (const auto& block : function->blocks) {
@@ -3894,6 +3937,70 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
             prior = nullptr;
         }
+        // The signed 32-bit range of an encoded displacement: modes d8 and d16
+        // are a subset, and the assembler selects among them.
+        constexpr std::int64_t kSignedDisplacementLimit = 2147483647LL;
+        // The byte offset of a constant-index GEP, matching the address the GEP
+        // emitter builds. A variable index, a scaled index that would overflow,
+        // or an offset outside the signed 32-bit displacement range refuses the
+        // fold; the GEP is then emitted normally.
+        const auto constant_gep_offset =
+            [&](const ir::Instruction* gep) -> std::optional<std::int64_t> {
+            if (gep == nullptr || gep->opcode != ir::Opcode::GetElementPtr ||
+                gep->operands.empty() || gep->operands[0] == nullptr ||
+                gep->operands[0]->type == nullptr) {
+                return std::nullopt;
+            }
+            const ir::Type* base_type = gep->operands[0]->type->element;
+            if (base_type == nullptr) {
+                return std::nullopt;
+            }
+            if (base_type->kind == ir::TypeKind::Struct &&
+                gep->operands.size() == 3) {
+                const auto* member =
+                    dynamic_cast<const ir::ConstantInt*>(gep->operands[2]);
+                if (member == nullptr) {
+                    return std::nullopt;
+                }
+                const std::int64_t offset = static_cast<std::int64_t>(
+                    field_offset(base_type,
+                                 static_cast<std::size_t>(member->value)));
+                if (offset > kSignedDisplacementLimit) {
+                    return std::nullopt;
+                }
+                return offset;
+            }
+            std::uint32_t stride = type_bytes(base_type);
+            std::size_t first_index = 1;
+            if (base_type->kind == ir::TypeKind::Array &&
+                gep->operands.size() == 3) {
+                stride = type_bytes(base_type->element);
+                first_index = 2;
+            }
+            std::int64_t offset = 0;
+            for (std::size_t i = first_index; i < gep->operands.size(); ++i) {
+                const auto* index =
+                    dynamic_cast<const ir::ConstantInt*>(gep->operands[i]);
+                if (index == nullptr) {
+                    return std::nullopt;
+                }
+                if (stride == 0) {
+                    continue;
+                }
+                const std::int64_t stride64 = static_cast<std::int64_t>(stride);
+                if (index->value > kSignedDisplacementLimit / stride64 ||
+                    index->value < -kSignedDisplacementLimit / stride64) {
+                    return std::nullopt;
+                }
+                const std::int64_t term = index->value * stride64;
+                if (term > kSignedDisplacementLimit - offset ||
+                    term < -kSignedDisplacementLimit - offset) {
+                    return std::nullopt;
+                }
+                offset += term;
+            }
+            return offset;
+        };
         // A folded store reads its GEP base directly. A pointer-to-pointer
         // bitcast that exists only to type that base needs no value of its own:
         // follow it to its operand and skip its spill/reload.
@@ -3969,6 +4076,117 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 folded_geps.emplace(gep, base);
             }
         }
+        // A constant-offset GEP chain that is the instruction immediately before
+        // its only use, a scalar Load, folds its offsets into the load's
+        // addressing: `ld r6,[slot]; add r6,#4; ld r6,[r6]` becomes a base load
+        // and `ld r6,[r6+4]` (or `[Rb+4]` when the base has a register home, or
+        // a direct `[r13-N]` when it is an alloca). A chain such as
+        // GEP(base, 10) -> GEP(one, 1) -> load folds both offsets. Requiring
+        // adjacency at every link is what keeps the base's home or slot valid at
+        // the load: a GEP separated from its load by other work is left alone,
+        // exactly like the folded store.
+        struct FoldedLoadAddress {
+            const ir::Value* base = nullptr;
+            std::int64_t offset = 0;
+        };
+        std::unordered_map<const ir::Instruction*, FoldedLoadAddress>
+            folded_load_geps;
+        // Every folded GEP in a chain, including inner links a load does not
+        // name directly; the GEP case skips all of them.
+        std::unordered_set<const ir::Instruction*> folded_load_chain_geps;
+        for (const auto& block : function->blocks) {
+            if (block == nullptr) {
+                continue;
+            }
+            for (std::size_t index = 1; index < block->instructions.size();
+                 ++index) {
+                const auto& instruction = block->instructions[index];
+                if (instruction == nullptr ||
+                    instruction->opcode != ir::Opcode::Load ||
+                    instruction->type == nullptr ||
+                    instruction->operands.empty()) {
+                    continue;
+                }
+                const auto kind = instruction->type->kind;
+                if (kind == ir::TypeKind::Float ||
+                    kind == ir::TypeKind::Struct ||
+                    kind == ir::TypeKind::Union ||
+                    kind == ir::TypeKind::Array) {
+                    continue;
+                }
+                const auto bytes = type_bytes(instruction->type);
+                if (bytes != 1u && bytes != 2u && bytes != 4u) {
+                    continue;
+                }
+                const auto* top = dynamic_cast<const ir::Instruction*>(
+                    instruction->operands[0]);
+                if (top == nullptr ||
+                    top->opcode != ir::Opcode::GetElementPtr ||
+                    block->instructions[index - 1].get() != top ||
+                    value_uses[top] != 1u) {
+                    continue;
+                }
+                const auto top_offset = constant_gep_offset(top);
+                if (!top_offset) {
+                    continue;
+                }
+                std::int64_t total = *top_offset;
+                const ir::Value* base = top->operands[0];
+                const ir::Instruction* expected_next = top;
+                std::vector<const ir::Instruction*> chain{top};
+                while (true) {
+                    // A pointer cast that only types the base is elided too.
+                    while (optimizes(level_)) {
+                        const auto* cast =
+                            dynamic_cast<const ir::Instruction*>(base);
+                        if (cast == nullptr ||
+                            instruction_previous[expected_next] != cast ||
+                            cast->opcode != ir::Opcode::BitCast ||
+                            cast->operands.size() != 1 ||
+                            cast->operands[0] == nullptr ||
+                            cast->operands[0]->type == nullptr ||
+                            cast->type == nullptr || value_uses[cast] != 1u ||
+                            cast->operands[0]->type->kind !=
+                                ir::TypeKind::Pointer ||
+                            cast->type->kind != ir::TypeKind::Pointer ||
+                            type_bytes(cast->operands[0]->type) !=
+                                type_bytes(cast->type)) {
+                            break;
+                        }
+                        folded_casts.insert(cast);
+                        expected_next = cast;
+                        base = cast->operands[0];
+                    }
+                    const auto* inner =
+                        dynamic_cast<const ir::Instruction*>(base);
+                    if (inner == nullptr ||
+                        inner->opcode != ir::Opcode::GetElementPtr ||
+                        value_uses[inner] != 1u ||
+                        instruction_previous[expected_next] != inner) {
+                        break;
+                    }
+                    const auto inner_offset = constant_gep_offset(inner);
+                    if (!inner_offset) {
+                        break;
+                    }
+                    if (*inner_offset >
+                            kSignedDisplacementLimit - total ||
+                        *inner_offset <
+                            -kSignedDisplacementLimit - total) {
+                        break;
+                    }
+                    total += *inner_offset;
+                    chain.push_back(inner);
+                    expected_next = inner;
+                    base = inner->operands[0];
+                }
+                folded_load_geps.emplace(top,
+                                         FoldedLoadAddress{base, total});
+                for (const ir::Instruction* folded : chain) {
+                    folded_load_chain_geps.insert(folded);
+                }
+            }
+        }
         for (const auto& block : function->blocks) {
             if (skipped_blocks.count(block.get()) != 0) {
                 continue;
@@ -4009,12 +4227,23 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     case ir::Opcode::PtrToInt:
                     case ir::Opcode::IntToPtr: {
                         if (!instruction->operands.empty()) {
-                            operand(0, kValueReg);
-                            store_result(instruction.get(), kValueReg);
+                            // A copy-like conversion writes its allocated home
+                            // directly: `mov home, src` (or a direct frame load)
+                            // instead of `mov r6, src; mov home, r6`.
+                            const unsigned destination =
+                                allocated_home(instruction.get())
+                                    .value_or(kValueReg);
+                            materialize(instruction->operands[0], destination);
+                            store_result(instruction.get(), destination);
                         }
                         break;
                     }
                     case ir::Opcode::GetElementPtr: {
+                        if (folded_load_chain_geps.count(instruction.get()) != 0) {
+                            // The load names the constant offset directly; an
+                            // inner link of the chain exists only for that load.
+                            break;
+                        }
                         const auto folded = folded_geps.find(instruction.get());
                         const bool is_folded = folded != folded_geps.end();
                         const unsigned destination =
@@ -4091,6 +4320,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 }
                                 continue;
                             }
+                            // A unit-stride index can be added straight from its
+                            // allocated home; the destination is R6/R7, never an
+                            // allocation colour. A scaled index still needs R3 to
+                            // shift without clobbering the index's live value.
+                            if (const auto index_home =
+                                    allocated_home(instruction->operands[i]);
+                                index_home && stride == 1) {
+                                out << "  add r" << destination << ", r"
+                                    << *index_home << "\n";
+                                continue;
+                            }
                             operand(i, kSecondReg);
                             if (stride > 1) {
                                 // Any power-of-two stride is a shift, not only
@@ -4150,17 +4390,74 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         const auto bytes = type_bytes(instruction->type);
                         const bool is_signed =
                             instruction->type != nullptr && instruction->type->is_signed;
-                        const std::string address = address_of(instruction->operands[0]);
-                        if (bytes == 1) {
-                            out << (is_signed ? "  ldbs r" : "  ldbu r") << kValueReg << ", "
-                                << address << "\n";
-                        } else if (bytes == 2) {
-                            out << (is_signed ? "  ldhs r" : "  ldhu r") << kValueReg << ", "
-                                << address << "\n";
+                        // Load straight into the allocated home: no R6 hop and
+                        // no `mov home, r6`. The address materialisation writes
+                        // only R7 (or nothing for a direct frame form), so it
+                        // cannot clobber the destination home.
+                        const unsigned destination =
+                            allocated_home(instruction.get()).value_or(kValueReg);
+                        std::string address;
+                        const auto* address_instruction =
+                            dynamic_cast<const ir::Instruction*>(
+                                instruction->operands[0]);
+                        const auto folded_load =
+                            address_instruction != nullptr
+                                ? folded_load_geps.find(address_instruction)
+                                : folded_load_geps.end();
+                        if (folded_load != folded_load_geps.end()) {
+                            // The GEP and any single-use pointer bitcasts on its
+                            // base were skipped; name the constant offset in the
+                            // load itself.
+                            const ir::Value* base = folded_load->second.base;
+                            const std::int64_t offset = folded_load->second.offset;
+                            const auto* base_instruction =
+                                dynamic_cast<const ir::Instruction*>(base);
+                            if (base_instruction != nullptr &&
+                                base_instruction->opcode == ir::Opcode::Alloca) {
+                                // The object base is FP - alloca_offset; a GEP
+                                // offset moves toward FP. Emit the direct frame
+                                // form when it lands within the direct range.
+                                const std::int64_t frame_disp =
+                                    offset -
+                                    static_cast<std::int64_t>(
+                                        alloca_offset(*base_instruction));
+                                if (frame_disp <= 0 && frame_disp >= -128) {
+                                    address =
+                                        frame_disp == 0
+                                            ? "[r13]"
+                                            : "[r13-" +
+                                                  std::to_string(-frame_disp) + "]";
+                                } else {
+                                    materialize(base, destination);
+                                    address = "[r" +
+                                              std::to_string(destination) +
+                                              displacement_suffix(offset) + "]";
+                                }
+                            } else if (const auto home =
+                                           layout.registers.find(base);
+                                       home != layout.registers.end()) {
+                                address = "[r" +
+                                          std::to_string(home->second) +
+                                          displacement_suffix(offset) + "]";
+                            } else {
+                                materialize(base, destination);
+                                address = "[r" +
+                                          std::to_string(destination) +
+                                          displacement_suffix(offset) + "]";
+                            }
                         } else {
-                            out << "  ld r" << kValueReg << ", " << address << "\n";
+                            address = address_of(instruction->operands[0]);
                         }
-                        store_result(instruction.get(), kValueReg);
+                        if (bytes == 1) {
+                            out << (is_signed ? "  ldbs r" : "  ldbu r") << destination
+                                << ", " << address << "\n";
+                        } else if (bytes == 2) {
+                            out << (is_signed ? "  ldhs r" : "  ldhu r") << destination
+                                << ", " << address << "\n";
+                        } else {
+                            out << "  ld r" << destination << ", " << address << "\n";
+                        }
+                        store_result(instruction.get(), destination);
                         break;
                     }
                     case ir::Opcode::Store: {
@@ -4225,6 +4522,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 std::string source;
                                 if (const char* constant = constant_register(value)) {
                                     source = constant;
+                                } else if (const auto home = allocated_home(value)) {
+                                    source = "r" + std::to_string(*home);
                                 } else {
                                     materialize(value, kValueReg);
                                     source = "r" + std::to_string(kValueReg);
@@ -4257,6 +4556,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             if (const char* constant =
                                     constant_register(instruction->operands[0])) {
                                 source = constant;
+                            } else if (const auto home =
+                                           allocated_home(instruction->operands[0])) {
+                                source = "r" + std::to_string(*home);
                             } else {
                                 materialize(instruction->operands[0], kValueReg);
                                 source = "r" + std::to_string(kValueReg);
@@ -4268,14 +4570,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 << "], " << source << "\n";
                             break;
                         }
-                        // The value first, then the address into R8: a global's
-                        // address is an `ld`, and loading it first would overwrite
-                        // the value. A constant 0 or 1 names R0/R1 directly and
-                        // needs no value register at all.
+                        // A value in an allocated home is stored straight from
+                        // that home; a constant names R0/R1. Otherwise the value
+                        // is formed first and the address follows, as before.
                         std::string source;
                         if (const char* constant =
                                 constant_register(instruction->operands[0])) {
                             source = constant;
+                        } else if (const auto home =
+                                       allocated_home(instruction->operands[0])) {
+                            source = "r" + std::to_string(*home);
                         } else {
                             materialize(instruction->operands[0], kValueReg);
                             source = "r" + std::to_string(kValueReg);
@@ -4370,9 +4674,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             return std::nullopt;
                         }
                         materialize_float(instruction->operands[0], 0);
+                        const unsigned destination =
+                            allocated_home(instruction.get()).value_or(kValueReg);
                         out << "  " << (instruction->opcode == ir::Opcode::FPToSI ? "f2i" : "f2u")
-                            << " r6, f0\n";
-                        store_result(instruction.get(), kValueReg);
+                            << " r" << destination << ", f0\n";
+                        store_result(instruction.get(), destination);
                         break;
                     }
                     case ir::Opcode::SIToFP:
@@ -4381,9 +4687,18 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: an FP conversion needs an operand";
                             return std::nullopt;
                         }
-                        materialize(instruction->operands[0], kValueReg);
+                        unsigned source = kValueReg;
+                        if (const char* constant =
+                                constant_register(instruction->operands[0])) {
+                            source = constant[1] == '0' ? 0u : 1u;
+                        } else if (const auto home =
+                                       allocated_home(instruction->operands[0])) {
+                            source = *home;
+                        } else {
+                            materialize(instruction->operands[0], kValueReg);
+                        }
                         out << "  " << (instruction->opcode == ir::Opcode::SIToFP ? "i2f" : "u2f")
-                            << " f0, r6\n";
+                            << " f0, r" << source << "\n";
                         // The FP store forms take a base register, not a frame offset.
                         out << "  mov r7, r13\n";
                         out << "  sub r7, #" << (4u + 4u * slot_of.at(instruction.get()))
@@ -4456,23 +4771,27 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             store_result(instruction.get(), destination);
                             break;
                         }
-                        // The result may legally share a colour with an operand
-                        // whose last use is this instruction. Threading would
-                        // materialise that operand into the destination and
-                        // destroy the other operand, so fall back to R6 then.
-                        for (const auto* operand_value : instruction->operands) {
-                            const auto operand_home =
-                                layout.registers.find(operand_value);
-                            if (operand_home != layout.registers.end() &&
-                                operand_home->second == destination) {
-                                destination = kValueReg;
-                                break;
-                            }
+                        // Name a right operand's home directly as the second
+                        // operand (`add r6, r12`) instead of copying it to R3.
+                        // The two-address form writes the destination, so when
+                        // the result's home is the right operand's home, compute
+                        // into R6 first and copy the result home afterwards: the
+                        // right home must still hold its value when the operation
+                        // reads it. The left operand is materialised into the
+                        // destination in every case.
+                        const auto right_home = allocated_home(right);
+                        if (right_home && *right_home == destination) {
+                            destination = kValueReg;
                         }
                         materialize(left, destination);
-                        materialize(right, kSecondReg);
-                        out << "  " << op_name << " r" << destination << ", r"
-                            << kSecondReg << "\n";
+                        if (right_home) {
+                            out << "  " << op_name << " r" << destination
+                                << ", r" << *right_home << "\n";
+                        } else {
+                            materialize(right, kSecondReg);
+                            out << "  " << op_name << " r" << destination
+                                << ", r" << kSecondReg << "\n";
+                        }
                         store_result(instruction.get(), destination);
                         break;
                     }
@@ -4509,14 +4828,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             label_tag + "fcmp" + std::to_string(next_compare++);
                         out << "  fcmp f0, f1\n";
                         const auto predicate = instruction->fcmp_predicate;
+                        const unsigned result =
+                            allocated_home(instruction.get()).value_or(kValueReg);
                         if (predicate == ir::FCmpPredicate::False ||
                             predicate == ir::FCmpPredicate::True) {
                             if (predicate == ir::FCmpPredicate::True) {
-                                one_into(kValueReg);
+                                one_into(result);
                             } else {
-                                zero_into(kValueReg);
+                                zero_into(result);
                             }
-                            store_result(instruction.get(), kValueReg);
+                            store_result(instruction.get(), result);
                             break;
                         }
                         const char* branch = "beq";
@@ -4531,13 +4852,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::FCmpPredicate::Uno: branch = "bvs"; break;
                             default: break;
                         }
-                        zero_into(kValueReg);
+                        zero_into(result);
                         out << "  " << branch << " " << tail << "\n";
                         out << "  bra " << tail << "end\n";
                         out << tail << ":\n";
-                        one_into(kValueReg);
+                        one_into(result);
                         out << tail << "end:\n";
-                        store_result(instruction.get(), kValueReg);
+                        store_result(instruction.get(), result);
                         break;
                     }                    case ir::Opcode::ICmp: {
                         if (direct_icmp.count(instruction.get()) != 0) {
@@ -4567,13 +4888,18 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::ICmpPredicate::Sle: branch = "ble"; break;
                         }
                         out << "  cmp r" << left << ", r" << compared << "\n";
-                        zero_into(kValueReg);
+                        // The materialised boolean goes straight into the
+                        // result's allocated home; R6 is used only when there is
+                        // no home.
+                        const unsigned result =
+                            allocated_home(instruction.get()).value_or(kValueReg);
+                        zero_into(result);
                         out << "  " << branch << " " << tail << "\n";
                         out << "  bra " << tail << "end\n";
                         out << tail << ":\n";
-                        one_into(kValueReg);
+                        one_into(result);
                         out << tail << "end:\n";
-                        store_result(instruction.get(), kValueReg);
+                        store_result(instruction.get(), result);
                         break;
                     }
                     case ir::Opcode::Br: {
@@ -4647,8 +4973,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             }
                             break;
                         }
-                        operand(0, kValueReg);
-                        out << "  cmp r" << kValueReg << ", r0\n";
+                        const unsigned condition_register =
+                            compare_first_register(instruction->operands[0]);
+                        out << "  cmp r" << condition_register << ", r0\n";
                         if (false_is_next) {
                             out << "  bne " << block_label(true_target) << "\n";
                         } else if (true_is_next) {

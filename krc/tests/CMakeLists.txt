@@ -10978,3 +10978,24 @@ foreach(alloc_level IN ITEMS o2 o1 o0)
             DEPENDS krc_link_kr32_allocation_homes${alloc_suffix})
     endif()
 endforeach()
+
+# New review #1/#3: KR232 constant-offset GEP loads fold into [Rb+d] and
+# allocated homes feed loads/ALU/compare/store operands directly. The fixture
+# reads through frame, global, loaded-pointer, alloca, short and signed-byte
+# member offsets plus threaded arithmetic; exit 42 means all values matched.
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
+    add_test(NAME krc_run_kr232_folded_addressing
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_folded_addressing.c
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_folded_addressing
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()

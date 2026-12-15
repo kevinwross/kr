@@ -2240,3 +2240,156 @@ TEST_CASE("kr216 elides a same-width integer bitcast and keeps its operand live"
     CHECK(plain.frame == cast.frame);
     CHECK(plain.assembly == cast.assembly);
 }
+
+TEST_CASE("kr216 elides pointer casts and zero-offset GEPs around a constructed object") {
+    // Mirrors `TreeNode* created = new TreeNode; created->data = data;
+    // created->left = 0; created->right = 0; created->height = 1; return created;`:
+    // a call result cast to the record pointer, stored to the recorded `created`
+    // home, then four byte-GEP stores. The call-result home and the `created`
+    // debug home are one word; no cast or GEP owns a home; the folded stores
+    // reuse R2 (the call result) as their base instead of reloading it.
+    Module module(krc::target::TargetId::Kr216);
+    const auto i8 = module.types().int_type(8);
+    const auto i16 = module.types().int_type(16);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto node_pointer = module.types().pointer_type(i16);
+    auto* alloc = module.add_function(
+        "alloc", module.types().function_type(byte_pointer, {i16}),
+        Linkage::External);
+    alloc->declaration = true;
+    auto* function = module.add_function(
+        "make", module.types().function_type(node_pointer, {byte_pointer}),
+        Linkage::External);
+    auto* data = function->add_parameter(byte_pointer, "data");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* created = builder.create_alloca(node_pointer, 0, "created.addr");
+    auto* raw = builder.create_call(alloc, {module.constant_int(i16, 8)},
+                                    byte_pointer, "raw");
+    auto* node = builder.create(Opcode::BitCast, node_pointer, {raw}, "node");
+    builder.create_store(node, created);
+    auto* bytes = builder.create(Opcode::BitCast, byte_pointer, {node}, "bytes");
+    auto* member0 = builder.create_gep(
+        i8, bytes, {module.constant_int(i16, 0)}, false, "member0");
+    builder.create_store(data, member0);
+    auto* member2 = builder.create_gep(
+        i8, bytes, {module.constant_int(i16, 2)}, false, "member2");
+    builder.create_store(module.constant_int(i16, 0), member2);
+    auto* member4 = builder.create_gep(
+        i8, bytes, {module.constant_int(i16, 4)}, false, "member4");
+    builder.create_store(module.constant_int(i16, 0), member4);
+    auto* member6 = builder.create_gep(
+        i8, bytes, {module.constant_int(i16, 6)}, false, "member6");
+    builder.create_store(module.constant_int(i16, 1), member6);
+    builder.create_ret(node);
+
+    const krc::backend::Kr216Backend backend(
+        module, kr216(), krc::backend::OptimizationLevel::O2);
+    std::string error;
+    const auto assembly = backend.emit(error);
+    REQUIRE_MESSAGE(assembly, error);
+    // One parameter word (data) and one call-result/created word.
+    CHECK(backend.frame_bytes(*function) == 4u);
+    CHECK(assembly->find("ENTER #4, #0") != std::string::npos);
+    // The call result is stored once, reused as the folded-store base in R3,
+    // and the parameter load goes to R2 after the move.
+    CHECK(assembly->find("    CALL alloc\n"
+                         "    ST [SP+2], R2\n"
+                         "    MOV R3, R2\n"
+                         "    LD R2, [SP+0]\n"
+                         "    ST [R3], R2\n") != std::string::npos);
+    CHECK(assembly->find("    ST [R3+2], R0\n") != std::string::npos);
+    CHECK(assembly->find("    ST [R3+4], R0\n") != std::string::npos);
+    CHECK(assembly->find("    ST [R3+6], R1\n") != std::string::npos);
+    CHECK(assembly->find("    LD R3, [SP+2]") == std::string::npos);
+    // The named variable keeps one debug home on the call-result word.
+    const auto debug = backend.debug_info();
+    CHECK(debug.find("V make created 2 ptr<i16> 2") != std::string::npos);
+    CHECK(count_of(debug, "V make created ") == 1u);
+}
+
+TEST_CASE("kr216 folds a constant-offset byte GEP into a load") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i8 = module.types().int_type(8);
+    const auto i16 = module.types().int_type(16);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "read", module.types().function_type(word_pointer, {word_pointer}),
+        Linkage::External);
+    auto* pointer = function->add_parameter(word_pointer, "pointer");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* bytes = builder.create(Opcode::BitCast, byte_pointer, {pointer}, "bytes");
+    auto* slot = builder.create_gep(
+        i8, bytes, {module.constant_int(i16, 2)}, false, "slot");
+    auto* value = builder.create_load(word_pointer, slot, false, 0, "value");
+    builder.create_ret(value);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    // The base pointer stays in R3 and the GEP is the displacement `+2`; the
+    // cast and GEP own no frame words and no ADD materialises the address.
+    CHECK(assembly.find("    LD R3, [SP+0]\n") != std::string::npos);
+    CHECK(assembly.find("    LD R2, [R3+2]\n") != std::string::npos);
+    CHECK(assembly.find("ADD R2, #2") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds a zero-offset byte GEP into a load") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i8 = module.types().int_type(8);
+    const auto i16 = module.types().int_type(16);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "first", module.types().function_type(word_pointer, {word_pointer}),
+        Linkage::External);
+    auto* pointer = function->add_parameter(word_pointer, "pointer");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* bytes = builder.create(Opcode::BitCast, byte_pointer, {pointer}, "bytes");
+    auto* slot = builder.create_gep(
+        i8, bytes, {module.constant_int(i16, 0)}, false, "slot");
+    auto* value = builder.create_load(word_pointer, slot, false, 0, "value");
+    builder.create_ret(value);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    CHECK(assembly.find("    LD R3, [SP+0]\n") != std::string::npos);
+    CHECK(assembly.find("    LD R2, [R3]\n") != std::string::npos);
+    CHECK(assembly.find("ADD R2, #0") == std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a negative-offset byte GEP materialized") {
+    // The assembler's `[Rb+d8]` spelling for LD/LDB is non-negative, so a
+    // negative GEP offset must not become `[R3-2]`; the address is computed and
+    // loaded through the pointer instead.
+    Module module(krc::target::TargetId::Kr216);
+    const auto i8 = module.types().int_type(8);
+    const auto i16 = module.types().int_type(16);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "before", module.types().function_type(word_pointer, {word_pointer}),
+        Linkage::External);
+    auto* pointer = function->add_parameter(word_pointer, "pointer");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* bytes = builder.create(Opcode::BitCast, byte_pointer, {pointer}, "bytes");
+    auto* slot = builder.create_gep(
+        i8, bytes, {module.constant_int(i16, -2)}, false, "slot");
+    auto* value = builder.create_load(word_pointer, slot, false, 0, "value");
+    builder.create_ret(value);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    CHECK(assembly.find("[R3-2]") == std::string::npos);
+
+    krc::asmkr216::AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(krc::asmkr216::assemble_text(assembly, program, error), error);
+}

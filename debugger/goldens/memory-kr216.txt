@@ -1,5 +1,5 @@
 MEMORY
-code  26C/36D
+code  260/361
 rodata  4/4
 data  2/2
 bss  4/4
