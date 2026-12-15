@@ -2,12 +2,17 @@
 # The merged tree's Linux gate: configure, build and test one or more presets.
 #
 # Usage: scripts/gate-linux.sh [--preset <name>]... [--skip-tests] [--sanitize]
-#                             [--in-place]
+#                             [--no-collect] [--in-place]
 #
 # Default: linux-gcc-debug (the batch-gate Linux row). A batch gate runs Windows
 # Debug and this row; a milestone gate adds linux-gcc-release and linux-sanitize.
 # A failing preset does not stop the others: the whole picture is more useful than
 # the first error, and the exit code says whether anything failed.
+#
+# --no-collect configures with KR_BIN_COLLECT=OFF so the build does not fill the
+# canonical collection, and skips the collection check. scripts/gate-x64.sh uses
+# it so the collections are refreshed from the verified build trees only at the
+# end; a standalone row still fills the collection as before.
 #
 # Linux builds run from the ext4 mirror, never from /mnt/c: a mount build carries
 # mount paths in its debug data and has too-coarse timestamps for an incremental
@@ -53,6 +58,7 @@ fi
 PRESETS="linux-gcc-debug"
 SKIP_TESTS=0
 SKIP_DOCTOR=0
+NO_COLLECT=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --preset) shift; PRESETS="${1:-}";;
@@ -60,6 +66,7 @@ while [ $# -gt 0 ]; do
         --skip-tests) SKIP_TESTS=1;;
         --skip-doctor) SKIP_DOCTOR=1;;
         --sanitize) PRESETS="$PRESETS linux-sanitize";;
+        --no-collect) NO_COLLECT=1;;
         --in-place) ;;
         *) echo "gate-linux: unknown option '$1'" >&2; exit 2;;
     esac
@@ -76,7 +83,13 @@ fi
 FAILED=0
 for preset in $PRESETS; do
     echo "== preset $preset"
-    if ! cmake --preset "$preset" >&2; then
+    if [ "$NO_COLLECT" = "1" ]; then
+        if ! cmake --preset "$preset" -DKR_BIN_COLLECT=OFF >&2; then
+            echo "gate-linux: configure failed for $preset" >&2
+            FAILED=1
+            continue
+        fi
+    elif ! cmake --preset "$preset" >&2; then
         echo "gate-linux: configure failed for $preset" >&2
         FAILED=1
         continue
@@ -94,20 +107,26 @@ for preset in $PRESETS; do
 
     # The canonical collections (root CMakeLists kr_bin): Release -> bin/,
     # Debug -> bin/debug/. Only the default presets fill them; the clang and
-    # sanitizer check builds set KR_BIN_COLLECT=OFF.
-    case "$preset" in
-        linux-gcc-release) _collection=bin ;;
-        linux-gcc-debug) _collection=bin/debug ;;
-        *) _collection= ;;
-    esac
-    if [ -n "$_collection" ]; then
-        for _name in krc krld kr32 kr216 kr232; do
-            if [ ! -x "$ROOT/$_collection/$_name" ]; then
-                echo "gate-linux: $_collection/$_name is missing after the build" >&2
-                FAILED=1
-            fi
-        done
-        echo "gate-linux: $_collection/ holds the current executables"
+    # sanitizer check builds set KR_BIN_COLLECT=OFF. --no-collect leaves them
+    # alone for the caller to refresh from the verified build tree after every
+    # row has passed.
+    if [ "$NO_COLLECT" = "1" ]; then
+        echo "gate-linux: --no-collect: $preset left the canonical collection untouched"
+    else
+        case "$preset" in
+            linux-gcc-release) _collection=bin ;;
+            linux-gcc-debug) _collection=bin/debug ;;
+            *) _collection= ;;
+        esac
+        if [ -n "$_collection" ]; then
+            for _name in krc krld kr32 kr216 kr232; do
+                if [ ! -x "$ROOT/$_collection/$_name" ]; then
+                    echo "gate-linux: $_collection/$_name is missing after the build" >&2
+                    FAILED=1
+                fi
+            done
+            echo "gate-linux: $_collection/ holds the current executables"
+        fi
     fi
     if [ "$SKIP_TESTS" = "0" ]; then
         if ! ctest --preset "$preset"; then

@@ -21,6 +21,12 @@
 .PARAMETER SkipDoctor
     Do not run scripts/doctor.ps1 first.
 
+.PARAMETER SkipCollect
+    Configure with KR_BIN_COLLECT=OFF so the build does not fill the canonical
+    collection, and do not require the collection after the build. scripts/gate-x64.ps1
+    uses this so the collections are refreshed from the verified build trees only
+    at the end; a standalone row still fills the collection as before.
+
 .EXAMPLE
     pwsh -File scripts/gate-windows.ps1
     pwsh -File scripts/gate-windows.ps1 -Preset windows-msvc-release
@@ -29,7 +35,8 @@
 param(
     [string]$Preset = 'windows-msvc-debug',
     [switch]$SkipTests,
-    [switch]$SkipDoctor
+    [switch]$SkipDoctor,
+    [switch]$SkipCollect
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,20 +54,25 @@ try {
     }
 
     Write-Host "== preset $Preset"
-    & cmake --preset $Preset
+    $configureArgs = @('--preset', $Preset)
+    if ($SkipCollect) { $configureArgs += '-DKR_BIN_COLLECT=OFF' }
+    & cmake @configureArgs
     if ($LASTEXITCODE -ne 0) { throw "gate-windows: configure failed for $Preset" }
 
     & cmake --build --preset $Preset
     if ($LASTEXITCODE -ne 0) { throw "gate-windows: build failed for $Preset" }
 
     # The canonical collections (root CMakeLists kr_bin): Release -> bin/,
-    # Debug -> bin/debug/.
+    # Debug -> bin/debug/. -SkipCollect leaves them alone for the caller to
+    # refresh from the verified build tree after every row has passed.
     $collection = switch ($Preset) {
         'windows-msvc-release' { 'bin' }
         'windows-msvc-debug' { 'bin/debug' }
         default { '' }
     }
-    if ($collection) {
+    if ($SkipCollect) {
+        Write-Host "gate-windows: -SkipCollect: the canonical collection was not filled or checked"
+    } elseif ($collection) {
         $expected = @('krc.exe', 'krld.exe', 'kr32.exe', 'kr216.exe', 'kr232.exe')
         foreach ($name in $expected) {
             if (-not (Test-Path (Join-Path $root "$collection/$name"))) {
