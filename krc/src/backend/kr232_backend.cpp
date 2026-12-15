@@ -125,6 +125,89 @@ std::uint32_t field_offset(const ir::Type* record, std::size_t index) {
     return bytes;
 }
 
+// The signed 32-bit range of an encoded displacement: modes d8 and d16 are a
+// subset, and the assembler selects among them.
+constexpr std::int64_t kSignedDisplacementLimit = 2147483647LL;
+
+// The byte offset of a constant-index GEP, matching the address the GEP emitter
+// builds. A variable index, a scaled index that would overflow, or an offset
+// outside the signed 32-bit displacement range refuses the fold; the GEP is
+// then emitted normally. Both the address folders and the allocator's home
+// conflict pass use this same answer.
+std::optional<std::int64_t> constant_gep_offset(const ir::Instruction* gep) {
+    if (gep == nullptr || gep->opcode != ir::Opcode::GetElementPtr ||
+        gep->operands.empty() || gep->operands[0] == nullptr ||
+        gep->operands[0]->type == nullptr) {
+        return std::nullopt;
+    }
+    const ir::Type* base_type = gep->operands[0]->type->element;
+    if (base_type == nullptr) {
+        return std::nullopt;
+    }
+    if (base_type->kind == ir::TypeKind::Struct &&
+        gep->operands.size() == 3) {
+        const auto* member =
+            dynamic_cast<const ir::ConstantInt*>(gep->operands[2]);
+        if (member == nullptr) {
+            return std::nullopt;
+        }
+        const std::int64_t offset = static_cast<std::int64_t>(
+            field_offset(base_type, static_cast<std::size_t>(member->value)));
+        if (offset > kSignedDisplacementLimit) {
+            return std::nullopt;
+        }
+        return offset;
+    }
+    std::uint32_t stride = type_bytes(base_type);
+    std::size_t first_index = 1;
+    if (base_type->kind == ir::TypeKind::Array &&
+        gep->operands.size() == 3) {
+        stride = type_bytes(base_type->element);
+        first_index = 2;
+    }
+    std::int64_t offset = 0;
+    for (std::size_t i = first_index; i < gep->operands.size(); ++i) {
+        const auto* index =
+            dynamic_cast<const ir::ConstantInt*>(gep->operands[i]);
+        if (index == nullptr) {
+            return std::nullopt;
+        }
+        if (stride == 0) {
+            continue;
+        }
+        const std::int64_t stride64 = static_cast<std::int64_t>(stride);
+        if (index->value > kSignedDisplacementLimit / stride64 ||
+            index->value < -kSignedDisplacementLimit / stride64) {
+            return std::nullopt;
+        }
+        const std::int64_t term = index->value * stride64;
+        if (term > kSignedDisplacementLimit - offset ||
+            term < -kSignedDisplacementLimit - offset) {
+            return std::nullopt;
+        }
+        offset += term;
+    }
+    return offset;
+}
+
+// A pointer-to-pointer bitcast of the same width is an identity copy: the two
+// values have the same bits, so one home can serve both when the source is live
+// at every use of the cast.
+bool is_pointer_identity_cast(const ir::Instruction* instruction) {
+    if (instruction == nullptr || instruction->opcode != ir::Opcode::BitCast ||
+        instruction->operands.size() != 1) {
+        return false;
+    }
+    const ir::Value* source = instruction->operands[0];
+    if (source == nullptr || source->type == nullptr ||
+        instruction->type == nullptr) {
+        return false;
+    }
+    return source->type->kind == ir::TypeKind::Pointer &&
+           instruction->type->kind == ir::TypeKind::Pointer &&
+           type_bytes(source->type) == type_bytes(instruction->type);
+}
+
 // R6 is the value scratch and R8 the address scratch. They are separate on
 // purpose: materialising an address is `ld`, which overwrites its register, and a
 // shared pool let that overwrite a value four times.
@@ -1574,6 +1657,82 @@ std::unordered_map<const ir::Value*, std::uint32_t> allocate_kr232_values(
             spill_plan[point].push_back(value);
         }
     }
+    // A value that only rides an already-paid callee colour (benefit no greater
+    // than its debug cost) can overwrite a store base's home between the GEP and
+    // the store. When the address could otherwise fold to `[base+offset]`, drop
+    // that hitchhiker's home so the base stays valid; the value then uses its
+    // frame slot/scratch and the store keeps the direct address.
+    std::unordered_map<const ir::Value*, std::size_t> all_uses = use_count;
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr) {
+                    ++all_uses[incoming.first];
+                }
+            }
+        }
+    }
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (std::size_t index = 1; index < block->instructions.size();
+             ++index) {
+            const auto& instruction = block->instructions[index];
+            if (instruction == nullptr ||
+                instruction->opcode != ir::Opcode::Store ||
+                instruction->operands.size() < 2) {
+                continue;
+            }
+            const auto* type = instruction->operands[0] != nullptr
+                                   ? instruction->operands[0]->type
+                                   : nullptr;
+            if (!type || type->kind == ir::TypeKind::Float ||
+                type->kind == ir::TypeKind::Struct ||
+                type->kind == ir::TypeKind::Union ||
+                type->kind == ir::TypeKind::Array) {
+                continue;
+            }
+            const auto* gep = dynamic_cast<const ir::Instruction*>(
+                instruction->operands[1]);
+            if (gep == nullptr || gep->opcode != ir::Opcode::GetElementPtr ||
+                all_uses[gep] != 1u || !constant_gep_offset(gep)) {
+                continue;
+            }
+            std::size_t gep_index = block->instructions.size();
+            for (std::size_t position = index; position-- > 0;) {
+                if (block->instructions[position].get() == gep) {
+                    gep_index = position;
+                    break;
+                }
+            }
+            if (gep_index == block->instructions.size() ||
+                index == gep_index + 1) {
+                continue;
+            }
+            const auto base_home = kept.find(gep->operands[0]);
+            if (base_home == kept.end()) {
+                continue;
+            }
+            const unsigned home = base_home->second;
+            for (std::size_t position = gep_index + 1; position < index;
+                 ++position) {
+                const auto& member = block->instructions[position];
+                if (member == nullptr) {
+                    continue;
+                }
+                const auto found = kept.find(member.get());
+                if (found == kept.end() || found->second != home ||
+                    benefit_of(member.get()) > debug_cost_of(member.get())) {
+                    continue;
+                }
+                kept.erase(found);
+            }
+        }
+    }
     return kept;
 }
 
@@ -1597,6 +1756,9 @@ struct FunctionFrameLayout {
     // clobbering instruction and reloads after it, keyed by that instruction.
     std::unordered_map<const ir::Instruction*, std::vector<const ir::Value*>>
         caller_spills;
+    // Call results that already arrive in R2 and are read there by a pointer
+    // identity cast; the emitter skips the R6 hop for these calls.
+    std::unordered_set<const ir::Instruction*> call_results_in_r2;
     // R8..R12 indexed by register-8 (R11 is flags and never set); only the
     // registers set in this mask are callee-saved homes needing a save slot.
     std::array<std::uint32_t, 5> saved_register_slots{};
@@ -1604,6 +1766,309 @@ struct FunctionFrameLayout {
     std::uint32_t frame = 0;
     bool returns_record = false;
 };
+
+// Coalesce pointer identity copies and place a call result directly in R2 when
+// its single consumer is a pointer identity cast and the result is not live
+// across a call or over another R2 home. `caller_spills` values keep their
+// allocated homes: the spill plan names those registers. EH functions keep the
+// conservative allocation because landing pads are entered outside the text
+// CFG.
+void coalesce_pointer_homes(const ir::Function& function,
+                            FunctionFrameLayout& layout) {
+    std::unordered_map<const ir::Value*, std::vector<const ir::Instruction*>>
+        uses;
+    std::unordered_set<const ir::Value*> incoming_used;
+    bool eh_function = false;
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr) {
+                continue;
+            }
+            eh_function =
+                eh_function ||
+                instruction->opcode == ir::Opcode::Invoke ||
+                instruction->opcode == ir::Opcode::LandingPad;
+            for (const auto* operand : instruction->operands) {
+                if (operand != nullptr) {
+                    uses[operand].push_back(instruction.get());
+                }
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr) {
+                    incoming_used.insert(incoming.first);
+                }
+            }
+        }
+    }
+    if (eh_function) {
+        return;
+    }
+    std::unordered_set<const ir::Value*> spilled_values;
+    for (const auto& [point, values] : layout.caller_spills) {
+        (void)point;
+        for (const auto* value : values) {
+            spilled_values.insert(value);
+        }
+    }
+    const CallerLiveness liveness = compute_caller_liveness(function);
+    const auto live_after_contains = [&](const ir::Instruction* at,
+                                         const ir::Value* value) {
+        const auto found = liveness.live_after.find(at);
+        return found != liveness.live_after.end() &&
+               found->second.count(value) != 0;
+    };
+    const auto used_by = [&](const ir::Instruction* instruction,
+                             const ir::Value* value) {
+        if (instruction == nullptr || value == nullptr) {
+            return false;
+        }
+        if (std::find(instruction->operands.begin(),
+                      instruction->operands.end(),
+                      value) != instruction->operands.end()) {
+            return true;
+        }
+        for (const auto& incoming : instruction->incoming) {
+            if (incoming.first == value) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto instruction_of = [](const ir::Value* value) {
+        return dynamic_cast<const ir::Instruction*>(value);
+    };
+
+    // A call result that a pointer identity cast consumes can stay in R2: the
+    // ABI already returned it there, so there is no move at all. The cast and
+    // every use of it read R2; the checks below reject any point where another
+    // R2 home or a call/return would overwrite it.
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            const auto* call = instruction.get();
+            if (call == nullptr || call->opcode != ir::Opcode::Call ||
+                call->type == nullptr) {
+                continue;
+            }
+            const auto kind = call->type->kind;
+            if (kind == ir::TypeKind::Void ||
+                kind == ir::TypeKind::Float ||
+                kind == ir::TypeKind::Struct ||
+                kind == ir::TypeKind::Union ||
+                kind == ir::TypeKind::Array) {
+                continue;
+            }
+            if (spilled_values.count(call) != 0) {
+                continue;
+            }
+            const auto call_uses = uses.find(call);
+            if (call_uses == uses.end() || call_uses->second.size() != 1) {
+                continue;
+            }
+            const auto* first = call_uses->second.front();
+            if (first == nullptr || !is_pointer_identity_cast(first) ||
+                incoming_used.count(call) != 0 ||
+                incoming_used.count(first) != 0 ||
+                spilled_values.count(first) != 0) {
+                continue;
+            }
+            // Every pointer identity cast reachable from the first one reads
+            // the same bits. Keeping them all in R2 means the call result never
+            // leaves R2 and no chain member needs a copy home; casts with an
+            // incoming edge or a spill plan are left alone.
+            std::unordered_set<const ir::Value*> group{call, first};
+            std::vector<const ir::Value*> pending{first};
+            while (!pending.empty()) {
+                const auto* current = pending.back();
+                pending.pop_back();
+                const auto current_uses = uses.find(current);
+                if (current_uses == uses.end()) {
+                    continue;
+                }
+                for (const auto* use : current_uses->second) {
+                    if (use == nullptr || !is_pointer_identity_cast(use) ||
+                        incoming_used.count(use) != 0 ||
+                        spilled_values.count(use) != 0) {
+                        continue;
+                    }
+                    if (group.insert(use).second) {
+                        pending.push_back(use);
+                    }
+                }
+            }
+            bool safe = true;
+            for (const auto& check_block : function.blocks) {
+                if (!safe) {
+                    break;
+                }
+                if (check_block == nullptr) {
+                    continue;
+                }
+                for (const auto& check : check_block->instructions) {
+                    if (check == nullptr) {
+                        continue;
+                    }
+                    const auto* at = check.get();
+                    const auto live = liveness.live_after.find(at);
+                    bool group_after = false;
+                    if (live != liveness.live_after.end()) {
+                        for (const auto* value : live->second) {
+                            if (group.count(value) != 0) {
+                                group_after = true;
+                                break;
+                            }
+                        }
+                    }
+                    bool group_used = false;
+                    for (const auto* value : group) {
+                        if (used_by(at, value)) {
+                            group_used = true;
+                            break;
+                        }
+                    }
+                    const bool group_defined = group.count(at) != 0;
+                    if (!group_after && !group_used && !group_defined) {
+                        continue;
+                    }
+                    // R2 is clobbered by a call, resume, or return while the
+                    // result still has to survive. A use as a call argument is
+                    // allowed when the argument setup reads R2 before the call.
+                    if (group_after && at != call &&
+                        (at->opcode == ir::Opcode::Call ||
+                         at->opcode == ir::Opcode::Invoke ||
+                         at->opcode == ir::Opcode::Resume)) {
+                        safe = false;
+                        break;
+                    }
+                    if (at->opcode == ir::Opcode::Ret) {
+                        bool returned = false;
+                        for (const auto* value : group) {
+                            if (used_by(at, value)) {
+                                returned = true;
+                                break;
+                            }
+                        }
+                        if (!returned && group_after) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    if (at->opcode == ir::Opcode::Call && at != call &&
+                        group_used) {
+                        for (const auto* operand : at->operands) {
+                            if (group.count(operand) != 0 &&
+                                !call_reads_before_clobber(*at, operand, 2)) {
+                                safe = false;
+                                break;
+                            }
+                        }
+                        if (!safe) {
+                            break;
+                        }
+                    }
+                    // Another value homed in R2 must not be live in the same
+                    // interval. The defining call may overwrite an R2 argument
+                    // that is dead after it: that value is read before the
+                    // return overwrites R2.
+                    for (const auto& [value, reg] : layout.registers) {
+                        if (reg != 2 || group.count(value) != 0) {
+                            continue;
+                        }
+                        bool value_after = false;
+                        if (live != liveness.live_after.end()) {
+                            for (const auto* live_value : live->second) {
+                                if (live_value == value) {
+                                    value_after = true;
+                                    break;
+                                }
+                            }
+                        }
+                        const bool value_used = used_by(at, value);
+                        const bool value_defined =
+                            instruction_of(value) == at;
+                        if (at == call) {
+                            if (value_after) {
+                                safe = false;
+                                break;
+                            }
+                            continue;
+                        }
+                        if ((group_after || group_used || group_defined) &&
+                            (value_after || value_used || value_defined)) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    if (!safe) {
+                        break;
+                    }
+                }
+            }
+            if (!safe) {
+                continue;
+            }
+            for (const auto* member : group) {
+                layout.registers[member] = 2;
+            }
+            layout.call_results_in_r2.insert(call);
+        }
+    }
+
+    // A pointer identity cast whose operand already has a home can read that
+    // home directly, provided the operand is live after every use of the cast,
+    // so no other value can take its colour before the cast's last use. This
+    // removes duplicate homes along `bitcast` chains (the member-base and node
+    // homes in `push_back`) without moving any use.
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            const auto* cast = instruction.get();
+            if (!is_pointer_identity_cast(cast) ||
+                incoming_used.count(cast) != 0 ||
+                spilled_values.count(cast) != 0) {
+                continue;
+            }
+            const auto cast_uses = uses.find(cast);
+            if (cast_uses == uses.end() || cast_uses->second.empty()) {
+                continue;
+            }
+            const ir::Value* source = cast->operands[0];
+            const auto source_home = layout.registers.find(source);
+            if (source_home == layout.registers.end()) {
+                continue;
+            }
+            bool safe = true;
+            for (const auto* use : cast_uses->second) {
+                if (!live_after_contains(use, source)) {
+                    safe = false;
+                    break;
+                }
+                // Replacing the cast with the source home must not introduce a
+                // call-argument read after an earlier argument has overwritten
+                // that caller-saved home.
+                if (use != nullptr && use->opcode == ir::Opcode::Call &&
+                    (source_home->second == 2 || source_home->second == 4 ||
+                     source_home->second == 5) &&
+                    !call_reads_before_clobber(*use, cast,
+                                               source_home->second)) {
+                    safe = false;
+                    break;
+                }
+            }
+            if (!safe) {
+                continue;
+            }
+            layout.registers[cast] = source_home->second;
+        }
+    }
+}
 
 FunctionFrameLayout layout_function(const ir::Function& function,
                                    OptimizationLevel level) {
@@ -1756,6 +2221,7 @@ FunctionFrameLayout layout_function(const ir::Function& function,
     }
     layout.registers = allocate_kr232_values(
         function, level, layout.slots, layout.caller_spills);
+    coalesce_pointer_homes(function, layout);
     for (const auto& [value, reg] : layout.registers) {
         (void)value;
         if (reg >= 8 && reg <= 12 && reg != 11) {
@@ -2420,8 +2886,9 @@ std::string reuse_frame_addresses(std::string_view assembly) {
             return false;
         }
         const auto mnemonic = candidate.substr(0, space);
-        if (mnemonic != "mov" && mnemonic != "ld" && mnemonic != "ldbu" &&
-            mnemonic != "ldbs" && mnemonic != "ldhu" && mnemonic != "ldhs" &&
+        if (mnemonic != "mov" && mnemonic != "lea" && mnemonic != "ld" &&
+            mnemonic != "ldbu" && mnemonic != "ldbs" &&
+            mnemonic != "ldhu" && mnemonic != "ldhs" &&
             mnemonic != "add" && mnemonic != "sub" && mnemonic != "and" &&
             mnemonic != "or" && mnemonic != "xor" && mnemonic != "shl" &&
             mnemonic != "shr" && mnemonic != "sar" && mnemonic != "neg" &&
@@ -3665,15 +4132,231 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         for (const auto& [source, target] : block_alias) {
             skipped_blocks.insert(source);
         }
-        const auto next_emitted_block = [&](std::size_t index)
-            -> std::optional<std::size_t> {
-            for (++index; index < function->blocks.size(); ++index) {
-                if (!skipped_blocks.count(function->blocks[index].get())) {
-                    return index;
+        // A block whose last instruction is a branch can fall into the next
+        // emitted block. Choose an order that makes one successor of each
+        // conditional branch -- and the target of each unconditional branch --
+        // the following block, so the emitter drops the extra `bra`. The IR
+        // order is the baseline and is kept whenever the trace saves no branch.
+        // EH functions keep the IR order: landing pads are entered by the
+        // unwinder, not by a CFG edge, and the descriptor labels stay valid in
+        // either order. Instructions inside a block are never reordered, so each
+        // instruction keeps its debug line; only block addresses move.
+        std::vector<const ir::BasicBlock*> emission_order;
+        {
+            std::unordered_set<const ir::BasicBlock*> printed;
+            for (const auto& block : function->blocks) {
+                if (block && skipped_blocks.count(block.get()) == 0) {
+                    printed.insert(block.get());
                 }
             }
-            return std::nullopt;
-        };
+            std::vector<const ir::BasicBlock*> ir_order;
+            ir_order.reserve(printed.size());
+            for (const auto& block : function->blocks) {
+                if (block && printed.count(block.get()) != 0) {
+                    ir_order.push_back(block.get());
+                }
+            }
+            emission_order = ir_order;
+            const bool eh_function =
+                function_has_landing_pad || function_has_invoke;
+            if (!eh_function && ir_order.size() > 1) {
+                std::unordered_map<const ir::BasicBlock*, std::size_t> index;
+                for (std::size_t position = 0;
+                     position < function->blocks.size(); ++position) {
+                    if (function->blocks[position]) {
+                        index.emplace(function->blocks[position].get(),
+                                      position);
+                    }
+                }
+                std::unordered_map<const ir::BasicBlock*,
+                                   std::vector<const ir::BasicBlock*>>
+                    successors;
+                for (const auto* block : printed) {
+                    std::vector<const ir::BasicBlock*> reachable;
+                    if (block != nullptr && !block->instructions.empty()) {
+                        const auto* terminator =
+                            block->instructions.back().get();
+                        if (terminator != nullptr &&
+                            terminator->opcode == ir::Opcode::Br) {
+                            if (!terminator->successors.empty()) {
+                                const auto* target = resolved_block(
+                                    terminator->successors[0]);
+                                if (target != nullptr &&
+                                    printed.count(target) != 0) {
+                                    reachable.push_back(target);
+                                }
+                            }
+                        } else if (terminator != nullptr &&
+                                   terminator->opcode ==
+                                       ir::Opcode::CondBr) {
+                            for (std::size_t branch = 0;
+                                 branch < terminator->successors.size() &&
+                                 branch < 2;
+                                 ++branch) {
+                                const auto* target =
+                                    resolved_block(terminator->successors[branch]);
+                                if (target != nullptr &&
+                                    printed.count(target) != 0 &&
+                                    std::find(reachable.begin(),
+                                              reachable.end(),
+                                              target) == reachable.end()) {
+                                    reachable.push_back(target);
+                                }
+                            }
+                        }
+                    }
+                    successors.emplace(block, std::move(reachable));
+                }
+                // Branch instructions the emitter would produce for an order:
+                // a conditional branch costs one when either successor follows
+                // and two otherwise; an unconditional one costs one when its
+                // target does not follow.
+                const auto layout_cost =
+                    [&](const std::vector<const ir::BasicBlock*>& order) {
+                        std::size_t cost = 0;
+                        for (std::size_t position = 0;
+                             position < order.size(); ++position) {
+                            const auto* block = order[position];
+                            if (block == nullptr ||
+                                block->instructions.empty()) {
+                                continue;
+                            }
+                            const auto* terminator =
+                                block->instructions.back().get();
+                            if (terminator == nullptr) {
+                                continue;
+                            }
+                            const auto* following =
+                                position + 1 < order.size()
+                                    ? order[position + 1]
+                                    : nullptr;
+                            if (terminator->opcode == ir::Opcode::CondBr) {
+                                if (terminator->successors.size() < 2) {
+                                    continue;
+                                }
+                                const auto* true_target = resolved_block(
+                                    terminator->successors[0]);
+                                const auto* false_target = resolved_block(
+                                    terminator->successors[1]);
+                                if (true_target == false_target) {
+                                    cost += following == true_target ? 0u : 1u;
+                                } else {
+                                    cost += (following == true_target ||
+                                             following == false_target)
+                                                ? 1u
+                                                : 2u;
+                                }
+                            } else if (terminator->opcode ==
+                                       ir::Opcode::Br) {
+                                if (terminator->successors.empty()) {
+                                    continue;
+                                }
+                                if (following != resolved_block(
+                                                    terminator->successors[0])) {
+                                    ++cost;
+                                }
+                            }
+                        }
+                        return cost;
+                    };
+                // Prefer the successor whose single-successor chain is longest:
+                // that keeps the most fall-through edges in one trace. Ties go
+                // to the earlier IR block, keeping the order deterministic and
+                // close to the source order.
+                const auto chain_length =
+                    [&](const ir::BasicBlock* start,
+                        const std::unordered_set<const ir::BasicBlock*>&
+                            placed) {
+                        std::size_t length = 0;
+                        std::unordered_set<const ir::BasicBlock*> seen;
+                        const ir::BasicBlock* node = start;
+                        while (node != nullptr && length < 64 &&
+                               seen.insert(node).second &&
+                               placed.count(node) == 0) {
+                            ++length;
+                            const auto found = successors.find(node);
+                            if (found == successors.end()) {
+                                break;
+                            }
+                            const ir::BasicBlock* only = nullptr;
+                            std::size_t unplaced = 0;
+                            for (const auto* candidate : found->second) {
+                                if (placed.count(candidate) != 0) {
+                                    continue;
+                                }
+                                only = candidate;
+                                ++unplaced;
+                            }
+                            if (unplaced != 1) {
+                                break;
+                            }
+                            node = only;
+                        }
+                        return length;
+                    };
+                std::vector<const ir::BasicBlock*> trace;
+                trace.reserve(printed.size());
+                std::unordered_set<const ir::BasicBlock*> placed;
+                const auto append_trace =
+                    [&](const ir::BasicBlock* start) {
+                        const ir::BasicBlock* node = start;
+                        while (node != nullptr &&
+                               printed.count(node) != 0 &&
+                               placed.count(node) == 0) {
+                            trace.push_back(node);
+                            placed.insert(node);
+                            const auto found = successors.find(node);
+                            if (found == successors.end()) {
+                                return;
+                            }
+                            std::vector<const ir::BasicBlock*> candidates;
+                            for (const auto* candidate : found->second) {
+                                if (placed.count(candidate) == 0) {
+                                    candidates.push_back(candidate);
+                                }
+                            }
+                            if (candidates.empty()) {
+                                return;
+                            }
+                            if (candidates.size() > 1) {
+                                std::stable_sort(
+                                    candidates.begin(), candidates.end(),
+                                    [&](const ir::BasicBlock* left,
+                                        const ir::BasicBlock* right) {
+                                        const auto left_length =
+                                            chain_length(left, placed);
+                                        const auto right_length =
+                                            chain_length(right, placed);
+                                        if (left_length != right_length) {
+                                            return left_length > right_length;
+                                        }
+                                        return index[left] < index[right];
+                                    });
+                            }
+                            node = candidates.front();
+                        }
+                    };
+                // The function's entry label and prologue fall into the entry
+                // block, so it stays first.
+                const auto* entry =
+                    !function->blocks.empty()
+                        ? resolved_block(function->blocks.front().get())
+                        : nullptr;
+                if (entry != nullptr && printed.count(entry) != 0) {
+                    append_trace(entry);
+                }
+                for (const auto* block : ir_order) {
+                    if (placed.count(block) == 0) {
+                        append_trace(block);
+                    }
+                }
+                // Keep the IR order unless the trace removes at least one
+                // branch instruction; a tie leaves debug layout untouched.
+                if (layout_cost(trace) < layout_cost(ir_order)) {
+                    emission_order = std::move(trace);
+                }
+            }
+        }
         // A comparison whose only reader is a conditional branch does not need a
         // materialized boolean. Emit the compare and branch in the CondBr itself
         // and skip the dead ICmp; this removes the false/true move pairs and the
@@ -3937,69 +4620,264 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
             prior = nullptr;
         }
-        // The signed 32-bit range of an encoded displacement: modes d8 and d16
-        // are a subset, and the assembler selects among them.
-        constexpr std::int64_t kSignedDisplacementLimit = 2147483647LL;
-        // The byte offset of a constant-index GEP, matching the address the GEP
-        // emitter builds. A variable index, a scaled index that would overflow,
-        // or an offset outside the signed 32-bit displacement range refuses the
-        // fold; the GEP is then emitted normally.
-        const auto constant_gep_offset =
-            [&](const ir::Instruction* gep) -> std::optional<std::int64_t> {
-            if (gep == nullptr || gep->opcode != ir::Opcode::GetElementPtr ||
-                gep->operands.empty() || gep->operands[0] == nullptr ||
-                gep->operands[0]->type == nullptr) {
-                return std::nullopt;
-            }
-            const ir::Type* base_type = gep->operands[0]->type->element;
-            if (base_type == nullptr) {
-                return std::nullopt;
-            }
-            if (base_type->kind == ir::TypeKind::Struct &&
-                gep->operands.size() == 3) {
-                const auto* member =
-                    dynamic_cast<const ir::ConstantInt*>(gep->operands[2]);
-                if (member == nullptr) {
-                    return std::nullopt;
-                }
-                const std::int64_t offset = static_cast<std::int64_t>(
-                    field_offset(base_type,
-                                 static_cast<std::size_t>(member->value)));
-                if (offset > kSignedDisplacementLimit) {
-                    return std::nullopt;
-                }
-                return offset;
-            }
-            std::uint32_t stride = type_bytes(base_type);
-            std::size_t first_index = 1;
-            if (base_type->kind == ir::TypeKind::Array &&
-                gep->operands.size() == 3) {
-                stride = type_bytes(base_type->element);
-                first_index = 2;
-            }
-            std::int64_t offset = 0;
-            for (std::size_t i = first_index; i < gep->operands.size(); ++i) {
-                const auto* index =
-                    dynamic_cast<const ir::ConstantInt*>(gep->operands[i]);
-                if (index == nullptr) {
-                    return std::nullopt;
-                }
-                if (stride == 0) {
+        // An alloca whose address escapes (passed to a call, stored, compared,
+        // returned, or taken through a non-identity conversion) or is formed
+        // indirectly by a multi-use cast/GEP must keep its memory accesses
+        // indirect. The text frame-alias analysis knows the object base
+        // escapes, but a direct `[r13-N]` access to an interior word would look
+        // like an unrelated slot and dead-store elimination could remove a copy
+        // that the escaping pointer reads. An alloca whose only accesses are
+        // direct slots or single-use constant GEPs the folders will name is safe
+        // to access directly.
+        std::unordered_set<const ir::Value*> escaped_allocas;
+        {
+            std::unordered_map<const ir::Value*, const ir::Value*> alloca_root;
+            for (const auto& block : function->blocks) {
+                if (block == nullptr) {
                     continue;
                 }
-                const std::int64_t stride64 = static_cast<std::int64_t>(stride);
-                if (index->value > kSignedDisplacementLimit / stride64 ||
-                    index->value < -kSignedDisplacementLimit / stride64) {
-                    return std::nullopt;
+                for (const auto& instruction : block->instructions) {
+                    if (instruction != nullptr &&
+                        instruction->opcode == ir::Opcode::Alloca) {
+                        alloca_root.emplace(instruction.get(), instruction.get());
+                    }
                 }
-                const std::int64_t term = index->value * stride64;
-                if (term > kSignedDisplacementLimit - offset ||
-                    term < -kSignedDisplacementLimit - offset) {
-                    return std::nullopt;
-                }
-                offset += term;
             }
-            return offset;
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (const auto& block : function->blocks) {
+                    if (block == nullptr) {
+                        continue;
+                    }
+                    for (const auto& instruction : block->instructions) {
+                        if (instruction == nullptr ||
+                            instruction->operands.empty() ||
+                            instruction->operands[0] == nullptr) {
+                            continue;
+                        }
+                        const bool derived =
+                            (instruction->opcode == ir::Opcode::GetElementPtr &&
+                             !instruction->operands.empty()) ||
+                            is_pointer_identity_cast(instruction.get());
+                        if (!derived) {
+                            continue;
+                        }
+                        const auto root =
+                            alloca_root.find(instruction->operands[0]);
+                        if (root != alloca_root.end() &&
+                            alloca_root.emplace(instruction.get(),
+                                                root->second).second) {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            const auto escape_use = [&](const ir::Value* value) {
+                const auto root = alloca_root.find(value);
+                if (root != alloca_root.end()) {
+                    escaped_allocas.insert(root->second);
+                }
+            };
+            for (const auto& block : function->blocks) {
+                if (block == nullptr) {
+                    continue;
+                }
+                for (const auto& instruction : block->instructions) {
+                    if (instruction == nullptr) {
+                        continue;
+                    }
+                    for (std::size_t index = 0;
+                         index < instruction->operands.size(); ++index) {
+                        const ir::Value* operand = instruction->operands[index];
+                        if (operand == nullptr ||
+                            alloca_root.count(operand) == 0) {
+                            continue;
+                        }
+                        const bool address_use =
+                            (instruction->opcode == ir::Opcode::Load &&
+                             index == 0) ||
+                            (instruction->opcode == ir::Opcode::Store &&
+                             index == 1) ||
+                            (instruction->opcode ==
+                                 ir::Opcode::GetElementPtr &&
+                             index == 0) ||
+                            (instruction->opcode == ir::Opcode::BitCast &&
+                             index == 0 &&
+                             is_pointer_identity_cast(instruction.get()));
+                        if (!address_use) {
+                            escape_use(operand);
+                            continue;
+                        }
+                        const auto* derived =
+                            dynamic_cast<const ir::Instruction*>(operand);
+                        if (derived == nullptr) {
+                            continue;
+                        }
+                        if (instruction->opcode == ir::Opcode::Load ||
+                            instruction->opcode == ir::Opcode::Store) {
+                            // A direct frame access is only safe when the
+                            // address names the alloca or a single-use
+                            // constant GEP in the same block that the address
+                            // folders will handle. Anything else forms the
+                            // object address at run time, and a direct interior
+                            // access would be invisible to its alias.
+                            const auto* memory_type =
+                                instruction->opcode == ir::Opcode::Load
+                                    ? instruction->type
+                                    : instruction->operands[0]->type;
+                            const bool unsupported_type =
+                                memory_type != nullptr &&
+                                (memory_type->kind == ir::TypeKind::Float ||
+                                 memory_type->kind == ir::TypeKind::Struct ||
+                                 memory_type->kind == ir::TypeKind::Union ||
+                                 memory_type->kind == ir::TypeKind::Array);
+                            if (derived->opcode == ir::Opcode::BitCast) {
+                                escape_use(operand);
+                            } else if (derived->opcode ==
+                                       ir::Opcode::GetElementPtr) {
+                                const bool other_block =
+                                    derived->parent != instruction->parent;
+                                const bool coalesced_store =
+                                    instruction->opcode ==
+                                        ir::Opcode::Store &&
+                                    coalesced_stores.count(instruction.get()) !=
+                                        0;
+                                const ir::Value* gep_base =
+                                    derived->operands.empty()
+                                        ? nullptr
+                                        : derived->operands[0];
+                                const ir::Instruction* base_cast =
+                                    dynamic_cast<
+                                        const ir::Instruction*>(gep_base);
+                                while (is_pointer_identity_cast(base_cast)) {
+                                    gep_base = base_cast->operands[0];
+                                    base_cast = dynamic_cast<
+                                        const ir::Instruction*>(gep_base);
+                                }
+                                const auto* gep_base_instruction =
+                                    dynamic_cast<const ir::Instruction*>(
+                                        gep_base);
+                                const bool chained_store =
+                                    instruction->opcode ==
+                                        ir::Opcode::Store &&
+                                    gep_base_instruction != nullptr &&
+                                    gep_base_instruction->opcode ==
+                                        ir::Opcode::GetElementPtr;
+                                if (other_block || unsupported_type ||
+                                    coalesced_store || chained_store) {
+                                    escape_use(operand);
+                                }
+                            }
+                        }
+                    }
+                    for (const auto& incoming : instruction->incoming) {
+                        if (incoming.first != nullptr &&
+                            alloca_root.count(incoming.first) != 0) {
+                            escape_use(incoming.first);
+                        }
+                    }
+                }
+            }
+            // A derived GEP that is not a single-use constant offset, or a
+            // pointer identity cast that is used more than once, cannot be
+            // folded away; its address is formed at run time.
+            for (const auto& [value, root] : alloca_root) {
+                const auto* derived =
+                    dynamic_cast<const ir::Instruction*>(value);
+                if (derived == nullptr || derived == root) {
+                    continue;
+                }
+                if (is_pointer_identity_cast(derived)) {
+                    if (value_uses[derived] != 1u) {
+                        escaped_allocas.insert(root);
+                    }
+                } else if (derived->opcode == ir::Opcode::GetElementPtr) {
+                    if (!constant_gep_offset(derived) ||
+                        value_uses[derived] != 1u) {
+                        escaped_allocas.insert(root);
+                    }
+                }
+            }
+        }
+        const bool returns_float =
+            function->type != nullptr && function->type->return_type != nullptr &&
+            function->type->return_type->kind == ir::TypeKind::Float;
+        // True when an instruction strictly between `begin` and `end` in the
+        // block overwrites a register home. The allocator keeps the base's home
+        // distinct from every value live at the GEP, but the GEP is the base's
+        // last IR use; a later value may share the colour, so a deferred fold
+        // must check for an intervening write. Calls and aggregate copies write
+        // caller registers outside their own result home and are included.
+        const auto home_clobbered_between =
+            [&](const ir::BasicBlock* block, std::size_t begin,
+                std::size_t end, unsigned home) -> bool {
+            if (block == nullptr) {
+                return false;
+            }
+            for (std::size_t position = begin + 1; position < end; ++position) {
+                const auto& member = block->instructions[position];
+                if (member == nullptr) {
+                    continue;
+                }
+                const auto found = layout.registers.find(member.get());
+                if (found != layout.registers.end() && found->second == home) {
+                    return true;
+                }
+                if (instruction_clobbers_caller_register(
+                        *member, home, returns_record, returns_float)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        // A scalar instruction whose no-home lowering leaves its result in R6
+        // (the value scratch). A base folded into a store address through R6
+        // must be defined by one of these and must not be an aggregate or a
+        // floating-point value, whose result lives elsewhere.
+        const auto scratch_result_opcode = [](const ir::Instruction* instr) {
+            if (instr == nullptr || instr->type == nullptr) {
+                return false;
+            }
+            const auto kind = instr->type->kind;
+            if (kind == ir::TypeKind::Float ||
+                kind == ir::TypeKind::Struct ||
+                kind == ir::TypeKind::Union ||
+                kind == ir::TypeKind::Array ||
+                type_bytes(instr->type) > 4u) {
+                return false;
+            }
+            switch (instr->opcode) {
+                case ir::Opcode::Load:
+                case ir::Opcode::GetElementPtr:
+                case ir::Opcode::Trunc:
+                case ir::Opcode::ZExt:
+                case ir::Opcode::SExt:
+                case ir::Opcode::BitCast:
+                case ir::Opcode::PtrToInt:
+                case ir::Opcode::IntToPtr:
+                case ir::Opcode::FPToSI:
+                case ir::Opcode::FPToUI:
+                case ir::Opcode::Add:
+                case ir::Opcode::Sub:
+                case ir::Opcode::Mul:
+                case ir::Opcode::And:
+                case ir::Opcode::Or:
+                case ir::Opcode::Xor:
+                case ir::Opcode::Shl:
+                case ir::Opcode::LShr:
+                case ir::Opcode::AShr:
+                case ir::Opcode::UDiv:
+                case ir::Opcode::SDiv:
+                case ir::Opcode::URem:
+                case ir::Opcode::SRem:
+                case ir::Opcode::ICmp:
+                case ir::Opcode::FCmp:
+                case ir::Opcode::Call:
+                    return true;
+                default:
+                    return false;
+            }
         };
         // A folded store reads its GEP base directly. A pointer-to-pointer
         // bitcast that exists only to type that base needs no value of its own:
@@ -4076,15 +4954,147 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 folded_geps.emplace(gep, base);
             }
         }
-        // A constant-offset GEP chain that is the instruction immediately before
-        // its only use, a scalar Load, folds its offsets into the load's
-        // addressing: `ld r6,[slot]; add r6,#4; ld r6,[r6]` becomes a base load
-        // and `ld r6,[r6+4]` (or `[Rb+4]` when the base has a register home, or
-        // a direct `[r13-N]` when it is an alloca). A chain such as
-        // GEP(base, 10) -> GEP(one, 1) -> load folds both offsets. Requiring
-        // adjacency at every link is what keeps the base's home or slot valid at
-        // the load: a GEP separated from its load by other work is left alone,
-        // exactly like the folded store.
+        // Longer-range folded stores. The folded-store path above requires the
+        // GEP next to the store and only names a base home; a GEP separated from
+        // its store by safe work, an alloca base, or a base left in R6 by the
+        // immediately preceding definition can name the address at the store too.
+        enum class DirectStoreMode { Home, Frame, Scratch, Stable };
+        struct DirectStoreAddress {
+            const ir::Value* base = nullptr;
+            std::int64_t offset = 0;
+            DirectStoreMode mode = DirectStoreMode::Home;
+        };
+        std::unordered_map<const ir::Instruction*, DirectStoreAddress>
+            direct_stores;
+        for (const auto& block : function->blocks) {
+            if (block == nullptr) {
+                continue;
+            }
+            for (std::size_t index = 1; index < block->instructions.size();
+                 ++index) {
+                const auto& instruction = block->instructions[index];
+                if (instruction == nullptr ||
+                    instruction->opcode != ir::Opcode::Store ||
+                    instruction->operands.size() < 2 ||
+                    coalesced_stores.count(instruction.get()) != 0) {
+                    continue;
+                }
+                const auto* type = instruction->operands[0] != nullptr
+                                       ? instruction->operands[0]->type
+                                       : nullptr;
+                if (!type || type->kind == ir::TypeKind::Float ||
+                    type->kind == ir::TypeKind::Struct ||
+                    type->kind == ir::TypeKind::Union ||
+                    type->kind == ir::TypeKind::Array) {
+                    continue;
+                }
+                const auto* gep = dynamic_cast<const ir::Instruction*>(
+                    instruction->operands[1]);
+                if (gep == nullptr ||
+                    gep->opcode != ir::Opcode::GetElementPtr ||
+                    value_uses[gep] != 1u) {
+                    continue;
+                }
+                std::size_t gep_index = block->instructions.size();
+                for (std::size_t position = index; position-- > 0;) {
+                    if (block->instructions[position].get() == gep) {
+                        gep_index = position;
+                        break;
+                    }
+                }
+                if (gep_index == block->instructions.size()) {
+                    continue;
+                }
+                const auto offset = constant_gep_offset(gep);
+                if (!offset) {
+                    continue;
+                }
+                const ir::Value* base = gep->operands[0];
+                const ir::Instruction* expected_next = gep;
+                std::vector<const ir::Instruction*> followed_casts;
+                while (optimizes(level_)) {
+                    const auto* cast =
+                        dynamic_cast<const ir::Instruction*>(base);
+                    if (cast == nullptr ||
+                        instruction_previous[expected_next] != cast ||
+                        cast->opcode != ir::Opcode::BitCast ||
+                        cast->operands.size() != 1 ||
+                        cast->operands[0] == nullptr ||
+                        cast->operands[0]->type == nullptr ||
+                        cast->type == nullptr || value_uses[cast] != 1u ||
+                        cast->operands[0]->type->kind !=
+                            ir::TypeKind::Pointer ||
+                        cast->type->kind != ir::TypeKind::Pointer ||
+                        type_bytes(cast->operands[0]->type) !=
+                            type_bytes(cast->type)) {
+                        break;
+                    }
+                    followed_casts.push_back(cast);
+                    expected_next = cast;
+                    base = cast->operands[0];
+                }
+                const ir::Instruction* chain_front =
+                    followed_casts.empty() ? gep : followed_casts.back();
+                const auto* base_instr =
+                    dynamic_cast<const ir::Instruction*>(base);
+                DirectStoreMode mode = DirectStoreMode::Home;
+                bool foldable = false;
+                const auto home = layout.registers.find(base);
+                if (home != layout.registers.end()) {
+                    if (!home_clobbered_between(block.get(), gep_index, index,
+                                                home->second)) {
+                        mode = DirectStoreMode::Home;
+                        foldable = true;
+                    }
+                } else if (base_instr != nullptr &&
+                           base_instr->opcode == ir::Opcode::Alloca) {
+                    // An escaping object keeps an indirect address so the text
+                    // alias analysis still sees the access through the object's
+                    // formed base; a private object can use the direct slot.
+                    mode = escaped_allocas.count(base) == 0
+                               ? DirectStoreMode::Frame
+                               : DirectStoreMode::Stable;
+                    foldable = true;
+                } else if (base_instr == nullptr) {
+                    // A parameter slot, global, function or constant address is
+                    // stable wherever the memory instruction runs.
+                    mode = DirectStoreMode::Stable;
+                    foldable = true;
+                } else if (index == gep_index + 1 &&
+                           scratch_result_opcode(base_instr) &&
+                           instruction_previous[chain_front] == base_instr) {
+                    // The base is the instruction immediately before the
+                    // chain, so its no-home result still sits in R6 when the
+                    // store runs. The source must not overwrite R6: it is a
+                    // constant, has its own home, or is the base itself.
+                    const ir::Value* value = instruction->operands[0];
+                    if (constant_register(value) != nullptr || value == base ||
+                        allocated_home(value).has_value()) {
+                        mode = DirectStoreMode::Scratch;
+                        foldable = true;
+                    }
+                }
+                if (!foldable) {
+                    continue;
+                }
+                direct_stores.emplace(
+                    gep, DirectStoreAddress{base, *offset, mode});
+                for (const auto* cast : followed_casts) {
+                    folded_casts.insert(cast);
+                }
+            }
+        }
+        // A constant-offset GEP chain that feeds a scalar Load folds its offsets
+        // into the load's addressing: `ld r6,[slot]; add r6,#4; ld r6,[r6]`
+        // becomes a base load and `ld r6,[r6+4]` (or `[Rb+4]` when the base has
+        // a register home, or a direct `[r13-N]` when it is an alloca). A chain
+        // such as GEP(base, 10) -> GEP(one, 1) -> load folds both offsets. The
+        // GEPs in a chain stay adjacent to each other, and the top GEP may be
+        // separated from the load when the base's home survives the intervening
+        // instructions; an alloca/parameter/global base is stable wherever the
+        // load runs. A base in a frame/scratch slot without a home is only
+        // materialised when the top GEP is next to the load, before a slot can
+        // be reused.
         struct FoldedLoadAddress {
             const ir::Value* base = nullptr;
             std::int64_t offset = 0;
@@ -4122,8 +5132,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     instruction->operands[0]);
                 if (top == nullptr ||
                     top->opcode != ir::Opcode::GetElementPtr ||
-                    block->instructions[index - 1].get() != top ||
                     value_uses[top] != 1u) {
+                    continue;
+                }
+                std::size_t top_index = block->instructions.size();
+                for (std::size_t position = index; position-- > 0;) {
+                    if (block->instructions[position].get() == top) {
+                        top_index = position;
+                        break;
+                    }
+                }
+                if (top_index == block->instructions.size()) {
                     continue;
                 }
                 const auto top_offset = constant_gep_offset(top);
@@ -4133,7 +5152,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 std::int64_t total = *top_offset;
                 const ir::Value* base = top->operands[0];
                 const ir::Instruction* expected_next = top;
+                std::size_t chain_index = top_index;
+                std::size_t base_use_index = top_index;
                 std::vector<const ir::Instruction*> chain{top};
+                std::vector<const ir::Instruction*> followed_casts;
                 while (true) {
                     // A pointer cast that only types the base is elided too.
                     while (optimizes(level_)) {
@@ -4153,9 +5175,14 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 type_bytes(cast->type)) {
                             break;
                         }
-                        folded_casts.insert(cast);
+                        followed_casts.push_back(cast);
                         expected_next = cast;
                         base = cast->operands[0];
+                        if (chain_index == 0) {
+                            break;
+                        }
+                        --chain_index;
+                        base_use_index = chain_index;
                     }
                     const auto* inner =
                         dynamic_cast<const ir::Instruction*>(base);
@@ -4179,22 +5206,48 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     chain.push_back(inner);
                     expected_next = inner;
                     base = inner->operands[0];
+                    if (chain_index == 0) {
+                        break;
+                    }
+                    --chain_index;
+                    base_use_index = chain_index;
+                }
+                const auto* base_instr =
+                    dynamic_cast<const ir::Instruction*>(base);
+                bool foldable = true;
+                const auto home = layout.registers.find(base);
+                if (home != layout.registers.end()) {
+                    foldable = !home_clobbered_between(
+                        block.get(), base_use_index, index, home->second);
+                } else if (base_instr != nullptr &&
+                           base_instr->opcode != ir::Opcode::Alloca) {
+                    // Without a home or a stable alloca address, deferring the
+                    // base materialisation is only safe immediately before the
+                    // load: the GEP and any casts between it and the load must
+                    // be the only instructions before the slot can be reused.
+                    foldable = index == top_index + 1;
+                }
+                if (!foldable) {
+                    continue;
                 }
                 folded_load_geps.emplace(top,
                                          FoldedLoadAddress{base, total});
                 for (const ir::Instruction* folded : chain) {
                     folded_load_chain_geps.insert(folded);
                 }
+                for (const ir::Instruction* cast : followed_casts) {
+                    folded_casts.insert(cast);
+                }
             }
         }
-        for (const auto& block : function->blocks) {
-            if (skipped_blocks.count(block.get()) != 0) {
-                continue;
-            }
-            const std::size_t current_block_index = block_index[block.get()];
-            const std::optional<std::size_t> following_block =
-                next_emitted_block(current_block_index);
-            out << label_tag << "bb" << block_index[block.get()] << ":\n";
+        for (std::size_t position = 0; position < emission_order.size();
+             ++position) {
+            const ir::BasicBlock* block = emission_order[position];
+            const ir::BasicBlock* following_block =
+                position + 1 < emission_order.size()
+                    ? emission_order[position + 1]
+                    : nullptr;
+            out << label_tag << "bb" << block_index[block] << ":\n";
             for (const auto& instruction : block->instructions) {
                 // A directive per change of source file or line. The file matters
                 // for code generated from an include: its lines belong to the
@@ -4242,6 +5295,10 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         if (folded_load_chain_geps.count(instruction.get()) != 0) {
                             // The load names the constant offset directly; an
                             // inner link of the chain exists only for that load.
+                            break;
+                        }
+                        if (direct_stores.count(instruction.get()) != 0) {
+                            // The store names the constant offset directly.
                             break;
                         }
                         const auto folded = folded_geps.find(instruction.get());
@@ -4413,7 +5470,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             const auto* base_instruction =
                                 dynamic_cast<const ir::Instruction*>(base);
                             if (base_instruction != nullptr &&
-                                base_instruction->opcode == ir::Opcode::Alloca) {
+                                base_instruction->opcode == ir::Opcode::Alloca &&
+                                escaped_allocas.count(base) == 0) {
                                 // The object base is FP - alloca_offset; a GEP
                                 // offset moves toward FP. Emit the direct frame
                                 // form when it lands within the direct range.
@@ -4428,7 +5486,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                             : "[r13-" +
                                                   std::to_string(-frame_disp) + "]";
                                 } else {
-                                    materialize(base, destination);
+                                    // The direct d8 frame form cannot reach;
+                                    // keep the object base in the destination
+                                    // register and name the offset there.
+                                    out << "  lea r" << destination
+                                        << ", [r13-"
+                                        << alloca_offset(*base_instruction)
+                                        << "]\n";
                                     address = "[r" +
                                               std::to_string(destination) +
                                               displacement_suffix(offset) + "]";
@@ -4440,7 +5504,21 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                           std::to_string(home->second) +
                                           displacement_suffix(offset) + "]";
                             } else {
-                                materialize(base, destination);
+                                if (base_instruction != nullptr &&
+                                    base_instruction->opcode ==
+                                        ir::Opcode::Alloca) {
+                                    // An escaping object stays indirect: a
+                                    // mov/sub address pair would be folded back
+                                    // into a direct slot access by the
+                                    // frame-address pass and lose the alias the
+                                    // escaping pointer creates.
+                                    out << "  lea r" << destination
+                                        << ", [r13-"
+                                        << alloca_offset(*base_instruction)
+                                        << "]\n";
+                                } else {
+                                    materialize(base, destination);
+                                }
                                 address = "[r" +
                                           std::to_string(destination) +
                                           displacement_suffix(offset) + "]";
@@ -4508,6 +5586,131 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             break;
                         }
                         const auto bytes = type_bytes(instruction->operands[0]->type);
+                        const auto* direct_address =
+                            dynamic_cast<const ir::Instruction*>(
+                                instruction->operands[1]);
+                        const auto direct =
+                            direct_address != nullptr
+                                ? direct_stores.find(direct_address)
+                                : direct_stores.end();
+                        if (direct != direct_stores.end()) {
+                            const ir::Value* base = direct->second.base;
+                            const std::int64_t offset = direct->second.offset;
+                            const ir::Value* value = instruction->operands[0];
+                            const auto mnemonic = bytes == 1
+                                                      ? "stb"
+                                                      : (bytes == 2 ? "sth" : "st");
+                            std::string source;
+                            std::string address;
+                            const auto materialize_source = [&]() {
+                                if (const char* constant =
+                                        constant_register(value)) {
+                                    source = constant;
+                                } else if (const auto home =
+                                               allocated_home(value)) {
+                                    source = "r" + std::to_string(*home);
+                                } else {
+                                    materialize(value, kValueReg);
+                                    source = "r" + std::to_string(kValueReg);
+                                }
+                            };
+                            switch (direct->second.mode) {
+                                case DirectStoreMode::Home: {
+                                    const auto home =
+                                        layout.registers.find(base);
+                                    if (home == layout.registers.end()) {
+                                        error =
+                                            "kr232 backend: folded store base lost its home";
+                                        return std::nullopt;
+                                    }
+                                    materialize_source();
+                                    address = "[r" +
+                                              std::to_string(home->second) +
+                                              displacement_suffix(offset) + "]";
+                                    break;
+                                }
+                                case DirectStoreMode::Frame: {
+                                    const auto* alloca =
+                                        dynamic_cast<const ir::Instruction*>(
+                                            base);
+                                    if (alloca == nullptr) {
+                                        error =
+                                            "kr232 backend: folded frame store has no alloca base";
+                                        return std::nullopt;
+                                    }
+                                    materialize_source();
+                                    const std::int64_t frame_disp =
+                                        offset -
+                                        static_cast<std::int64_t>(
+                                            alloca_offset(*alloca));
+                                    if (frame_disp <= 0 && frame_disp >= -128) {
+                                        address =
+                                            frame_disp == 0
+                                                ? "[r13]"
+                                                : "[r13-" +
+                                                      std::to_string(-frame_disp) +
+                                                      "]";
+                                    } else {
+                                        materialize(base, kAddressReg);
+                                        address = "[r7" +
+                                                  displacement_suffix(offset) +
+                                                  "]";
+                                    }
+                                    break;
+                                }
+                                case DirectStoreMode::Scratch: {
+                                    if (const char* constant =
+                                            constant_register(value)) {
+                                        source = constant;
+                                    } else if (value == base) {
+                                        source = "r" +
+                                                 std::to_string(kValueReg);
+                                    } else if (const auto home =
+                                                   allocated_home(value)) {
+                                        source = "r" + std::to_string(*home);
+                                    } else {
+                                        // The map restricts this mode to a
+                                        // source that does not write R6; R7 is
+                                        // free for a defensive fallback.
+                                        materialize(value, kAddressReg);
+                                        source = "r" +
+                                                 std::to_string(kAddressReg);
+                                    }
+                                    address = "[r" +
+                                              std::to_string(kValueReg) +
+                                              displacement_suffix(offset) + "]";
+                                    break;
+                                }
+                                case DirectStoreMode::Stable: {
+                                    materialize_source();
+                                    const auto* stable_alloca =
+                                        dynamic_cast<const ir::Instruction*>(
+                                            base);
+                                    if (stable_alloca != nullptr &&
+                                        stable_alloca->opcode ==
+                                            ir::Opcode::Alloca) {
+                                        // Escaping alloca: stay indirect through
+                                        // a LEA so the frame-address pass cannot
+                                        // turn an interior word into a direct
+                                        // slot the escaping pointer's alias
+                                        // analysis does not cover.
+                                        out << "  lea r" << kAddressReg
+                                            << ", [r13-"
+                                            << alloca_offset(*stable_alloca)
+                                            << "]\n";
+                                    } else {
+                                        materialize(base, kAddressReg);
+                                    }
+                                    address = "[r" +
+                                              std::to_string(kAddressReg) +
+                                              displacement_suffix(offset) + "]";
+                                    break;
+                                }
+                            }
+                            out << "  " << mnemonic << " " << address << ", "
+                                << source << "\n";
+                            break;
+                        }
                         if (const auto* address =
                                 dynamic_cast<const ir::Instruction*>(
                                     instruction->operands[1]);
@@ -4908,9 +6111,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             return std::nullopt;
                         }
                         const auto* target = resolved_block(instruction->successors[0]);
-                        const auto target_index = block_index[target];
-                        if (!following_block.has_value() ||
-                            *following_block != target_index) {
+                        if (following_block != target) {
                             out << "  bra " << block_label(target) << "\n";
                         }
                         break;
@@ -4924,15 +6125,9 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             resolved_block(instruction->successors[0]);
                         const auto* false_target =
                             resolved_block(instruction->successors[1]);
-                        const std::size_t true_index = block_index[true_target];
-                        const std::size_t false_index = block_index[false_target];
-                        const bool true_is_next =
-                            following_block.has_value() &&
-                            *following_block == true_index;
-                        const bool false_is_next =
-                            following_block.has_value() &&
-                            *following_block == false_index;
-                        if (true_index == false_index) {
+                        const bool true_is_next = following_block == true_target;
+                        const bool false_is_next = following_block == false_target;
+                        if (true_target == false_target) {
                             if (!true_is_next) {
                                 out << "  bra " << block_label(true_target) << "\n";
                             }
@@ -5032,7 +6227,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             if (invoke && instruction->successors.size() >= 2 &&
                                 instruction->successors[0] &&
                                 instruction->successors[1] &&
-                                instruction->successors[1] != block.get()) {
+                                instruction->successors[1] != block) {
                                 eh_regions.push_back(
                                     {region_start, region_start + ".end",
                                      label_tag + "bb" +
@@ -5179,8 +6374,21 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             out << "  fst f0, [r7]\n";
                         } else if (instruction->type != nullptr &&
                                    instruction->type->kind != ir::TypeKind::Void) {
-                            out << "  mov r" << kValueReg << ", r2\n";
-                            store_result(instruction.get(), kValueReg);
+                            if (layout.call_results_in_r2.count(instruction.get()) != 0) {
+                                // The call's single consumer is a pointer
+                                // identity cast read from R2; no R6 hop and no
+                                // result-home move. A debug home for the call
+                                // itself still receives the value.
+                                if (layout.debug_home_values.count(instruction.get()) != 0) {
+                                    const auto slot = slot_of.find(instruction.get());
+                                    if (slot != slot_of.end()) {
+                                        frame_store("st", slot->second, "r2");
+                                    }
+                                }
+                            } else {
+                                out << "  mov r" << kValueReg << ", r2\n";
+                                store_result(instruction.get(), kValueReg);
+                            }
                         }
                         // Reload after the result has been captured; R2 may hold
                         // the return value before this point.

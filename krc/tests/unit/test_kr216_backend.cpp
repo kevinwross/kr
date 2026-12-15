@@ -1448,7 +1448,7 @@ TEST_CASE("kr216 keeps the reload when an instruction writes the register first"
     CHECK(assembly.find("LD R2, " + address_text) != std::string::npos);
 }
 
-TEST_CASE("kr216 keeps the reload when a real label separates the pair") {
+TEST_CASE("kr216 forwards a frame value across a single-predecessor label") {
     Module module(krc::target::TargetId::Kr216);
     const auto i16 = module.types().int_type(16);
     auto* function = module.add_function(
@@ -1470,10 +1470,13 @@ TEST_CASE("kr216 keeps the reload when a real label separates the pair") {
         emit_assembly(module, krc::backend::OptimizationLevel::O2);
     const auto address_text = first_body_store_address(assembly);
     REQUIRE_FALSE(address_text.empty());
-    // `.Lsplit.tail:` is a branch target between the store and the reload, so
-    // another path can reach the reload without running the store.
     CHECK(assembly.find(".Lsplit.tail:") != std::string::npos);
-    CHECK(assembly.find("LD R2, " + address_text) != std::string::npos);
+    // `entry` is the only predecessor of `tail`: the value stays in R2 across
+    // the label, so the reload into R2 is gone. The second operand still needs
+    // R3 loaded because `ADD R2, R3` clobbered the R3 copy of the sum.
+    INFO(assembly);
+    CHECK(assembly.find("LD R2, " + address_text) == std::string::npos);
+    CHECK(assembly.find("LD R3, " + address_text) != std::string::npos);
 }
 
 TEST_CASE("kr216 materializes a boolean comparison that has a second reader") {
@@ -2123,12 +2126,15 @@ TEST_CASE("kr216 folds a local alloca's access through the -O2 text passes") {
     builder.create_ret(load);
     const auto assembly = emit_assembly(module, krc::backend::OptimizationLevel::O2);
     // The alloca address no longer lives in a scratch register between
-    // instructions: the reload and the store name the frame slot directly.
+    // instructions: the store names the frame slot directly. The parameter
+    // value also stays in R2 from the prologue through that store and the
+    // alloca read, so no frame load is needed at all.
     CHECK(assembly.find("MOV R3, SP") == std::string::npos);
     CHECK(assembly.find("MOV R2, SP") == std::string::npos);
     CHECK(assembly.find("[R3]") == std::string::npos);
-    CHECK(assembly.find("    LD R2, [SP+0]\n") != std::string::npos);
     CHECK(assembly.find("    ST [SP+4], R2\n") != std::string::npos);
+    CHECK(assembly.find("    LD R2, [SP+0]\n") == std::string::npos);
+    CHECK(assembly.find("    LD R2, [SP+4]\n") == std::string::npos);
 }
 
 TEST_CASE("kr216 leaves the -O0 frame address in a register") {
@@ -2392,4 +2398,380 @@ TEST_CASE("kr216 keeps a negative-offset byte GEP materialized") {
     krc::asmkr216::AssembledProgram program;
     std::string error;
     REQUIRE_MESSAGE(krc::asmkr216::assemble_text(assembly, program, error), error);
+}
+
+namespace {
+
+std::string block_text(const std::string& assembly, std::string_view from,
+                       std::string_view to) {
+    const auto begin = assembly.find(from);
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const auto end = assembly.find(to, begin + from.size());
+    if (end == std::string::npos) {
+        return {};
+    }
+    return assembly.substr(begin, end - begin);
+}
+
+}  // namespace
+
+TEST_CASE("kr216 forwards join values across a diamond and fixes one differing register") {
+    // The shape of `KRList::push_back`'s join: `node` is in R2 on both paths,
+    // while R3 is `tail_` on the taken path and `this` on the fallthrough. The
+    // join's R3 load is moved onto the one predecessor that lacks `this`, so the
+    // join and the later `count_` update stop reloading R3 and R2.
+    Module module(krc::target::TargetId::Kr216);
+    const auto void_type = module.types().void_type();
+    const auto i16 = module.types().int_type(16);
+    const auto i8 = module.types().int_type(8);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i16);
+    auto* alloc = module.add_function(
+        "alloc", module.types().function_type(word_pointer, {i16}),
+        Linkage::External);
+    alloc->declaration = true;
+    auto* function = module.add_function(
+        "join", module.types().function_type(void_type, {word_pointer}),
+        Linkage::External);
+    auto* this_pointer = function->add_parameter(word_pointer, "this");
+    auto* entry = function->add_block("entry");
+    auto* when_true = function->add_block("if.then");
+    auto* when_false = function->add_block("if.else");
+    auto* join = function->add_block("if.end");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* node = builder.create_call(
+        alloc, {module.constant_int(i16, 6)}, word_pointer, "node");
+    auto* this_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {this_pointer}, "this.byte");
+    auto* root = builder.create_load(word_pointer, this_pointer, false, 0, "root");
+    auto* compare = builder.create_icmp(
+        ICmpPredicate::Eq, root, module.constant_null(word_pointer), "cmp");
+    builder.create_cond_br(compare, when_true, when_false);
+
+    builder.set_insert_point(when_true);
+    auto* tail_slot = builder.create_gep(
+        i8, this_bytes, {module.constant_int(i16, 4)}, false, "tail.slot");
+    auto* tail = builder.create_load(word_pointer, tail_slot, false, 0, "tail");
+    auto* tail_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {tail}, "tail.byte");
+    auto* tail_next = builder.create_gep(
+        i8, tail_bytes, {module.constant_int(i16, 2)}, false, "tail.next");
+    builder.create_store(node, tail_next);
+    builder.create_br(join);
+
+    builder.set_insert_point(when_false);
+    auto* head_slot = builder.create_gep(
+        i8, this_bytes, {module.constant_int(i16, 2)}, false, "head.slot");
+    builder.create_store(node, head_slot);
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    auto* tail_store = builder.create_gep(
+        i8, this_bytes, {module.constant_int(i16, 4)}, false, "tail.store");
+    builder.create_store(node, tail_store);
+    auto* count_slot = builder.create_gep(
+        i8, this_bytes, {module.constant_int(i16, 6)}, false, "count.slot");
+    auto* count = builder.create_load(i16, count_slot, false, 0, "count");
+    auto* next = builder.create_add(
+        count, module.constant_int(i16, 1), "next");
+    auto* count_out = builder.create_gep(
+        i8, this_bytes, {module.constant_int(i16, 6)}, false, "count.out");
+    builder.create_store(next, count_out);
+    builder.create_ret();
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    INFO(assembly);
+    const auto then_block =
+        block_text(assembly, ".Ljoin.if.then:", ".Ljoin.if.else:");
+    CHECK(then_block.find("    LD R3, [SP+0]\n    BRA .Ljoin.if.end\n") !=
+          std::string::npos);
+    const auto else_block =
+        block_text(assembly, ".Ljoin.if.else:", ".Ljoin.if.end:");
+    CHECK(else_block.find("    LD R3, [SP+0]\n") == std::string::npos);
+
+    const auto join_at = assembly.find(".Ljoin.if.end:");
+    REQUIRE(join_at != std::string::npos);
+    const auto join_store =
+        assembly.find("    ST [R3+4], R2\n", join_at);
+    REQUIRE(join_store != std::string::npos);
+    const auto join_prefix =
+        assembly.substr(join_at, join_store - join_at);
+    CHECK(join_prefix.find("    LD ") == std::string::npos);
+    const auto tail_region = assembly.substr(join_store);
+    const auto leave_at = tail_region.find("    LEAVE #0\n");
+    REQUIRE(leave_at != std::string::npos);
+    const auto tail_before_leave = tail_region.substr(0, leave_at);
+    CHECK(tail_before_leave.find("    LD R3, [SP+0]\n") == std::string::npos);
+    CHECK(tail_before_leave.find("    LD R2, [SP+") == std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a join load when neither predecessor holds the value") {
+    // Both paths clobber R3 with a heap pointer and both leave `node` in R2.
+    // The join's R2 load goes; its R3 load must stay because no predecessor
+    // establishes R3 on the edge and there is no single missing predecessor to
+    // fix. This is the do-not-delete-without-proof guard.
+    Module module(krc::target::TargetId::Kr216);
+    const auto void_type = module.types().void_type();
+    const auto i16 = module.types().int_type(16);
+    const auto i8 = module.types().int_type(8);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i16);
+    auto* function = module.add_function(
+        "keep", module.types().function_type(
+                    void_type, {word_pointer, word_pointer}),
+        Linkage::External);
+    auto* this_pointer = function->add_parameter(word_pointer, "this");
+    auto* node = function->add_parameter(word_pointer, "node");
+    auto* entry = function->add_block("entry");
+    auto* when_true = function->add_block("if.then");
+    auto* when_false = function->add_block("if.else");
+    auto* join = function->add_block("if.end");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* this_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {this_pointer}, "this.byte");
+    builder.create_br(when_true);
+
+    builder.set_insert_point(when_true);
+    auto* head = builder.create_load(
+        word_pointer,
+        builder.create_gep(i8, this_bytes, {module.constant_int(i16, 2)}, false,
+                           "head.slot"),
+        false, 0, "head");
+    auto* head_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {head}, "head.byte");
+    builder.create_store(
+        node, builder.create_gep(i8, head_bytes,
+                                 {module.constant_int(i16, 2)}, false,
+                                 "head.next"));
+    builder.create_br(join);
+
+    builder.set_insert_point(when_false);
+    auto* tail = builder.create_load(
+        word_pointer,
+        builder.create_gep(i8, this_bytes, {module.constant_int(i16, 4)}, false,
+                           "tail.slot"),
+        false, 0, "tail");
+    auto* tail_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {tail}, "tail.byte");
+    builder.create_store(
+        node, builder.create_gep(i8, tail_bytes,
+                                 {module.constant_int(i16, 2)}, false,
+                                 "tail.next"));
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    builder.create_store(
+        node, builder.create_gep(i8, this_bytes,
+                                 {module.constant_int(i16, 4)}, false,
+                                 "tail.store"));
+    builder.create_ret();
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    INFO(assembly);
+    // The join keeps its R3 load, and no edge got an R3 fixup load.
+    CHECK(assembly.find("    LD R3, [SP+0]\n    BRA .Lkeep.if.end\n") ==
+          std::string::npos);
+    const auto join_at = assembly.find(".Lkeep.if.end:");
+    REQUIRE(join_at != std::string::npos);
+    const auto join_store =
+        assembly.find("    ST [R3+4], R2\n", join_at);
+    REQUIRE(join_store != std::string::npos);
+    const auto join_prefix =
+        assembly.substr(join_at, join_store - join_at);
+    CHECK(join_prefix.find("    LD R3, [SP+0]\n") != std::string::npos);
+    CHECK(join_prefix.find("    LD R2, [SP+") == std::string::npos);
+}
+
+TEST_CASE("kr216 forgets caller-saved register facts across a call") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto void_type = module.types().void_type();
+    const auto i16 = module.types().int_type(16);
+    auto* sink = module.add_function(
+        "sink", module.types().function_type(void_type, {}),
+        Linkage::External);
+    sink->declaration = true;
+    auto* function = module.add_function(
+        "after_call", module.types().function_type(i16, {i16, i16}),
+        Linkage::External);
+    auto* x = function->add_parameter(i16, "x");
+    auto* y = function->add_parameter(i16, "y");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* sum = builder.create_add(x, y, "sum");
+    builder.create_call(sink, {});
+    auto* total = builder.create_add(
+        sum, module.constant_int(i16, 1), "total");
+    builder.create_ret(total);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    INFO(assembly);
+    const auto call = assembly.find("    CALL sink\n");
+    REQUIRE(call != std::string::npos);
+    const auto after_call = assembly.substr(call);
+    // R2 holds `sum` before the call, but the callee owns R2 and may clobber
+    // it, so the sum must be reloaded before the addition.
+    CHECK(after_call.find("    LD R2, [SP+4]\n") != std::string::npos);
+}
+
+TEST_CASE("kr216 places an edge fixup on a fallthrough predecessor") {
+    // Here the taken path already leaves `this` in R3; the fallthrough path
+    // clobbers R3 with the head pointer. The join's R3 load moves to the end of
+    // the fallthrough block instead of the taken block.
+    Module module(krc::target::TargetId::Kr216);
+    const auto void_type = module.types().void_type();
+    const auto i16 = module.types().int_type(16);
+    const auto i8 = module.types().int_type(8);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i16);
+    auto* alloc = module.add_function(
+        "alloc", module.types().function_type(word_pointer, {i16}),
+        Linkage::External);
+    alloc->declaration = true;
+    auto* function = module.add_function(
+        "fall", module.types().function_type(void_type, {word_pointer}),
+        Linkage::External);
+    auto* this_pointer = function->add_parameter(word_pointer, "this");
+    auto* entry = function->add_block("entry");
+    auto* when_true = function->add_block("if.then");
+    auto* when_false = function->add_block("if.else");
+    auto* join = function->add_block("if.end");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* node = builder.create_call(
+        alloc, {module.constant_int(i16, 6)}, word_pointer, "node");
+    auto* this_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {this_pointer}, "this.byte");
+    auto* root = builder.create_load(word_pointer, this_pointer, false, 0, "root");
+    auto* compare = builder.create_icmp(
+        ICmpPredicate::Eq, root, module.constant_null(word_pointer), "cmp");
+    builder.create_cond_br(compare, when_true, when_false);
+
+    builder.set_insert_point(when_true);
+    auto* tail_store = builder.create_gep(
+        i8, this_bytes, {module.constant_int(i16, 4)}, false, "tail.store");
+    builder.create_store(node, tail_store);
+    builder.create_br(join);
+
+    builder.set_insert_point(when_false);
+    auto* head = builder.create_load(
+        word_pointer,
+        builder.create_gep(i8, this_bytes, {module.constant_int(i16, 2)}, false,
+                           "head.slot"),
+        false, 0, "head");
+    auto* head_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {head}, "head.byte");
+    builder.create_store(
+        node, builder.create_gep(i8, head_bytes,
+                                 {module.constant_int(i16, 2)}, false,
+                                 "head.next"));
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    builder.create_store(
+        node, builder.create_gep(i8, this_bytes,
+                                 {module.constant_int(i16, 4)}, false,
+                                 "tail.store.join"));
+    builder.create_ret();
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    INFO(assembly);
+    const auto then_block =
+        block_text(assembly, ".Lfall.if.then:", ".Lfall.if.else:");
+    CHECK(then_block.find("    LD R3, [SP+0]\n    BRA .Lfall.if.end\n") ==
+          std::string::npos);
+    const auto else_block =
+        block_text(assembly, ".Lfall.if.else:", ".Lfall.if.end:");
+    CHECK(count_of(else_block, "    LD R3, [SP+0]\n") == 1u);
+    const auto last_store = else_block.rfind("    ST [R3+2], R2\n");
+    REQUIRE(last_store != std::string::npos);
+    CHECK(else_block.substr(last_store).find("    LD R3, [SP+0]\n") !=
+          std::string::npos);
+
+    const auto join_at = assembly.find(".Lfall.if.end:");
+    REQUIRE(join_at != std::string::npos);
+    const auto join_store =
+        assembly.find("    ST [R3+4], R2\n", join_at);
+    REQUIRE(join_store != std::string::npos);
+    CHECK(assembly.substr(join_at, join_store - join_at).find("    LD ") ==
+          std::string::npos);
+}
+
+TEST_CASE("kr216 does not insert an edge fixup on a conditional predecessor") {
+    // The entry branch reaches the join directly (and also reaches the then
+    // block), so a load inserted at the end of the entry block would run on the
+    // other outgoing edge too. The join must keep both loads.
+    Module module(krc::target::TargetId::Kr216);
+    const auto void_type = module.types().void_type();
+    const auto i16 = module.types().int_type(16);
+    const auto i8 = module.types().int_type(8);
+    const auto byte_pointer = module.types().pointer_type(i8);
+    const auto word_pointer = module.types().pointer_type(i16);
+    auto* alloc = module.add_function(
+        "alloc", module.types().function_type(word_pointer, {i16}),
+        Linkage::External);
+    alloc->declaration = true;
+    auto* function = module.add_function(
+        "cond", module.types().function_type(void_type, {word_pointer}),
+        Linkage::External);
+    auto* this_pointer = function->add_parameter(word_pointer, "this");
+    auto* entry = function->add_block("entry");
+    auto* when_true = function->add_block("if.then");
+    auto* join = function->add_block("if.end");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* node = builder.create_call(
+        alloc, {module.constant_int(i16, 6)}, word_pointer, "node");
+    auto* this_bytes = builder.create(
+        Opcode::BitCast, byte_pointer, {this_pointer}, "this.byte");
+    auto* head = builder.create_load(
+        word_pointer,
+        builder.create_gep(i8, this_bytes, {module.constant_int(i16, 2)}, false,
+                           "head.slot"),
+        false, 0, "head");
+    auto* tail = builder.create_load(
+        word_pointer,
+        builder.create_gep(i8, this_bytes, {module.constant_int(i16, 4)}, false,
+                           "tail.slot"),
+        false, 0, "tail");
+    auto* compare = builder.create_icmp(
+        ICmpPredicate::Eq, head, tail, "cmp");
+    builder.create_cond_br(compare, when_true, join);
+
+    builder.set_insert_point(when_true);
+    builder.create_store(
+        node, builder.create_gep(i8, this_bytes,
+                                 {module.constant_int(i16, 4)}, false,
+                                 "then.store"));
+    builder.create_br(join);
+
+    builder.set_insert_point(join);
+    builder.create_store(
+        node, builder.create_gep(i8, this_bytes,
+                                 {module.constant_int(i16, 4)}, false,
+                                 "join.store"));
+    builder.create_ret();
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    INFO(assembly);
+    CHECK(assembly.find("    LD R3, [SP+0]\n    BRA .Lcond.if.end\n") ==
+          std::string::npos);
+    const auto join_at = assembly.find(".Lcond.if.end:");
+    REQUIRE(join_at != std::string::npos);
+    const auto join_store =
+        assembly.find("    ST [R3+4], R2\n", join_at);
+    REQUIRE(join_store != std::string::npos);
+    const auto join_prefix =
+        assembly.substr(join_at, join_store - join_at);
+    CHECK(join_prefix.find("    LD R3, [SP+0]\n") != std::string::npos);
+    CHECK(join_prefix.find("    LD R2, [SP+2]\n") != std::string::npos);
 }

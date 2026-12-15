@@ -276,6 +276,18 @@ private:
     // The one recorded loop counter this function keeps in a callee-saved
     // register, if it has the shape `allocate_loop_local` proves.
     mutable std::optional<LoopLocal> loop_local_;
+    // One scalar load or store whose address is a chain of single-use constant
+    // GEPs and identity pointer casts folded into a base+displacement access.
+    // `offset` is the 32-bit wrapped byte displacement the GEPs would have added.
+    struct FoldedAccess {
+        const ir::Value* base = nullptr;
+        std::int32_t offset = 0;
+    };
+    // Plans keyed by the Load or Store instruction. `folded_address_instructions_`
+    // names the GEP and BitCast instructions on those chains, which emit no code
+    // and reserve no frame slot of their own.
+    mutable std::unordered_map<const ir::Instruction*, FoldedAccess> folded_accesses_;
+    mutable std::unordered_set<const ir::Instruction*> folded_address_instructions_;
     // Machine instructions recorded while emitting, per function symbol. See
     // `machine_function`.
     mutable std::map<std::string, machine::Function> machine_functions_;
@@ -358,6 +370,19 @@ private:
     // (`keep_cross_block_allocations`). A value that does cross a call is left
     // to `allocate_callee_saved` (R8-R10) and `allocate_loop_local`.
     void compute_allocation(const ir::Function& function) const;
+    // Plans member/field addressing: a scalar Load or Store whose address is a
+    // chain of single-use constant-offset GEPs and identity pointer bitcasts can
+    // consume the base register (or a frame base) directly as `[Rb + disp]`, so
+    // the GEP/bitcast chain emits no code. The plan is only made when every chain
+    // instruction and the access share a block, no other use exists, a register
+    // base is not written between its last chain use and the access, and a
+    // parameter base has no alloca store that could rewrite its ABI home.
+    void plan_folded_addresses(const ir::Function& function) const;
+    // The byte offset of a GetElementPtr whose indices are all constant integers;
+    // nullopt when any index is dynamic or an aggregate index is invalid. The
+    // result is the 32-bit wrapped displacement the GEP's ADD would have used.
+    [[nodiscard]] std::optional<std::int32_t> constant_gep_offset(
+        const ir::Instruction& instruction, std::string& error) const;
     void coalesce_call_arguments(const ir::Function& function) const;
     void allocate_callee_saved(const ir::Function& function) const;
     // E9, the `P` producer: keeps a recorded loop counter in a callee-saved

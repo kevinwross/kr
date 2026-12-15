@@ -890,6 +890,83 @@ int walk(int *values, int index) { return values[index]; }
     CHECK(assembly->find("MUL R1, R1, #4") != std::string::npos);
 }
 
+TEST_CASE("KR32 folds member addressing into base-plus-displacement") {
+    const auto generated = generate(R"SRC(
+struct Pair { int first; int second; };
+struct Node { int value; struct Node *next; };
+int second(struct Pair *pair) { return pair->second; }
+void set_second(struct Pair *pair, int value) { pair->second = value; }
+int next_value(struct Node *node) { return node->next->value; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // `pair->second` and `node->next` fold the constant member offset into the
+    // load/store address; `node->next->value` folds both the 4-byte member
+    // offset and the zero-offset value access, including the identity copy the
+    // zero-offset GEP used to leave behind.
+    CHECK(assembly->find("ADD ") == std::string::npos);
+    CHECK(assembly->find("[R0 + 4]") != std::string::npos);
+    CHECK(assembly->find("MOV R13, R12") == std::string::npos);
+    CHECK(assembly->find("MOV R12, R13") == std::string::npos);
+}
+
+TEST_CASE("KR32 folds a nested member offset into one displacement") {
+    const auto generated = generate(R"SRC(
+struct Pair { int first; int second; };
+struct Outer { int head; struct Pair inner; int tail; };
+int inner_second(struct Outer *outer) { return outer->inner.second; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // `inner` starts at 4 and its `second` field at 4 more, so the two GEPs
+    // collapse to one 8-byte displacement and no address arithmetic remains.
+    CHECK(assembly->find("ADD ") == std::string::npos);
+    CHECK(assembly->find(" + 8]") != std::string::npos);
+}
+
+TEST_CASE("KR32 leaves a member address materialised when it escapes") {
+    const auto generated = generate(R"SRC(
+struct Pair { int first; int second; };
+int *second_address(struct Pair *pair) { return &pair->second; }
+)SRC");
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE(assembly);
+    CHECK(assembly_error.empty());
+
+    // The address is returned, not consumed by a load or store, so the GEP must
+    // still build `pair + 4` in a register.
+    CHECK(assembly->find("ADD ") != std::string::npos);
+    CHECK(assembly->find(" + 4]") == std::string::npos);
+}
+
 TEST_CASE("KR32 backend compares a pointer against null with an inline zero") {
     const auto generated = generate(R"SRC(
 int missing(int *pointer) { return pointer == 0; }

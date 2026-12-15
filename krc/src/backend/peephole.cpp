@@ -1341,7 +1341,24 @@ std::string fold_address_arithmetic(std::string_view assembly) {
             if (mention_count(candidate, destination) == 0) {
                 continue;
             }
-            dead = writes(candidate, destination);
+            if (writes(candidate, destination)) {
+                // An instruction that also reads the destination (a
+                // read-modify-write ALU op, a write-back load whose address names
+                // it, or a unary NEG/NOT) still needs the value the MOV/ADD
+                // produced. Treating the destination as dead there rewrote the
+                // access to the MOV's source and deleted the MOV, leaving the
+                // read-modify-write on a stale register. POP is the one
+                // no-comma writer that replaces the register without reading it.
+                const auto candidate_comma = candidate.find(',');
+                const bool reads_destination =
+                    candidate_comma == std::string_view::npos
+                        ? next_mnemonic != "POP"
+                        : mention_count(candidate.substr(candidate_comma + 1),
+                                        destination) != 0;
+                dead = !reads_destination;
+            } else {
+                dead = false;
+            }
             break;
         }
         if (!dead) {

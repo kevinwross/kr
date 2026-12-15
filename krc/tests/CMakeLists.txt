@@ -10999,3 +10999,60 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DEXPECT_EXIT=42
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()
+
+# Members.cpp review #2: KR32 member addressing. Constant-offset and zero-offset
+# member GEPs fold into [Rb+disp] for loads and stores instead of materialising
+# ADD addresses; the fixture exits 42 at O0, O1 and O2.
+foreach(member_level IN ITEMS o2 o1 o0)
+    if(member_level STREQUAL "o2")
+        set(member_suffix "")
+        set(member_flag "-O2")
+    elseif(member_level STREQUAL "o1")
+        set(member_suffix "_o1")
+        set(member_flag "-O1")
+    else()
+        set(member_suffix "_o0")
+        set(member_flag "-O0")
+    endif()
+    add_test(NAME krc_link_kr32_member_offsets${member_suffix}
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr32_member_offsets.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DLEVEL=${member_flag}
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_member_offsets${member_suffix}_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+        add_test(NAME krc_run_kr32_member_offsets${member_suffix}
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_member_offsets${member_suffix}_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_member_offsets${member_suffix} PROPERTIES
+            DEPENDS krc_link_kr32_member_offsets${member_suffix})
+    endif()
+endforeach()
+
+# Members.cpp review #4/#5: the full members example under KR232 exercises the
+# folded member addresses, pointer-home coalescing and the new block layout; its
+# transcript is checked alongside exit 0.
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
+    add_test(NAME krc_run_kr232_members
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${PROJECT_SOURCE_DIR}/examples/members.cpp
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_members
+                -DEXPECT_EXIT=0
+                -DEXPECT_TRANSCRIPT=List contents: 10 20 30
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()

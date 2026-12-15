@@ -530,6 +530,69 @@ reports one `Core 0` context (`KD/adapters/kr32/kr32_adapter.cpp:150-159`) and
 (`KD/src/core/session.cpp:307-318`). Nothing a backend emits affects the context
 list; it affects only names, lines, variables and stacks inside it.
 
+### 3.7 Disassembly comments
+
+The dim `;` comment on a disassembly row is `instruction_comment()` in
+`KD/src/core/disassembly.cpp`, resolved from the payload and the adapter's
+structured operands (`InstructionView`):
+
+1. a branch or call target / absolute address names a function or global
+   (`; malloc`, `; frame_buffer`, `; main+0x20`);
+2. an adapter-resolved member expression (`; this->tail_`, `; node->value`,
+   `; this->tail_->next`);
+3. a direct frame-slot operand names a local or parameter of the current
+   function (`; this`, `; node`, `; value`).
+
+**Function ownership.** The instruction and its target both resolve through
+`detail::find_function()`, the innermost range containing the address, not the
+first range in payload order. This matters because a KR32 payload can carry one
+`F` range whose begin is a weak runtime stub and whose end belongs to the strong
+C-library definition (`__krc_eh_terminate` and `__krc_run_atexit` are the known
+cases); that range spans every user function between the two. A target inside
+such an overlapping range is ambiguous unless it is the recorded range start, so
+`target_comment()` leaves it unlabelled rather than reporting a runtime name with
+a large offset. The underlying producer/linker defect is a separate producer
+issue: the strong definition's true start is where its source line begins, not
+where the weak stub begins.
+
+**Frame slots.** A variable is named only when exactly one non-empty name owns
+the operand's `FrameOffset` in the current function's identity and its home slot
+is not `VariableSlotUnusable`. Two different names on one slot, an interior
+offset with no record, an unknown function, or a slot outside every function
+stay empty. The KR216 adapter maps its `SP`-relative operands to the same
+frame-relative offsets before publishing them, so the same resolver names them.
+
+**KR32 member fields.** The object code has no source type, so the KR32 adapter
+recovers provenance from the payload and the function's instruction stream before
+calling `member_access()` (`KD/include/krdbg/disassembly.h`):
+
+- A frame load from a slot whose declared type is a pointer to a struct/class
+  names the pointer (`this`, `node`, `created`); a `STORE` of a register into
+  such a slot teaches copies of that value the same identity.
+- A constant displacement on a pointer register (`[R8+8]`, `[R8+12]`) resolves
+  through the type's member table to `this->tail_`, `this->count_`, and so on.
+  A member address formed with `ADD`/`LEA` and dereferenced
+  (`ADD R14, R13, #4; STORE [R14], R15`) is followed through the address
+  register to produce `node->prev`, `this->head_`.
+- A load of a pointer-typed member keeps the loaded expression, so a following
+  constant access forms a chain (`this->tail_->next`, `this->node_->value`).
+- A direct frame store whose slot holds a pointer or address keeps that
+  provenance for the rest of the basic block, which names store-through-spill
+  shapes such as `created->prev`; an indirect store, a call or a block boundary
+  discards those temporaries.
+- Inherited members flattened by the producer as `base.tail_` render as the
+  source-level `tail_` (`this->tail_`).
+- A `LEA` of a frame aggregate yields its address, so a constant access through
+  it renders `point.x`/`point.y` while the `LEA` row itself keeps the frame
+  variable's name (`point`).
+
+Ambiguous and unknown accesses stay undecorated: a base register whose type is
+not known, a pointer to a non-aggregate type, an offset with no member or with
+two different member names (a union), an indirect branch, a disagreement at a
+control-flow join, and a load through a vtable pointer (`this->vptr` followed by
+an offset) all produce an empty comment. KR216 and KR232 do not populate the
+member field; their frame-slot and target labels use the same resolver.
+
 ## 4. What krdbg ignores or tolerates missing
 
 Verified against `KD/src/kdbg/kdbg.cpp:62-218` and by loading hand-built payloads

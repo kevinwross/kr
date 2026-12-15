@@ -100,6 +100,14 @@ bool is_call_like(const ir::Instruction& instruction) {
            instruction.opcode == ir::Opcode::SRem;
 }
 
+// The GPRs a folded address may name directly as its base: the three
+// callee-saved allocator homes and the four caller-saved homes. R0/R1/R2 are
+// lowering scratch, R4/R5 carry aggregates and indirect-call targets, and R7/R11
+// are the frame and thread pointers, so none of those is a stable address base.
+bool is_address_base_register(std::uint32_t reg) {
+    return (reg >= 8 && reg <= 10) || (reg >= 12 && reg <= 15);
+}
+
 // A value the KR32 emitter can hold in an R12-R15 home: a word integer or
 // pointer produced by an instruction. Alloca values are frame addresses, Phi
 // values are written on edges, and wide, floating and aggregate values travel
@@ -780,6 +788,70 @@ bool Kr32Backend::is_memory_class_return(ir::TypePtr type) const {
     return error.empty() && size > 8;
 }
 
+std::optional<std::int32_t> Kr32Backend::constant_gep_offset(
+    const ir::Instruction& instruction, std::string& error) const {
+    if (instruction.operands.empty() || !instruction.source_type) {
+        return std::nullopt;
+    }
+    ir::TypePtr current = instruction.source_type;
+    std::uint64_t pending = 0;
+    for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
+        std::uint64_t stride = 1;
+        if (current && (current->kind == ir::TypeKind::Struct ||
+                        current->kind == ir::TypeKind::Union) &&
+            index > 1) {
+            const auto* constant =
+                dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
+            if (!constant || constant->value < 0 ||
+                static_cast<std::size_t>(constant->value) >= current->fields.size()) {
+                error = "invalid aggregate member index";
+                return std::nullopt;
+            }
+            std::uint64_t offset = 0;
+            if (current->kind == ir::TypeKind::Struct) {
+                for (std::int64_t field = 0; field < constant->value; ++field) {
+                    const auto field_alignment = align_of(
+                        current->fields[static_cast<std::size_t>(field)]);
+                    offset = (offset + field_alignment - 1) / field_alignment *
+                             field_alignment;
+                    offset += size_of(current->fields[static_cast<std::size_t>(field)],
+                                      error);
+                }
+                const auto field_alignment = align_of(
+                    current->fields[static_cast<std::size_t>(constant->value)]);
+                offset = (offset + field_alignment - 1) / field_alignment * field_alignment;
+            }
+            if (!error.empty()) {
+                return std::nullopt;
+            }
+            current = current->fields[static_cast<std::size_t>(constant->value)];
+            pending += offset;
+            continue;
+        }
+        if (index == 1) {
+            stride = size_of(current, error);
+        } else if (current && current->kind == ir::TypeKind::Array) {
+            current = current->element;
+            stride = size_of(current, error);
+        } else if (current && current->kind == ir::TypeKind::Pointer) {
+            current = current->element;
+            stride = size_of(current, error);
+        }
+        if (!error.empty()) {
+            return std::nullopt;
+        }
+        const auto* constant =
+            dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
+        if (!constant) {
+            // A dynamic index is not a constant displacement; the emitter's
+            // general GEP path owns it.
+            return std::nullopt;
+        }
+        pending += static_cast<std::uint64_t>(constant->value) * stride;
+    }
+    return static_cast<std::int32_t>(static_cast<std::uint32_t>(pending));
+}
+
 std::string Kr32Backend::block_label(const ir::Function& function,
                                      const ir::BasicBlock& block) const {
     return ".L" + function.name + "." + block.name;
@@ -1131,11 +1203,14 @@ Kr32Backend::FrameLayout Kr32Backend::layout_function(const ir::Function& functi
             }
             // A value the allocator keeps in a register never touches its slot:
             // `load_value` and `store_value` both take the register path for it.
-            // Not reserving one is the cheapest frame-byte saving available, and
-            // it needs no liveness argument of its own — the allocator already
-            // made that decision.
+            // A GEP or bitcast whose address chain folded into a base+displacement
+            // access likewise emits no code and needs no slot. Not reserving one
+            // is the cheapest frame-byte saving available, and it needs no
+            // liveness argument of its own — the allocator or the address plan
+            // already made that decision.
             if (allocated_registers_.find(instruction.get()) !=
-                allocated_registers_.end()) {
+                    allocated_registers_.end() ||
+                folded_address_instructions_.count(instruction.get()) != 0) {
                 continue;
             }
             const auto alignment = static_cast<std::uint32_t>(align_of(instruction->type));
@@ -2772,6 +2847,12 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
                 layout.coalesced_stores.count(instruction.get()) != 0) {
                 continue;
             }
+            // A GEP or identity pointer cast whose only use is a folded
+            // base+displacement access emits no code of its own: the access names
+            // the base register (or frame object) directly.
+            if (folded_address_instructions_.count(instruction.get()) != 0) {
+                continue;
+            }
             // A read this loop keeps in its pinned register has no code of its
             // own: every use reads the register, so the frame load disappears.
             if (loop_local_ && loop_local_->loads.count(instruction.get()) != 0) {
@@ -2989,6 +3070,8 @@ void Kr32Backend::compute_allocation(const ir::Function& function) const {
     allocated_registers_.clear();
     callee_saved_.clear();
     loop_local_.reset();
+    folded_accesses_.clear();
+    folded_address_instructions_.clear();
     if (!optimizes(level_)) {
         return;
     }
@@ -3067,6 +3150,396 @@ void Kr32Backend::compute_allocation(const ir::Function& function) const {
     coalesce_call_arguments(function);
     allocate_callee_saved(function);
     allocate_loop_local(function);
+    plan_folded_addresses(function);
+}
+
+void Kr32Backend::plan_folded_addresses(const ir::Function& function) const {
+    folded_accesses_.clear();
+    folded_address_instructions_.clear();
+    if (!optimizes(level_) || function.blocks.empty()) {
+        return;
+    }
+    struct Site {
+        const ir::BasicBlock* block = nullptr;
+        std::size_t index = 0;
+    };
+    std::unordered_map<const ir::Instruction*, Site> site;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (std::size_t index = 0; index < block->instructions.size(); ++index) {
+            const auto& instruction = block->instructions[index];
+            if (instruction) {
+                site.emplace(instruction.get(), Site{block.get(), index});
+            }
+        }
+    }
+    std::unordered_map<const ir::Value*, std::size_t> use_count;
+    std::unordered_map<const ir::Value*, std::vector<const ir::Instruction*>> users;
+    const auto add_use = [&](const ir::Value* value, const ir::Instruction* user) {
+        if (value == nullptr) {
+            return;
+        }
+        ++use_count[value];
+        users[value].push_back(user);
+    };
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            for (const auto* operand : instruction->operands) {
+                add_use(operand, instruction.get());
+            }
+            for (const auto& incoming : instruction->incoming) {
+                add_use(incoming.first, instruction.get());
+            }
+        }
+    }
+    // A parameter SSA value normally lives at its ABI home, written once by the
+    // prologue. A parameter alloca that stores another value can alias that home
+    // (`parameter_alloca_aliases`), so only a parameter with no such store is
+    // safe to read from its home at a later access rather than where the GEP
+    // stood.
+    std::unordered_set<const ir::Value*> stable_parameters;
+    for (const auto& parameter : function.parameters) {
+        if (parameter == nullptr ||
+            (function.type != nullptr && function.type->variadic)) {
+            continue;
+        }
+        const std::string home_name = parameter->name + ".addr";
+        bool stable = true;
+        for (const auto& block : function.blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                if (instruction == nullptr || instruction->opcode != ir::Opcode::Store ||
+                    instruction->operands.size() < 2) {
+                    continue;
+                }
+                const auto* address =
+                    dynamic_cast<const ir::Instruction*>(instruction->operands[1]);
+                if (address != nullptr && address->opcode == ir::Opcode::Alloca &&
+                    address->name == home_name &&
+                    instruction->operands[0] != parameter.get()) {
+                    stable = false;
+                }
+            }
+        }
+        if (stable) {
+            stable_parameters.insert(parameter.get());
+        }
+    }
+    const auto is_scalar_load = [](const ir::Instruction& instruction) {
+        if (instruction.opcode != ir::Opcode::Load || instruction.operands.empty()) {
+            return false;
+        }
+        return instruction.type && !is_wide(instruction.type) &&
+               !ir::is_float(instruction.type) &&
+               instruction.type->kind != ir::TypeKind::Struct;
+    };
+    const auto is_scalar_store = [](const ir::Instruction& instruction) {
+        if (instruction.opcode != ir::Opcode::Store || instruction.operands.size() < 2) {
+            return false;
+        }
+        const auto* value = instruction.operands[0];
+        return value != nullptr && value->type != nullptr &&
+               !is_wide(value->type) && !ir::is_float(value->type) &&
+               value->type->kind != ir::TypeKind::Struct;
+    };
+    const auto instruction_writes_register =
+        [&](const ir::Instruction& other, std::uint32_t reg,
+            const std::unordered_set<const ir::Instruction*>& skipped) {
+            if (skipped.count(&other) != 0 ||
+                folded_address_instructions_.count(&other) != 0) {
+                return false;
+            }
+            if (is_call_like(other) && reg >= 12 && reg <= 15) {
+                return true;
+            }
+            const auto allocated = allocated_registers_.find(&other);
+            return allocated != allocated_registers_.end() && allocated->second == reg;
+        };
+
+    // Phase one: single-use chains of constant GEPs and identity pointer casts.
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            const ir::Instruction& access = *instruction;
+            const bool load = is_scalar_load(access);
+            const bool store = !load && is_scalar_store(access);
+            if (!load && !store) {
+                continue;
+            }
+            const auto access_site = site.find(&access);
+            if (access_site == site.end() || access_site->second.block != block.get()) {
+                continue;
+            }
+            const ir::Value* address = load ? access.operands[0] : access.operands[1];
+            if (address == nullptr) {
+                continue;
+            }
+            std::vector<const ir::Instruction*> chain;
+            const ir::Value* value = address;
+            const ir::Instruction* consumer = &access;
+            std::int32_t offset = 0;
+            while (const auto* candidate = dynamic_cast<const ir::Instruction*>(value)) {
+                if (candidate->opcode == ir::Opcode::GetElementPtr) {
+                    if (use_count[candidate] != 1 || users[candidate].empty() ||
+                        users[candidate].front() != consumer) {
+                        break;
+                    }
+                    std::string offset_error;
+                    const auto gep_offset = constant_gep_offset(*candidate, offset_error);
+                    if (!gep_offset) {
+                        break;
+                    }
+                    offset = static_cast<std::int32_t>(
+                        static_cast<std::uint32_t>(offset) +
+                        static_cast<std::uint32_t>(*gep_offset));
+                    chain.push_back(candidate);
+                    value = candidate->operands[0];
+                    consumer = candidate;
+                    continue;
+                }
+                if (candidate->opcode == ir::Opcode::BitCast &&
+                    candidate->operands.size() == 1 && candidate->type != nullptr &&
+                    candidate->type->kind == ir::TypeKind::Pointer &&
+                    candidate->operands[0] != nullptr &&
+                    candidate->operands[0]->type != nullptr &&
+                    candidate->operands[0]->type->kind == ir::TypeKind::Pointer) {
+                    if (use_count[candidate] != 1 || users[candidate].empty() ||
+                        users[candidate].front() != consumer) {
+                        break;
+                    }
+                    chain.push_back(candidate);
+                    value = candidate->operands[0];
+                    consumer = candidate;
+                    continue;
+                }
+                break;
+            }
+            if (chain.empty()) {
+                continue;
+            }
+            bool same_block = true;
+            for (const auto* member : chain) {
+                const auto found = site.find(member);
+                if (found == site.end() || found->second.block != block.get() ||
+                    found->second.index >= access_site->second.index) {
+                    same_block = false;
+                    break;
+                }
+            }
+            if (!same_block) {
+                continue;
+            }
+            const auto* base_instruction = dynamic_cast<const ir::Instruction*>(value);
+            bool base_ok = true;
+            std::optional<std::uint32_t> base_register;
+            if (base_instruction != nullptr && base_instruction->opcode == ir::Opcode::Alloca) {
+                // The address is a constant frame object plus the accumulated
+                // displacement; the access can name [R7 + d] directly.
+            } else if (base_instruction != nullptr) {
+                if (folded_address_instructions_.count(base_instruction) != 0) {
+                    base_ok = false;
+                } else if (const auto allocated = allocated_registers_.find(base_instruction);
+                           allocated != allocated_registers_.end()) {
+                    if (!is_address_base_register(allocated->second)) {
+                        base_ok = false;
+                    } else {
+                        base_register = allocated->second;
+                    }
+                }
+                // A non-allocated instruction keeps its own frame slot, whose SSA
+                // value is stable after its definition; it can be loaded into a
+                // scratch register at the access.
+            } else if (value != nullptr && value->kind == ir::ValueKind::Parameter) {
+                // The home is written only by the prologue for a parameter with no
+                // reassigning alloca store, so reading it at the access names the
+                // same pointer the GEP read.
+                if (stable_parameters.count(value) == 0) {
+                    base_ok = false;
+                }
+            } else if (value == nullptr ||
+                       (value->kind != ir::ValueKind::Global &&
+                        value->kind != ir::ValueKind::Function &&
+                        value->kind != ir::ValueKind::ConstantInt &&
+                        value->kind != ir::ValueKind::ConstantNull &&
+                        value->kind != ir::ValueKind::ConstantUndef)) {
+                base_ok = false;
+            }
+            if (!base_ok) {
+                continue;
+            }
+            if (base_register) {
+                const auto base_use = site.find(chain.back());
+                if (base_use == site.end()) {
+                    continue;
+                }
+                std::unordered_set<const ir::Instruction*> chain_set(chain.begin(),
+                                                                     chain.end());
+                bool clobbered = false;
+                for (std::size_t between = base_use->second.index + 1;
+                     between < access_site->second.index; ++between) {
+                    const auto& other = block->instructions[between];
+                    if (other && instruction_writes_register(*other, *base_register,
+                                                             chain_set)) {
+                        clobbered = true;
+                        break;
+                    }
+                }
+                if (clobbered) {
+                    continue;
+                }
+            }
+            for (const auto* member : chain) {
+                folded_address_instructions_.insert(member);
+            }
+            folded_accesses_.emplace(&access, FoldedAccess{value, offset});
+        }
+    }
+
+    // Phase two: an identity pointer BitCast shared by several folded chains is
+    // itself only a copy of its source. When every remaining use is such a folded
+    // chain, the source is already a register home or an alloca, and that source
+    // survives to every affected access, the copy can go too. This removes the
+    // MOV pair a shared `%member.byte = bitcast %node to i8` otherwise leaves.
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (const auto& block : function.blocks) {
+            if (!block) {
+                continue;
+            }
+            for (const auto& instruction : block->instructions) {
+                const auto* bitcast = instruction.get();
+                if (bitcast == nullptr || bitcast->opcode != ir::Opcode::BitCast ||
+                    bitcast->operands.size() != 1 || bitcast->type == nullptr ||
+                    bitcast->type->kind != ir::TypeKind::Pointer ||
+                    bitcast->operands[0] == nullptr ||
+                    bitcast->operands[0]->type == nullptr ||
+                    bitcast->operands[0]->type->kind != ir::TypeKind::Pointer ||
+                    folded_address_instructions_.count(bitcast) != 0) {
+                    continue;
+                }
+                const auto bitcast_allocated = allocated_registers_.find(bitcast);
+                if (bitcast_allocated != allocated_registers_.end() &&
+                    bitcast_allocated->second >= 8 && bitcast_allocated->second <= 10) {
+                    // The bitcast carries a callee-saved home; folding it would
+                    // leave the prologue save/restore pair with nothing to keep.
+                    continue;
+                }
+                const auto found_users = users.find(bitcast);
+                if (found_users == users.end() || found_users->second.empty()) {
+                    continue;
+                }
+                bool all_folded = true;
+                for (const auto* user : found_users->second) {
+                    if (folded_address_instructions_.count(user) == 0 ||
+                        user->operands.empty() || user->operands[0] != bitcast) {
+                        all_folded = false;
+                        break;
+                    }
+                }
+                if (!all_folded) {
+                    continue;
+                }
+                const auto* source = bitcast->operands[0];
+                const auto* source_instruction = dynamic_cast<const ir::Instruction*>(source);
+                std::optional<std::uint32_t> source_register;
+                if (source_instruction != nullptr &&
+                    source_instruction->opcode == ir::Opcode::Alloca) {
+                    // A frame object base is directly addressable.
+                } else if (source_instruction != nullptr) {
+                    if (folded_address_instructions_.count(source_instruction) != 0) {
+                        continue;
+                    }
+                    const auto allocated = allocated_registers_.find(source_instruction);
+                    if (allocated == allocated_registers_.end() ||
+                        !is_address_base_register(allocated->second)) {
+                        continue;
+                    }
+                    source_register = allocated->second;
+                } else {
+                    continue;
+                }
+                const auto bitcast_site = site.find(bitcast);
+                if (bitcast_site == site.end()) {
+                    continue;
+                }
+                const auto* bitcast_block = bitcast_site->second.block;
+                std::vector<const ir::Instruction*> affected;
+                for (const auto& entry : folded_accesses_) {
+                    if (entry.second.base == bitcast) {
+                        affected.push_back(entry.first);
+                    }
+                }
+                if (affected.empty()) {
+                    continue;
+                }
+                bool usable = true;
+                for (const auto* access : affected) {
+                    const auto access_site = site.find(access);
+                    if (access_site == site.end() ||
+                        access_site->second.block != bitcast_block ||
+                        access_site->second.index <= bitcast_site->second.index) {
+                        usable = false;
+                        break;
+                    }
+                }
+                if (!usable) {
+                    continue;
+                }
+                if (source_register) {
+                    bool clobbered = false;
+                    for (const auto* access : affected) {
+                        const auto access_site = site.find(access);
+                        for (std::size_t between = bitcast_site->second.index + 1;
+                             between < access_site->second.index; ++between) {
+                            const auto& other = bitcast_block->instructions[between];
+                            if (!other ||
+                                folded_address_instructions_.count(other.get()) != 0) {
+                                continue;
+                            }
+                            if (is_call_like(*other) && *source_register >= 12 &&
+                                *source_register <= 15) {
+                                clobbered = true;
+                                break;
+                            }
+                            const auto allocated = allocated_registers_.find(other.get());
+                            if (allocated != allocated_registers_.end() &&
+                                allocated->second == *source_register) {
+                                clobbered = true;
+                                break;
+                            }
+                        }
+                        if (clobbered) {
+                            break;
+                        }
+                    }
+                    if (clobbered) {
+                        continue;
+                    }
+                }
+                folded_address_instructions_.insert(bitcast);
+                for (const auto* access : affected) {
+                    folded_accesses_[access].base = source;
+                }
+                changed = true;
+            }
+        }
+    }
 }
 
 void Kr32Backend::allocate_callee_saved(const ir::Function& function) const {
@@ -4944,6 +5417,58 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         const bool scalar_result =
             !is_wide(instruction.type) && !ir::is_float(instruction.type) &&
             !(instruction.type && instruction.type->kind == ir::TypeKind::Struct);
+        if (scalar_result) {
+            if (const auto plan = folded_accesses_.find(&instruction);
+                plan != folded_accesses_.end()) {
+                const ir::Value* base = plan->second.base;
+                const std::int32_t offset = plan->second.offset;
+                const auto* base_instruction =
+                    dynamic_cast<const ir::Instruction*>(base);
+                const auto address_for = [&](std::string_view reg) {
+                    const std::string name(reg);
+                    if (offset == 0) {
+                        return machine::Operand::bare_address(name);
+                    }
+                    return machine::Operand::address(name, offset);
+                };
+                if (base_instruction != nullptr &&
+                    base_instruction->opcode == ir::Opcode::Alloca) {
+                    const auto object = layout.alloca_offsets.find(base_instruction);
+                    if (object == layout.alloca_offsets.end()) {
+                        out += "        HALT ; folded address base has no frame slot\n";
+                        break;
+                    }
+                    const auto combined = static_cast<std::int32_t>(
+                        static_cast<std::uint32_t>(object->second) +
+                        static_cast<std::uint32_t>(offset));
+                    const auto destination = result_register(instruction);
+                    emit_load_opcode(out, load_opcode(instruction.type),
+                                     register_from_name(destination),
+                                     machine::Operand::frame_offset(combined));
+                    store_value(out, function, layout, instruction, destination);
+                    break;
+                }
+                if (base_instruction != nullptr) {
+                    const auto allocated = allocated_registers_.find(base_instruction);
+                    if (allocated != allocated_registers_.end() &&
+                        is_address_base_register(allocated->second)) {
+                        const auto destination = result_register(instruction);
+                        emit_load_opcode(out, load_opcode(instruction.type),
+                                         register_from_name(destination),
+                                         address_for(register_name(allocated->second)));
+                        store_value(out, function, layout, instruction, destination);
+                        break;
+                    }
+                }
+                const auto destination = result_register(instruction);
+                const std::string scratch = destination == "R0" ? "R1" : "R0";
+                load_value(out, function, layout, base, scratch);
+                emit_load_opcode(out, load_opcode(instruction.type),
+                                 register_from_name(destination), address_for(scratch));
+                store_value(out, function, layout, instruction, destination);
+                break;
+            }
+        }
         if (const auto object = frame_object(instruction.operands[0]);
             object && scalar_result) {
             const auto destination = result_register(instruction);
@@ -4994,6 +5519,53 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
         break;
     }
     case ir::Opcode::Store:
+        if (const auto plan = folded_accesses_.find(&instruction);
+            plan != folded_accesses_.end()) {
+            const ir::Value* base = plan->second.base;
+            const std::int32_t offset = plan->second.offset;
+            const auto* base_instruction =
+                dynamic_cast<const ir::Instruction*>(base);
+            const auto address_for = [&](std::string_view reg) {
+                const std::string name(reg);
+                if (offset == 0) {
+                    return machine::Operand::bare_address(name);
+                }
+                return machine::Operand::address(name, offset);
+            };
+            const auto mnemonic = store_opcode(instruction.operands[0]->type);
+            if (base_instruction != nullptr &&
+                base_instruction->opcode == ir::Opcode::Alloca) {
+                const auto object = layout.alloca_offsets.find(base_instruction);
+                if (object == layout.alloca_offsets.end()) {
+                    out += "        HALT ; folded address base has no frame slot\n";
+                    break;
+                }
+                const auto combined = static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(object->second) +
+                    static_cast<std::uint32_t>(offset));
+                load_value(out, function, layout, instruction.operands[0], "R0");
+                emit_store_opcode(out, mnemonic,
+                                  machine::Operand::frame_offset(combined),
+                                  machine::Operand::physical(0));
+                break;
+            }
+            if (base_instruction != nullptr) {
+                const auto allocated = allocated_registers_.find(base_instruction);
+                if (allocated != allocated_registers_.end() &&
+                    is_address_base_register(allocated->second)) {
+                    load_value(out, function, layout, instruction.operands[0], "R0");
+                    emit_store_opcode(out, mnemonic,
+                                      address_for(register_name(allocated->second)),
+                                      machine::Operand::physical(0));
+                    break;
+                }
+            }
+            load_value(out, function, layout, instruction.operands[0], "R0");
+            load_value(out, function, layout, base, "R1");
+            emit_store_opcode(out, mnemonic, address_for("R1"),
+                              machine::Operand::physical(0));
+            break;
+        }
         if (ir::is_float(instruction.operands[0]->type)) {
             load_fp(out, function, layout, instruction.operands[0], "F0");
             load_value(out, function, layout, instruction.operands[1], "R1");

@@ -1,6 +1,7 @@
 #include "kr32_adapter.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <deque>
@@ -11,9 +12,11 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "krdbg/disassembly.h"
 #include "krdbg/guest_display.h"
 #include "krdbg/kdbg.h"
 #include "kr32/container/container.h"
@@ -248,6 +251,712 @@ void append_image_spans(std::vector<MemorySpan>& spans,
         span.used_known = true;
         spans.push_back(std::move(span));
     }
+}
+
+// ---- Member-field decoration -------------------------------------------------
+//
+// A KR32 instruction reaches a struct field either through a constant
+// displacement on a pointer register (`LOAD R0, [R8 + 8]`) or through an address
+// register formed by ADD/LEA (`ADD R15, R8, #8; LOAD R15, [R15]`). The object
+// code carries no source type, so provenance comes from the debug payload: a
+// frame slot names a pointer or aggregate variable, and a constant displacement
+// selects a member of the type that variable names. A value loaded from a
+// pointer-typed member or computed from a pointer keeps its expression, which
+// lets chains such as `this->tail_->next` resolve.
+//
+// The analysis is deliberately conservative: an unknown register, a base type
+// without members, an ambiguous offset, an indirect branch or a disagreement at
+// a control-flow join leaves the access undecorated.
+
+struct MemberProvenance {
+    enum class Kind { Unknown, Pointer, MemberAddress, FrameAddress };
+    Kind kind = Kind::Unknown;
+    // Pointer: the aggregate the value points at. Address kinds: the type of the
+    // object whose address the register holds.
+    TypeId type = kInvalidType;
+    std::string expression;       // "this", "node", "this->tail_"
+    // FrameAddress only: the frame slot the address names.
+    std::int64_t frame_offset = 0;
+};
+
+bool same_member_provenance(const MemberProvenance& left,
+                            const MemberProvenance& right) {
+    return left.kind == right.kind && left.type == right.type &&
+           left.expression == right.expression &&
+           left.frame_offset == right.frame_offset;
+}
+
+MemberProvenance make_member_pointer(std::string expression, TypeId pointee) {
+    MemberProvenance provenance;
+    provenance.kind = MemberProvenance::Kind::Pointer;
+    provenance.type = pointee;
+    provenance.expression = std::move(expression);
+    return provenance;
+}
+
+MemberProvenance make_member_address(MemberProvenance::Kind kind,
+                                     std::string expression, TypeId type,
+                                     std::int64_t frame_offset = 0) {
+    MemberProvenance provenance;
+    provenance.kind = kind;
+    provenance.type = type;
+    provenance.expression = std::move(expression);
+    provenance.frame_offset = frame_offset;
+    return provenance;
+}
+
+using MemberRegisters =
+    std::array<MemberProvenance, kr32::isa::kRegisterCount>;
+
+struct MemberState {
+    MemberRegisters registers{};
+    // Registers in one group hold the same value; a frame store that names the
+    // value's type reaches every copy. Groups are per basic block so a merge
+    // never aliases registers from different paths.
+    std::array<int, kr32::isa::kRegisterCount> groups{};
+    int next_group = static_cast<int>(kr32::isa::kRegisterCount);
+    // Frame-slot provenance for compiler temporaries that hold an address, such
+    // as the spill of `&node->prev` before a store. Cleared at block boundaries
+    // and whenever a store/call could alias the frame, so a slot is only used
+    // when its most recent writer in this block is known.
+    std::unordered_map<std::int64_t, MemberProvenance> slots;
+
+    MemberState() {
+        for (std::size_t index = 0; index < groups.size(); ++index) {
+            groups[index] = static_cast<int>(index);
+        }
+    }
+};
+
+MemberState member_state_from(const MemberRegisters& registers) {
+    MemberState state;
+    state.registers = registers;
+    return state;
+}
+
+bool same_member_registers(const MemberRegisters& left,
+                           const MemberRegisters& right) {
+    for (std::size_t index = 0; index < left.size(); ++index) {
+        if (!same_member_provenance(left[index], right[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+MemberRegisters meet_member_registers(const MemberRegisters& left,
+                                      const MemberRegisters& right) {
+    MemberRegisters merged;
+    for (std::size_t index = 0; index < merged.size(); ++index) {
+        merged[index] = same_member_provenance(left[index], right[index])
+                            ? left[index]
+                            : MemberProvenance{};
+    }
+    return merged;
+}
+
+const TypeInfo* member_type_info(const DebugInfo& info, TypeId type) {
+    return type < info.types.size() ? &info.types[type] : nullptr;
+}
+
+bool member_is_aggregate(const DebugInfo& info, TypeId type) {
+    const TypeInfo* definition = member_type_info(info, type);
+    return definition != nullptr &&
+           (definition->kind == TypeKind::Struct ||
+            definition->kind == TypeKind::Union);
+}
+
+// The aggregate a pointer type points at, or kInvalidType for a non-pointer or
+// a pointer to something without members.
+TypeId member_aggregate_pointee(const DebugInfo& info, TypeId pointer_type) {
+    const TypeInfo* pointer = member_type_info(info, pointer_type);
+    if (pointer == nullptr || pointer->kind != TypeKind::Pointer) {
+        return kInvalidType;
+    }
+    return member_is_aggregate(info, pointer->element) ? pointer->element
+                                                       : kInvalidType;
+}
+
+MemberProvenance member_loaded_pointer(const DebugInfo& info,
+                                       const std::string& expression,
+                                       TypeId stored_type) {
+    const TypeId pointee = member_aggregate_pointee(info, stored_type);
+    if (pointee == kInvalidType) {
+        return {};
+    }
+    return make_member_pointer(expression, pointee);
+}
+
+struct MemberFrameVariable {
+    std::string name;
+    TypeId type = kInvalidType;
+};
+
+// A frame slot's variable, only when exactly one name/type owns the offset.
+bool member_frame_variable(const DebugInfo& info, std::string_view function,
+                           std::int64_t offset, MemberFrameVariable& out) {
+    bool found = false;
+    for (const VariableInfo& variable : info.variables) {
+        if (variable.function != function || variable.name.empty() ||
+            variable.location.kind != LocationKind::FrameOffset ||
+            variable.location.frame_offset != offset ||
+            (variable.flags & VariableSlotUnusable) != 0) {
+            continue;
+        }
+        if (found &&
+            (out.name != variable.name || out.type != variable.type)) {
+            return false;
+        }
+        out.name = variable.name;
+        out.type = variable.type;
+        found = true;
+    }
+    return found;
+}
+
+void member_define(MemberState& state, std::uint8_t reg,
+                   MemberProvenance value) {
+    if (reg >= state.registers.size()) {
+        return;
+    }
+    state.groups[reg] = state.next_group++;
+    state.registers[reg] = std::move(value);
+}
+
+void member_copy(MemberState& state, std::uint8_t dest, std::uint8_t source) {
+    if (dest >= state.registers.size() || source >= state.registers.size()) {
+        return;
+    }
+    state.groups[dest] = state.groups[source];
+    state.registers[dest] = state.registers[source];
+}
+
+// A store through a named pointer slot teaches every copy of the stored value
+// what it points at (`MOV R13, R0; STORE [R7+16], R0` makes R13 the node).
+void member_assign_group(MemberState& state, int group,
+                         const MemberProvenance& value) {
+    bool conflict = false;
+    for (std::size_t index = 0; index < state.registers.size(); ++index) {
+        if (state.groups[index] == group &&
+            state.registers[index].kind != MemberProvenance::Kind::Unknown &&
+            !same_member_provenance(state.registers[index], value)) {
+            conflict = true;
+        }
+    }
+    for (std::size_t index = 0; index < state.registers.size(); ++index) {
+        if (state.groups[index] == group) {
+            state.registers[index] =
+                conflict ? MemberProvenance{} : value;
+        }
+    }
+}
+
+void member_clobber_caller_saved(MemberState& state) {
+    for (std::uint8_t reg = 0; reg <= 6; ++reg) {
+        member_define(state, reg, {});
+    }
+    for (std::uint8_t reg = 12; reg <= 15; ++reg) {
+        member_define(state, reg, {});
+    }
+}
+
+// The branch/call literal convention the KR32 disassembler and decoder use: an
+// extension word carries the 32-bit target/offset, otherwise the signed 16-bit
+// immediate is sign-extended.
+std::int64_t member_immediate(const kr32::isa::Instruction& instruction) {
+    return instruction.extension
+               ? static_cast<std::int64_t>(
+                     static_cast<std::int32_t>(instruction.extension_word))
+               : static_cast<std::int64_t>(instruction.immediate);
+}
+
+struct MemberAccessResult {
+    std::string comment;
+    // Provenance of a 32-bit load's result: a pointer when the field holds a
+    // pointer to an aggregate.
+    MemberProvenance loaded;
+};
+
+// Names the value at `[base + displacement]`. `base` is the provenance of the
+// base register before the access.
+MemberAccessResult member_resolve(const DebugInfo& info,
+                                  const MemberProvenance& base,
+                                  std::int64_t displacement) {
+    MemberAccessResult result;
+    if (base.kind == MemberProvenance::Kind::Unknown ||
+        base.expression.empty() || displacement < 0) {
+        return result;
+    }
+    switch (base.kind) {
+    case MemberProvenance::Kind::Pointer: {
+        const MemberAccess access =
+            krdbg::member_access(info, base.expression, base.type, true,
+                                 static_cast<std::uint32_t>(displacement));
+        result.comment = access.comment;
+        if (!access.comment.empty()) {
+            result.loaded =
+                member_loaded_pointer(info, access.comment, access.type);
+        }
+        return result;
+    }
+    case MemberProvenance::Kind::MemberAddress: {
+        if (displacement == 0) {
+            result.comment = base.expression;
+            result.loaded = member_loaded_pointer(
+                info, base.expression, base.type);
+            return result;
+        }
+        if (member_is_aggregate(info, base.type)) {
+            const MemberAccess access =
+                krdbg::member_access(info, base.expression, base.type, false,
+                                     static_cast<std::uint32_t>(displacement));
+            result.comment = access.comment;
+            if (!access.comment.empty()) {
+                result.loaded =
+                    member_loaded_pointer(info, access.comment, access.type);
+            }
+        }
+        return result;
+    }
+    case MemberProvenance::Kind::FrameAddress: {
+        if (displacement == 0) {
+            if (member_is_aggregate(info, base.type)) {
+                const MemberAccess access = krdbg::member_access(
+                    info, base.expression, base.type, false, 0);
+                result.comment = access.comment.empty() ? base.expression
+                                                        : access.comment;
+                if (!access.comment.empty()) {
+                    result.loaded =
+                        member_loaded_pointer(info, access.comment, access.type);
+                }
+            } else {
+                result.comment = base.expression;
+                result.loaded = member_loaded_pointer(
+                    info, base.expression, base.type);
+            }
+            return result;
+        }
+        if (member_is_aggregate(info, base.type)) {
+            const MemberAccess access =
+                krdbg::member_access(info, base.expression, base.type, false,
+                                     static_cast<std::uint32_t>(displacement));
+            result.comment = access.comment;
+            if (!access.comment.empty()) {
+                result.loaded =
+                    member_loaded_pointer(info, access.comment, access.type);
+            }
+        }
+        return result;
+    }
+    default:
+        return result;
+    }
+}
+
+// The provenance of an address formed by adding `offset` to `base`.
+MemberProvenance member_advance(const DebugInfo& info,
+                                const MemberProvenance& base,
+                                std::uint32_t offset) {
+    if (base.kind == MemberProvenance::Kind::Pointer) {
+        const MemberAccess access = krdbg::member_access(
+            info, base.expression, base.type, true, offset);
+        if (access.comment.empty()) {
+            return {};
+        }
+        return make_member_address(MemberProvenance::Kind::MemberAddress,
+                                   access.comment, access.type);
+    }
+    if ((base.kind == MemberProvenance::Kind::MemberAddress ||
+         base.kind == MemberProvenance::Kind::FrameAddress) &&
+        member_is_aggregate(info, base.type)) {
+        const MemberAccess access = krdbg::member_access(
+            info, base.expression, base.type, false, offset);
+        if (access.comment.empty()) {
+            return {};
+        }
+        return make_member_address(MemberProvenance::Kind::MemberAddress,
+                                   access.comment, access.type);
+    }
+    return {};
+}
+
+bool member_load_opcode(std::uint8_t opcode) {
+    return opcode == 0x01 || opcode == 0x03 || opcode == 0x04 ||
+           opcode == 0x05 || opcode == 0x06;
+}
+
+bool member_store_opcode(std::uint8_t opcode) {
+    return opcode == 0x02 || opcode == 0x07 || opcode == 0x08;
+}
+
+bool member_is_candidate(const kr32::isa::Instruction& instruction) {
+    if (!member_load_opcode(instruction.opcode) &&
+        !member_store_opcode(instruction.opcode)) {
+        return false;
+    }
+    return (instruction.field == 2 || instruction.field == 3) &&
+           instruction.rs1 != 7;
+}
+
+// Opcodes with state this analysis does not model: trap/return-from-trap and
+// the multi-register stack/context forms.
+bool member_unsupported(std::uint8_t opcode) {
+    switch (opcode) {
+    case 0x0A:  // POPFP
+    case 0x40:  // INT
+    case 0x42:  // IRET
+    case 0x44:  // BRK
+    case 0x4D:  // PUSHR
+    case 0x4E:  // POPR
+    case 0x4F:  // PUSHFP
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Opcodes that never write the GPR file. Framed as a whitelist of no-write
+// forms; every other unmodelled instruction defines rd as unknown.
+bool member_writes_rd(std::uint8_t opcode) {
+    switch (opcode) {
+    case 0x29: case 0x38: case 0x39: case 0x3B: case 0x3C:
+    case 0x3E: case 0x3F: case 0x41: case 0x43: case 0x45:
+    case 0x47: case 0x48: case 0x4A: case 0x4C: case 0x50:
+    case 0x51: case 0x52: case 0x53:
+        return false;
+    default:
+        return true;
+    }
+}
+
+void member_apply(const DebugInfo& info, MemberState& state,
+                  const kr32::isa::Instruction& instruction,
+                  std::string_view function_identity) {
+    const std::uint8_t opcode = instruction.opcode;
+    const std::uint8_t rd = instruction.rd;
+    const std::uint8_t rs1 = instruction.rs1;
+    switch (opcode) {
+    case 0x00:  // MOV
+        if (instruction.literal) {
+            member_define(state, rd, {});
+        } else {
+            member_copy(state, rd, rs1);
+        }
+        return;
+    case 0x20: {  // ADD (the compiler's pointer + constant-offset form)
+        MemberProvenance result;
+        if (instruction.literal) {
+            const std::int64_t offset = member_immediate(instruction);
+            const MemberProvenance& base = state.registers[rs1];
+            if (offset == 0) {
+                result = base;
+            } else if (offset > 0) {
+                result = member_advance(
+                    info, base, static_cast<std::uint32_t>(offset));
+            }
+        }
+        member_define(state, rd, std::move(result));
+        return;
+    }
+    case 0x09: {  // LEA
+        MemberProvenance result;
+        if ((instruction.field == 2 || instruction.field == 3) && rs1 == 7) {
+            const std::int64_t offset =
+                instruction.field == 2 ? 0 : member_immediate(instruction);
+            MemberFrameVariable variable;
+            if (offset >= 0 &&
+                member_frame_variable(info, function_identity, offset,
+                                      variable)) {
+                result = make_member_address(
+                    MemberProvenance::Kind::FrameAddress,
+                    std::move(variable.name), variable.type, offset);
+            }
+        } else if (instruction.field == 2 || instruction.field == 3) {
+            const std::int64_t offset =
+                instruction.field == 2 ? 0 : member_immediate(instruction);
+            if (offset > 0) {
+                result = member_advance(
+                    info, state.registers[rs1],
+                    static_cast<std::uint32_t>(offset));
+            }
+        }
+        member_define(state, rd, std::move(result));
+        return;
+    }
+    case 0x01: case 0x03: case 0x04: case 0x05: case 0x06: {  // LOAD*
+        MemberProvenance result;
+        if (opcode == 0x01 &&
+            (instruction.field == 2 || instruction.field == 3)) {
+            const std::int64_t displacement =
+                instruction.field == 2 ? 0 : member_immediate(instruction);
+            if (rs1 == 7) {
+                MemberFrameVariable variable;
+                if (displacement >= 0 &&
+                    member_frame_variable(info, function_identity, displacement,
+                                          variable)) {
+                    result = member_loaded_pointer(info, variable.name,
+                                                   variable.type);
+                }
+                if (result.kind == MemberProvenance::Kind::Unknown &&
+                    displacement >= 0) {
+                    const auto slot = state.slots.find(displacement);
+                    if (slot != state.slots.end()) {
+                        result = slot->second;
+                    }
+                }
+            } else if (displacement >= 0) {
+                result = member_resolve(info, state.registers[rs1],
+                                        displacement)
+                             .loaded;
+            }
+        }
+        member_define(state, rd, std::move(result));
+        return;
+    }
+    case 0x02: case 0x07: case 0x08: {  // STORE*
+        // A 32-bit store into a declared pointer variable names the value the
+        // source register holds, even when that register was copied earlier.
+        // Any direct frame slot also remembers the source's provenance, which
+        // keeps a spilled `&node->prev` address usable until a later store or
+        // call could alias the frame.
+        if (opcode != 0x02 || rs1 != 7 ||
+            (instruction.field != 2 && instruction.field != 3)) {
+            state.slots.clear();
+            return;
+        }
+        if (rd >= state.registers.size()) {
+            state.slots.clear();
+            return;
+        }
+        const std::int64_t displacement =
+            instruction.field == 2 ? 0 : member_immediate(instruction);
+        if (displacement < 0) {
+            state.slots.clear();
+            return;
+        }
+        MemberFrameVariable variable;
+        if (member_frame_variable(info, function_identity, displacement,
+                                  variable)) {
+            const TypeId pointee =
+                member_aggregate_pointee(info, variable.type);
+            if (pointee != kInvalidType) {
+                member_assign_group(
+                    state, state.groups[rd],
+                    make_member_pointer(variable.name, pointee));
+            }
+        }
+        state.slots[displacement] = state.registers[rd];
+        return;
+    }
+    case 0x38: case 0x39: case 0x3B: case 0x43:  // control flow
+    case 0x3C: case 0x3E: case 0x3F:              // PUSH/ADJSP/SETSP
+    case 0x29: case 0x45: case 0x48:              // CMP/NOP/FENCE
+    case 0x4A: case 0x4C:                         // WRCR/WRSP
+    case 0x47:                                    // SC
+    case 0x50: case 0x51: case 0x52: case 0x53:  // FP/tile memory
+        return;
+    case 0x3A:  // CALL
+    case 0x41:  // SYSCALL
+        member_clobber_caller_saved(state);
+        state.slots.clear();
+        return;
+    case 0x3D:  // POP
+        member_define(state, rd, {});
+        return;
+    default:
+        if (member_writes_rd(opcode)) {
+            member_define(state, rd, {});
+        }
+        return;
+    }
+}
+
+std::string member_row_comment(const DebugInfo& info,
+                               const MemberState& state,
+                               const kr32::isa::Instruction& instruction) {
+    if (!member_is_candidate(instruction) ||
+        instruction.rs1 >= state.registers.size()) {
+        return {};
+    }
+    const std::int64_t displacement =
+        instruction.field == 2 ? 0 : member_immediate(instruction);
+    return member_resolve(info, state.registers[instruction.rs1], displacement)
+        .comment;
+}
+
+// One decoded instruction of the function being analysed.
+struct MemberRow {
+    std::uint64_t address = 0;
+    std::uint32_t length = 0;
+    kr32::isa::Instruction instruction;
+};
+
+struct MemberBlock {
+    std::size_t begin = 0;  // row indices, [begin, end)
+    std::size_t end = 0;
+    std::vector<std::size_t> successors;
+};
+
+// Decodes the containing function, runs a conservative forward dataflow over
+// its basic blocks, and returns the member expression for the instruction at
+// `address` from the register state immediately before it.
+template <typename Decode>
+std::string member_comment_for(const DebugInfo& info, std::uint64_t address,
+                               Decode&& decode) {
+    const FunctionInfo* function = detail::find_function(info, address);
+    if (function == nullptr || function->name.empty() ||
+        function->end <= function->begin) {
+        return {};
+    }
+
+    std::vector<MemberRow> rows;
+    std::unordered_map<std::uint64_t, std::size_t> row_index;
+    for (std::uint64_t cursor = function->begin; cursor < function->end;) {
+        MemberRow row;
+        row.address = cursor;
+        if (!decode(cursor, row.instruction, row.length) || row.length == 0 ||
+            row.length > function->end - cursor) {
+            break;
+        }
+        if (member_unsupported(row.instruction.opcode)) {
+            return {};
+        }
+        row_index.emplace(cursor, rows.size());
+        rows.push_back(std::move(row));
+        cursor += rows.back().length;
+    }
+    if (rows.empty()) {
+        return {};
+    }
+    std::size_t current = rows.size();
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        if (rows[index].address == address) {
+            current = index;
+            break;
+        }
+    }
+    if (current == rows.size()) {
+        return {};
+    }
+
+    // Basic-block leaders: the entry, every branch target and every
+    // instruction after a branch/return.
+    std::vector<bool> leader(rows.size(), false);
+    leader[0] = true;
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        const kr32::isa::Instruction& instruction = rows[index].instruction;
+        const bool jump = instruction.opcode == 0x38 ||
+                          instruction.opcode == 0x39;
+        const bool terminator = jump || instruction.opcode == 0x3B ||
+                                instruction.opcode == 0x43;
+        if (jump) {
+            if (!instruction.literal) {
+                // An indirect branch has no static successor; do not guess.
+                return {};
+            }
+            const std::uint64_t target =
+                static_cast<std::uint64_t>(member_immediate(instruction));
+            auto found = row_index.find(target);
+            if (found != row_index.end()) {
+                leader[found->second] = true;
+            } else if (target >= function->begin && target < function->end) {
+                // A target inside the function that is not a decoded
+                // instruction means the instruction stream was not fully
+                // understood; do not annotate from a partial CFG.
+                return {};
+            }
+            // A target outside the function is its out-of-range return/epilogue
+            // label (the F range excludes the epilogue) or a tail call; the
+            // branch has no successor in the analysed range.
+        }
+        if (terminator && index + 1 < rows.size()) {
+            leader[index + 1] = true;
+        }
+    }
+
+    std::vector<MemberBlock> blocks;
+    std::vector<std::size_t> block_of_row(rows.size(), 0);
+    for (std::size_t index = 0; index < rows.size(); ++index) {
+        if (index == 0 || leader[index]) {
+            blocks.push_back(MemberBlock{index, index, {}});
+        }
+        block_of_row[index] = blocks.size() - 1;
+        blocks.back().end = index + 1;
+    }
+    const auto add_successor = [&blocks](std::size_t block,
+                                         std::size_t target) {
+        std::vector<std::size_t>& successors = blocks[block].successors;
+        if (std::find(successors.begin(), successors.end(), target) ==
+            successors.end()) {
+            successors.push_back(target);
+        }
+    };
+    for (std::size_t block = 0; block < blocks.size(); ++block) {
+        const kr32::isa::Instruction& last =
+            rows[blocks[block].end - 1].instruction;
+        if (last.opcode == 0x38 || last.opcode == 0x39) {
+            const std::uint64_t target =
+                static_cast<std::uint64_t>(member_immediate(last));
+            auto found = row_index.find(target);
+            if (found != row_index.end()) {
+                add_successor(block, block_of_row[found->second]);
+            }
+        }
+        if (last.opcode == 0x3B || last.opcode == 0x43) {
+            continue;
+        }
+        if (last.opcode != 0x38 && blocks[block].end < rows.size()) {
+            add_successor(block, block_of_row[blocks[block].end]);
+        }
+    }
+
+    std::vector<MemberRegisters> block_in(blocks.size());
+    std::vector<bool> initialized(blocks.size(), false);
+    const std::size_t entry = block_of_row[0];
+    initialized[entry] = true;
+    std::deque<std::size_t> worklist;
+    worklist.push_back(entry);
+    std::size_t iterations = 0;
+    const std::size_t iteration_limit = blocks.size() * 64 + 64;
+    while (!worklist.empty() && iterations++ < iteration_limit) {
+        const std::size_t block = worklist.front();
+        worklist.pop_front();
+        MemberState state = member_state_from(block_in[block]);
+        for (std::size_t index = blocks[block].begin;
+             index < blocks[block].end; ++index) {
+            member_apply(info, state, rows[index].instruction,
+                         function->identity());
+        }
+        for (const std::size_t successor : blocks[block].successors) {
+            if (!initialized[successor]) {
+                block_in[successor] = state.registers;
+                initialized[successor] = true;
+                worklist.push_back(successor);
+                continue;
+            }
+            MemberRegisters merged =
+                meet_member_registers(block_in[successor], state.registers);
+            if (!same_member_registers(merged, block_in[successor])) {
+                block_in[successor] = std::move(merged);
+                worklist.push_back(successor);
+            }
+        }
+    }
+    if (iterations > iteration_limit) {
+        return {};
+    }
+
+    const std::size_t current_block = block_of_row[current];
+    if (!initialized[current_block]) {
+        return {};
+    }
+    MemberState state = member_state_from(block_in[current_block]);
+    for (std::size_t index = blocks[current_block].begin; index < current;
+         ++index) {
+        member_apply(info, state, rows[index].instruction,
+                     function->identity());
+    }
+    return member_row_comment(info, state, rows[current].instruction);
 }
 
 // The common display device behind SYS 60. The adapter owns the host state the
@@ -514,6 +1223,7 @@ public:
         if (address > 0xFFFF'FFFFU) {
             return false;
         }
+        out = InstructionView{};
         std::array<std::uint8_t, 8> bytes{};
         if (!read_memory(address, bytes)) {
             return false;
@@ -577,6 +1287,15 @@ public:
                     out.frame_offset =
                         decoded.field == 2 ? 0 : address_value(decoded);
                 }
+            }
+            if (member_is_candidate(decoded)) {
+                out.member = member_comment_for(
+                    info_, address,
+                    [this](std::uint64_t at,
+                           kr32::isa::Instruction& instruction,
+                           std::uint32_t& length) {
+                        return decode_instruction(at, instruction, length);
+                    });
             }
         }
         return true;
@@ -808,6 +1527,30 @@ public:
     const DebugInfo& info() const { return info_; }
 
 private:
+    // Decodes one instruction for the member-access analysis without rendering
+    // its text. The length is the same 4/8-byte split `disassemble` publishes.
+    bool decode_instruction(std::uint64_t address,
+                            kr32::isa::Instruction& decoded,
+                            std::uint32_t& length) const {
+        if (address > 0xFFFF'FFFFU) {
+            return false;
+        }
+        std::array<std::uint8_t, 8> bytes{};
+        if (!read_memory(address, bytes)) {
+            return false;
+        }
+        std::uint32_t words[2] = {0, 0};
+        for (std::size_t index = 0; index < bytes.size(); ++index) {
+            words[index / 4] |= static_cast<std::uint32_t>(bytes[index])
+                                << (8 * (index % 4));
+        }
+        if (!kr32::isa::decode(words, 2, decoded)) {
+            return false;
+        }
+        length = decoded.extension ? 8U : 4U;
+        return true;
+    }
+
     // The stack window the selected context's SP belongs to. A standalone image
     // uses the machine's stack above the guard page; KR32OS keeps its kernel
     // stack below 1 MiB and a user process's stack near the top of the low

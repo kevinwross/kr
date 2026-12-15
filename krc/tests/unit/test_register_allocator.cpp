@@ -376,6 +376,43 @@ TEST_CASE("address arithmetic stays when the value clobbers the base") {
     CHECK(output.find("STORE [R13], R0") != std::string::npos);
 }
 
+TEST_CASE("address arithmetic stays when a later instruction also reads the base") {
+    const auto load_rmw = std::string("        MOV R13, R0\n"
+                                      "        LOAD R12, [R13]\n"
+                                      "        LOAD R13, [R13 + 4]\n"
+                                      "        RET\n");
+    const auto load_out = krc::backend::fold_address_arithmetic(load_rmw);
+    CHECK(load_out.find("MOV R13, R0") != std::string::npos);
+    CHECK(load_out.find("LOAD R12, [R13]") != std::string::npos);
+    CHECK(load_out.find("LOAD R13, [R13 + 4]") != std::string::npos);
+
+    const auto alu_rmw = std::string("        MOV R13, R0\n"
+                                     "        LOAD R12, [R13]\n"
+                                     "        ADD R13, R13, #4\n"
+                                     "        RET\n");
+    const auto alu_out = krc::backend::fold_address_arithmetic(alu_rmw);
+    CHECK(alu_out.find("MOV R13, R0") != std::string::npos);
+    CHECK(alu_out.find("LOAD R12, [R13]") != std::string::npos);
+    CHECK(alu_out.find("ADD R13, R13, #4") != std::string::npos);
+
+    const auto store_rmw = std::string("        MOV R13, R0\n"
+                                       "        STORE [R13], R0\n"
+                                       "        LOAD R13, [R13 + 4]\n"
+                                       "        RET\n");
+    const auto store_out = krc::backend::fold_address_arithmetic(store_rmw);
+    CHECK(store_out.find("MOV R13, R0") != std::string::npos);
+    CHECK(store_out.find("STORE [R13], R0") != std::string::npos);
+
+    // A pure overwrite still makes the copy dead and folds the access.
+    const auto overwrite = std::string("        MOV R13, R0\n"
+                                       "        LOAD R12, [R13]\n"
+                                       "        MOV R13, #0\n"
+                                       "        RET\n");
+    const auto overwrite_out = krc::backend::fold_address_arithmetic(overwrite);
+    CHECK(overwrite_out.find("MOV R13, R0") == std::string::npos);
+    CHECK(overwrite_out.find("LOAD R12, [R0]") != std::string::npos);
+}
+
 TEST_CASE("load coalescing loads directly into a dead move destination") {
     const auto input = std::string("        LOAD R12, [R7 + 8]\n"
                                    "        MOV R8, R12\n"

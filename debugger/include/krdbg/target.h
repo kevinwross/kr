@@ -139,6 +139,11 @@ struct InstructionView {
     std::uint64_t constant = 0;
     bool has_frame_offset = false;
     std::int64_t frame_offset = 0;
+    // A member-field access the adapter resolved from the base register's
+    // provenance and the debug payload's type table, e.g. "this->tail_" or
+    // "node->value". Empty when the base, its type or the field layout is
+    // unknown or ambiguous; the shared resolver emits it as the row comment.
+    std::string member;
 };
 
 struct RawFrame {

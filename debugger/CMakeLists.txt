@@ -723,6 +723,30 @@ endif()
     endif()
 endif()
 
+# Members.cpp review #1: the real members.cpp build carries frame variables and
+# struct types under the runtime's overlapping weak/strong function ranges; run
+# the KR32 adapter row with a throwaway prefix so it does not skip in a plain
+# build tree.
+if(TARGET krdbg_tests AND TARGET krc AND TARGET krld AND TARGET kr32)
+    set(_kr32_members_contract
+        "${PROJECT_SOURCE_DIR}/../krc/tests/CheckKr232StngPaths.cmake")
+    if(EXISTS "${_kr32_members_contract}")
+        add_test(NAME krdbg_kr32_members
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSYSROOT=${KRDBG_FIXTURE_SYSROOT}
+                    -DTEST_EXE=$<TARGET_FILE:krdbg_tests>
+                    -DFILTER=kr32_adapter_decorates_members_source_when_toolchain_is_configured
+                    -DDEBUGGER_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                    -DWORK=${CMAKE_BINARY_DIR}/kr32-members
+                    -P "${_kr32_members_contract}")
+        set_tests_properties(krdbg_kr32_members PROPERTIES
+            PASS_REGULAR_EXPRESSION "\\[ PASS \\] kr32_adapter_decorates_members_source_when_toolchain_is_configured"
+            TIMEOUT 600)
+    endif()
+endif()
+
 # The boundary check runs on every build and as its own CTest entry, so G0.8 can
 # cite a real result.
 add_custom_target(krdbg_platform_boundary ALL

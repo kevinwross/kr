@@ -2114,8 +2114,11 @@ KRDBG_TEST(project_stng_manifest_describes_the_shared_source_tree) {
     }
     CHECK_EQ(folder.project.name, std::string("startrekng"));
     CHECK(folder.project.sources == stng_units());
-    CHECK_EQ(folder.project.targets.size(), 1U);
+    // The committed project carries the native kr232 target and the added kr32
+    // target for the shared KR32 experiment; both must load and validate.
+    CHECK_EQ(folder.project.targets.size(), 2U);
     CHECK(folder.project.targets.count("kr232") == 1U);
+    CHECK(folder.project.targets.count("kr32") == 1U);
     const auto profile = folder.project.targets.find("kr232");
     if (profile != folder.project.targets.end()) {
         CHECK_EQ(profile->second.optimization, std::string("-O2"));

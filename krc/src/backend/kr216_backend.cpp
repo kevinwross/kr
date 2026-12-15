@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -3143,6 +3144,7 @@ std::string reuse_frame_addresses(std::string_view assembly);
 std::string fold_stack_self_address(std::string_view assembly);
 std::string fold_bool_stores(std::string_view assembly);
 std::string eliminate_kr216_redundant_frame_loads(std::string_view assembly);
+std::string forward_kr216_frame_loads_across_blocks(std::string_view assembly);
 std::string eliminate_kr216_dead_stores(std::string_view assembly);
 std::string coalesce_store_values(std::string_view assembly);
 std::string invert_branch_diamonds(std::string_view assembly);
@@ -3332,6 +3334,7 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
             out = eliminate_kr216_dead_stores(out);
             out = invert_branch_diamonds(out);
             out = remove_kr216_redundant_jumps(out);
+            out = forward_kr216_frame_loads_across_blocks(out);
             if (pass > 0 && out.size() >= before.size()) {
                 out = before;
             }
@@ -4318,6 +4321,993 @@ std::string eliminate_kr216_redundant_frame_loads(std::string_view assembly) {
         }
         result += lines[index];
         result += '\n';
+    }
+    return result;
+}
+
+// A direct frame slot can hold the same value in a register across a join. This
+// pass tracks, for each direct `[SP+k]`/`[FP+k]` slot, the set of registers known
+// to equal the slot's current value, propagates the facts with an intersection
+// meet at joins and removes a load whose destination already equals its slot on
+// every predecessor. A join load can also be moved onto the single predecessor
+// that lacks the fact: the join load is removed and that edge gets an equivalent
+// load, so static size does not grow, the other paths lose the load and later
+// loads can see the fact. A load is never removed unless every reachable
+// predecessor proves it, and a join without an eligible single-successor
+// predecessor is left alone.
+//
+// Only functions whose frame address never escapes the direct operands are
+// analysed: PUSH/POP, SP/FP copies and arithmetic, LEA with SP/FP, stores of
+// SP/FP, EH regions and data tables refuse the whole region. In such a function
+// an indirect store or a call cannot write a frame slot, so slot facts survive;
+// a call still forgets the caller-saved R2-R7 and R10. Removed and inserted loads
+// touch no flags and no memory, so comparisons, branches, debug homes and call
+// results keep their meaning. Adjacent store-load forwarding and register moves
+// are handled by the earlier text passes; this pass supplies the cross-block
+// half.
+std::string forward_kr216_frame_loads_across_blocks(std::string_view assembly) {
+    const auto trim = [](std::string_view text) {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+            text.remove_suffix(1);
+        }
+        return text;
+    };
+    const auto without_comment = [](std::string_view text) {
+        const auto semicolon = text.find(';');
+        return semicolon == std::string_view::npos ? text
+                                                   : text.substr(0, semicolon);
+    };
+    const auto text_of = [&](const std::string& line) {
+        return trim(without_comment(line));
+    };
+    const auto mnemonic_of = [](std::string_view text) {
+        const auto space = text.find_first_of(" \t");
+        return space == std::string_view::npos ? text : text.substr(0, space);
+    };
+    const auto operands_of = [&](std::string_view text) {
+        const auto space = text.find_first_of(" \t");
+        return space == std::string_view::npos ? std::string_view{}
+                                               : trim(text.substr(space));
+    };
+    const auto split_operands = [&](std::string_view operands) {
+        std::vector<std::string_view> parts;
+        while (true) {
+            const auto comma = operands.find(',');
+            parts.push_back(trim(comma == std::string_view::npos
+                                     ? operands
+                                     : operands.substr(0, comma)));
+            if (comma == std::string_view::npos) {
+                break;
+            }
+            operands = operands.substr(comma + 1);
+        }
+        return parts;
+    };
+    const auto parse_register = [&](std::string_view text, int& reg) {
+        text = trim(text);
+        if (text.size() < 2 || text[0] != 'R') {
+            return false;
+        }
+        unsigned value = 0;
+        for (std::size_t index = 1; index < text.size(); ++index) {
+            if (text[index] < '0' || text[index] > '9') {
+                return false;
+            }
+            value = value * 10 + static_cast<unsigned>(text[index] - '0');
+            if (value > 15) {
+                return false;
+            }
+        }
+        reg = static_cast<int>(value);
+        return true;
+    };
+    const auto parse_base = [&](std::string_view text, int& base) {
+        text = trim(text);
+        if (text == "SP") {
+            base = 15;
+            return true;
+        }
+        if (text == "FP") {
+            base = 13;
+            return true;
+        }
+        return parse_register(text, base);
+    };
+    const auto parse_frame_slot = [&](std::string_view operand, int& base,
+                                      int& offset) {
+        operand = trim(operand);
+        if (operand.size() < 4 || operand.front() != '[' ||
+            operand.back() != ']') {
+            return false;
+        }
+        const auto inner = trim(operand.substr(1, operand.size() - 2));
+        const auto split = inner.find_first_of("+-");
+        const auto name =
+            split == std::string_view::npos ? inner : trim(inner.substr(0, split));
+        int parsed_base = 0;
+        if (!parse_base(name, parsed_base) ||
+            (parsed_base != 13 && parsed_base != 15)) {
+            return false;
+        }
+        base = parsed_base;
+        if (split == std::string_view::npos) {
+            offset = 0;
+            return true;
+        }
+        const auto signed_offset = trim(inner.substr(split));
+        if (signed_offset.empty() ||
+            (signed_offset.front() != '+' && signed_offset.front() != '-')) {
+            return false;
+        }
+        const bool negative = signed_offset.front() == '-';
+        const auto digits = trim(signed_offset.substr(1));
+        if (digits.empty()) {
+            return false;
+        }
+        std::string buffer(digits);
+        char* end = nullptr;
+        const long magnitude = std::strtol(buffer.c_str(), &end, 0);
+        if (end == nullptr || *end != '\0' || magnitude > 32767) {
+            return false;
+        }
+        offset = static_cast<int>(negative ? -magnitude : magnitude);
+        return true;
+    };
+    const auto format_frame_slot = [](int base, int offset) {
+        std::string result = base == 15 ? "[SP" : "[FP";
+        result += offset >= 0 ? "+" : "";
+        result += std::to_string(offset);
+        result += "]";
+        return result;
+    };
+    const auto bracket_base = [&](std::string_view operand, int& base) {
+        if (operand.size() < 3 || operand.front() != '[' ||
+            operand.back() != ']') {
+            return false;
+        }
+        const auto inner = trim(operand.substr(1, operand.size() - 2));
+        const auto split = inner.find_first_of("+-");
+        const auto name =
+            split == std::string_view::npos ? inner : trim(inner.substr(0, split));
+        return parse_base(name, base);
+    };
+    const auto is_label = [](std::string_view text) {
+        return !text.empty() && text.back() == ':';
+    };
+    const auto is_debug_label = [](std::string_view text) {
+        return text.rfind(".Ldbg.", 0) == 0;
+    };
+    const auto is_directive = [](std::string_view text) {
+        return !text.empty() && text.front() == '.' && text.back() != ':';
+    };
+    const auto is_conditional_branch = [](std::string_view mnemonic) {
+        return mnemonic == "BEQ" || mnemonic == "BNE" || mnemonic == "BCS" ||
+               mnemonic == "BCC" || mnemonic == "BMI" || mnemonic == "BPL" ||
+               mnemonic == "BVS" || mnemonic == "BVC" || mnemonic == "BHI" ||
+               mnemonic == "BLS" || mnemonic == "BGE" || mnemonic == "BLT" ||
+               mnemonic == "BGT" || mnemonic == "BLE";
+    };
+    const auto is_unconditional_branch = [](std::string_view mnemonic) {
+        return mnemonic == "BRA" || mnemonic == "BAL" || mnemonic == "JMP";
+    };
+    const auto is_branch = [&](std::string_view mnemonic) {
+        return is_conditional_branch(mnemonic) ||
+               is_unconditional_branch(mnemonic);
+    };
+    const auto is_terminator = [&](std::string_view mnemonic) {
+        return is_branch(mnemonic) || mnemonic == "RET" || mnemonic == "HALT";
+    };
+    const auto is_known_mnemonic = [](std::string_view mnemonic) {
+        static const std::unordered_set<std::string_view> known = {
+            "ADD", "ADDC", "SUB", "SUBB", "AND", "OR", "XOR", "CMP",
+            "MUL", "MULH", "MULHU", "DIV", "DIVS", "SHL", "SHR", "SAR",
+            "NEG", "NOT", "INC", "DEC", "MOV", "LEA", "LD", "LDBU",
+            "LDBS", "ST", "STB", "JMP", "CALL", "RET", "BRK", "SYS",
+            "EI", "DI", "HALT", "IRET", "RDCYCLE", "NOP", "ENTER",
+            "LEAVE", "PUSH", "POP", "FADD", "FSUB", "FMUL", "FDIV",
+            "FMOV", "FCMP", "FNEG", "FABS", "FSQRT", "FRND", "I2F",
+            "U2F", "F2I", "F2U", "FLD", "FLDS", "FST", "FSTS", "FPUSH",
+            "FPOP", "BEQ", "BNE", "BCS", "BCC", "BMI", "BPL", "BVS",
+            "BVC", "BHI", "BLS", "BGE", "BLT", "BGT", "BLE", "BAL",
+            "BRA"};
+        return known.count(mnemonic) != 0;
+    };
+    const auto is_write_first_alu = [](std::string_view mnemonic) {
+        return mnemonic == "ADD" || mnemonic == "ADDC" || mnemonic == "SUB" ||
+               mnemonic == "SUBB" || mnemonic == "AND" || mnemonic == "OR" ||
+               mnemonic == "XOR" || mnemonic == "MUL" || mnemonic == "MULH" ||
+               mnemonic == "MULHU" || mnemonic == "DIV" ||
+               mnemonic == "DIVS" || mnemonic == "SHL" || mnemonic == "SHR" ||
+               mnemonic == "SAR" || mnemonic == "NEG" || mnemonic == "NOT" ||
+               mnemonic == "INC" || mnemonic == "DEC" ||
+               mnemonic == "F2I" || mnemonic == "F2U";
+    };
+    struct Slot {
+        int base = 0;
+        int offset = 0;
+        bool operator<(const Slot& other) const {
+            return base != other.base ? base < other.base
+                                      : offset < other.offset;
+        }
+        bool operator==(const Slot& other) const {
+            return base == other.base && offset == other.offset;
+        }
+    };
+    using State = std::map<Slot, std::uint16_t>;
+    const std::uint16_t tracked_mask = 0x07FC;  // R2..R10
+    const auto register_bit = [](int reg) -> std::uint16_t {
+        return static_cast<std::uint16_t>(1u << reg);
+    };
+    const auto invalidate_register = [&](State& state, int reg) {
+        if (reg < 0 || reg > 15) {
+            return;
+        }
+        const auto mask = static_cast<std::uint16_t>(~register_bit(reg));
+        for (auto entry = state.begin(); entry != state.end();) {
+            entry->second = static_cast<std::uint16_t>(entry->second & mask);
+            if (entry->second == 0) {
+                entry = state.erase(entry);
+            } else {
+                ++entry;
+            }
+        }
+    };
+    const auto meet_states = [](const State& left, const State& right) {
+        State result;
+        for (const auto& [slot, mask] : left) {
+            const auto found = right.find(slot);
+            if (found == right.end()) {
+                continue;
+            }
+            const auto common =
+                static_cast<std::uint16_t>(mask & found->second);
+            if (common != 0) {
+                result.emplace(slot, common);
+            }
+        }
+        return result;
+    };
+
+    const auto region_eligible = [&](const std::vector<std::string>& lines) {
+        for (const auto& line : lines) {
+            const auto text = text_of(line);
+            if (text.find(".Linvoke.") != std::string_view::npos) {
+                return false;
+            }
+            if (text.empty() || is_debug_label(text)) {
+                continue;
+            }
+            if (is_label(text)) {
+                if (text.find(".pad:") != std::string_view::npos) {
+                    return false;
+                }
+                continue;
+            }
+            if (is_directive(text)) {
+                if (text.rfind(".word", 0) == 0 || text.rfind(".byte", 0) == 0 ||
+                    text.rfind(".half", 0) == 0 ||
+                    text.rfind(".short", 0) == 0 ||
+                    text.rfind(".long", 0) == 0 ||
+                    text.rfind(".quad", 0) == 0 ||
+                    text.rfind(".ascii", 0) == 0 ||
+                    text.rfind(".asciz", 0) == 0 ||
+                    text.rfind(".string", 0) == 0 ||
+                    text.rfind(".zero", 0) == 0 ||
+                    text.rfind(".space", 0) == 0) {
+                    return false;
+                }
+                continue;
+            }
+            const auto mnemonic = mnemonic_of(text);
+            if (!is_known_mnemonic(mnemonic)) {
+                return false;
+            }
+            if (mnemonic == "PUSH" || mnemonic == "POP" || mnemonic == "FPUSH" ||
+                mnemonic == "FPOP" || mnemonic == "BRK" || mnemonic == "SYS" ||
+                mnemonic == "IRET" || mnemonic == "EI" || mnemonic == "DI" ||
+                mnemonic == "RDCYCLE") {
+                return false;
+            }
+            if (mnemonic == "ENTER" || mnemonic == "LEAVE") {
+                continue;
+            }
+            const auto operands_text = operands_of(text);
+            if (is_branch(mnemonic)) {
+                const auto target = trim(operands_text);
+                if (target.empty() ||
+                    target.find(',') != std::string_view::npos ||
+                    target.front() == '#' || target.front() == '-' ||
+                    target.front() == '+') {
+                    return false;
+                }
+                int ignored = 0;
+                if (parse_register(target, ignored)) {
+                    return false;
+                }
+                std::string buffer(target);
+                char* end = nullptr;
+                static_cast<void>(std::strtol(buffer.c_str(), &end, 0));
+                if (end != nullptr && *end == '\0') {
+                    return false;
+                }
+            }
+            if (operands_text.empty()) {
+                continue;
+            }
+            for (const auto operand : split_operands(operands_text)) {
+                if (operand.empty()) {
+                    return false;
+                }
+                if (operand.front() == '[') {
+                    if (operand.back() != ']') {
+                        return false;
+                    }
+                    int base = 0;
+                    if (bracket_base(operand, base) &&
+                        (base == 13 || base == 15)) {
+                        const bool direct_memory =
+                            mnemonic == "LD" || mnemonic == "LDBU" ||
+                            mnemonic == "LDBS" || mnemonic == "ST" ||
+                            mnemonic == "STB" || mnemonic == "FLD" ||
+                            mnemonic == "FLDS" || mnemonic == "FST" ||
+                            mnemonic == "FSTS";
+                        if (!direct_memory) {
+                            return false;
+                        }
+                        int base_value = 0;
+                        int offset = 0;
+                        if (!parse_frame_slot(operand, base_value, offset)) {
+                            return false;
+                        }
+                    }
+                } else if (operand == "SP" || operand == "FP" ||
+                           operand == "R13" || operand == "R15") {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    const auto collect_slots = [&](const std::vector<std::string>& lines) {
+        std::vector<Slot> slots;
+        for (const auto& line : lines) {
+            const auto text = text_of(line);
+            if (text.empty() || is_debug_label(text) || is_label(text) ||
+                is_directive(text)) {
+                continue;
+            }
+            const auto mnemonic = mnemonic_of(text);
+            if (mnemonic == "ENTER" || mnemonic == "LEAVE") {
+                continue;
+            }
+            for (const auto operand : split_operands(operands_of(text))) {
+                int base = 0;
+                int offset = 0;
+                if (parse_frame_slot(operand, base, offset)) {
+                    slots.push_back(Slot{base, offset});
+                }
+            }
+        }
+        std::sort(slots.begin(), slots.end());
+        slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+        return slots;
+    };
+
+    const auto parse_direct_frame_load = [&](std::string_view text, int& dest,
+                                             Slot& slot) {
+        if (mnemonic_of(text) != "LD") {
+            return false;
+        }
+        const auto operands = split_operands(operands_of(text));
+        if (operands.size() < 2 || !parse_register(operands[0], dest) ||
+            dest < 2 || dest > 10) {
+            return false;
+        }
+        int base = 0;
+        int offset = 0;
+        if (!parse_frame_slot(operands[1], base, offset)) {
+            return false;
+        }
+        slot = Slot{base, offset};
+        return true;
+    };
+
+    // Apply one instruction's effect to the register/slot facts. A redundant
+    // direct frame load is recorded through `dead` and leaves the state alone;
+    // every other instruction either updates a register or a direct slot, or
+    // clears the facts when its effect is unknown.
+    const auto apply_transfer = [&](std::string_view text, State& state,
+                                    std::vector<bool>* dead,
+                                    std::size_t line_index) {
+        const auto mnemonic = mnemonic_of(text);
+        const auto operands_text = operands_of(text);
+        const auto operands = operands_text.empty()
+                                  ? std::vector<std::string_view>{}
+                                  : split_operands(operands_text);
+        if (mnemonic == "ENTER" || mnemonic == "LEAVE" || mnemonic == "PUSH" ||
+            mnemonic == "POP") {
+            state.clear();
+            return;
+        }
+        if (mnemonic == "CALL") {
+            for (int reg = 2; reg <= 7; ++reg) {
+                invalidate_register(state, reg);
+            }
+            invalidate_register(state, 10);
+            return;
+        }
+        if (mnemonic == "CMP" || mnemonic == "RET" || mnemonic == "HALT" ||
+            mnemonic == "NOP" || is_branch(mnemonic)) {
+            return;
+        }
+        if (mnemonic == "LD" || mnemonic == "LDBU" || mnemonic == "LDBS") {
+            int dest = -1;
+            if (operands.empty() || !parse_register(operands[0], dest)) {
+                state.clear();
+                return;
+            }
+            if (dest == 0 || dest == 1) {
+                return;
+            }
+            if (dest < 2 || dest > 10) {
+                state.clear();
+                return;
+            }
+            if (mnemonic == "LD" && operands.size() > 1) {
+                int base = 0;
+                int offset = 0;
+                if (parse_frame_slot(operands[1], base, offset)) {
+                    const Slot slot{base, offset};
+                    const auto found = state.find(slot);
+                    if (found != state.end() &&
+                        (found->second & register_bit(dest))) {
+                        if (dead != nullptr) {
+                            (*dead)[line_index] = true;
+                        }
+                        return;
+                    }
+                    invalidate_register(state, dest);
+                    auto entry = state.find(slot);
+                    if (entry == state.end()) {
+                        state.emplace(slot, register_bit(dest));
+                    } else {
+                        entry->second = static_cast<std::uint16_t>(
+                            entry->second | register_bit(dest));
+                    }
+                    return;
+                }
+            }
+            invalidate_register(state, dest);
+            return;
+        }
+        if (mnemonic == "ST" || mnemonic == "STB") {
+            std::string_view slot_operand;
+            std::string_view source_operand;
+            if (!operands.empty() && operands[0].front() == '[') {
+                slot_operand = operands[0];
+                if (operands.size() > 1) {
+                    source_operand = operands[1];
+                }
+            } else if (operands.size() > 1 &&
+                       operands[1].front() == '[') {
+                slot_operand = operands[1];
+                source_operand = operands[0];
+            }
+            int base = 0;
+            int offset = 0;
+            if (!slot_operand.empty() &&
+                parse_frame_slot(slot_operand, base, offset)) {
+                const Slot slot{base, offset};
+                if (mnemonic == "STB") {
+                    state.erase(slot);
+                    return;
+                }
+                int source = -1;
+                if (parse_register(source_operand, source) && source >= 2 &&
+                    source <= 10) {
+                    std::uint16_t same = register_bit(source);
+                    for (const auto& fact : state) {
+                        if (fact.second & register_bit(source)) {
+                            same = static_cast<std::uint16_t>(same |
+                                                              fact.second);
+                        }
+                    }
+                    state[slot] = same;
+                } else {
+                    state.erase(slot);
+                }
+            }
+            return;
+        }
+        if (mnemonic == "MOV") {
+            int dest = -1;
+            int source = -1;
+            if (operands.size() < 2 || !parse_register(operands[0], dest)) {
+                state.clear();
+                return;
+            }
+            if (dest == 0 || dest == 1) {
+                return;
+            }
+            if (dest < 2 || dest > 10) {
+                state.clear();
+                return;
+            }
+            if (!parse_register(operands[1], source)) {
+                invalidate_register(state, dest);
+                return;
+            }
+            if (source == dest) {
+                return;
+            }
+            if (source >= 2 && source <= 10) {
+                bool tracked = false;
+                for (const auto& fact : state) {
+                    if (fact.second & register_bit(source)) {
+                        tracked = true;
+                        break;
+                    }
+                }
+                invalidate_register(state, dest);
+                if (tracked) {
+                    for (auto& fact : state) {
+                        if (fact.second & register_bit(source)) {
+                            fact.second = static_cast<std::uint16_t>(
+                                fact.second | register_bit(dest));
+                        }
+                    }
+                }
+            } else {
+                invalidate_register(state, dest);
+            }
+            return;
+        }
+        if (mnemonic == "FST" || mnemonic == "FSTS") {
+            for (const auto operand : operands) {
+                int base = 0;
+                int offset = 0;
+                if (parse_frame_slot(operand, base, offset)) {
+                    state.erase(Slot{base, offset});
+                }
+            }
+            return;
+        }
+        if (mnemonic == "FLD" || mnemonic == "FLDS" || mnemonic == "I2F" ||
+            mnemonic == "U2F" || mnemonic == "FADD" || mnemonic == "FSUB" ||
+            mnemonic == "FMUL" || mnemonic == "FDIV" || mnemonic == "FMOV" ||
+            mnemonic == "FCMP" || mnemonic == "FNEG" || mnemonic == "FABS" ||
+            mnemonic == "FSQRT" || mnemonic == "FRND") {
+            return;
+        }
+        if (mnemonic == "LEA" || is_write_first_alu(mnemonic)) {
+            int dest = -1;
+            if (!operands.empty() && parse_register(operands[0], dest)) {
+                if (dest == 0 || dest == 1) {
+                    return;
+                }
+                if (dest >= 2 && dest <= 10) {
+                    invalidate_register(state, dest);
+                    return;
+                }
+            }
+            state.clear();
+            return;
+        }
+        state.clear();
+    };
+
+    struct Block {
+        std::size_t start = 0;
+        std::size_t end = 0;
+        std::vector<std::size_t> instructions;
+        std::vector<std::size_t> successors;
+        std::vector<std::size_t> predecessors;
+        std::vector<std::string> labels;
+        int terminator = 0;  // 0 none, 1 ret, 2 halt, 3 unconditional, 4 conditional
+        std::string target;
+    };
+
+    const auto build_blocks = [&](const std::vector<std::string>& lines,
+                                  std::vector<Block>& blocks,
+                                  std::unordered_map<std::string, std::size_t>&
+                                      label_blocks) {
+        blocks.clear();
+        label_blocks.clear();
+        std::size_t current = 0;
+        const auto begin_block = [&](std::size_t at) {
+            if (!blocks.empty()) {
+                blocks[current].end = at;
+            }
+            blocks.push_back(Block{});
+            current = blocks.size() - 1;
+            blocks[current].start = at;
+        };
+        begin_block(0);
+        const auto last_is_terminator = [&]() {
+            if (blocks[current].instructions.empty()) {
+                return false;
+            }
+            const auto text = text_of(
+                lines[blocks[current].instructions.back()]);
+            return is_terminator(mnemonic_of(text));
+        };
+        for (std::size_t index = 0; index < lines.size(); ++index) {
+            const auto text = text_of(lines[index]);
+            if (text.empty()) {
+                if (last_is_terminator()) {
+                    begin_block(index);
+                }
+                continue;
+            }
+            if (is_label(text)) {
+                if (is_debug_label(text)) {
+                    if (last_is_terminator()) {
+                        begin_block(index);
+                    }
+                    continue;
+                }
+                if (!blocks[current].instructions.empty()) {
+                    begin_block(index);
+                }
+                const auto name = std::string(
+                    trim(std::string_view(text).substr(0, text.size() - 1)));
+                blocks[current].labels.push_back(name);
+                if (!label_blocks.emplace(name, current).second) {
+                    return false;
+                }
+                continue;
+            }
+            if (is_directive(text)) {
+                if (last_is_terminator()) {
+                    begin_block(index);
+                }
+                continue;
+            }
+            if (last_is_terminator()) {
+                begin_block(index);
+            }
+            blocks[current].instructions.push_back(index);
+        }
+        if (!blocks.empty()) {
+            blocks[current].end = lines.size();
+        }
+        return true;
+    };
+
+    const auto process_region =
+        [&](const std::vector<std::string>& original) {
+            std::vector<std::string> current = original;
+            for (int round = 0; round < 8; ++round) {
+                if (!region_eligible(current)) {
+                    return round == 0 ? original : current;
+                }
+                std::vector<Block> blocks;
+                std::unordered_map<std::string, std::size_t> label_blocks;
+                if (!build_blocks(current, blocks, label_blocks) ||
+                    blocks.empty() || blocks[0].instructions.empty()) {
+                    return round == 0 ? original : current;
+                }
+                bool valid = true;
+                for (std::size_t index = 0; index < blocks.size(); ++index) {
+                    auto& block = blocks[index];
+                    if (block.instructions.empty()) {
+                        continue;
+                    }
+                    const auto last_text =
+                        text_of(current[block.instructions.back()]);
+                    const auto mnemonic = mnemonic_of(last_text);
+                    if (mnemonic == "RET") {
+                        block.terminator = 1;
+                    } else if (mnemonic == "HALT") {
+                        block.terminator = 2;
+                    } else if (is_unconditional_branch(mnemonic)) {
+                        block.terminator = 3;
+                        block.target = std::string(trim(operands_of(last_text)));
+                    } else if (is_conditional_branch(mnemonic)) {
+                        block.terminator = 4;
+                        block.target = std::string(trim(operands_of(last_text)));
+                    }
+                    const auto target_block = [&](const std::string& name,
+                                                  std::size_t& out) {
+                        const auto found = label_blocks.find(name);
+                        if (found == label_blocks.end() ||
+                            found->second >= blocks.size() ||
+                            blocks[found->second].instructions.empty()) {
+                            return false;
+                        }
+                        out = found->second;
+                        return true;
+                    };
+                    if (block.terminator == 3 || block.terminator == 4) {
+                        std::size_t target = 0;
+                        if (!target_block(block.target, target)) {
+                            valid = false;
+                            break;
+                        }
+                        block.successors.push_back(target);
+                        if (block.terminator == 4) {
+                            if (index + 1 >= blocks.size() ||
+                                blocks[index + 1].instructions.empty()) {
+                                valid = false;
+                                break;
+                            }
+                            block.successors.push_back(index + 1);
+                        }
+                    } else if (block.terminator == 0) {
+                        if (index + 1 >= blocks.size() ||
+                            blocks[index + 1].instructions.empty()) {
+                            valid = false;
+                            break;
+                        }
+                        block.successors.push_back(index + 1);
+                    }
+                    std::sort(block.successors.begin(), block.successors.end());
+                    block.successors.erase(
+                        std::unique(block.successors.begin(),
+                                    block.successors.end()),
+                        block.successors.end());
+                }
+                if (!valid) {
+                    return round == 0 ? original : current;
+                }
+                for (const auto& block : blocks) {
+                    if (std::find(block.successors.begin(),
+                                  block.successors.end(), 0u) !=
+                        block.successors.end()) {
+                        // A loop back to the entry block would carry register
+                        // facts into the fixed empty entry state; leave it alone.
+                        return round == 0 ? original : current;
+                    }
+                }
+                for (std::size_t index = 0; index < blocks.size(); ++index) {
+                    for (const auto successor : blocks[index].successors) {
+                        blocks[successor].predecessors.push_back(index);
+                    }
+                }
+                std::vector<bool> reachable(blocks.size(), false);
+                std::vector<std::size_t> work{0};
+                reachable[0] = true;
+                for (std::size_t at = 0; at < work.size(); ++at) {
+                    for (const auto successor : blocks[work[at]].successors) {
+                        if (!reachable[successor]) {
+                            reachable[successor] = true;
+                            work.push_back(successor);
+                        }
+                    }
+                }
+                std::vector<std::vector<std::size_t>> live_preds(blocks.size());
+                for (std::size_t index = 0; index < blocks.size(); ++index) {
+                    for (const auto predecessor : blocks[index].predecessors) {
+                        if (reachable[predecessor]) {
+                            live_preds[index].push_back(predecessor);
+                        }
+                    }
+                    if (reachable[index] && index != 0 &&
+                        live_preds[index].empty()) {
+                        valid = false;
+                    }
+                }
+                if (!valid) {
+                    return round == 0 ? original : current;
+                }
+                const auto slots = collect_slots(current);
+                if (slots.empty()) {
+                    return current;
+                }
+                State top;
+                for (const auto& slot : slots) {
+                    top[slot] = tracked_mask;
+                }
+                std::vector<State> entries(blocks.size(), top);
+                std::vector<State> exits(blocks.size(), top);
+                entries[0] = State{};
+                bool converged = false;
+                for (int iteration = 0; iteration < 128; ++iteration) {
+                    bool changed = false;
+                    for (std::size_t index = 0; index < blocks.size();
+                         ++index) {
+                        if (!reachable[index]) {
+                            continue;
+                        }
+                        State entry;
+                        if (index == 0) {
+                            entry = State{};
+                        } else {
+                            bool first = true;
+                            for (const auto predecessor :
+                                 live_preds[index]) {
+                                if (first) {
+                                    entry = exits[predecessor];
+                                    first = false;
+                                } else {
+                                    entry = meet_states(entry,
+                                                        exits[predecessor]);
+                                }
+                            }
+                            if (first) {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        State exit = entry;
+                        for (const auto line_index :
+                             blocks[index].instructions) {
+                            apply_transfer(
+                                text_of(current[line_index]), exit, nullptr,
+                                line_index);
+                        }
+                        if (entry != entries[index] || exit != exits[index]) {
+                            entries[index] = entry;
+                            exits[index] = exit;
+                            changed = true;
+                        }
+                    }
+                    if (!valid) {
+                        break;
+                    }
+                    if (!changed) {
+                        converged = true;
+                        break;
+                    }
+                }
+                if (!valid || !converged) {
+                    return round == 0 ? original : current;
+                }
+                for (std::size_t index = 0; index < blocks.size(); ++index) {
+                    if (reachable[index] &&
+                        (entries[index] == top || exits[index] == top)) {
+                        return round == 0 ? original : current;
+                    }
+                }
+                std::vector<bool> dead(current.size(), false);
+                std::vector<std::vector<std::string>> insertions(
+                    current.size() + 1);
+                std::unordered_set<std::uint64_t> scheduled;
+                bool changed = false;
+                for (std::size_t index = 0; index < blocks.size(); ++index) {
+                    if (!reachable[index]) {
+                        continue;
+                    }
+                    State state = entries[index];
+                    for (const auto line_index :
+                         blocks[index].instructions) {
+                        const auto text = text_of(current[line_index]);
+                        int dest = -1;
+                        Slot slot{};
+                        if (parse_direct_frame_load(text, dest, slot)) {
+                            const auto found = state.find(slot);
+                            const bool has =
+                                found != state.end() &&
+                                (found->second & register_bit(dest));
+                            if (!has && live_preds[index].size() >= 2) {
+                                std::vector<std::size_t> missing;
+                                for (const auto predecessor :
+                                     live_preds[index]) {
+                                    const auto exit =
+                                        exits[predecessor].find(slot);
+                                    const bool predecessor_has =
+                                        exit != exits[predecessor].end() &&
+                                        (exit->second &
+                                         register_bit(dest));
+                                    if (!predecessor_has) {
+                                        missing.push_back(predecessor);
+                                    }
+                                }
+                                if (missing.size() == 1) {
+                                    const auto predecessor = missing[0];
+                                    bool eligible = false;
+                                    std::size_t insert_at = current.size();
+                                    if (blocks[predecessor].terminator == 3) {
+                                        insert_at = blocks[predecessor]
+                                                        .instructions.back();
+                                        eligible = true;
+                                    } else if (blocks[predecessor].terminator ==
+                                               0) {
+                                        insert_at = blocks[predecessor].end;
+                                        eligible = true;
+                                    }
+                                    if (eligible &&
+                                        blocks[predecessor].successors.size() ==
+                                            1 &&
+                                        blocks[predecessor].successors[0] ==
+                                            index) {
+                                        const auto key =
+                                            (static_cast<std::uint64_t>(
+                                                 predecessor)
+                                             << 48) |
+                                            (static_cast<std::uint64_t>(
+                                                 slot.base & 0xFF)
+                                             << 40) |
+                                            (static_cast<std::uint64_t>(
+                                                 slot.offset & 0xFFFF)
+                                             << 16) |
+                                            static_cast<std::uint64_t>(dest);
+                                        if (scheduled.insert(key).second) {
+                                            insertions[insert_at].push_back(
+                                                "    LD R" +
+                                                std::to_string(dest) + ", " +
+                                                format_frame_slot(slot.base,
+                                                                  slot.offset));
+                                        }
+                                        dead[line_index] = true;
+                                        changed = true;
+                                        invalidate_register(state, dest);
+                                        auto& mask = state[slot];
+                                        mask = static_cast<std::uint16_t>(
+                                            mask | register_bit(dest));
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        const bool was_dead = dead[line_index];
+                        apply_transfer(text, state, &dead, line_index);
+                        if (dead[line_index] && !was_dead) {
+                            changed = true;
+                        }
+                    }
+                }
+                if (!changed) {
+                    break;
+                }
+                std::vector<std::string> next;
+                next.reserve(current.size() + 1);
+                for (std::size_t index = 0; index <= current.size();
+                     ++index) {
+                    if (index < insertions.size()) {
+                        for (const auto& inserted : insertions[index]) {
+                            next.push_back(inserted);
+                        }
+                    }
+                    if (index < current.size() && !dead[index]) {
+                        next.push_back(current[index]);
+                    }
+                }
+                current = std::move(next);
+            }
+            return current;
+        };
+
+    std::istringstream input{std::string(assembly)};
+    std::vector<std::string> lines;
+    std::string line;
+    while (std::getline(input, line)) {
+        lines.push_back(line);
+    }
+    const auto is_text_section = [&](const std::string& value) {
+        const auto text = text_of(value);
+        return text.rfind(".section ", 0) == 0 &&
+               text.find(".text", 0) != std::string_view::npos;
+    };
+    std::string result;
+    std::size_t index = 0;
+    while (index < lines.size()) {
+        if (!is_text_section(lines[index])) {
+            result += lines[index];
+            result += '\n';
+            ++index;
+            continue;
+        }
+        std::size_t end = index + 1;
+        while (end < lines.size()) {
+            const auto text = text_of(lines[end]);
+            if (text.rfind(".section ", 0) == 0) {
+                break;
+            }
+            ++end;
+        }
+        std::vector<std::string> region(lines.begin() + index,
+                                        lines.begin() + end);
+        const auto processed = process_region(region);
+        for (const auto& item : processed) {
+            result += item;
+            result += '\n';
+        }
+        index = end;
     }
     return result;
 }

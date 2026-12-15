@@ -135,6 +135,41 @@ bool has_direct_load(std::string_view text, std::string_view mnemonic,
     return false;
 }
 
+// True when a conditional branch is immediately followed by an unconditional
+// one, the `b<cond> target; bra other` shape that block layout removes when one
+// successor becomes the fall-through.
+bool has_conditional_then_bra(std::string_view text) {
+    std::istringstream stream{std::string(text)};
+    std::string line;
+    bool previous_conditional = false;
+    while (std::getline(stream, line)) {
+        const auto start = line.find_first_not_of(" \t");
+        if (start == std::string::npos) {
+            continue;
+        }
+        const std::string trimmed = line.substr(start);
+        if (trimmed.front() == '.' || trimmed.front() == ';' ||
+            trimmed.back() == ':') {
+            continue;
+        }
+        const auto space = trimmed.find_first_of(" \t");
+        const std::string mnemonic =
+            trimmed.substr(0, space == std::string::npos ? trimmed.size()
+                                                         : space);
+        if (mnemonic == "bra") {
+            if (previous_conditional) {
+                return true;
+            }
+            previous_conditional = false;
+            continue;
+        }
+        previous_conditional =
+            mnemonic.size() == 3 && mnemonic[0] == 'b' &&
+            mnemonic != "b";
+    }
+    return false;
+}
+
 // True when `assembly` stores `home` to a frame slot before the call marker and
 // reloads that same slot into `home` after it: the non-debug spill pair.
 bool has_spill_pair(std::string_view assembly, std::string_view call,
@@ -1874,9 +1909,10 @@ TEST_CASE("KR232 does not fold a GEP shared by two loads") {
     CHECK_FALSE(has_direct_load(emitted.text, "ld ", "+4]"));
 }
 
-// The load must immediately follow the GEP for the fold: another instruction
-// between them could reuse the base's home or slot before the load runs.
-TEST_CASE("KR232 does not fold a GEP separated from its load") {
+// A parameter slot (like a global or alloca) is stable, so a GEP separated
+// from its load by other work can still fold: the base address is read when the
+// load runs, not when the GEP appeared.
+TEST_CASE("KR232 folds a stable-base GEP separated from its load") {
     Module module(krc::target::TargetId::Kr232);
     auto& types = module.types();
     const TypePtr i32 = types.int_type(32);
@@ -1890,6 +1926,37 @@ TEST_CASE("KR232 does not fold a GEP separated from its load") {
     auto* element = builder.create_gep(
         i32, base, {module.constant_int(i32, 1)}, false, "element");
     auto* first = builder.create_load(i32, base, false, 0, "first");
+    auto* second = builder.create_load(i32, element, false, 0, "second");
+    builder.create_ret(builder.create_add(first, second, "sum"));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(has_direct_load(emitted.text, "ld ", "+4]"));
+    CHECK_FALSE(has_line_with(emitted.text, "add ", "#4"));
+}
+
+// A base defined by an instruction with no home (a loaded pointer, say) is
+// only in its frame slot/scratch until the GEP runs. If the load is separated
+// from the GEP, that slot may be reused first, so the address must stay with
+// the GEP.
+TEST_CASE("KR232 keeps a GEP separated from its load when the base has no home") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    Function* probe = module.add_function(
+        "probe",
+        types.function_type(i32, {types.pointer_type(pointer), pointer}),
+        Linkage::External);
+    auto* slot = probe->add_parameter(types.pointer_type(pointer), "slot");
+    auto* data = probe->add_parameter(pointer, "data");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* base = builder.create_load(pointer, slot, false, 0, "base");
+    auto* element = builder.create_gep(
+        i32, base, {module.constant_int(i32, 1)}, false, "element");
+    auto* first = builder.create_load(i32, data, false, 0, "first");
     auto* second = builder.create_load(i32, element, false, 0, "second");
     builder.create_ret(builder.create_add(first, second, "sum"));
 
@@ -2038,4 +2105,195 @@ TEST_CASE("KR232 uses an allocated home directly in compares and stores") {
         CHECK(emitted.text.find("st [r7], " + home) != std::string::npos);
         CHECK(emitted.text.find("mov r6, " + home) == std::string::npos);
     }
+}
+
+// Observation #4: a store GEP separated from its store by safe work still names
+// the base home's displacement directly. The base is a multi-use pointer cast
+// that earns a home from the two direct stores; a load between the GEP and the
+// first store must not stop the fold.
+TEST_CASE("KR232 folds a separated store GEP through a base home") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8);
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    const TypePtr byte_pointer = types.pointer_type(i8);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {pointer, i32}),
+        Linkage::External);
+    auto* base = probe->add_parameter(pointer, "base");
+    auto* value = probe->add_parameter(i32, "value");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* bytes = builder.create(krc::ir::Opcode::BitCast, byte_pointer, {base}, "bytes");
+    auto* first = builder.create_gep(
+        i8, bytes, {module.constant_int(i32, 4)}, false, "first");
+    auto* seen = builder.create_load(i32, bytes, false, 0, "seen");
+    builder.create_store(value, first);
+    auto* second = builder.create_gep(
+        i8, bytes, {module.constant_int(i32, 8)}, false, "second");
+    builder.create_store(module.constant_int(i32, 0), second);
+    builder.create_ret(seen);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(has_line_with(emitted.text, "st ", "+4]"));
+    CHECK(has_line_with(emitted.text, "st ", "+8]"));
+    CHECK(emitted.text.find("add ") == std::string::npos);
+}
+
+// Observation #4: when the base is a no-home value left in R6 by the
+// immediately preceding load, the store addresses through R6 instead of
+// copying it to R7 and adding there.
+TEST_CASE("KR232 folds a store GEP whose base is in the value scratch") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8);
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    const TypePtr byte_pointer = types.pointer_type(i8);
+    Function* probe = module.add_function(
+        "probe", types.function_type(types.void_type(), {types.pointer_type(pointer)}),
+        Linkage::External);
+    auto* slot = probe->add_parameter(types.pointer_type(pointer), "slot");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* raw = builder.create_load(pointer, slot, false, 0, "raw");
+    auto* bytes = builder.create(krc::ir::Opcode::BitCast, byte_pointer, {raw}, "bytes");
+    auto* member = builder.create_gep(
+        i8, bytes, {module.constant_int(i32, 8)}, false, "member");
+    builder.create_store(module.constant_int(i32, 0), member);
+    builder.create_ret();
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(emitted.text.find("st [r6+8], r0") != std::string::npos);
+    CHECK(emitted.text.find("mov r7, r6") == std::string::npos);
+    CHECK_FALSE(has_line_with(emitted.text, "add ", "#8"));
+}
+
+// Observation #4: a load GEP separated from its load by a store can still fold
+// through a base home as long as the store does not overwrite that home.
+TEST_CASE("KR232 folds a separated load GEP through a base home") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8);
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr pointer = types.pointer_type(i32);
+    const TypePtr byte_pointer = types.pointer_type(i8);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {pointer, i32}),
+        Linkage::External);
+    auto* base = probe->add_parameter(pointer, "base");
+    auto* value = probe->add_parameter(i32, "value");
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* bytes = builder.create(krc::ir::Opcode::BitCast, byte_pointer, {base}, "bytes");
+    auto* element = builder.create_gep(
+        i8, bytes, {module.constant_int(i32, 4)}, false, "element");
+    builder.create_store(value, bytes);
+    auto* loaded = builder.create_load(i32, element, false, 0, "loaded");
+    auto* second = builder.create_gep(
+        i8, bytes, {module.constant_int(i32, 8)}, false, "second");
+    builder.create_store(module.constant_int(i32, 0), second);
+    builder.create_ret(loaded);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(has_direct_load(emitted.text, "ld ", "+4]"));
+    CHECK_FALSE(has_line_with(emitted.text, "add ", "#4"));
+}
+
+// Observation #4: the call result and its pointer identity casts share R2, so
+// the call returns straight into the node home and the debug-home store reads
+// R2 with no `mov r4, r2` / `mov r12, r4` pair.
+TEST_CASE("KR232 keeps a pointer call result and its identity casts in R2") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i8 = types.int_type(8);
+    const TypePtr i32 = types.int_type(32);
+    const TypePtr node = types.pointer_type(i32);
+    const TypePtr bytes_pointer = types.pointer_type(i8);
+    Function* allocator = module.add_function(
+        "malloc", types.function_type(bytes_pointer, {i32}), Linkage::External);
+    allocator->declaration = true;
+    Function* probe = module.add_function(
+        "probe", types.function_type(types.void_type(), {}), Linkage::External);
+    BasicBlock* entry = probe->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* raw = builder.create_call(
+        allocator, {module.constant_int(i32, 12)}, bytes_pointer, "raw");
+    auto* node_value =
+        builder.create(krc::ir::Opcode::BitCast, node, {raw}, "node");
+    auto* bytes = builder.create(krc::ir::Opcode::BitCast, bytes_pointer,
+                                 {node_value}, "bytes");
+    auto* slot = builder.create_alloca(node, 0, "n.addr");
+    builder.create_store(node_value, slot);
+    auto* first = builder.create_gep(
+        i8, bytes, {module.constant_int(i32, 0)}, false, "first");
+    builder.create_store(module.constant_int(i32, 0), first);
+    auto* second = builder.create_gep(
+        i8, bytes, {module.constant_int(i32, 4)}, false, "second");
+    builder.create_store(module.constant_int(i32, 0), second);
+    builder.create_ret();
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(emitted.text.find("call malloc") != std::string::npos);
+    CHECK(emitted.text.find("st [r2], r0") != std::string::npos);
+    CHECK(emitted.text.find("st [r2+4], r0") != std::string::npos);
+    CHECK_FALSE(has_line_with(emitted.text, "mov ", ", r2"));
+    CHECK(emitted.text.find("add ") == std::string::npos);
+}
+
+// Observation #5: the trace layout puts one CondBr successor next, so the
+// emitter produces a single conditional branch instead of `b<cond> T; bra F`.
+TEST_CASE("KR232 lays out blocks so a conditional branch falls through") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* probe = module.add_function(
+        "probe", types.function_type(i32, {i32}), Linkage::External);
+    auto* a = probe->add_parameter(i32, "a");
+    BasicBlock* entry = probe->add_block("entry");
+    BasicBlock* cond = probe->add_block("cond");
+    BasicBlock* filler = probe->add_block("filler");
+    BasicBlock* then_block = probe->add_block("then");
+    BasicBlock* else_block = probe->add_block("else");
+    BasicBlock* end = probe->add_block("end");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    builder.create_add(a, module.constant_int(i32, 1), "entry_marker");
+    builder.create_br(cond);
+    builder.set_insert_point(cond);
+    auto* condition =
+        builder.create_icmp(krc::ir::ICmpPredicate::Ne, a, module.constant_int(i32, 0));
+    builder.create_cond_br(condition, then_block, else_block);
+    builder.set_insert_point(filler);
+    builder.create_add(a, module.constant_int(i32, 2), "filler_marker");
+    builder.create_br(end);
+    builder.set_insert_point(then_block);
+    builder.create_add(a, module.constant_int(i32, 3), "then_marker");
+    builder.create_br(end);
+    builder.set_insert_point(else_block);
+    builder.create_add(a, module.constant_int(i32, 4), "else_marker");
+    builder.create_br(end);
+    builder.set_insert_point(end);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK_FALSE(has_conditional_then_bra(emitted.text));
+    const auto then_at = emitted.text.find(".Lf0_bb3:");
+    const auto filler_at = emitted.text.find(".Lf0_bb2:");
+    const auto else_at = emitted.text.find(".Lf0_bb4:");
+    REQUIRE(then_at != std::string::npos);
+    REQUIRE(filler_at != std::string::npos);
+    REQUIRE(else_at != std::string::npos);
+    CHECK(then_at < filler_at);
+    CHECK(then_at < else_at);
 }
