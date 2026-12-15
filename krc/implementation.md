@@ -495,6 +495,35 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-14T20:22:00-08:00 — x64 final gate for the ten-item priority list (Windows + WSL, clean)
+Revision: a6c95a8
+
+windows-msvc-debug    PASS 1388/1388
+windows-msvc-release  PASS 1388/1388
+linux-gcc-debug       PASS 1388/1388
+linux-clang-debug     PASS 1388/1388
+linux-sanitize        PASS 1386/1386
+linux-gcc-release     PASS 1388/1388
+
+not verified: ARM64 (builds are suspended; last ARM64-verified tip is 037fc2f)
+not run end-to-end: scripts/gate-x64.ps1 full clean run — the working tree
+intentionally retains the user's two experimental files
+(vm/kr232/examples/formtest.cpp and vm/kr232/examples/display-resize-test.cpp),
+which the clean-tree preflight refuses; its plan/synthetic paths were verified and
+the same six clean rows were run directly here.
+
+All six rows are clean builds, one suite at a time, at a6c95a8. Default rows are
+1388 (krc_ 1138, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 40, kr32_ 59, krdbg_ 40,
+other 3); sanitize is 1386 because the two release path-hygiene rows are omitted,
+with the same kr232_ 38. The gate covers the completed ten-item list: KR32
+function sections, KR216 debug identity and KDBG trimming, link-tool parity and the
+lazy-archive decision, the small-image decline, x64 gate automation, worktree
+triage, atomics value-bit compare/triviality, the declined loop-frequency
+experiment, and SYS 64 millisecond sleep on all three VMs (Windows Sleep and
+Linux nanosleep both exercised). Clean Windows builds were run after the GCC 15
+`free-nonheap-object` initializer rewrite and LF golden normalization; Linux
+builds were wiped and rebuilt after the same fixes. No failures.
+
 2026-12-14T16:35:00-08:00 — allocator, atomics, runtime-GC and ARM64-portability final gate (Windows + WSL + two-machine ARM64)
 Revision: 037fc2f
 
