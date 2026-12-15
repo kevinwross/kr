@@ -18,6 +18,11 @@
     "ship.cpp"
   ],
   "targets": {
+    "kr32": {
+      "optimization": "-O2",
+      "libraries": "auto",
+      "runtime": "auto"
+    },
     "kr232": {
       "output": ".krdbg/build/kr232/debug/stng.kr232",
       "optimization": "-O2",
