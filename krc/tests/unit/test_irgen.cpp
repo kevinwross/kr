@@ -260,7 +260,7 @@ int main(void) {
     std::string assemble_error;
     REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
                     assemble_error);
-    CHECK_FALSE(assembled.text.empty());
+    CHECK_FALSE(assembled.text_sections.empty());
     CHECK_FALSE(assembled.data.empty());
     // One fewer label reference than before the layout-aware conditional branch: the
     // branch pair's unconditional jump is no longer emitted. The symbol checks below
@@ -663,7 +663,7 @@ int main(void) {
     std::string assemble_error;
     REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
                     assemble_error);
-    CHECK_FALSE(assembled.text.empty());
+    CHECK_FALSE(assembled.text_sections.empty());
 }
 
 TEST_CASE("KR32 backend carries a constant operand in the instruction") {
@@ -838,7 +838,7 @@ int extension_displacement(void) {
     std::string assemble_error;
     REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
                     assemble_error);
-    CHECK_FALSE(assembled.text.empty());
+    CHECK_FALSE(assembled.text_sections.empty());
 }
 
 TEST_CASE("KR32 backend keeps a runtime index out of the frame displacement") {
@@ -3326,7 +3326,7 @@ int main(int argc, char *argv[]) {
     std::string assemble_error;
     REQUIRE_MESSAGE(krc::asmkr32::assemble(*assembly, assembled, assemble_error),
                     assemble_error);
-    CHECK_FALSE(assembled.text.empty());
+    CHECK_FALSE(assembled.text_sections.empty());
     CHECK(assembled.relocations.size() >= 11);
     const auto has_symbol = [&](std::string_view symbol) {
         return std::any_of(assembled.relocations.begin(), assembled.relocations.end(),
@@ -4996,7 +4996,7 @@ TEST_CASE("KR32 lowers atomic intrinsics to LL/SC loops, fences and syscall") {
     INFO(assemble_error);
     REQUIRE_MESSAGE(krc::asmkr32::assemble(text, assembled, assemble_error),
                     assemble_error);
-    CHECK_FALSE(assembled.text.empty());
+    CHECK_FALSE(assembled.text_sections.empty());
     CHECK(every_branch_target_has_a_label(text));
 }
 

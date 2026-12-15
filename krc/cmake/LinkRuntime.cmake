@@ -68,6 +68,25 @@ set(remap_args)
 if(DEFINED REMAP_ARGS AND NOT REMAP_ARGS STREQUAL "")
     set(remap_args ${REMAP_ARGS})
 endif()
+# Optional: MAP names the link map; EXPECT_MAP and REJECT_MAP are literal
+# substrings the map must and must not contain. A row asserting a section was
+# collected names the section there (for example REJECT_MAP=.text.rand under GC,
+# EXPECT_MAP=.text.rand without it; a bare function name can match a data
+# symbol such as `random_state`). When only EXPECT_MAP or REJECT_MAP is given,
+# the map is written beside the image; a stale map is removed first so it cannot
+# satisfy the check.
+set(map_path "")
+if(DEFINED MAP AND NOT MAP STREQUAL "")
+    set(map_path "${MAP}")
+elseif((DEFINED EXPECT_MAP AND NOT EXPECT_MAP STREQUAL "") OR
+       (DEFINED REJECT_MAP AND NOT REJECT_MAP STREQUAL ""))
+    set(map_path "${OUTPUT}.map")
+endif()
+set(map_args)
+if(NOT map_path STREQUAL "")
+    list(APPEND map_args "--map=${map_path}")
+    file(REMOVE "${map_path}")
+endif()
 file(REMOVE "${object}" "${OUTPUT}")
 execute_process(COMMAND "${KRC}" -c ${target_args} ${level_args} ${remap_args} "${SOURCE}" -o "${object}"
                 RESULT_VARIABLE compile_result)
@@ -186,7 +205,8 @@ else()
 endif()
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 execute_process(COMMAND "${KRLD}" ${link_objects}
-                        "--source-root=${root}" ${remap_args} ${gc_args} -o "${OUTPUT}"
+                        "--source-root=${root}" ${remap_args} ${gc_args} ${map_args}
+                        -o "${OUTPUT}"
                 RESULT_VARIABLE link_result)
 if(NOT link_result EQUAL 0)
     message(FATAL_ERROR "krld failed with ${link_result}")
@@ -197,4 +217,24 @@ endif()
 file(SIZE "${OUTPUT}" output_size)
 if(output_size LESS 64)
     message(FATAL_ERROR "linked image is too small")
+endif()
+if(NOT map_path STREQUAL "")
+    if(NOT EXISTS "${map_path}")
+        message(FATAL_ERROR "expected a link map at ${map_path}")
+    endif()
+    file(READ "${map_path}" map_text)
+    foreach(expected IN LISTS EXPECT_MAP)
+        string(FIND "${map_text}" "${expected}" found)
+        if(found LESS 0)
+            message(FATAL_ERROR
+                "expected the link map to name '${expected}':\n${map_text}")
+        endif()
+    endforeach()
+    foreach(rejected IN LISTS REJECT_MAP)
+        string(FIND "${map_text}" "${rejected}" found)
+        if(found GREATER_EQUAL 0)
+            message(FATAL_ERROR
+                "expected the link map not to name '${rejected}':\n${map_text}")
+        endif()
+    endforeach()
 endif()

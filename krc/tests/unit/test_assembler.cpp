@@ -1,9 +1,12 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <string_view>
 
 #include "asm/kr32_assembler.h"
+#include "asm/kro_writer.h"
 #include "doctest.h"
+#include "krc/target/target.h"
 
 using krc::asmkr32::AssemblyResult;
 
@@ -400,5 +403,201 @@ second:
     // later four-byte one does not lower it.
     CHECK(result.data_alignment == 8);
     CHECK(result.data.size() == 16);
+}
+
+TEST_CASE("KR32 assembler keeps each .text.<function> section separate") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text.main
+        .global main
+main:
+        MOV R1, #1
+        RET
+        .text.helper
+        .global helper
+helper:
+        MOV R1, #2
+        RET
+        .section .text.main
+        .align 4
+        MOV R1, #3
+        RET
+)ASM");
+    // The base `.text` stays empty; each named text section is its own slot
+    // after `.text`, `.data` and `.cpp_except`, and a second directive for the
+    // same name continues the existing section.
+    CHECK(result.text.empty());
+    REQUIRE(result.text_sections.size() == 2);
+    CHECK(result.text_sections[0].name == ".text.main");
+    CHECK(result.text_sections[0].bytes.size() == 16);
+    CHECK(result.text_sections[1].name == ".text.helper");
+    CHECK(result.text_sections[1].bytes.size() == 8);
+
+    REQUIRE(result.symbols.size() == 2);
+    // `result.symbols` is sorted by name: helper then main.
+    CHECK(result.symbols[0].name == "helper");
+    CHECK(result.symbols[0].section == 4);
+    CHECK(result.symbols[0].offset == 0);
+    CHECK(result.symbols[1].name == "main");
+    CHECK(result.symbols[1].section == 3);
+    CHECK(result.symbols[1].offset == 0);
+}
+
+TEST_CASE("KR32 assembler records sections for per-function relocations and descriptors") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text.main
+        .global main
+main:
+        CALL helper
+        RET
+        .text.helper
+        .global helper
+helper:
+        LEA R0, [message]
+        RET
+        .data
+message:
+        .byte 65, 0
+        .cpp_except
+        .align 4
+        .word 0x4845524B
+        .word main
+        .word .Lmain.end
+        .word 16
+        .word 0
+        .text.main
+.Lmain.end:
+        RET
+)ASM");
+    CHECK(result.text.empty());
+    REQUIRE(result.text_sections.size() == 2);
+    CHECK(result.text_sections[0].name == ".text.main");
+    CHECK(result.text_sections[0].bytes.size() == 16);
+    CHECK(result.text_sections[1].name == ".text.helper");
+    CHECK(result.text_sections[1].bytes.size() == 12);
+    REQUIRE(result.data.size() == 2);
+    REQUIRE(result.exception.size() == 20);
+
+    // A descriptor's two symbolic words are relocations in `.cpp_except` that
+    // name the function and its end label in the function's own text section.
+    REQUIRE(result.relocations.size() == 4);
+    CHECK(result.relocations[0].symbol == "helper");
+    CHECK(result.relocations[0].offset == 4);
+    CHECK(result.relocations[0].section == 3);
+    CHECK(result.relocations[1].symbol == "message");
+    CHECK(result.relocations[1].offset == 4);
+    CHECK(result.relocations[1].section == 4);
+    CHECK(result.relocations[2].symbol == "main");
+    CHECK(result.relocations[2].offset == 4);
+    CHECK(result.relocations[2].section == 2);
+    CHECK(result.relocations[3].symbol == ".Lmain.end");
+    CHECK(result.relocations[3].offset == 8);
+    CHECK(result.relocations[3].section == 2);
+    // The symbolic descriptor words stay zero until the linker patches them.
+    CHECK(result.exception[4] == 0);
+    CHECK(result.exception[8] == 0);
+
+    REQUIRE(result.symbols.size() == 4);
+    CHECK(result.symbols[0].name == ".Lmain.end");
+    CHECK(result.symbols[0].section == 3);
+    CHECK(result.symbols[0].offset == 12);
+    CHECK(result.symbols[1].name == "helper");
+    CHECK(result.symbols[1].section == 4);
+    CHECK(result.symbols[1].offset == 0);
+    CHECK(result.symbols[2].name == "main");
+    CHECK(result.symbols[2].section == 3);
+    CHECK(result.symbols[2].offset == 0);
+    CHECK(result.symbols[3].name == "message");
+    CHECK(result.symbols[3].section == 1);
+    CHECK(result.symbols[3].offset == 0);
+    // Data stays after all text in the flat test image: 16 + 12 bytes of text.
+    CHECK(result.symbols[3].address == 28);
+}
+
+TEST_CASE("KR32 object writer drops the empty base .text and maps section indices") {
+    const auto result = assemble_or_fail(R"ASM(
+        .text.main
+        .global main
+main:
+        CALL helper
+        RET
+        .text.helper
+        .global helper
+helper:
+        RET
+        .cpp_except
+        .align 4
+        .word 0x4845524B
+        .word main
+        .word main
+        .word 16
+        .word 0
+)ASM");
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::linker::KroObject object;
+    std::string error;
+    REQUIRE_MESSAGE(krc::asmkr32::make_object(result, profile, object, error), error);
+
+    // The empty base `.text` is dropped once named text sections exist, so the
+    // object is `.data`, `.cpp_except`, `.text.main`, `.text.helper`.
+    REQUIRE(object.sections.size() == 4);
+    CHECK(object.sections[0].name == ".data");
+    CHECK(object.sections[1].name == ".cpp_except");
+    CHECK(object.sections[2].name == ".text.main");
+    CHECK(object.sections[2].type == krc::linker::KroSectionType::Text);
+    CHECK(object.sections[2].size == 12);
+    CHECK(object.sections[3].name == ".text.helper");
+    CHECK(object.sections[3].type == krc::linker::KroSectionType::Text);
+    CHECK(object.sections[3].size == 4);
+
+    bool saw_main = false;
+    bool saw_helper = false;
+    for (const auto& symbol : object.symbols) {
+        if (symbol.name == "main") {
+            saw_main = true;
+            CHECK(symbol.section == 2);
+            CHECK(symbol.type == krc::linker::KroSymbolType::Function);
+        }
+        if (symbol.name == "helper") {
+            saw_helper = true;
+            CHECK(symbol.section == 3);
+            CHECK(symbol.type == krc::linker::KroSymbolType::Function);
+        }
+    }
+    CHECK(saw_main);
+    CHECK(saw_helper);
+
+    // The call relocates in `.text.main`; the descriptor words relocate in
+    // `.cpp_except` and name the function and end label in `.text.main`.
+    REQUIRE(object.relocations.size() == 3);
+    CHECK(object.relocations[0].section == 2);
+    CHECK(object.relocations[0].offset == 4);
+    CHECK(object.relocations[1].section == 1);
+    CHECK(object.relocations[1].offset == 4);
+    CHECK(object.relocations[2].section == 1);
+    CHECK(object.relocations[2].offset == 8);
+    const auto relocated_section = [&](std::size_t relocation, std::string_view name) {
+        const auto& target = object.symbols[object.relocations[relocation].symbol];
+        CHECK(target.name == name);
+        return target.section;
+    };
+    CHECK(relocated_section(0, "helper") == 3);
+    CHECK(relocated_section(1, "main") == 2);
+    CHECK(relocated_section(2, "main") == 2);
+
+    // A hand-written `.text`-only object keeps the base section in its
+    // historical first slot and the fixed three-section layout.
+    const auto plain = assemble_or_fail(R"ASM(
+        .text
+        .global main
+main:
+        RET
+)ASM");
+    krc::linker::KroObject plain_object;
+    REQUIRE_MESSAGE(krc::asmkr32::make_object(plain, profile, plain_object, error), error);
+    REQUIRE(plain_object.sections.size() == 3);
+    CHECK(plain_object.sections[0].name == ".text");
+    CHECK(plain_object.sections[0].size == 4);
+    CHECK(plain_object.sections[1].name == ".data");
+    CHECK(plain_object.sections[2].name == ".cpp_except");
 }
 

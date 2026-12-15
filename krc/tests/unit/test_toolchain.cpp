@@ -327,24 +327,33 @@ TEST_CASE("A linked build places its listing at final addresses") {
         options);
     REQUIRE_MESSAGE(result.ok, result.error);
 
-    std::uint64_t text_address = 0;
-    std::uint64_t text_size = 0;
-    for (const auto& section : result.sections) {
-        if (section.name == ".text") {
-            text_address = section.address;
-            text_size = section.size;
-        }
-    }
-    REQUIRE(text_size != 0);
+    // KR32 emits each function in its own `.text.<function>` section, so the
+    // base `.text` may be absent or empty. Each row is checked against the
+    // section it names, and the main function's section must be one of the
+    // per-function text sections rather than a monolithic `.text`.
+    bool saw_function_section = false;
     bool saw_instruction = false;
     for (const auto& row : result.listing) {
-        if (row.section != ".text" || row.bytes.empty()) {
+        if (row.section.rfind(".text", 0) != 0 || row.bytes.empty()) {
             continue;
         }
+        const krc::toolchain::SectionInfo* section = nullptr;
+        for (const auto& candidate : result.sections) {
+            if (candidate.name == row.section) {
+                section = &candidate;
+                break;
+            }
+        }
+        REQUIRE(section != nullptr);
+        REQUIRE(section->size != 0);
+        if (row.section.rfind(".text.", 0) == 0) {
+            saw_function_section = true;
+        }
         saw_instruction = true;
-        CHECK(row.address >= text_address);
-        CHECK(row.address + row.bytes.size() <= text_address + text_size);
+        CHECK(row.address >= section->address);
+        CHECK(row.address + row.bytes.size() <= section->address + section->size);
     }
+    CHECK(saw_function_section);
     CHECK(saw_instruction);
 }
 

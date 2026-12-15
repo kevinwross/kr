@@ -14,6 +14,8 @@ struct AssembledSymbol {
     std::uint32_t address = 0;
     bool global = false;
     bool weak = false;
+    // The assembler section index: 0 `.text`, 1 `.data`, 2 `.cpp_except`, 3+
+    // `text_sections[section - 3]`.
     std::uint32_t section = 0;
     std::uint64_t offset = 0;
 };
@@ -21,12 +23,23 @@ struct AssembledSymbol {
 struct AssembledRelocation {
     std::uint32_t offset = 0;
     std::string symbol;
-    // 0 for .text and 1 for .data: the section whose bytes the relocation
-    // patches, in the order make_object() emits them.
+    // The assembler section index whose bytes the relocation patches: 0
+    // `.text`, 1 `.data`, 2 `.cpp_except`, 3+ `text_sections[section - 3]`.
+    // make_object() maps it to the object's section index.
     std::uint32_t section = 0;
 };
 
+// One per-function `.text.<function>` section, in the order the assembler first
+// met the section name. Codegen emits one such section per function so section
+// GC can drop a function inside a translation unit.
+struct AssembledTextSection {
+    std::string name;
+    std::vector<std::uint8_t> bytes;
+};
+
 struct AssemblyResult {
+    // The base `.text` section: hand-written assembly and any code outside a
+    // named text section. Codegen leaves it empty and uses `text_sections`.
     std::vector<std::uint8_t> text;
     std::vector<std::uint8_t> data;
     // The strictest alignment the `.data` section holds: the largest `.align`
@@ -39,15 +52,21 @@ struct AssemblyResult {
     // The `.cpp_except` exception-descriptor section (ADR 0026). It is
     // allocated read-only memory in the run image, not debug data.
     std::vector<std::uint8_t> exception;
+    // Per-function `.text.<function>` sections, after the three fixed sections
+    // above in the object's section order.
+    std::vector<AssembledTextSection> text_sections;
     std::vector<AssembledSymbol> symbols;
     std::vector<AssembledRelocation> relocations;
     // One row per statement, in source order. Addresses are section-relative.
     std::vector<toolchain::ListingRow> listing;
 };
 
-// Assembles the KR32 textual subset emitted by the backend. Text and data are
-// returned as separate sections with text based at address zero; data symbols
-// carry the aligned address they would have in the flat test image.
+// Assembles the KR32 textual subset emitted by the backend: `.text`,
+// `.text.<function>`, `.data`, `.cpp_except`, `.section`, labels, data
+// directives and the instruction set. Each `.text.<function>` is its own object
+// section so section GC can drop one function inside a translation unit. Text
+// and data are returned as separate sections with text based at address zero;
+// data symbols carry the aligned address they would have in the flat test image.
 [[nodiscard]] bool assemble(std::string_view source, AssemblyResult& result,
                             std::string& error);
 

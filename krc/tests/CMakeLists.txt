@@ -3165,6 +3165,8 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DKRLD=$<TARGET_FILE:krld>
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/hello_linked.map
+                "-DEXPECT_MAP=.text.main;_start;display_puts"
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/hello_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
@@ -3175,7 +3177,120 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/puts_linked.map
+                "-DEXPECT_MAP=.text.puts;.text.rand"
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/puts_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # KR32 per-function text sections and section GC (task-128). KR32 codegen
+    # emits one `.text.<function>` section per definition, so `--gc-sections`
+    # drops an unreachable function inside a translation unit, and the linker
+    # prunes its `.cpp_except` record with the section (the descriptor's
+    # function-start relocation names a symbol in that section). GC stays
+    # opt-in on KR32: every row here passes GC_SECTIONS explicitly, and no
+    # recipe or debugger default changes. The map assertions pair each GC row
+    # with a no-GC control elsewhere in this file: the no-GC link keeps the
+    # named sections, the GC link must not name them.
+    add_test(NAME krc_link_puts_gc
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/puts_gc_linked.map
+                "-DEXPECT_MAP=.text.puts;main"
+                -DREJECT_MAP=.text.rand
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/puts_gc_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_hello_gc
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/hello.c
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/hello_gc_linked.map
+                "-DEXPECT_MAP=.text.main;_start"
+                -DREJECT_MAP=display_puts
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/hello_gc_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_kr32_display_gc
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/guest_display_kr32.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/guest_display_kr32_gc_linked.map
+                "-DEXPECT_MAP=.text.display_puts;.text.main"
+                -DREJECT_MAP=.text.rand
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/guest_display_kr32_gc_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # One translation unit with a reachable main and an unreachable function.
+    # The GC link drops `.text.unused_library_function` and its descriptor; the
+    # no-GC control keeps both sections and symbols.
+    add_test(NAME krc_link_kr32_gc_function_drop
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_function.c
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DLEVEL=-O0
+                -DGC_SECTIONS=ON
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/kr32_gc_function_drop.map
+                "-DEXPECT_MAP=.text.main;main"
+                -DREJECT_MAP=unused_library_function
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_gc_function_drop_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_kr32_nogc_function_drop
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_function.c
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DLEVEL=-O0
+                -DGC_SECTIONS=OFF
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/kr32_nogc_function_drop.map
+                "-DEXPECT_MAP=.text.unused_library_function;unused_library_function"
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_nogc_function_drop_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # The C++ inline operator+ (`_op_add`) carries a `.cpp_except` descriptor
+    # but is unreachable. Under GC its `.text._op_add` section and descriptor
+    # record go together; the no-GC control keeps both. A link that kept the
+    # record would fail with `symbol '_op_add' is defined but has no address`.
+    add_test(NAME krc_link_kr32_gc_unused_descriptor
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_descriptor.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/kr32_gc_unused_descriptor.map
+                "-DEXPECT_MAP=.text.main;.text.strcmp"
+                -DREJECT_MAP=_op_add
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_gc_unused_descriptor_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_kr32_nogc_unused_descriptor
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_unused_descriptor.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=OFF
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/kr32_nogc_unused_descriptor.map
+                "-DEXPECT_MAP=.text._op_add;_op_add"
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_nogc_unused_descriptor_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
     add_test(NAME krc_link_printf_lengths
@@ -3297,6 +3412,125 @@ add_test(NAME krc_link_catch_copy_terminate
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_atexit_gc PROPERTIES
             DEPENDS krc_link_atexit_gc)
+
+        # The no-GC control for the atexit row: the handler still runs and
+        # exits 7, so the GC row's result is the same program, not a different
+        # one. The same pairing covers puts, hello and the display fixture.
+        add_test(NAME krc_run_atexit
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/atexit_linked.kr32
+                    -DEXPECT_EXIT=7
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_atexit PROPERTIES
+            DEPENDS krc_link_atexit)
+
+        add_test(NAME krc_run_puts
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/puts_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=hello from puts"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_puts PROPERTIES
+            DEPENDS krc_link_puts)
+
+        add_test(NAME krc_run_puts_gc
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/puts_gc_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=hello from puts"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_puts_gc PROPERTIES
+            DEPENDS krc_link_puts_gc)
+
+        add_test(NAME krc_run_hello
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/hello_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=Hello, KR32!"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_hello PROPERTIES
+            DEPENDS krc_link_hello)
+
+        add_test(NAME krc_run_hello_gc
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/hello_gc_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=Hello, KR32!"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_hello_gc PROPERTIES
+            DEPENDS krc_link_hello_gc)
+
+        add_test(NAME krc_run_kr32_display_gc
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/guest_display_kr32_gc_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -DEXPECT_OUTPUT=kr32 display ok
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_display_gc PROPERTIES
+            DEPENDS krc_link_kr32_display_gc)
+
+        # Per-function sections inside one translation unit: GC keeps main and
+        # drops the unreachable function; the no-GC control keeps both. Both
+        # images exit 42, and the KDBG dump proves the collected function's
+        # V/W records went with its section while main's local stays.
+        add_test(NAME krc_run_kr32_gc_function_drop
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_gc_function_drop_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_gc_function_drop PROPERTIES
+            DEPENDS krc_link_kr32_gc_function_drop)
+
+        add_test(NAME krc_run_kr32_nogc_function_drop
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_nogc_function_drop_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_nogc_function_drop PROPERTIES
+            DEPENDS krc_link_kr32_nogc_function_drop)
+
+        add_test(NAME krc_dump_kr32_gc_function_drop
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/kr32_gc_function_drop_linked.kr32)
+        set_tests_properties(krc_dump_kr32_gc_function_drop PROPERTIES
+            DEPENDS krc_run_kr32_gc_function_drop
+            PASS_REGULAR_EXPRESSION "variable main.visible"
+            FAIL_REGULAR_EXPRESSION "unused_library_function")
+
+        add_test(NAME krc_dump_kr32_nogc_function_drop
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/kr32_nogc_function_drop_linked.kr32)
+        set_tests_properties(krc_dump_kr32_nogc_function_drop PROPERTIES
+            DEPENDS krc_run_kr32_nogc_function_drop
+            PASS_REGULAR_EXPRESSION "variable unused_library_function.hidden")
+
+        # The C++ unused-operator row runs too: a descriptor pruned with its
+        # function still leaves the program's strcmp path returning 42.
+        add_test(NAME krc_run_kr32_gc_unused_descriptor
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_gc_unused_descriptor_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_gc_unused_descriptor PROPERTIES
+            DEPENDS krc_link_kr32_gc_unused_descriptor)
+
+        add_test(NAME krc_run_kr32_nogc_unused_descriptor
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_nogc_unused_descriptor_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_nogc_unused_descriptor PROPERTIES
+            DEPENDS krc_link_kr32_nogc_unused_descriptor)
 
         # The 64-bit conversion path: a wrong value still exits 0, so the
         # expected output is part of the check.
@@ -7241,6 +7475,8 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atexit.cpp
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/atexit_linked.map
+                "-DEXPECT_MAP=.text.__krc_run_atexit;.text.main;.text.rand"
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/atexit_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
@@ -7256,6 +7492,9 @@ set_tests_properties(krc_run_catch_copy_terminate PROPERTIES
                 -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
                 -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
                 -DGC_SECTIONS=ON
+                -DMAP=${KRC_TEST_OUTPUT_DIR}/atexit_gc_linked.map
+                "-DEXPECT_MAP=.text.__krc_run_atexit;.text.main"
+                -DREJECT_MAP=.text.rand
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/atexit_gc_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
@@ -10239,6 +10478,8 @@ add_test(NAME krc_link_kr32_display
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/guest_display_kr32.c
             -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
             -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DMAP=${KRC_TEST_OUTPUT_DIR}/guest_display_kr32_linked.map
+            "-DEXPECT_MAP=.text.display_puts;.text.main;.text.rand"
             -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/guest_display_kr32_linked.kr32
             -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))

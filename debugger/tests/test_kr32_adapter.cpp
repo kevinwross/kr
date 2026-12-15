@@ -247,7 +247,10 @@ KRDBG_TEST(kr32_adapter_memory_disassembly_and_unwind) {
     CHECK(raw->read_memory(0x10000, bytes));
     krdbg::InstructionView instruction;
     CHECK(raw->disassemble(0x10000, instruction));
-    CHECK_EQ(instruction.length, 4U);
+    // KR32 emits each function in its own `.text.<symbol>` section, so the
+    // hand-written startup `.text` comes first; 0x10000 is `_start`, whose
+    // first instruction is the two-word `LEA R1, [__stack_limit]`.
+    CHECK_EQ(instruction.length, 8U);
     CHECK(!instruction.mnemonic.empty());
     krdbg::InstructionView startup;
     CHECK(raw->disassemble(0x10214, startup));

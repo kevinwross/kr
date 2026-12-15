@@ -8,14 +8,18 @@ this tree. It carries a `.kdbg` section used by the krdbg KR32 adapter tests.
   linked.
 - Source path recorded in KDBG: `debugger/tests/fixtures/kr32/m3.c` (relative
   to the checkout root, the debugger's default source root)
-- SHA-256: `558B849DD4B08D0AF2C157C1A032667F0DB1AF04B2C857FB9630255E861E24E7`
+- SHA-256: `79C4615F546229008FFD05E5A7F464854E9717A890A4C6701A441A6172482BB3`
 - Rebuild command: `debugger/tests/fixtures/kr32/regenerate.ps1`
 
 The image is checked in. The script rebuilds it from the checkout root and
 names the source relative to that root, so the recorded path resolves from a
 checkout without `--source-root`. The rebuild links without `--gc-sections`, the
 raw `krld` default: fixtures are the no-GC baseline, so the GC opt-out contract
-does not change their bytes, and every link carries no implicit GC flag.
+does not change their bytes, and every link carries no implicit GC flag. KR32
+emits each function in its own `.text.<symbol>` section, so the hand-written
+`crt0.s`/`getchar.s` `.text` comes first at `0x10000` and the `m3.c` functions
+follow in section-name order; the loaded byte total is unchanged, the image
+bytes and the `kr32-loaded` surface hash are not.
 `KRC`, `KRLD` and `KRC_SYSROOT` default to the Windows Debug component build;
 set them for another build:
 

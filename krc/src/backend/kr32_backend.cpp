@@ -1885,7 +1885,10 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
             out += "        .extern " + function->name + "\n";
         }
     }
-    out += "        .text\n";
+    // Each definition emits its own `.text.<function>` section, so section GC
+    // can drop a function inside the translation unit. The assembly starts in
+    // `.data` (or the base `.text` when there are no globals); `emit_function`
+    // selects its section before its first label.
     for (const auto& function : module_.functions()) {
         if (function->declaration) {
             continue;
@@ -2196,6 +2199,11 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
     } else if (function.linkage == ir::Linkage::Weak) {
         out += "        .weak " + function.name + "\n";
     }
+    // The function and its `.L` labels belong to their own text section so GC
+    // can collect the function without the rest of the unit. `.cpp_except`
+    // records for the function follow the body; the linker prunes them with the
+    // section.
+    out += "        .text." + function.name + "\n";
     out += function.name + ":\n";
     // The entry label sits before the prologue, so a breakpoint on the
     // definition's line stops before the frame is created. The symbol and this
@@ -2652,7 +2660,9 @@ void Kr32Backend::emit_function(std::string& out, const ir::Function& function,
         out += "        .word " + region.end + "\n";
         out += "        .word " + region.pad + "\n";
     }
-    out += "        .text\n";
+    // Back to the function's section for the next emitter (the next function
+    // selects its own before its first label).
+    out += "        .text." + function.name + "\n";
 }
 
 void Kr32Backend::compute_allocation(const ir::Function& function) const {

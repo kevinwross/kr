@@ -18,27 +18,21 @@ namespace krc::asmkr32 {
 
 namespace {
 
-enum class Section { Text, Data, Exception };
-
-// The section order make_object() writes, and the index an object's symbol or
-// relocation uses for the section it belongs to.
-std::uint32_t section_index(Section section) {
-    switch (section) {
-    case Section::Text:
-        return 0;
-    case Section::Data:
-        return 1;
-    case Section::Exception:
-        break;
-    }
-    return 2;
-}
+// The object's fixed section slots. Per-function `.text.<function>` sections
+// are appended after these in the order the assembler first meets them, so a
+// symbol's or relocation's section index is 0 for `.text`, 1 for `.data`, 2 for
+// `.cpp_except`, and 3+ for the named text sections. make_object() writes the
+// sections in this order.
+constexpr std::uint32_t kTextSection = 0;
+constexpr std::uint32_t kDataSection = 1;
+constexpr std::uint32_t kExceptionSection = 2;
+constexpr std::uint32_t kFirstNamedTextSection = 3;
 
 enum class ItemKind { Label, Instruction, Bytes, Word, Zero, Align };
 
 struct Item {
     ItemKind kind = ItemKind::Label;
-    Section section = Section::Text;
+    std::uint32_t section = kTextSection;
     std::size_t line = 0;
     std::size_t offset = 0;
     std::size_t size = 0;
@@ -47,18 +41,6 @@ struct Item {
     std::string mnemonic;
     std::vector<std::string> operands;
 };
-
-std::string_view section_name(Section section) {
-    switch (section) {
-    case Section::Text:
-        return ".text";
-    case Section::Data:
-        return ".data";
-    case Section::Exception:
-        break;
-    }
-    return ".cpp_except";
-}
 
 // The backend writes `.Ldbg.<function>.<line>.<column>:` before the first
 // instruction of every source line. The listing uses it to attribute a
@@ -791,13 +773,25 @@ private:
     bool encode_items(AssemblyResult& result, std::string& error);
     bool resolve_symbol(std::string_view name, std::uint32_t& address, bool& external,
                         std::string& error) const;
+    // Returns the section index of `.text.<name>`, appending a new per-function
+    // text section the first time the assembly names it.
+    std::uint32_t ensure_text_section(const std::string& name);
+    // The section's name, valid after layout() has built `section_names_`.
+    const std::string& section_name(std::uint32_t section) const {
+        return section_names_[section];
+    }
 
     std::vector<Item> items_;
     std::unordered_set<std::string> global_names_;
     std::unordered_set<std::string> weak_names_;
     std::unordered_set<std::string> external_names_;
     std::unordered_map<std::string, std::uint32_t> addresses_;
-    std::unordered_map<std::string, Section> labels_;
+    std::unordered_map<std::string, std::uint32_t> labels_;
+    // Named text sections in first-appearance order; index i is section
+    // kFirstNamedTextSection + i. `section_names_` is the index-to-name table
+    // for every section, filled by layout().
+    std::vector<std::string> text_section_names_;
+    std::vector<std::string> section_names_;
     // `.equ NAME, VALUE` constants, substituted into operands as they are parsed:
     // the kr32os sources define offsets this way and then use them in immediates.
     std::unordered_map<std::string, std::int64_t> constants_;
@@ -825,9 +819,9 @@ private:
         }
         return out;
     }
-    std::size_t text_size_ = 0;
-    std::size_t data_size_ = 0;
-    std::size_t exception_size_ = 0;
+    // The size of each section, indexed like `section_names_`; filled by
+    // layout().
+    std::vector<std::size_t> section_sizes_;
     // The strictest `.align` boundary used while `.data` was current, reported
     // through `AssemblyResult::data_alignment`. The four-byte word is the floor:
     // it is the alignment every KR32 object's `.data` had before this directive
@@ -836,8 +830,18 @@ private:
     std::uint32_t data_base_ = 0;
 };
 
+std::uint32_t Assembler::ensure_text_section(const std::string& name) {
+    for (std::size_t index = 0; index < text_section_names_.size(); ++index) {
+        if (text_section_names_[index] == name) {
+            return static_cast<std::uint32_t>(kFirstNamedTextSection + index);
+        }
+    }
+    text_section_names_.push_back(name);
+    return static_cast<std::uint32_t>(kFirstNamedTextSection + text_section_names_.size() - 1);
+}
+
 bool Assembler::parse(std::string_view source, std::string& error) {
-    Section section = Section::Text;
+    std::uint32_t section = kTextSection;
     bool debug_info_section = false;
     std::size_t line_number = 0;
     std::size_t position = 0;
@@ -879,16 +883,28 @@ bool Assembler::parse(std::string_view source, std::string& error) {
 
         if (line.front() == '.') {
             const auto space = line.find_first_of(" \t");
-            const auto directive = upper(line.substr(0, space));
+            const auto spelling = line.substr(0, space);
+            const auto directive = upper(spelling);
             const auto rest = space == std::string_view::npos
                                   ? std::string_view{}
                                   : trim(line.substr(space + 1));
             if (directive == ".TEXT") {
-                section = Section::Text;
+                section = kTextSection;
+            } else if (directive.rfind(".TEXT.", 0) == 0) {
+                // `.text.<function>` selects a per-function text section. The
+                // prefix is canonical lowercase; the suffix keeps its spelling.
+                std::string name = ".text" + std::string(spelling.substr(5));
+                if (name.size() <= 6) {
+                    error = "line " + std::to_string(line_number) + ": invalid section name " +
+                            std::string(spelling);
+                    return false;
+                }
+                section = ensure_text_section(name);
+                debug_info_section = false;
             } else if (directive == ".DATA") {
-                section = Section::Data;
+                section = kDataSection;
             } else if (directive == ".CPP_EXCEPT") {
-                section = Section::Exception;
+                section = kExceptionSection;
             } else if (directive == ".GLOBAL" || directive == ".GLOBL") {
                 global_names_.emplace(std::string(rest));
             } else if (directive == ".WEAK") {
@@ -913,22 +929,32 @@ bool Assembler::parse(std::string_view source, std::string& error) {
                 // kr32os names its read-only and zero-filled data separately; both
                 // land in the data section, which is what the old assembler's
                 // `.rodata`/`.bss` produced before the linker saw them.
-                section = Section::Data;
+                section = kDataSection;
             } else if (directive == ".DEBUG_INFO") {
                 // The sources carry debug strings for the retired toolchain's KDBG.
                 // This compiler builds KDBG from its own bridge, so the directive is
                 // accepted and its contents are not emitted.
                 debug_info_section = true;
             } else if (directive == ".SECTION") {
-                const auto name = trim(rest);
+                auto name = trim(rest);
+                const auto comma = name.find(',');
+                if (comma != std::string_view::npos) {
+                    name = trim(name.substr(0, comma));
+                }
                 if (name == ".text") {
-                    section = Section::Text;
+                    section = kTextSection;
                     debug_info_section = false;
                 } else if (name == ".data" || name == ".rodata" || name == ".bss") {
-                    section = Section::Data;
+                    section = kDataSection;
+                    debug_info_section = false;
+                } else if (name == ".cpp_except") {
+                    section = kExceptionSection;
                     debug_info_section = false;
                 } else if (name == ".debug_info") {
                     debug_info_section = true;
+                } else if (name.rfind(".text.", 0) == 0 && name.size() > 6) {
+                    section = ensure_text_section(std::string(name));
+                    debug_info_section = false;
                 } else {
                     error = "line " + std::to_string(line_number) + ": unsupported section " +
                             std::string(name);
@@ -1036,19 +1062,18 @@ bool Assembler::parse(std::string_view source, std::string& error) {
 }
 
 bool Assembler::layout(std::string& error) {
-    std::size_t text_offset = 0;
-    std::size_t data_offset = 0;
-    std::size_t exception_offset = 0;
-    const auto section_offset = [&](Section which) -> std::size_t& {
-        switch (which) {
-        case Section::Text:
-            return text_offset;
-        case Section::Data:
-            return data_offset;
-        case Section::Exception:
-            break;
-        }
-        return exception_offset;
+    // The index-to-name table for every section; make_object() writes them in
+    // this same order.
+    section_names_.clear();
+    section_names_.reserve(kFirstNamedTextSection + text_section_names_.size());
+    section_names_.push_back(".text");
+    section_names_.push_back(".data");
+    section_names_.push_back(".cpp_except");
+    section_names_.insert(section_names_.end(), text_section_names_.begin(),
+                          text_section_names_.end());
+    std::vector<std::size_t> offsets(section_names_.size(), 0);
+    const auto section_offset = [&](std::uint32_t section) -> std::size_t& {
+        return offsets[section];
     };
     for (auto& item : items_) {
         const auto align_to = [](std::size_t value, std::size_t alignment) {
@@ -1063,7 +1088,7 @@ bool Assembler::layout(std::string& error) {
             std::int64_t alignment = 0;
             parse_integer(item.operands.front(), alignment);
             const auto target = static_cast<std::size_t>(alignment);
-            if (item.section == Section::Data) {
+            if (item.section == kDataSection) {
                 data_alignment_ = std::max<std::uint32_t>(
                     data_alignment_, static_cast<std::uint32_t>(target));
             }
@@ -1099,19 +1124,34 @@ bool Assembler::layout(std::string& error) {
             section_offset(item.section) += item.size;
         }
     }
-    text_size_ = text_offset;
-    data_size_ = data_offset;
-    exception_size_ = exception_offset;
-    data_base_ = static_cast<std::uint32_t>(
-        (text_size_ + data_alignment_ - 1) / data_alignment_ * data_alignment_);
-    for (const auto& item : items_) {
-        if (item.kind == ItemKind::Label) {
-            const auto label = labels_.find(item.name);
-            if (label != labels_.end() && label->second != Section::Exception) {
-                addresses_[item.name] = static_cast<std::uint32_t>(
-                    item.offset + (label->second == Section::Data ? data_base_ : 0));
-            }
+    section_sizes_ = offsets;
+    // Pre-link addresses for the flat test image: the base `.text` and every
+    // per-function text section come first, in section order, then `.data`
+    // aligned to the data section's strictest alignment. Every symbol
+    // reference is patched by a relocation at link time; these values only
+    // serve the inline words before linking and the flat-address assertions.
+    std::uint64_t text_cursor = 0;
+    std::vector<std::uint32_t> text_bases(offsets.size(), 0);
+    for (std::size_t section = 0; section < offsets.size(); ++section) {
+        if (section == kTextSection || section >= kFirstNamedTextSection) {
+            text_bases[section] = static_cast<std::uint32_t>(text_cursor);
+            text_cursor += offsets[section];
         }
+    }
+    data_base_ = static_cast<std::uint32_t>(
+        (static_cast<std::size_t>(text_cursor) + data_alignment_ - 1) / data_alignment_ *
+        data_alignment_);
+    for (const auto& item : items_) {
+        if (item.kind != ItemKind::Label) {
+            continue;
+        }
+        const auto label = labels_.find(item.name);
+        if (label == labels_.end() || label->second == kExceptionSection) {
+            continue;
+        }
+        const auto section = label->second;
+        const auto base = section == kDataSection ? data_base_ : text_bases[section];
+        addresses_[item.name] = static_cast<std::uint32_t>(base + item.offset);
     }
     return true;
 }
@@ -1134,9 +1174,29 @@ bool Assembler::resolve_symbol(std::string_view name, std::uint32_t& address, bo
 }
 
 bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
-    result.text.assign(text_size_, 0);
-    result.data.assign(data_size_, 0);
-    result.exception.assign(exception_size_, 0);
+    result.text.assign(section_sizes_[kTextSection], 0);
+    result.data.assign(section_sizes_[kDataSection], 0);
+    result.exception.assign(section_sizes_[kExceptionSection], 0);
+    result.text_sections.clear();
+    result.text_sections.reserve(text_section_names_.size());
+    for (std::size_t index = 0; index < text_section_names_.size(); ++index) {
+        AssembledTextSection section;
+        section.name = text_section_names_[index];
+        section.bytes.assign(section_sizes_[kFirstNamedTextSection + index], 0);
+        result.text_sections.push_back(std::move(section));
+    }
+    const auto section_bytes = [&](std::uint32_t section) -> std::vector<std::uint8_t>& {
+        if (section == kTextSection) {
+            return result.text;
+        }
+        if (section == kDataSection) {
+            return result.data;
+        }
+        if (section == kExceptionSection) {
+            return result.exception;
+        }
+        return result.text_sections[section - kFirstNamedTextSection].bytes;
+    };
 
     const auto emit_word = [&](std::vector<std::uint8_t>& bytes, std::size_t offset,
                                std::uint32_t word) {
@@ -1192,10 +1252,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
     };
 
     for (auto& item : items_) {
-        auto& bytes = item.section == Section::Text
-                          ? result.text
-                          : (item.section == Section::Data ? result.data
-                                                           : result.exception);
+        auto& bytes = section_bytes(item.section);
         if (item.kind == ItemKind::Bytes) {
             for (std::size_t index = 0; index < item.operands.size(); ++index) {
                 std::int64_t value = 0;
@@ -1222,7 +1279,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                     result.relocations.push_back(
                         {static_cast<std::uint32_t>(item.offset + index * 4),
                          item.operands[index],
-                         section_index(item.section)});
+                         item.section});
                     value = 0;
                 }
                 const auto word = static_cast<std::uint32_t>(value);
@@ -1308,7 +1365,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 static_cast<void>(external);
                 result.relocations.push_back(
                     {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
-                     section_index(item.section)});
+                     item.section});
             }
             if (operands.size() == 3) {
                 std::int64_t stride = 0;
@@ -1352,7 +1409,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 static_cast<void>(external);
                 result.relocations.push_back(
                     {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
-                     section_index(item.section)});
+                     item.section});
             }
             encoded = encode_or_fail(
                 static_cast<Opcode>(0x50), fp_register,
@@ -1380,7 +1437,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 static_cast<void>(external);
                 result.relocations.push_back(
                     {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
-                     section_index(item.section)});
+                     item.section});
             }
             encoded = encode_or_fail(
                 static_cast<Opcode>(0x51), fp_register,
@@ -1432,7 +1489,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 static_cast<void>(external);
                 result.relocations.push_back(
                     {static_cast<std::uint32_t>(item.offset + 4), symbol,
-                     section_index(item.section)});
+                     item.section});
             }
             encoded = encode_or_fail(Opcode::Mov, rd, is_reg ? source_reg : 0, 0, !is_reg,
                                      static_cast<std::int32_t>(value), extension, extension_word);
@@ -1525,7 +1582,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                     static_cast<void>(external);
                     result.relocations.push_back(
                         {static_cast<std::uint32_t>(item.offset + 4), symbol,
-                         section_index(item.section)});
+                         item.section});
                 }
                 encoded = encode_or_fail(mnemonic == "JMP" ? Opcode::Jmp : Opcode::Call, 0, 0, 0,
                                          true, 0, true, address);
@@ -1545,7 +1602,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                     static_cast<void>(external);
                     result.relocations.push_back(
                         {static_cast<std::uint32_t>(item.offset + 4), symbol,
-                         section_index(item.section)});
+                         item.section});
                 }
                 encoded = encode_or_fail(Opcode::Jcond, 0, 0,
                                          static_cast<std::uint8_t>(*condition_for(mnemonic)),
@@ -1571,7 +1628,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 static_cast<void>(external);
                 result.relocations.push_back(
                     {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
-                     section_index(item.section)});
+                     item.section});
             }
             auto opcode = opcode_for(mnemonic);
             if (!opcode) {
@@ -1604,7 +1661,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
                 static_cast<void>(external);
                 result.relocations.push_back(
                     {static_cast<std::uint32_t>(item.offset + 4), memory.symbol,
-                     section_index(item.section)});
+                     item.section});
             }
             auto opcode = opcode_for(mnemonic);
             if (!opcode) {
@@ -1699,15 +1756,12 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
             source_line = debug_line_from_label(item.name);
         }
         toolchain::ListingRow row;
-        row.section = std::string(section_name(item.section));
+        row.section = section_name(item.section);
         row.address = item.offset;
         row.text = item.text;
         row.source_line = source_line;
         if (item.size != 0) {
-            const auto& bytes = item.section == Section::Text
-                                    ? result.text
-                                    : (item.section == Section::Data ? result.data
-                                                                     : result.exception);
+            const auto& bytes = section_bytes(item.section);
             if (item.offset + item.size <= bytes.size()) {
                 row.bytes.assign(
                     bytes.begin() + static_cast<std::ptrdiff_t>(item.offset),
@@ -1723,7 +1777,7 @@ bool Assembler::encode_items(AssemblyResult& result, std::string& error) {
         std::uint64_t offset = address;
         const auto label = labels_.find(name);
         if (label != labels_.end()) {
-            section = section_index(label->second);
+            section = label->second;
             for (const auto& item : items_) {
                 if (item.kind == ItemKind::Label && item.name == name) {
                     offset = item.offset;

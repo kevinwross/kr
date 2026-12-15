@@ -339,6 +339,15 @@ Useful link options:
 `--sym` writes a sidecar for KR32 only; another target reports
 `krld: --sym is defined for kr32 images; this target wrote none`.
 
+Each function is emitted in its own `.text.<symbol>` section. `--gc-sections`
+therefore drops an unreachable function inside a translation unit and prunes its
+`.cpp_except` record with it; `.data` stays one section per object. Section GC
+remains opt-in on KR32: `LinkRuntime` links without it unless `GC_SECTIONS=ON`
+is passed, and the debugger's setting keeps `ld.gc_sections` false. Without GC
+the loaded byte count is the same as with the monolithic layout, but function
+addresses and the image bytes differ because the named sections are laid out in
+name order, and file bytes grow with one section header per function.
+
 ### Running
 
 ```powershell
