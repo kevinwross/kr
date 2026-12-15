@@ -8,7 +8,7 @@
 # Optional: MAX_STEPS (default 20000000), FS_ROOT (the host filesystem sandbox
 #           root; without it the VM defaults to ./sandbox and an open fails),
 #           ARGS (a ;-separated list of guest arguments, after the -- terminator),
-#           INPUT_FILE (a text file whose contents become the console input),
+#           INPUT_FILE (a text file whose contents become the DISPLAY input),
 #           EXPECT_OUTPUT (a regular expression matched against stdout),
 #           EXPECT_FILE (a host file the run must write, non-empty),
 #           EXPECT_FILE_TEXT (a regular expression the file must match)
@@ -39,13 +39,14 @@ set(guest_args_terminator)
 if(NOT guest_args STREQUAL "")
     set(guest_args_terminator --)
 endif()
-# The VM consumes --input as text, one byte per getchar. A file keeps a long
-# scripted session readable in the test source tree instead of in a command line.
+# The VM's stdio getchar reads the common DISPLAY line editor; the scripted
+# file feeds that editor. A file keeps a long session readable in the test
+# source tree instead of in a command line.
 if(DEFINED INPUT_FILE AND NOT INPUT_FILE STREQUAL "")
     if(NOT EXISTS "${INPUT_FILE}")
         message(FATAL_ERROR "input file not found: ${INPUT_FILE}")
     endif()
-    list(APPEND vm_args --console-inputfile "${INPUT_FILE}")
+    list(APPEND vm_args --display-inputfile "${INPUT_FILE}")
 endif()
 # A run that fails to write its file would pass on a stale one from an earlier
 # invocation, so the expected path is removed before the program starts.

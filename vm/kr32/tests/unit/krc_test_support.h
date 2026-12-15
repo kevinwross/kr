@@ -78,7 +78,15 @@ inline BuiltImage build_krc_image(const std::vector<krc::toolchain::Source>& uni
         return result;
     }
     objects.push_back(krc::toolchain::Object{"libkrcrt", std::move(libc_bytes)});
-    for (const char* file : {"/fileio.s", "/eh.s", "/crt0.s"}) {
+    // getchar in libkrcrt reads the common DISPLAY line editor; the display
+    // object and SYS 60 trampoline travel with the C runtime.
+    std::vector<std::uint8_t> display_bytes;
+    if (!read_file_bytes(runtime + "/display.kro", display_bytes)) {
+        result.error = "cannot read " + runtime + "/display.kro";
+        return result;
+    }
+    objects.push_back(krc::toolchain::Object{"display", std::move(display_bytes)});
+    for (const char* file : {"/display_call.s", "/fileio.s", "/eh.s", "/crt0.s"}) {
         std::vector<std::uint8_t> bytes;
         if (!read_file_bytes(runtime + file, bytes)) {
             result.error = "cannot read " + runtime + file;

@@ -14,12 +14,14 @@
  * Build for KR32 (from the repository root):
  *   krc -c examples/blackjack.cpp -o build/blackjack.kro
  *   krld build/blackjack.kro build/windows-msvc-debug/stage/sysroot/kr32/lib/libkrcrt.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display_call.s \
  *        targets/kr32/runtime/crt0.s targets/kr32/runtime/fileio.s \
  *        targets/kr32/runtime/eh.s -o build/blackjack.kr32
  *
  * Run:
  *   ..\kr32\build\windows-msvc\Debug\kr32.exe vm build/blackjack.kr32 \
- *       --max-steps 20000000 --input "n`ng`nq`n"
+ *       --max-steps 20000000 --display-input "n`ng`nq`n"
  */
 
 #include <stdio.h>

@@ -28,7 +28,15 @@ if(NOT compile_result EQUAL 0)
     message(FATAL_ERROR "krc failed to compile ${SOURCE}")
 endif()
 
-execute_process(COMMAND "${KRLD}" "${object}" "${LIBC}" "${IO}" "${EH}" "${RUNTIME}"
+get_filename_component(runtime_dir "${LIBC}" DIRECTORY)
+set(display_objects)
+foreach(display_file IN ITEMS display.kro display_call.s)
+    if(EXISTS "${runtime_dir}/${display_file}")
+        list(APPEND display_objects "${runtime_dir}/${display_file}")
+    endif()
+endforeach()
+execute_process(COMMAND "${KRLD}" "${object}" "${LIBC}" "${IO}" ${display_objects}
+                        "${EH}" "${RUNTIME}"
                         -o "${OUTPUT}"
                 RESULT_VARIABLE link_result)
 if(NOT link_result EQUAL 0)

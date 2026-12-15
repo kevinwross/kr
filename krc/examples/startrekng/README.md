@@ -35,6 +35,8 @@ krld targets/kr32/runtime/crt0.s \
      build/startrekng/computer.kro build/startrekng/game.kro \
      build/startrekng/main.kro \
      build/windows-msvc-debug/stage/sysroot/kr32/lib/libkrcrt.kro \
+     build/windows-msvc-debug/stage/sysroot/kr32/lib/display.kro \
+     build/windows-msvc-debug/stage/sysroot/kr32/lib/display_call.s \
      targets/kr32/runtime/fileio.s targets/kr32/runtime/eh.s \
      -o build/startrekng/startrekng.kr32
 ```

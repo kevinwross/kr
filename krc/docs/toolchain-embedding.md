@@ -177,7 +177,7 @@ bin/
 share/krc/sysroot/
   include/                 the shared C/C++ headers, including krc/host.h
   kr32/include/bits/       stdint.h and types.h generated for the profile
-  kr32/lib/                libkrcrt.kro, crt0.s, fileio.s, eh.s
+  kr32/lib/                libkrcrt.kro, display.kro, display_call.s, crt0.s, fileio.s, eh.s
   kr16/include/            the KR16 profile headers
   kr16/lib/                libkrcrt.kro, libkrcrt_host.kro, libkrcrt_fileio.kro
   kr216/include/           the KR216 profile headers
@@ -194,7 +194,7 @@ alone: no KRCompiler build tree is needed on `PATH`.
 To build a runnable KR32 image, compile with `KRC_SYSROOT/include` and
 `KRC_SYSROOT/kr32/include` on `Options::include_paths`, assemble the three
 runtime sources, read `libkrcrt.kro` as an `Object`, and link in the order the
-CLI uses — user object, `libkrcrt.kro`, `fileio.s`, `eh.s`, `crt0.s` — with
+CLI uses — user object, `libkrcrt.kro`, `display.kro`, `display_call.s`, `fileio.s`, `eh.s`, `crt0.s` — with
 `entry = "_start"`. The installed tree is self-contained: no KRCompiler source
 or build tree is needed.
 

@@ -9,6 +9,8 @@
  * Build for KR32 (from the repository root):
  *   krc -c examples/members.cpp -o build/members.kro
  *   krld build/members.kro build/windows-msvc-debug/stage/sysroot/kr32/lib/libkrcrt.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display_call.s \
  *        targets/kr32/runtime/crt0.s targets/kr32/runtime/fileio.s \
  *        targets/kr32/runtime/eh.s -o build/members.kr32
  *

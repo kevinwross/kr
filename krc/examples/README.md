@@ -35,17 +35,20 @@ $vm32  = "..\kr32\build\windows-msvc\Debug\kr32.exe"
 foreach ($game in "startrek", "tictactoe", "blackjack") {
     & $krc -c "examples\$game.cpp" -o "build\$game.kro"
     & $krld "build\$game.kro" "$stage\libkrcrt.kro" `
+            "$stage\display.kro" "$stage\display_call.s" `
             targets\kr32\runtime\crt0.s targets\kr32\runtime\fileio.s `
             targets\kr32\runtime\eh.s -o "build\$game.kr32"
 }
 
-& $vm32 vm build\startrek.kr32  --max-steps 50000000 --input "srs`nlrs`nxxx`n"
-& $vm32 vm build\tictactoe.kr32 --max-steps 20000000 --input "1`n9`n7`n2`nn`n"
-& $vm32 vm build\blackjack.kr32 --max-steps 20000000 --input "n`nd`nq`n"
+& $vm32 vm build\startrek.kr32  --max-steps 50000000 --display-input "srs`nlrs`nxxx`n"
+& $vm32 vm build\tictactoe.kr32 --max-steps 20000000 --display-input "1`n9`n7`n2`nn`n"
+& $vm32 vm build\blackjack.kr32 --max-steps 20000000 --display-input "n`nd`nq`n"
 ```
 
-The `--input` string is one command per line. A longer session can be kept in
-a file and read by the test harness; the CTest rows do exactly that.
+The `--display-input` string is one command per line. The game's `getchar`
+reads the common DISPLAY line editor; a longer session can be kept in a file
+(`--display-inputfile`) and read by the test harness, which is what the CTest
+rows do.
 
 ### Tests
 
@@ -110,7 +113,8 @@ $vm32  = "..\kr32\build\windows-msvc\Debug\kr32.exe"
 
 & $krc -c --target=kr32 examples\krc-test-compiler.c -o build\cfu.kro
 & $krld targets\kr32\runtime\crt0.s build\cfu.kro `
-        "$stage\kr32\lib\libkrcrt.kro" targets\kr32\runtime\fileio.s `
+        "$stage\kr32\lib\libkrcrt.kro" "$stage\kr32\lib\display.kro" `
+        "$stage\kr32\lib\display_call.s" targets\kr32\runtime\fileio.s `
         targets\kr32\runtime\eh.s -o build\cfu.kr32
 & $vm32 vm build\cfu.kr32 --max-steps 500000000 --fs-root . `
         --arg tests/fixtures/c/kr16_sum.c --arg -o --arg build/cfu.s

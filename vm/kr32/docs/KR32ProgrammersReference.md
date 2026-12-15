@@ -721,7 +721,7 @@ values.
 | --- | --- | --- | --- |
 | 32 | exit | code | halts the machine |
 | 33 | putchar | character | 0 (writes the DISPLAY terminal page) |
-| 34 | getchar | — | character or `-1` |
+| 34 | getchar (host console) | — | character or `-1` |
 | 35 | open | path, flags | fd or error |
 | 36 | close | fd | 0 or error |
 | 37 | read | fd, buffer, count | bytes or error |

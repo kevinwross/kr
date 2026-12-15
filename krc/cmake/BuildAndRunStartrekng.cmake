@@ -64,6 +64,8 @@ if(VM_TARGET STREQUAL "kr32")
         message(FATAL_ERROR "KRC_STAGE_RUNTIME is required for kr32")
     endif()
     list(APPEND objects "${KRC_STAGE_RUNTIME}/libkrcrt.kro")
+    list(APPEND objects "${KRC_STAGE_RUNTIME}/display.kro"
+                        "${KRC_STAGE_RUNTIME}/display_call.s")
     list(APPEND objects "${SOURCE_DIR}/../../targets/kr32/runtime/fileio.s"
                         "${SOURCE_DIR}/../../targets/kr32/runtime/eh.s")
     set(link_prefix "${SOURCE_DIR}/../../targets/kr32/runtime/crt0.s")
@@ -123,11 +125,8 @@ else()
     list(APPEND run_args --display null)
 endif()
 if(DEFINED INPUT AND NOT INPUT STREQUAL "")
-    if(VM_TARGET STREQUAL "kr232")
-        list(APPEND run_args --display-input "${INPUT}")
-    else()
-        list(APPEND run_args --console-input "${INPUT}")
-    endif()
+    # stdio input is the common DISPLAY line editor on kr32 and kr232.
+    list(APPEND run_args --display-input "${INPUT}")
 endif()
 
 execute_process(COMMAND "${VM}" vm "${image}" ${run_args}

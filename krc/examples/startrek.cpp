@@ -16,12 +16,14 @@
  * Build for KR32 (from the repository root):
  *   krc -c examples/startrek.cpp -o build/startrek.kro
  *   krld build/startrek.kro build/windows-msvc-debug/stage/sysroot/kr32/lib/libkrcrt.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display_call.s \
  *        targets/kr32/runtime/crt0.s targets/kr32/runtime/fileio.s \
  *        targets/kr32/runtime/eh.s -o build/startrek.kr32
  *
  * Run:
  *   ..\kr32\build\windows-msvc\Debug\kr32.exe vm build/startrek.kr32 \
- *       --max-steps 50000000 --input "srs`nlrs`nxxx`n"
+ *       --max-steps 50000000 --display-input "srs`nlrs`nxxx`n"
  */
 
 #include <stdio.h>

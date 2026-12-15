@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <locale.h>
+#include <krc/display.h>
 
 int krc_errno = 0;
 
@@ -188,7 +189,6 @@ struct __krc_pair64 __krc_smoddi3(struct __krc_pair64 left,
     return remainder;
 }
 
-extern int krc_sys_getchar(void);
 extern int krc_sys_open(const char *path, int flags);
 extern int krc_sys_close(int descriptor);
 extern int krc_sys_read(int descriptor, void *buffer, int count);
@@ -1575,8 +1575,51 @@ static int host_result(int result) {
     return result;
 }
 
+/*
+ * Standard input. The common display's line editor owns typing and echo:
+ * READ_LINE_PREFILL answers DISPLAY_NOT_READY while the line is still being
+ * edited (or before its first poll arms the editor) and returns the completed
+ * line length. getchar polls until a line is ready, then serves its bytes
+ * followed by '\n'. DISPLAY_END_OF_INPUT (or a hard display failure) is end of
+ * input: -1, permanently. This matches the kr216 and kr232 stdio contract; the
+ * host console/COM path remains available through SYS 34 for callers that want
+ * the debug serial stream directly.
+ */
+#define KRC_STDIO_LINE_CAPACITY 256
+
+static char stdin_line[KRC_STDIO_LINE_CAPACITY];
+static int stdin_position;
+static int stdin_length;
+static int stdin_has_line;
+static int stdin_end;
+
+static int stdin_fetch(void) {
+    int length;
+    do {
+        length = display_read_line(stdin_line, (int)sizeof stdin_line, 0);
+    } while (length == DISPLAY_NOT_READY);
+    if (length < 0) {
+        stdin_end = 1;
+        return 0;
+    }
+    stdin_position = 0;
+    stdin_length = length;
+    stdin_has_line = 1;
+    return 1;
+}
+
 int getchar(void) {
-    return host_result(krc_sys_getchar());
+    if (stdin_has_line == 0 && stdin_end != 0) {
+        return -1;
+    }
+    if (stdin_has_line == 0 && stdin_fetch() == 0) {
+        return -1;
+    }
+    if (stdin_position < stdin_length) {
+        return (unsigned char)stdin_line[stdin_position++];
+    }
+    stdin_has_line = 0;
+    return '\n';
 }
 
 int open(const char *path, int flags) {

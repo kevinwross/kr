@@ -32,7 +32,7 @@ KRCompiler `402cfaf` (item 4.14) installs:
 ```text
 <prefix>/bin/krc
 <prefix>/bin/krld
-<prefix>/share/krc/sysroot/kr32/lib/{crt0.s,fileio.s,eh.s,libkrcrt.kro}
+<prefix>/share/krc/sysroot/kr32/lib/{crt0.s,fileio.s,eh.s,display.kro,display_call.s,libkrcrt.kro}
 <prefix>/share/krc/sysroot/kr216/lib/{crt0.s,syscalls.s,eh.s,libc.c,display.c}
 <prefix>/share/krc/sysroot/kr232/lib/{crt0.s,...}
 ```
@@ -142,7 +142,8 @@ refusal is the same one `docs/projects.md` describes for the editor.
 - KR32 C/C++: `krc --target=kr32 --sysroot=<prefix>/share/krc/sysroot -O0 -c
   <source> -o <object>`, then `krld <object> <sysroot>/kr32/lib/crt0.s
   <sysroot>/kr32/lib/fileio.s <sysroot>/kr32/lib/eh.s
-  <sysroot>/kr32/lib/libkrcrt.kro -o <image> --base=0x10000 --entry=_start
+  <sysroot>/kr32/lib/libkrcrt.kro <sysroot>/kr32/lib/display.kro \
+  <sysroot>/kr32/lib/display_call.s -o <image> --base=0x10000 --entry=_start
   --source-root=<root>`.
 - KR32 assembly: the same `krld` link with the `.s` input instead of an object;
   the chain names `--target=kr32` when the program source is assembly.

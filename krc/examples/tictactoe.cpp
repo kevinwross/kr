@@ -18,12 +18,14 @@
  * Build for KR32 (from the repository root):
  *   krc -c examples/tictactoe.cpp -o build/tictactoe.kro
  *   krld build/tictactoe.kro build/windows-msvc-debug/stage/sysroot/kr32/lib/libkrcrt.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display.kro \
+ *        build/windows-msvc-debug/stage/sysroot/kr32/lib/display_call.s \
  *        targets/kr32/runtime/crt0.s targets/kr32/runtime/fileio.s \
  *        targets/kr32/runtime/eh.s -o build/tictactoe.kr32
  *
  * Run:
  *   ..\kr32\build\windows-msvc\Debug\kr32.exe vm build/tictactoe.kr32 \
- *       --max-steps 20000000 --input "5`n1`n9`n"
+ *       --max-steps 20000000 --display-input "5`n1`n9`n"
  *
  * The `--input` text is consumed one byte at a time, so every move needs its
  * own line when the input comes from a terminal as well.

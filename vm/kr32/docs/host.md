@@ -60,6 +60,13 @@ echoes it to stdout. The debug serial COM page does not carry stdio output;
 it is a separate stream. This is the kr216/kr232 family behaviour: their
 runtime `putchar` writes their machine text display too.
 
+`getchar` likewise reads the DISPLAY line editor through SYS 60
+(`READ_LINE_PREFILL`): scripted input comes from `--display-input` /
+`--display-inputfile` or the window's line editor, and a line is served with its
+terminating newline, followed by `-1` at end of input. `SYSCALL #34` remains
+the host-console input service; the `--console-input` options feed that console,
+not stdio. This matches kr216 and kr232.
+
 ## Common display and the kernel's display entry
 
 Vector 60 is the common display family (`docs/display-abi.md`): the host owns the

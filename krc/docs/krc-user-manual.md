@@ -226,6 +226,7 @@ Compile and link (the backtick continues a PowerShell line; a POSIX shell uses
 $rt = "targets\kr32\runtime"
 & $krc -c hello.c
 & $krld "$rt\crt0.s" hello.kr32.kro "$stage\kr32\lib\libkrcrt.kro" `
+        "$stage\kr32\lib\display.kro" "$stage\kr32\lib\display_call.s" `
         "$rt\fileio.s" "$rt\eh.s" -o hello.kr32
 ```
 
@@ -264,17 +265,25 @@ Why each input is on the link line:
   references them, so it is required even when the program does no file I/O.
 - `eh.s` supplies the exception runtime. `libkrcrt.kro` references
   `__krc_current_exception`, so it is required for the same reason.
+- `display.kro` and `display_call.s` supply the common DISPLAY device and its
+  SYS 60 trampoline. `libkrcrt.kro`'s `getchar` reads the display line editor
+  (matching kr216/kr232), so these objects are required even for a program that
+  only calls `getchar`; `LinkRuntime` adds them automatically when they exist in
+  the runtime directory.
 
 Linking a subset is a link error, not a smaller image: leaving out `fileio.s`
-gives `krld: undefined symbol 'krc_sys_getchar'`, and leaving out `eh.s` gives
-`krld: undefined symbol '__krc_current_exception'`.
+leaves an undefined `krc_sys_*` host-service stub, leaving out `eh.s` gives
+`krld: undefined symbol '__krc_current_exception'`, and leaving out
+`display.kro`/`display_call.s` leaves `display_read_line` undefined because
+`getchar` reads the common DISPLAY line editor.
 
 The same image can be linked with `krc` itself. `krc image` assembles `.s` inputs
 and takes the target from `--target`:
 
 ```powershell
 & $krc image --target=kr32 hello.kr32.kro "$rt\crt0.s" `
-    "$stage\kr32\lib\libkrcrt.kro" "$rt\fileio.s" "$rt\eh.s" -o hello-image.kr32
+    "$stage\kr32\lib\libkrcrt.kro" "$stage\kr32\lib\display.kro" `
+    "$stage\kr32\lib\display_call.s" "$rt\fileio.s" "$rt\eh.s" -o hello-image.kr32
 ```
 
 Both commands use the same linker and produce a runnable image. `krc image`
@@ -343,6 +352,7 @@ taken from the staged sysroot and the assembly from the target sources:
 ```powershell
 $rt = "targets\kr32\runtime"
 & $krld "$rt\crt0.s" hello.kr32.kro "$stage\kr32\lib\libkrcrt.kro" `
+        "$stage\kr32\lib\display.kro" "$stage\kr32\lib\display_call.s" `
         "$rt\fileio.s" "$rt\eh.s" -o hello.kr32
 ```
 
@@ -416,6 +426,7 @@ int main() {
 ```powershell
 & $krc -c hello.cpp                       # writes hello.kr32.kro
 & $krld "$rt\crt0.s" hello.kr32.kro "$stage\kr32\lib\libkrcrt.kro" `
+        "$stage\kr32\lib\display.kro" "$stage\kr32\lib\display_call.s" `
         "$rt\fileio.s" "$rt\eh.s" -o hello.kr32
 & $vm32 vm hello.kr32 --max-steps 20000000 --fs-root .
 ```

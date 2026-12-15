@@ -636,8 +636,12 @@ them out.
 `_start` calls `main`, then `exit` with `main`'s return value in `R0`.
 `SYSCALL #33` writes `R0` as a character to the common text display (SYS 60),
 the same DISPLAY terminal page kr216/kr232 `putchar` writes; `printf` and `puts`
-funnel through it, and the CLI runner also echoes it to stdout. `SYSCALL #34`
-reads host console input. `SYSCALL #32` exits with `R0`.
+funnel through it, and the CLI runner also echoes it to stdout. `getchar` reads
+the same page's line editor (`READ_LINE_PREFILL` through the SYS 60 display
+device), serving the completed line followed by `\n` and returning `-1` at end
+of input — the kr216/kr232 stdio contract. `SYSCALL #34` remains available as
+the host-console input service for callers that want the console/COM stream
+directly. `SYSCALL #32` exits with `R0`.
 `memcpy`, `memset`, `strlen`, `malloc`, `free`, `calloc`, `realloc`, and
 `printf` are supplied by the runtime. The allocator is a boundary-tag,
 address-ordered free-list allocator over `__heap_start..__heap_end`, with

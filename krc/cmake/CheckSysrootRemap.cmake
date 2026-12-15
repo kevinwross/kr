@@ -286,6 +286,13 @@ if(alpha_plain_hash STREQUAL beta_plain_hash)
         "the unmapped objects are already identical; this row would not prove the image remap")
 endif()
 
+get_filename_component(image_runtime_dir "${RUNTIME}" DIRECTORY)
+set(image_display_objects)
+foreach(display_file IN ITEMS display.kro display_call.s)
+    if(EXISTS "${image_runtime_dir}/${display_file}")
+        list(APPEND image_display_objects "${image_runtime_dir}/${display_file}")
+    endif()
+endforeach()
 set(images)
 foreach(setup IN ITEMS alpha beta)
     set(repo "${setup_${setup}_repo}")
@@ -294,7 +301,8 @@ foreach(setup IN ITEMS alpha beta)
     set(image "${WORK}/${setup}.${KRC_TARGET}")
     file(REMOVE "${image}")
     execute_process(
-        COMMAND "${KRLD}" "${object}" "${RUNTIME}" "${CRT0}" "${IO}" "${EH}"
+        COMMAND "${KRLD}" "${object}" "${RUNTIME}" ${image_display_objects}
+                "${CRT0}" "${IO}" "${EH}"
                 "--source-root=${repo}"
                 "--root-map=${sysroot}=${SYSROOT_TOKEN}"
                 -o "${image}"

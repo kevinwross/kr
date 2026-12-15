@@ -26,8 +26,17 @@ endif()
 
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(exception_runtime "${root}/targets/kr32/runtime/eh.s")
+# The KR32 C runtime's getchar reads the common display line editor, so the
+# display object and SYS 60 trampoline travel with libkrcrt on every link.
+get_filename_component(runtime_dir "${LIBC}" DIRECTORY)
+set(display_objects)
+foreach(display_file IN ITEMS display.kro display_call.s)
+    if(EXISTS "${runtime_dir}/${display_file}")
+        list(APPEND display_objects "${runtime_dir}/${display_file}")
+    endif()
+endforeach()
 execute_process(COMMAND "${KRLD}" "${object1}" "${object2}" "${LIBC}" "${IO}"
-                        "${exception_runtime}" "${RUNTIME}"
+                        ${display_objects} "${exception_runtime}" "${RUNTIME}"
                         -o "${OUTPUT}"
                 RESULT_VARIABLE link_result)
 if(NOT link_result EQUAL 0)
