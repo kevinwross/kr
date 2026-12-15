@@ -426,7 +426,7 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
                 const auto far_packages = kr232_far_packages(paths_);
                 if (far_packages.empty()) {
                     result.error =
-                        "the staged KR232 far-call packages are missing at " +
+                        "the toolchain prefix is missing the staged KR232 far-call packages at " +
                         (full_runtime / "far").string() +
                         "; refresh the toolchain prefix for the full-runtime fallback";
                     return result;

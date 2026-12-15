@@ -534,10 +534,14 @@ last retry compiles the program and runtime wide and requires the far-call
 package copies staged under `kr232/lib/debug-runtime/far`; reusing the narrow
 packages would overflow rel16 inside the package layer (for example `cons_putc`
 → `__kr232_syscall6`). A prefix without those copies fails the full retry with a
-message naming the far directory; the fileio-only retry does not need them. The
-external `vm/kr232/examples/stng` recipe compiles its packages wide for the same
-reason, and the native stng row opts out of GC to match that recipe's eleven
-retained sources.
+message naming the far directory and telling you to refresh the toolchain prefix;
+the fileio-only retry does not need them. `BuildAndRunKr232`'s full-runtime rows
+pass `FAR_PACKAGES=ON` and link the same far-call package copies; its narrow
+package-only, fileio-first and display rows keep the narrow packages, and an old
+prefix without the far copies fails explicitly. The external
+`vm/kr232/examples/stng` recipe compiles its packages wide for the same reason,
+and the native stng row opts out of GC to match that recipe's eleven retained
+sources.
 
 ### Entry and base
 
@@ -836,15 +840,19 @@ krc image [options] objects... -o image
 | `--root-map=FROM=TO`, repeated | At link time, map bridge records under the absolute `FROM` to the stable relative `TO` before the `--source-root` rewrite; the first matching entry wins and a record already made portable is left alone |
 | `--map=FILE` | Write the deterministic map |
 | `--sym=FILE` | Write the KR32 symbol sidecar |
+| `--layout=FILE` | Place named sections from `NAME ADDRESS` lines, the same layout file `krld` reads |
+| `--print-size` | Print each section's address, size, and alignment, in the same format as `krld` |
 | `-l [FILE]`, `--listing=FILE` | Write a linked listing |
+| `--whole-archive` | Accepted for compatibility; every archive is already linked whole, so it has no extra effect |
 | `--gc-sections` | Drop sections the entry cannot reach (opt-in); same rules as `krld` |
 | `-o FILE` | Output image |
 
 Inputs may be KRO objects, `.s` assembly, or `ar` archives. Archive members are
-expanded eagerly, exactly as `krld` reads them; `--gc-sections` then drops the
-members and sections the entry cannot reach. With `-o` and no suffix, `krc image`
-appends `.kr32`, `.kr216`, or `.kr232` (or `.flat` under `--flat`). A suffix
-naming another target is refused:
+expanded eagerly, exactly as `krld` reads them, so an archive is always whole;
+`--whole-archive` is a compatibility no-op and there is no `--no-whole-archive`.
+`--gc-sections` then drops the members and sections the entry cannot reach. With
+`-o` and no suffix, `krc image` appends `.kr32`, `.kr216`, or `.kr232` (or `.flat`
+under `--flat`). A suffix naming another target is refused:
 
 ```
 krc image: 'program.kr216' says kr216 but --target is kr32
@@ -867,10 +875,11 @@ krld [options] objects... -o image
 | `--flat` | Write the raw image: allocated sections at their addresses, no header |
 | `--map=FILE`, `--map FILE` | Write the deterministic image map |
 | `--sym=FILE`, `--sym FILE` | Write the KR32 symbol sidecar |
-| `--layout=FILE` | Place named sections from `NAME ADDRESS` lines |
+| `--layout=FILE` | Place named sections from `NAME ADDRESS` lines (same parser as `krc image`) |
 | `--source-root=DIR` | Rewrite debug source paths that are still absolute under `DIR`; a path already made relative by `krc --source-root` is left alone |
 | `--root-map=FROM=TO`, repeated | Rewrite debug source paths under the absolute `FROM` to the stable relative `TO` before the `--source-root` rewrite; the first matching entry wins and a path already made portable is left alone |
-| `--print-size` | Print each section's address, size, and alignment |
+| `--print-size` | Print each section's address, size, and alignment (same format as `krc image`) |
+| `--whole-archive` | Accepted for compatibility; every archive is already linked whole, so it has no extra effect |
 | `--gc-sections` | Drop sections the entry cannot reach; roots are the entry symbol and every `.init_array`/`.fini_array` |
 
 `--gc-sections` is section-level. A relocation from a reachable section keeps the
@@ -921,9 +930,12 @@ directory plus a runtime-dependent fallback (packages, then `fileio_full`, then
 `libc_full` with far-call packages), so that retry contract stays in
 `BuildAndRunKr232`, `BuildAndRunStartrekng` and the debugger's build chains
 rather than in the single-recipe `LinkRuntime` helper. The full-runtime retry
-requires the far-call package copies under `kr232/lib/debug-runtime/far`; a
-prefix without them fails the retry with an error naming that directory. The
-fileio-only retry before it keeps the narrow packages and needs no far copies.
+requires the far-call package copies under `kr232/lib/debug-runtime/far`;
+`BuildAndRunKr232` selects them with `FAR_PACKAGES=ON`, and the debugger and
+project fallback select them the same way. A prefix without them fails the retry
+with an error naming that directory and asking you to refresh the toolchain
+prefix. The fileio-only retry before it keeps the narrow packages and needs no
+far copies.
 
 Inputs may be KRO objects, `.s` assembly, or archives. Content decides, not the
 suffix: an object named `program.s` still links. Mixing targets in one link is
@@ -1115,8 +1127,11 @@ A missing file input is reported before compilation:
   controls that exist.
 - **No library search path.** `-L` and a library `-l` do not exist; every runtime
   object is named on the link line. (`krc -l` is a listing request, not a
-  library.) `krld` and `krc image` read KRO archives if one is given, eagerly and
-  without lazy member extraction, but the toolchain ships no archiver.
+  library.) `krld` and `krc image` read KRO archives if one is given, eagerly:
+  every member is linked, so archives are always whole and `--whole-archive` is
+  accepted only as a compatibility no-op. There is no lazy member extraction
+  (measured and declined in `docs/runtime-splitting-p4.md` §4), no
+  `--no-whole-archive`, and no archiver in the tree.
 - **No separate assembler.** `krld` and `krc` assemble `.s` inputs themselves.
 - **No incremental build system.** `krc` compiles translation units; dependency
   tracking and rebuild decisions belong to the build system around it.

@@ -201,10 +201,19 @@ one.
 
 `krld` and `krc image` accept Unix `ar` archives (`!<arch>\n`, 60-byte member
 headers, GNU long names) whose members are ordinary KRO objects. Both expand every
-member eagerly, whether or not a symbol it defines is referenced; there is no
-lazy member extraction and no archiver in the tree. With `--gc-sections` the
-linker then drops unreachable members and sections, so an unused archive member
-costs debug/file bytes but not loaded bytes; without GC it is included as before.
-The KRO kind `ArchiveMember` (2) is defined but no producer writes it: an archive
-is the `ar` container, not a KRO kind. See `docs/runtime-splitting-feasibility.md`
-for the measured effect and the section-GC alternative.
+member eagerly, whether or not a symbol it defines is referenced, so an archive is
+always linked whole; `--whole-archive` is accepted by both commands as a
+compatibility no-op, there is no `--no-whole-archive`, and there is no lazy member
+extraction or archiver in the tree. With `--gc-sections` the linker then drops
+unreachable members and sections, so an unused archive member costs debug/file
+bytes but not loaded bytes; without GC it is included as before. The KRO kind
+`ArchiveMember` (2) is defined but no producer writes it: an archive is the `ar`
+container, not a KRO kind. The measured lazy-extraction case and the decision to
+keep archives eager are in `docs/runtime-splitting-p4.md` §4; the measured effect
+and the section-GC alternative are in `docs/runtime-splitting-feasibility.md`.
+
+`krld` and `krc image` also share their layout and size-report surface: both read
+`--layout=FILE` as `NAME ADDRESS` placements, both print the same `--print-size`
+lines, and both parse `--base`/layout addresses with the same decimal-or-`0x`
+grammar. For the same inputs, image bytes, layout addresses and size reports
+match.

@@ -15,12 +15,15 @@
 #include "krc/version.h"
 #include "linker/archive.h"
 
+#include "../tool_cli.h"
+
 #ifndef KRC_SYSROOT_DIR
 #define KRC_SYSROOT_DIR "sysroot"
 #endif
 
 namespace frontend = krc::frontend;
 namespace toolchain = krc::toolchain;
+namespace toolcli = krc::toolcli;
 
 namespace {
 
@@ -275,23 +278,14 @@ int run_image(int argc, char** argv) {
     std::vector<krc::frontend::RecordedPathMap> root_maps;
     std::string sym_path;
     std::string listing_path;
+    std::string layout_path;
     bool want_listing = false;
+    bool print_size = false;
     std::vector<std::string> inputs;
     bool flat = false;
     bool gc_sections = false;
     std::uint64_t base = 0;
     bool base_set = false;
-
-    auto parse_address = [](std::string_view text, std::uint64_t& value) {
-        try {
-            std::size_t used = 0;
-            const std::string owned(text);
-            value = std::stoull(owned, &used, 0);
-            return used == owned.size();
-        } catch (...) {
-            return false;
-        }
-    };
 
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument = argv[index];
@@ -306,8 +300,13 @@ int run_image(int argc, char** argv) {
                          "                     (repeatable; the first match wins)\n"
                          "  --map=FILE         Write the deterministic image map\n"
                          "  --sym=FILE         Write the kr32 symbol sidecar\n"
+                         "  --layout=FILE      Place sections using NAME ADDRESS lines\n"
+                         "  --print-size       Print section addresses, sizes, and alignment\n"
                          "  -l [FILE]          Write a listing (default <output>.lst)\n"
                          "  --listing=FILE     Name the listing file\n"
+                         "  --whole-archive    Link every archive member; archives are always\n"
+                         "                     linked whole, so the flag is accepted for\n"
+                         "                     compatibility and has no extra effect\n"
                          "  --gc-sections      Drop sections the entry cannot reach\n"
                          "  -o FILE            Output image\n"
                          "  --help, -h         Print this help\n"
@@ -341,6 +340,16 @@ int run_image(int argc, char** argv) {
         }
         if (argument == "--flat") {
             flat = true;
+            continue;
+        }
+        if (argument == "--print-size") {
+            print_size = true;
+            continue;
+        }
+        if (argument == "--whole-archive") {
+            // Archives are expanded eagerly, so every input archive is already
+            // linked whole. Accept the flag so a link line written for a lazy
+            // linker works unchanged; it adds nothing.
             continue;
         }
         if (argument == "--gc-sections") {
@@ -392,8 +401,13 @@ int run_image(int argc, char** argv) {
             sym_path = std::string(argument.substr(std::string_view("--sym=").size()));
             continue;
         }
+        if (argument.starts_with("--layout=")) {
+            layout_path = std::string(argument.substr(std::string_view("--layout=").size()));
+            continue;
+        }
         if (argument.starts_with("--base=")) {
-            if (!parse_address(argument.substr(std::string_view("--base=").size()), base)) {
+            if (!toolcli::parse_address(
+                    argument.substr(std::string_view("--base=").size()), base)) {
                 std::cerr << "krc image: invalid --base value\n";
                 return 1;
             }
@@ -446,6 +460,14 @@ int run_image(int argc, char** argv) {
     options.symbol_sidecar = !sym_path.empty();
     options.root_maps = std::move(root_maps);
     options.source_root = source_root;
+    if (!layout_path.empty()) {
+        std::string layout_error;
+        if (!toolcli::read_layout_file(layout_path, options.section_addresses,
+                                       layout_error)) {
+            std::cerr << "krc image: " << layout_error << '\n';
+            return 1;
+        }
+    }
 
     std::vector<toolchain::Object> objects;
     std::vector<std::vector<toolchain::ListingRow>> per_object_listing;
@@ -502,6 +524,9 @@ int run_image(int argc, char** argv) {
         return 1;
     }
 
+    if (print_size) {
+        toolcli::print_section_sizes(std::cout, linked.sections);
+    }
     const auto bytes = flat ? toolchain::flatten(linked) : linked.image;
     std::ofstream image(output_path, std::ios::binary);
     if (!image) {

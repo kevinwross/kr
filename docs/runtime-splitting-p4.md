@@ -1,9 +1,11 @@
 # Runtime splitting P4: V/W debug filtering and the next-split decision
 
-Status: task-120 implementation and decision record. Measurements are Windows MSVC
-Debug in `build/gc-fix` at tip `e4df939` (plus the concurrent task-120 edits).
-The feasibility report, ADR and implementation log remain owned by root/task-113;
-this note records the measurements and the decision those documents should fold in.
+Status: task-120 implementation and decision record, extended by task-130 with the
+P3 link-surface and archive decision in §4. Measurements are Windows MSVC Debug in
+`build/gc-fix`; §1–§3 were taken at tip `e4df939` (plus the concurrent task-120
+edits), §4 at tip `57fed9b`. The feasibility report, ADR and implementation log
+remain owned by root/task-113; this note records the measurements and the
+decisions those documents should fold in.
 
 ## 1. Per-function V/W debug filtering
 
@@ -156,3 +158,108 @@ keep the wide fallback and revisit only if narrow call encoding becomes a goal.
 - User-visible contract: `krc/docs/krc-user-manual.md` (V/W/I filtering and no-GC
   behaviour).
 - Measurements: `build/gc-fix/measure/p4-before.tsv`, `p4-after.tsv`.
+
+## Update after tasks 128/129 (2026-12-14)
+
+The deferred KR32 function/dynamic section mechanism landed as task-128: each
+function is emitted in `.text.<fn>`, the assembler's section indices are dynamic,
+and GC drops unreachable KR32 functions and their descriptors. Measured runtime
+savings are 57.6–76.2 KB (puts 75,276→2,067 loaded; atexit 75,356→2,167;
+display 79,772→5,907); no-GC loaded byte counts are unchanged, but section-order
+layout and file sizes change (one header per function). KR32 GC remains opt-in.
+
+Task-129 closed the debug-identity and file-size follow-through: KR216 internal
+and weak functions use per-object debug identities, and GC links coalesce
+contiguous line runs and drop unreferenced sources/types/local statics. KR232 full
+GC is 40,855 B file / 23,346 B KDBG for 16,466 loaded bytes (down from 154,287 /
+136,778); no-GC KDBG is unchanged.
+
+## 4. P3 link surface and archive decision (task-130)
+
+Measurements are Windows MSVC Debug in `build/gc-fix` at tip `57fed9b`.
+
+### Layout and size-report parity
+
+`krc image` and `krld` share `krc/src/tools/tool_cli.h`: address parsing (decimal or
+`0x` hex, overflow refused), the `NAME ADDRESS` layout-file reader, and the
+`--print-size` renderer. Both commands now accept `--layout=FILE` and
+`--print-size`; `--base` uses the same grammar. The row
+`krc_image_layout_and_print_size_match_krld` moves `.text` to `0x12000` through a
+layout file, compares the two tools' size reports and the container bytes
+(`.text 0x12000 size=8 align=4`; images match). Invalid layout paths and lines
+report the same text under each command's `krc image:`/`krld:` prefix.
+
+### `--whole-archive`, lazy extraction and the archiver
+
+**Decision: archives stay eager; lazy extraction and an in-tree archiver are not
+adopted. `--whole-archive` is accepted by both `krld` and `krc image` as a
+compatibility no-op, because every archive member is already linked whole.** The
+flag makes link lines written for a lazy linker work unchanged; it adds no
+behaviour, and no `--no-whole-archive` exists. If lazy extraction is ever adopted,
+the flag becomes the escape hatch and needs the index/worklist semantics below.
+
+Re-measured archive probe at this tip (`gc_archive_main.c` + archive holding
+`gc_archive_used` and `gc_archive_unused` with its 4 KiB table; loaded bytes
+exclude `.kdbg`/`.debug_info`):
+
+| Link | Loaded B | File B | KDBG B |
+|---|---:|---:|---:|
+| Eager archive, no GC | 30,413 | 137,829 | 103,135 |
+| Same program naming only the used member, no GC | 26,272 | 133,113 | 102,676 |
+| Eager archive, `--gc-sections` | 109 | 1,085 | 697 |
+| Used member only, `--gc-sections` | 109 | 1,085 | 697 |
+
+Lazy extraction would save **4,141 B loaded, 4,716 B file and 459 B KDBG** on the
+no-GC link — the unused member's 4,141 loaded bytes — and **0 B** with GC, which
+already drops the member (`krc_run_kr216_gc_archive`, `krc_run_kr216_image_gc_archive`
+and `krc_run_kr216_image_whole_archive` all report 137,829 no-GC / 1,085 GC; the
+whole-archive row proves the flag leaves both images unchanged). Against that
+saving, lazy extraction changes no-GC archive semantics and needs an archive
+symbol index, an undefined-symbol worklist, deterministic pull order,
+weak/strong resolution and `--whole-archive`/`--no-whole-archive` pairing, plus
+the known startup hazards: `crt0.s`'s weak `__krc_run_atexit` can satisfy the
+reference and suppress libc's strong member, and KR232's weak unwinder stubs have
+the same shape. Section GC already reaches the unused member whenever the program
+is GC-linked. Not justified; keep archives eager and close this part. The
+archiver question is closed with it: no producer is needed while the loader is
+eager.
+
+### BuildAndRunKr232 full rows and the far-package fallback
+
+`BuildAndRunKr232` full-runtime rows now pass `FAR_PACKAGES=ON`, which links the
+far-call package copies under `PACKAGES/debug-runtime/far` — the same package set
+the debugger and project full-runtime fallback links. Earlier full rows used the
+narrow packages with wide program/runtime objects; that combination is not the
+production fallback. Narrow package-only, fileio-first and display rows keep the
+narrow package directory. On the same full objects:
+
+| Link | File B | Loaded B | KDBG B | KDBG counts |
+|---|---:|---:|---:|---|
+| Full GC, narrow packages | 40,865 | 16,475 | 23,347 | 44 functions, 520 lines, 116 vars, 12 types, 12 symbols |
+| Full GC, far-call packages | 40,865 | 16,475 | 23,347 | identical (packages collected) |
+| Full no-GC, narrow packages | 619,427 | 59,524 | 547,844 | 275 functions, 19,958 lines, 763 vars, 79 types, 39 symbols |
+| Full no-GC, far-call packages | 619,529 | 59,626 | 547,844 | identical records; +102 B loaded/file |
+
+The far copies cost 102 B loaded/file on the no-GC full image because wide calls
+encode larger; GC collects the packages, so the GC image is byte-identical under
+either package set. The trim fixture's GC image is 36,414 B file / 20,559 B KDBG /
+14,979 B loaded; its no-GC far-package control is 618,105 B / 546,545 B / 59,395 B
+with 458 vs 19,888 line records.
+
+An old prefix with narrow packages and full-runtime sources but no
+`debug-runtime/far` now fails the full-runtime build with the missing directory
+named and `refresh the toolchain prefix for the full-runtime fallback`;
+`krc_kr232_old_prefix_fails_explicitly` pins that recipe, and the debugger and
+project fallbacks use the same wording. The fileio-first retry still needs no far
+copies and keeps the narrow packages; manual `libraries` inputs are untouched.
+
+### Rows and limits
+
+New rows: `krc_image_layout_and_print_size_match_krld`,
+`krc_run_kr216_image_whole_archive`, `krc_kr232_old_prefix_fails_explicitly`
+(+3 `krc_` rows). No `--no-whole-archive`; no archiver; lazy extraction and
+archive-index work remain closed as a decision rather than a deferred
+implementation. `krc image` still reads layout files only in the `--layout=FILE`
+form (matching `krld`) and applies them before assembling inputs; the resulting
+image/layout contract is identical. The feasibility report and implementation log
+are updated by root/task-113, not here.

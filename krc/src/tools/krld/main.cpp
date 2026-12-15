@@ -3,7 +3,6 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,7 +14,10 @@
 #include "linker/archive.h"
 #include "linker/kro_object.h"
 
+#include "../tool_cli.h"
+
 namespace toolchain = krc::toolchain;
+namespace toolcli = krc::toolcli;
 
 namespace {
 
@@ -43,38 +45,13 @@ void print_usage(std::ostream& out) {
         << "  --root-map=FROM=TO     Rewrite debug paths under absolute FROM as TO/...\n"
         << "                         (repeatable; the first match wins)\n"
         << "  --print-size           Print section addresses, sizes, and alignment\n"
+        << "  --whole-archive        Link every archive member; archives are always\n"
+        << "                         linked whole, so the flag is accepted for\n"
+        << "                         compatibility and has no extra effect\n"
         << "  --gc-sections          Drop unreachable sections (opt-in)\n"
         << "\n"
         << "Inputs are KRO objects, .s assembly, or archives. The objects determine\n"
         << "the image target, so --target is needed only to assemble .s inputs.\n";
-}
-
-std::uint64_t parse_address(std::string_view text, bool& ok) {
-    ok = false;
-    std::uint64_t value = 0;
-    std::uint64_t base = 10;
-    if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
-        base = 16;
-        text.remove_prefix(2);
-    }
-    if (text.empty()) {
-        return 0;
-    }
-    for (const auto character : text) {
-        unsigned digit = 0;
-        if (character >= '0' && character <= '9') {
-            digit = static_cast<unsigned>(character - '0');
-        } else if (base == 16 && character >= 'a' && character <= 'f') {
-            digit = static_cast<unsigned>(character - 'a' + 10);
-        } else if (base == 16 && character >= 'A' && character <= 'F') {
-            digit = static_cast<unsigned>(character - 'A' + 10);
-        } else {
-            return 0;
-        }
-        value = value * base + digit;
-    }
-    ok = true;
-    return value;
 }
 
 bool read_binary_file(const std::string& path, std::vector<std::uint8_t>& bytes) {
@@ -212,15 +189,20 @@ int main(int argc, char** argv) {
             print_size = true;
             continue;
         }
+        if (argument == "--whole-archive") {
+            // Archives are expanded eagerly, so every input archive is already
+            // linked whole. Accept the flag so a link line written for a lazy
+            // linker works unchanged; it adds nothing.
+            continue;
+        }
         if (argument == "--gc-sections") {
             gc_sections = true;
             continue;
         }
         if (argument.starts_with("--base=")) {
-            bool ok = false;
-            base = parse_address(argument.substr(std::string_view("--base=").size()), ok);
             base_set = true;
-            if (!ok) {
+            if (!toolcli::parse_address(argument.substr(std::string_view("--base=").size()),
+                                        base)) {
                 std::cerr << "krld: invalid --base value\n";
                 return 1;
             }
@@ -291,30 +273,11 @@ int main(int argc, char** argv) {
     }
 
     if (!layout_path.empty()) {
-        std::ifstream layout(layout_path);
-        if (!layout) {
-            std::cerr << "krld: cannot open layout '" << layout_path << "'\n";
+        std::string layout_error;
+        if (!toolcli::read_layout_file(layout_path, options.section_addresses,
+                                       layout_error)) {
+            std::cerr << "krld: " << layout_error << '\n';
             return 1;
-        }
-        std::string line;
-        while (std::getline(layout, line)) {
-            if (line.empty() || line[0] == '#') {
-                continue;
-            }
-            std::istringstream stream(line);
-            std::string name;
-            std::string address_text;
-            if (!(stream >> name >> address_text)) {
-                std::cerr << "krld: invalid layout line '" << line << "'\n";
-                return 1;
-            }
-            bool ok = false;
-            const auto address = parse_address(address_text, ok);
-            if (!ok) {
-                std::cerr << "krld: invalid layout address '" << address_text << "'\n";
-                return 1;
-            }
-            options.section_addresses.push_back({name, address});
         }
     }
 
@@ -325,10 +288,7 @@ int main(int argc, char** argv) {
     }
 
     if (print_size) {
-        for (const auto& section : linked.sections) {
-            std::cout << section.name << " 0x" << std::hex << section.address << std::dec
-                      << " size=" << section.size << " align=" << section.alignment << '\n';
-        }
+        toolcli::print_section_sizes(std::cout, linked.sections);
     }
     if (!map_path.empty()) {
         std::ofstream map(map_path);

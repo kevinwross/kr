@@ -9,7 +9,9 @@
 #
 # Required: KRC, KRLD, VM, RUNTIME, MAKE_ARCHIVE, MAIN, USED, UNUSED, WORK,
 #           EXPECT_EXIT, EXPECT_USED_SYMBOL, EXPECT_UNUSED_SYMBOL
-# Optional: MODE (krld, the default, or image)
+# Optional: MODE (krld, the default, or image); WHOLE_ARCHIVE (ON passes
+#           --whole-archive to both tools; archives are already eager, so the
+#           image and symbol behaviour must be unchanged)
 cmake_minimum_required(VERSION 3.25)
 
 if(NOT DEFINED MODE OR MODE STREQUAL "")
@@ -67,6 +69,9 @@ function(link_image image map gc archive_input)
     endif()
     if(gc)
         list(APPEND args --gc-sections)
+    endif()
+    if(DEFINED WHOLE_ARCHIVE AND WHOLE_ARCHIVE)
+        list(APPEND args --whole-archive)
     endif()
     if(MODE STREQUAL "image")
         execute_process(

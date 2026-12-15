@@ -11,6 +11,10 @@
 # LIBC (a C library source compiled in), EXTRA (further sources compiled in),
 # EXTRA_FAR (further sources compiled WITH --far-calls, even when the rest of
 # the link is near; eh.s is the historical case), PACKAGES (a directory of .kro package objects),
+# FAR_PACKAGES (ON links the far-call package copies under
+# PACKAGES/debug-runtime/far instead of the narrow packages; a full-runtime
+# far-call image needs those, as the debugger/project fallback does, and a prefix
+# without them fails with a message naming that directory),
 # FAR_CALLS (emit wide calls), GC_SECTIONS (link with --gc-sections; ON by
 # default on KR232; pass OFF for the explicit no-GC control), LINK_ONLY
 # (stop after the link), MAP / EXPECT_MAP / REJECT_MAP (link map path and
@@ -39,6 +43,23 @@ foreach(required KRC KRLD VM CRT0 SOURCE WORK)
     endif()
 endforeach()
 
+# The narrow packages and their far-call copies are one package directory. A
+# full-runtime far-call image uses the far copies, exactly as the debugger and
+# project fallback do; a prefix staged before those copies existed fails here
+# with the directory named rather than overflowing a call in the link.
+set(package_directory "${PACKAGES}")
+if(DEFINED FAR_PACKAGES AND FAR_PACKAGES)
+    if(NOT DEFINED PACKAGES OR PACKAGES STREQUAL "")
+        message(FATAL_ERROR "FAR_PACKAGES=ON requires PACKAGES to name the kr232 package directory")
+    endif()
+    set(package_directory "${PACKAGES}/debug-runtime/far")
+    if(NOT IS_DIRECTORY "${package_directory}")
+        message(FATAL_ERROR
+            "the toolchain prefix is missing the staged KR232 far-call packages at "
+            "${package_directory}; refresh the toolchain prefix for the full-runtime fallback")
+    endif()
+endif()
+
 execute_process(COMMAND "${KRC}" -c --target kr232 ${far_args} "${CRT0}"
                         -o "${WORK}/kr232_crt0.o"
                 RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
@@ -57,10 +78,15 @@ set(link_inputs "${WORK}/kr232_crt0.o" "${WORK}/kr232_program.o")
 if(DEFINED PACKAGES AND NOT PACKAGES STREQUAL "")
     # The installed packages, as the prefix ships them: a program that includes
     # <kr232/cons.h> links these objects, exactly as the debugger's build chain
-    # does.
-    file(GLOB _package_objects "${PACKAGES}/*.kro")
+    # does. FAR_PACKAGES selects the wide copies for a full-runtime image.
+    file(GLOB _package_objects "${package_directory}/*.kro")
     if(_package_objects STREQUAL "")
-        message(FATAL_ERROR "no package objects in ${PACKAGES}")
+        if(DEFINED FAR_PACKAGES AND FAR_PACKAGES)
+            message(FATAL_ERROR
+                "the toolchain prefix has no far-call package objects in "
+                "${package_directory}; refresh the toolchain prefix for the full-runtime fallback")
+        endif()
+        message(FATAL_ERROR "no package objects in ${package_directory}")
     endif()
     list(APPEND link_inputs ${_package_objects})
 endif()

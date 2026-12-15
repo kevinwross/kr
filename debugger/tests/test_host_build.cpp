@@ -556,8 +556,10 @@ KRDBG_TEST(host_build_chain_kr232_far_packages_required_for_full_fallback) {
     const krdbg::host::BuildResult full = chain.build(
         temp_root / "malloc.c", build_options("kr232", temp_root.string()));
     CHECK(!full.ok);
+    CHECK(full.error.find("toolchain prefix") != std::string::npos);
     CHECK(full.error.find("far") != std::string::npos);
     CHECK(full.error.find("debug-runtime") != std::string::npos);
+    CHECK(full.error.find("refresh the toolchain prefix") != std::string::npos);
 
     // Narrow-first is preserved: putchar is fileio_full alone and needs no far
     // packages or full runtime.

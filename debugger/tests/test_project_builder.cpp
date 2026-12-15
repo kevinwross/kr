@@ -1124,8 +1124,10 @@ KRDBG_TEST(project_builder_kr232_full_fallback_requires_far_packages) {
     const host::ProjectBuildResult failed = builder.build(
         missing.text(), build_options_for("kr232", missing.text()));
     CHECK(!failed.ok);
+    CHECK(failed.error.find("toolchain prefix") != std::string::npos);
     CHECK(failed.error.find("far") != std::string::npos);
     CHECK(failed.error.find("debug-runtime") != std::string::npos);
+    CHECK(failed.error.find("refresh the toolchain prefix") != std::string::npos);
 
     // A fileio-only program keeps the narrow-first retry and needs no far
     // packages, because it never reaches the full-runtime fallback.

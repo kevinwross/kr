@@ -532,6 +532,22 @@ if(TARGET krc)
                     -DEXPECT_STATUS=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # An old prefix with narrow packages and full-runtime sources but no
+        # far-call copies must fail the full-runtime build with that directory
+        # named, as the debugger/project fallbacks do, instead of overflowing.
+        add_test(NAME krc_kr232_old_prefix_fails_explicitly
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_runtime.c
+                    -DNARROW_PACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_kr232_old_prefix_fails_explicitly
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr232OldPrefix.cmake)
+        set_tests_properties(krc_kr232_old_prefix_fails_explicitly PROPERTIES
+            PASS_REGULAR_EXPRESSION "old prefix without debug-runtime/far fails explicitly")
+
         # The shared display API end to end: examples/ttt.c drives the cursor,
         # colours and key queue through SYS 5. The scripted keys end the game and
         # answer the replay prompt; the transcript is the kr232 display grid.
@@ -2067,6 +2083,26 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DUNUSED=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_unused.c
                     -DMODE=image
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_image_gc_archive
+                    -DEXPECT_EXIT=42
+                    -DEXPECT_USED_SYMBOL=gc_archive_used
+                    -DEXPECT_UNUSED_SYMBOL=gc_archive_unused
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr216GcArchive.cmake)
+        # Archives are eager, so --whole-archive is a compatibility no-op on
+        # both front ends; the unused member must stay linked without GC and be
+        # collected with GC exactly as in the plain archive row.
+        add_test(NAME krc_run_kr216_image_whole_archive
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DMAKE_ARCHIVE=$<TARGET_FILE:krc_make_archive>
+                    -DMAIN=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_main.c
+                    -DUSED=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_used.c
+                    -DUNUSED=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/gc_archive_unused.c
+                    -DMODE=image
+                    -DWHOLE_ARCHIVE=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_image_whole_archive
                     -DEXPECT_EXIT=42
                     -DEXPECT_USED_SYMBOL=gc_archive_used
                     -DEXPECT_UNUSED_SYMBOL=gc_archive_unused
@@ -10026,6 +10062,17 @@ endif()
                 -o "${KRC_TEST_OUTPUT_DIR}/container")
     set_tests_properties(krc_image_output_extension PROPERTIES
         PASS_REGULAR_EXPRESSION "container\\.kr32")
+
+    # The two link front ends share the linker, so they share its placement and
+    # size-report surface: --layout moves .text to the same address, --print-size
+    # prints the same lines, and the container bytes match.
+    add_test(NAME krc_image_layout_and_print_size_match_krld
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/asm/globl_alias.s
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_image_layout_and_print_size_match_krld
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckImageLinkParity.cmake)
 
     # H5: one committed listing per target, rebuilt from that target's runtime
     # source and compared byte for byte. Editing the committed listing by hand

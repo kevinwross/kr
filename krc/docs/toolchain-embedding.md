@@ -96,8 +96,12 @@ a row and returns the listing and the linked sections. Each result has `ok`:
 - `link` takes object bytes and returns `image`, `sections`, `symbols`, `entry`
   and `base`. It infers the target from the objects. Archives are a CLI
   container, not a `link` input: `krld` and `krc image` expand `ar` members
-  eagerly before calling it, and `gc_sections` then drops unreachable members and
-  sections exactly as it does for objects named directly.
+  eagerly before calling it, so every archive is linked whole; both accept
+  `--whole-archive` as a compatibility no-op. `gc_sections` then drops unreachable
+  members and sections exactly as it does for objects named directly. The two
+  commands share `--layout=FILE` placement and the `--print-size` report through
+  `src/tools/tool_cli.h`; the same inputs produce the same addresses, report and
+  image bytes.
 
 `Options`:
 
@@ -120,14 +124,19 @@ a row and returns the listing and the linked sections. Each result has `ok`:
 | `record_absolute_paths` | opt out of the fail-closed recorded-path policy (ADR 0020's third amendment). `compile`/`build` are strict whenever `source_root` or a `root_maps` entry is set: an absolute path they would record unchanged because neither covers it — a header root, or `source_name` — is reported and the translation unit is refused, naming the path and the `root_maps` entry to add. Setting this true records such paths unchanged instead, for a debug session that wants the physical location; it changes no rewrite. `link` does not consult it and keeps its tolerant rewrite, because it may be given objects compiled without the policy |
 | `gc_sections` | drop sections the entry symbol cannot reach; roots are the entry and each `.init_array`/`.fini_array`; definitions resolve strong-over-weak, first-definition, locals within their own object; collected `.cpp_except` records are pruned; F/L/G debug records whose labels are gone and V/W/I records for collected functions are dropped, while no-GC links keep every debug record |
 | `section_addresses` | `NAME`/`ADDRESS` placements, as a `krld` layout file holds |
-| `far_calls` | KR232: emit the wide call form for a large runtime. The debugger/project full-runtime fallback requires the far-call package copies staged under `kr232/lib/debug-runtime/far`; a prefix without them fails the full retry with an error naming the directory, while the fileio-first retry needs no far copies. The external stng recipe compiles its packages wide to match |
+| `far_calls` | KR232: emit the wide call form for a large runtime. The debugger/project full-runtime fallback and `BuildAndRunKr232`'s `FAR_PACKAGES=ON` rows require the far-call package copies staged under `kr232/lib/debug-runtime/far`; a prefix without them fails the full retry with an error naming the directory and asking to refresh the toolchain prefix, while the fileio-first retry and narrow package rows need no far copies. The external stng recipe compiles its packages wide to match |
 | `symbol_sidecar` | write the KR32 `.sym` sidecar |
 
 `cmake/LinkRuntime.cmake` wraps this facade for KR32 and KR216 only. KR232's
 normal link owns a package directory plus the runtime-dependent fallback
 (packages, then `fileio_full`, then `libc_full` with far-call packages), so that
 retry contract stays in `BuildAndRunKr232`, `BuildAndRunStartrekng` and the
-debugger's build chains.
+debugger's build chains. `BuildAndRunKr232` names the narrow package directory in
+`PACKAGES`; a full-runtime far-call row adds `FAR_PACKAGES=ON` and links the
+copies under `PACKAGES/debug-runtime/far`, matching the debugger and project
+fallback. The narrow packages remain for package-only, fileio-first and display
+rows; an old prefix without the far copies fails the full-runtime path with the
+`debug-runtime/far` directory named.
 
 ## Ownership and errors
 

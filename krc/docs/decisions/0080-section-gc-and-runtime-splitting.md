@@ -97,7 +97,10 @@ The prototype exposed two defects and a coverage gap:
   mandate function-level data splitting or an archive format.
 - The archive claim in `docs/object.md` is corrected; lazy archive extraction
   remains a possible later design, evaluated in the report.
-- KR232 per-function debug filtering is partial: F/L/G records disappear with
-  their sections, but V/W records inside a kept object still merge.
-- KR32 function/dynamic sections and lazy archive extraction are deferred; KR32
-  and the raw `krld --gc-sections` flag stay opt-in. Archives remain eager.
+- KR216 internal/weak functions now carry per-object debug identities, and GC
+  links coalesce contiguous line runs and drop unreferenced sources, types and
+  local statics (task-129). Retained types/lines/statics and exported globals stay;
+  KR32's retained `.debug_info` bridge is not trimmed.
+- KR32 now emits per-function `.text.<fn>` sections (task-128); KC/KR32 GC stays
+  opt-in and no-GC bytes/addresses change with the named-section layout. Lazy
+  archive extraction remains deferred; archives stay eager.

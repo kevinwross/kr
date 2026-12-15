@@ -52,11 +52,19 @@ vptr layout on a 2-byte-pointer target (G-225 fixed); stng's duplicate
 `__krc_memory_request` was a redundant `syscall.s` input; the host-build duplicate
 block and end-of-program line-step expectation were corrected. Ordinary member
 access on a call-returned record was a separate pre-existing miscompile (G-227
-fixed). KR32/raw `krld` remain opt-in; archives remain eager; `.data` remains one
-section per object; KR32 function/dynamic sections are deferred; a KR216
-non-clone display-name collision can still leave dropped V/W records under the
-shared display name. The measured tables in §3 remain the planning baseline; the
-implementation updates record the final numbers.
+fixed). KR32 now also emits per-function `.text.<fn>` sections (task-128):
+loaded bytes are unchanged without GC, but GC drops unreachable KR32 functions and
+descriptors, and measured runtime savings are 57.6–76.2 KB against the model's
+56.6–75.1 KB (puts 75,276→2,067 loaded, atexit 75,356→2,167, display
+79,772→5,907); KR32 GC and raw `krld` remain opt-in, and no-GC bytes/addresses
+change with section layout and file size grows by one header per function. The
+KR216 non-clone display-name collision is fixed with per-object debug identities
+(task-129), and GC links now trim debug records: KR232 full GC falls
+154,287→40,855 B file and 136,778→23,346 B KDBG at the same loaded bytes (lines
+5,031→520, types 61→12, symbols 34→12); KR216 dropped overload records no longer
+survive. `.data` remains one section per object; archives remain eager. The
+measured tables in §3 remain the planning baseline; the implementation updates
+record the final numbers.
 
 ## Verdict
 
@@ -285,7 +293,7 @@ and fails with `unsupported instruction '!<ARCH>'` (measured; see §2.5).
 
 | Target | Text sections emitted | Data sections | Function descriptors | Function-level GC possible today? |
 |---|---|---|---|---|
-| KR32 | One `.text` per translation unit (`kr32_backend.cpp:1886`); assembler has only `.text`/`.data`/exception (`kr32_assembler.cpp:21,886-933`) | One `.data`; assembler folds `.rodata`/`.bss` into it | One `.cpp_except` per object; 20 B base for every function, including C, plus 12 B per protected site | **No.** GC can drop a whole unreferenced object only. |
+| KR32 | One `.text.<symbol>` per function after task-128; assembler sections are dynamic | One `.data`; assembler folds `.rodata`/`.bss` into it | One `.cpp_except` per object; 20 B base per function plus 12 B per protected site; pruned per function | **Yes** (measured in task-128); GC stays opt-in and no-GC section layout/file size changes. |
 | KR216 | One `.text.<name>` per function for C/C++ objects; one `.text` for hand-written `.s` (`kr216_backend.cpp:2755`) | `.rodata`, `.data`, `.bss`, `.cpp_except` separate | `.cpp_except` only for functions with protected regions; one section per object | **Yes for C** (the measurement); **not yet for C++** because of the linker defects in §4. |
 | KR232 | One `.text.<name>` per function after task-112 (dynamic assembler sections); `.data` stays one section per object | One `.data`; no separate `.rodata`/`.bss` | `.cpp_except` only for invoke functions; one section per object | **Yes** (measured in task-112); file size remains debug-heavy. |
 

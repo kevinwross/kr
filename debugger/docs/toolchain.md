@@ -142,10 +142,12 @@ refusal is the same one `docs/projects.md` describes for the editor.
   --entry=_start` and `--gc-sections` by default. A program that needs file or
   console I/O first retries with `fileio_full`; one that needs malloc, stdio or
   the full file API recompiles wide and links `libc_full`, `fileio_full`, `eh`
-  and the far-call packages in `kr232/lib/debug-runtime/far`. Both retry links
-  inherit the `ld.gc_sections` choice; the full retry requires the far packages
-  and fails with an error naming that directory if the prefix lacks them. A
-  kr232 container records its own base, so the link takes no `--base`.
+  and the far-call packages in `kr232/lib/debug-runtime/far`, the same package
+  set `BuildAndRunKr232` links with `FAR_PACKAGES=ON`. Both retry links inherit
+  the `ld.gc_sections` choice; an old prefix without the far packages fails the
+  full retry with an error naming that directory and asking to refresh the
+  toolchain prefix. A kr232 container records its own base, so the link takes no
+  `--base`.
 - KR216 C/C++: compile the source, compile the staged runtime
   (`kr216/lib/{crt0.s,syscalls.s,eh.s,libc.c,display.c}`), then link the objects
   with `krld -o <image>.kr216 --entry=_start` and no explicit `--target`. The

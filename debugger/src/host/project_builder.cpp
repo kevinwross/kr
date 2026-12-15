@@ -1303,8 +1303,9 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     const fs::path runtime_directory = plan.build_directory / "runtime";
     const fs::path full_runtime = paths.sysroot / "kr232" / "lib" / "debug-runtime";
     if (!fs::exists(full_runtime)) {
-        retry_error = "the staged full runtime is missing at " +
-                      full_runtime.generic_string();
+        retry_error = "the toolchain prefix is missing the staged full runtime at " +
+                      full_runtime.generic_string() +
+                      "; refresh the toolchain prefix for the full-runtime fallback";
         return false;
     }
     std::error_code code;
@@ -1406,7 +1407,7 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
     if (profile.libraries == pm::AutoMode::Auto) {
         const auto far_packages = kr232_far_packages(paths);
         if (far_packages.empty()) {
-            retry_error = "the staged KR232 far-call packages are missing at " +
+            retry_error = "the toolchain prefix is missing the staged KR232 far-call packages at " +
                           (full_runtime / "far").generic_string() +
                           "; refresh the toolchain prefix for the full-runtime fallback";
             return false;
