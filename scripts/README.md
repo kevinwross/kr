@@ -6,7 +6,7 @@ toolchain collections.
 | Script | Purpose |
 |---|---|
 | `doctor.ps1` / `doctor.sh` | Report whether the host has the tools a gate needs; non-zero when one is missing. |
-| `gate-x64.ps1` | x64 gate entry point on the Windows dev host: Windows Debug/Release + Linux gcc-debug/clang-debug/sanitize/gcc-release, clean builds, one suite at a time, row assertions, canonical refresh only at the end. `-WhatIf` prints the plan. |
+| `gate-x64.ps1` | x64 gate entry point on the Windows dev host: Windows Debug/Release by default, plus the four Linux rows when `-IncludeLinux` is passed; clean builds, one suite at a time, row assertions, canonical refresh only at the end. `-WhatIf` prints the plan. |
 | `gate-x64.sh` | Linux half of `gate-x64.ps1`, and the four-row x64 gate on a native Linux host; from a `/mnt` checkout it refreshes the ext4 mirror and re-executes there. `--plan` prints the plan. |
 | `gate-windows.ps1` | Windows host gate: doctor, configure, build, test, row-count assertion. `-SkipCollect` leaves the canonical collection to the caller. |
 | `gate-linux.sh` | Linux host gate; from a `/mnt` checkout it refreshes and re-executes from the ext4 mirror. `--no-collect` leaves the canonical collection to the caller. |
@@ -23,8 +23,9 @@ toolchain collections.
 ## x64 gate
 
 `scripts/gate-x64.ps1` is the x64 gate entry point on the Windows dev host (Developer
-PowerShell for VS 18, with WSL available). It runs the routine matrix in this order,
-one suite at a time:
+PowerShell for VS 18, with WSL available). By default it runs **Windows Debug and
+Release only**, one suite at a time; `-IncludeLinux` adds the four Linux rows for the
+full six-row matrix:
 
 | Row | Preset | Runner |
 |---|---|---|
@@ -45,13 +46,15 @@ Rows never overlap in time.
 # plan, changes nothing. Exits non-zero when a real run would refuse preflight.
 pwsh -File scripts/gate-x64.ps1 -WhatIf
 
-# The full gate at a clean committed tip; refreshes the canonical collections at the end.
+# Windows Debug + Release at a clean committed tip; refreshes the Windows canonical
+# collections at the end. This is the default gate while the Linux matrix is deferred.
 pwsh -File scripts/gate-x64.ps1
 
-# Same, stopping only the five canonical executables if the final refresh needs them.
-pwsh -File scripts/gate-x64.ps1 -StopRunning
+# The full six-row matrix (Windows + Linux) with canonical refresh; stop only the
+# five canonical executables if the final refresh needs them.
+pwsh -File scripts/gate-x64.ps1 -IncludeLinux -StopRunning
 
-# Rows only; no canonical refresh.
+# Selected rows only; no canonical refresh.
 pwsh -File scripts/gate-x64.ps1 -SkipCanonical
 ```
 
@@ -70,10 +73,11 @@ Preconditions and order:
   otherwise. It re-checks the clean tree and the same HEAD after every row, before
   each refresh and at the end; a change stops the run, and a run that saw the tree
   change is not reported PASS.
-- The gate deletes the six preset build trees — `build/windows-msvc-debug`,
-  `build/windows-msvc-release` and the mirror's four `build/linux-*` trees — before
-  the rows that use them, so a PASS is clean-build evidence rather than incremental
-  objects. Run it only when no other build is using those trees.
+- The gate deletes the selected preset build trees — `build/windows-msvc-debug` and
+  `build/windows-msvc-release`, plus the mirror's four `build/linux-*` trees when
+  `-IncludeLinux` is passed — before the rows that use them, so a PASS is clean-build
+  evidence rather than incremental objects. Run it only when no other build is using
+  those trees.
 - Linux rows run in WSL from the ext4 mirror (`~/mirrors/kr`). `scripts/gate-x64.sh`
   refreshes the mirror once from the `/mnt` checkout through `scripts/kr-mirror.sh`
   and builds there. The mirror has no `.git`, so when the script re-executes in the
@@ -84,21 +88,22 @@ Preconditions and order:
   documented GCC 15 collector workaround; `gate-linux.sh` caps x86_64 builds at eight
   jobs.
 - Rows build with `KR_BIN_COLLECT=OFF` (`-SkipCollect` / `--no-collect`), so they do
-  not write the canonical collections. Only after all six rows pass at the same clean
-  revision does the gate refresh them: `refresh-canonical-bins.ps1` for the Windows
-  `bin/` and `bin/debug/`, and `refresh-canonical-bins.sh` for the mirror's
-  collections. Both collect from the verified gate build trees (`-SkipBuild`/`--skip-build`)
-  and are then checked (`-Check`/`--check`); a failed refresh fails the gate.
-  `-SkipCanonical` skips both. The normal `gate-windows.ps1` / `gate-linux.sh`
-  behavior — default rows fill the collection — is unchanged.
+  not write the canonical collections. Only after every selected row passes at the
+  same clean revision does the gate refresh them: `refresh-canonical-bins.ps1` for the
+  Windows `bin/` and `bin/debug/`, and (with `-IncludeLinux`) `refresh-canonical-bins.sh`
+  for the mirror's collections. Both collect from the verified gate build trees
+  (`-SkipBuild`/`--skip-build`) and are then checked (`-Check`/`--check`); a failed
+  refresh fails the gate. `-SkipCanonical` skips both. The normal `gate-windows.ps1` /
+  `gate-linux.sh` behavior — default rows fill the collection — is unchanged.
 - A failing row or canonical refresh stops the run with a summary naming the row, the
   reason and the log path; later rows do not run and no later refresh is attempted.
   Logs and `summary.txt` go under `build/gate-x64/<UTC stamp>/` (or `-LogDir`); the
   Linux half keeps its own per-row logs there too.
 - `-WhatIf` (and `scripts/gate-x64.sh --plan`) prints predicted refusals and exits
   non-zero when a real run would refuse before the first build; it exits zero only for
-  a clean preflight. On Windows, `-WhatIf` runs the Linux half's `--plan` in WSL as
-  the Linux preflight.
+  a clean preflight. On Windows, `-IncludeLinux -WhatIf` also runs the Linux half's
+  `--plan` in WSL as the Linux preflight; the default Windows-only plan does not
+  contact WSL.
 - ARM64 is excluded: builds are suspended, so the gate runs no ARM64 step and
   contacts no ARM64 host.
 
@@ -108,8 +113,9 @@ at a time, full suites and row assertions), then refreshes and checks the checko
 canonical collections. The Windows MSVC rows are not reachable there. It accepts
 `--plan`, `--skip-canonical`, `--stop-running` and `--log-dir`.
 
-Limits: the six-row matrix needs the Windows host; the Linux rows need WSL with
-`rsync` and the mirror; the gate owns the six preset build trees it deletes; and the
+Limits: the full six-row matrix needs the Windows host and `-IncludeLinux`; the Linux
+rows need WSL with `rsync` and the mirror; the gate owns the selected preset build
+trees it deletes; and the
 final refresh does not replace a collection that a canonical executable is running
 in unless `-StopRunning` / `--stop-running` is given. A failed run — and
 `-SkipCanonical` — refreshes nothing: the Windows `bin/` and `bin/debug/` keep their

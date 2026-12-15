@@ -1,27 +1,28 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-    The x64 gate: Windows Debug/Release and Linux gcc-debug/clang-debug/sanitize/
-    gcc-release, one suite at a time, from clean build trees, with the canonical
-    collections refreshed only after every row passes at a clean, unchanged tip.
+    The x64 gate: Windows Debug/Release by default, plus Linux gcc-debug/clang-
+    debug/sanitize/gcc-release when -IncludeLinux is passed; one suite at a time,
+    from clean build trees, with the canonical collections refreshed only after
+    every row passes at a clean, unchanged tip.
 
 .DESCRIPTION
-    Run from Developer PowerShell for VS 18 on the Windows x64 dev host. The
-    Windows rows run scripts/gate-windows.ps1; the Linux rows run
-    scripts/gate-x64.sh in WSL, which refreshes the ext4 mirror at
-    ~/mirrors/kr and builds there. Every row runs its full suite and its
-    row-count assertion from scripts/row-counts.tsv through the existing gate
-    scripts; rows run one at a time.
+    Run from Developer PowerShell for VS 18 on the Windows x64 dev host. By
+    default the gate runs only Windows Debug and Release. Pass -IncludeLinux to
+    add the four Linux rows (scripts/gate-x64.sh in WSL, which refreshes the ext4
+    mirror at ~/mirrors/kr and builds there). Every row runs its full suite and
+    its row-count assertion from scripts/row-counts.tsv through the existing
+    gate scripts; rows run one at a time.
 
     The gate refuses before deleting or building anything unless the tree is
-    clean, HEAD is readable, the host tools and scripts are present and the
-    Linux half's own plan passes. It deletes the six preset build trees so the
-    evidence is clean builds, not incremental objects. Rows run with the
-    collection copy disabled (-SkipCollect / --no-collect); the canonical
-    collections under bin/ and bin/debug/ are refreshed from those verified
-    build trees at the very end, and only after all six rows pass at the same
-    clean revision. The refresh is checked against the revision before the gate
-    reports PASS; a failure to refresh fails the gate.
+    clean, HEAD is readable, the host tools and scripts are present and (with
+    -IncludeLinux) the Linux half's own plan passes. It deletes the selected
+    preset build trees so the evidence is clean builds, not incremental objects.
+    Rows run with the collection copy disabled (-SkipCollect / --no-collect); the
+    canonical collections under bin/ and bin/debug/ are refreshed from those
+    verified build trees at the very end, and only after every selected row passes
+    at the same clean revision. The refresh is checked against the revision before
+    the gate reports PASS; a failure to refresh fails the gate.
 
     A failing row stops the run with a summary naming the row and the log; later
     rows do not run and no canonical collection is refreshed. Logs and a
@@ -41,6 +42,11 @@
 .PARAMETER SkipCanonical
     Run the six rows but do not refresh or check the canonical collections.
 
+.PARAMETER IncludeLinux
+    Add the four Linux rows (gcc-debug, clang-debug, sanitize, gcc-release) and
+    the Linux canonical refresh. Without it the gate is Windows Debug/Release
+    only; the Linux rows remain available for when the full matrix is wanted.
+
 .PARAMETER StopRunning
     Pass -StopRunning / --stop-running to the canonical refresh: stop only
     processes running one of the five canonical executables. Without it a locked
@@ -59,7 +65,13 @@
 .EXAMPLE
     pwsh -File scripts/gate-x64.ps1
 
-    Runs the full x64 gate from a clean committed tip and refreshes the canonical
+    Runs the Windows Debug/Release gate from a clean committed tip and refreshes
+    the Windows canonical collections at the end.
+
+.EXAMPLE
+    pwsh -File scripts/gate-x64.ps1 -IncludeLinux
+
+    Runs the full six-row x64 gate and refreshes both Windows and Linux canonical
     collections at the end.
 
 .EXAMPLE
@@ -72,6 +84,7 @@
 param(
     [switch]$WhatIf,
     [switch]$SkipCanonical,
+    [switch]$IncludeLinux,
     [switch]$StopRunning,
     [string]$LogDir = ''
 )
@@ -85,7 +98,11 @@ if (-not $isWindowsHost) {
 
 $script:Root = $root
 $script:WindowsPresets = @('windows-msvc-debug', 'windows-msvc-release')
-$script:LinuxPresets = @('linux-gcc-debug', 'linux-clang-debug', 'linux-sanitize', 'linux-gcc-release')
+$script:LinuxPresets = if ($IncludeLinux) {
+    @('linux-gcc-debug', 'linux-clang-debug', 'linux-sanitize', 'linux-gcc-release')
+} else {
+    @()
+}
 $script:AllPresets = $script:WindowsPresets + $script:LinuxPresets
 $script:ExpectedRows = @{}
 foreach ($preset in $script:AllPresets) { $script:ExpectedRows[$preset] = $null }
@@ -108,7 +125,10 @@ $script:WslHome = $null
 $script:MirrorRoot = $null
 $script:Revision = ''
 $script:ShortRevision = ''
-if ($SkipCanonical) {
+if (-not $IncludeLinux) {
+    $script:CanonicalWindows = if ($SkipCanonical) { 'skipped (-SkipCanonical)' } else { 'not run' }
+    $script:CanonicalLinux = 'not run (Windows-only gate; pass -IncludeLinux for the Linux rows)'
+} elseif ($SkipCanonical) {
     $script:CanonicalWindows = 'skipped (-SkipCanonical)'
     $script:CanonicalLinux = 'skipped (-SkipCanonical)'
 } else {
@@ -277,7 +297,8 @@ function Invoke-NativeLogged {
 
 function Write-PlanOutput {
     Write-Host ''
-    Write-Plan '== x64 gate plan (Windows + WSL Linux; ARM64 excluded)'
+    $planScope = if ($IncludeLinux) { 'Windows + WSL Linux' } else { 'Windows only; pass -IncludeLinux for the four Linux rows' }
+    Write-Plan "== x64 gate plan ($planScope; ARM64 excluded)"
     $head = if ($script:State) { $script:State.Head } else { '' }
     $short = if ($script:State) { $script:State.Short } else { '' }
     Write-Plan "revision: $head ($short)"
@@ -286,7 +307,7 @@ function Write-PlanOutput {
     foreach ($preset in $script:WindowsPresets) {
         Write-Plan "  delete (if present): $(Join-Path $script:Root "build/$preset")"
     }
-    if ($script:WslRoot) {
+    if ($IncludeLinux -and $script:WslRoot) {
         $mirror = if ($script:MirrorRoot) { $script:MirrorRoot } else { '~/mirrors/kr' }
         Write-Plan "  WSL: refresh the ext4 mirror at $mirror and delete its four Linux build trees (see the Linux plan above)"
     }
@@ -294,14 +315,17 @@ function Write-PlanOutput {
     foreach ($preset in $script:WindowsPresets) {
         Write-Plan "  pwsh -NoProfile -File scripts/gate-windows.ps1 -Preset $preset -SkipCollect"
     }
-    Write-Plan 'Linux rows (one at a time, from the ext4 mirror; detailed in the Linux plan above):'
-    foreach ($preset in $script:LinuxPresets) {
-        Write-Plan "  in the mirror: bash scripts/gate-linux.sh --preset $preset --no-collect"
+    if ($IncludeLinux) {
+        Write-Plan 'Linux rows (one at a time, from the ext4 mirror; detailed in the Linux plan above):'
+        foreach ($preset in $script:LinuxPresets) {
+            Write-Plan "  in the mirror: bash scripts/gate-linux.sh --preset $preset --no-collect"
+        }
     }
     if ($script:SkipCanonical) {
         Write-Plan 'canonical refresh: skipped (-SkipCanonical)'
     } else {
-        Write-Plan 'canonical refresh (only after all six rows pass at the same clean revision):'
+        $rowWord = if ($IncludeLinux) { 'all rows' } else { 'both Windows rows' }
+        Write-Plan "canonical refresh (only after $rowWord pass at the same clean revision):"
         $extra = if ($StopRunning) { ' -StopRunning' } else { '' }
         foreach ($pair in @(@('Debug', 'windows-msvc-debug'), @('Release', 'windows-msvc-release'))) {
             $config = $pair[0]
@@ -309,17 +333,23 @@ function Write-PlanOutput {
             Write-Plan "  pwsh -NoProfile -File scripts/refresh-canonical-bins.ps1 -Configuration $config -SkipBuild -BuildDir build/$preset -Revision $head$extra"
         }
         Write-Plan "  pwsh -NoProfile -File scripts/refresh-canonical-bins.ps1 -Check -Configuration Debug,Release -Revision $head"
-        $extraSh = if ($StopRunning) { ' --stop-running' } else { '' }
-        foreach ($pair in @(@('Debug', 'linux-gcc-debug'), @('Release', 'linux-gcc-release'))) {
-            $config = $pair[0]
-            $sub = $pair[1]
-            Write-Plan "  in the mirror: bash scripts/refresh-canonical-bins.sh --configuration $config --skip-build --build-dir build/$sub --revision $head$extraSh"
+        if ($IncludeLinux) {
+            $extraSh = if ($StopRunning) { ' --stop-running' } else { '' }
+            foreach ($pair in @(@('Debug', 'linux-gcc-debug'), @('Release', 'linux-gcc-release'))) {
+                $config = $pair[0]
+                $sub = $pair[1]
+                Write-Plan "  in the mirror: bash scripts/refresh-canonical-bins.sh --configuration $config --skip-build --build-dir build/$sub --revision $head$extraSh"
+            }
+            Write-Plan "  in the mirror: bash scripts/refresh-canonical-bins.sh --check --configuration Debug,Release --revision $head"
         }
-        Write-Plan "  in the mirror: bash scripts/refresh-canonical-bins.sh --check --configuration Debug,Release --revision $head"
     }
     $defaultRows = if ($script:ExpectedRows['windows-msvc-debug']) { $script:ExpectedRows['windows-msvc-debug'] } else { '?' }
     $sanitizeRows = if ($script:ExpectedRows['linux-sanitize']) { $script:ExpectedRows['linux-sanitize'] } else { '?' }
-    Write-Plan "row-count assertions: $defaultRows rows for [default] and $sanitizeRows for [sanitize] in scripts/row-counts.tsv"
+    if ($IncludeLinux) {
+        Write-Plan "row-count assertions: $defaultRows rows for [default] and $sanitizeRows for [sanitize] in scripts/row-counts.tsv"
+    } else {
+        Write-Plan "row-count assertions: $defaultRows rows for [default] in scripts/row-counts.tsv (sanitize rows are checked when -IncludeLinux runs)"
+    }
     Write-Plan 'ARM64: excluded (suspended; no ARM64 step is run)'
 }
 
@@ -450,6 +480,7 @@ try {
         }
     }
 
+    if ($IncludeLinux) {
     $wslCommand = Get-Command wsl.exe -ErrorAction SilentlyContinue
     if (-not $wslCommand) {
         $problems.Add('wsl.exe is not on PATH; the Linux x64 rows run in WSL')
@@ -472,18 +503,21 @@ try {
             }
         }
     }
+    }
 
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     $script:RunDir = if ($LogDir) { [System.IO.Path]::GetFullPath($LogDir) } else { Join-Path $root "build/gate-x64/$stamp" }
-    $script:RunDirWsl = ConvertTo-WslPath $script:RunDir
-    if (-not $script:RunDirWsl) {
-        $problems.Add("the log directory $($script:RunDir) is not on a drive WSL mounts; pass -LogDir on a local drive")
+    if ($IncludeLinux) {
+        $script:RunDirWsl = ConvertTo-WslPath $script:RunDir
+        if (-not $script:RunDirWsl) {
+            $problems.Add("the log directory $($script:RunDir) is not on a drive WSL mounts; pass -LogDir on a local drive")
+        }
     }
 
     # The Linux half's own plan is read-only and is the Linux preflight: it checks
     # the mirror tool, the Linux host tools, its scripts and the clean tip.
     $runLinuxPlan = $false
-    if ($script:WslExe -and $script:WslRoot -and $script:WslHome -and $script:State.Head) {
+    if ($IncludeLinux -and $script:WslExe -and $script:WslRoot -and $script:WslHome -and $script:State.Head) {
         $runLinuxPlan = $true
     }
     if ($runLinuxPlan -and $WhatIf) {
@@ -614,6 +648,7 @@ try {
     }
 
     # ---- Linux rows (WSL, ext4 mirror) and the mirror canonical refresh ------
+    if ($IncludeLinux) {
     Write-Host ''
     Write-Gate '== Linux x64 rows (WSL, ext4 mirror) and mirror canonical refresh'
     $linuxLog = Join-Path $script:RunDir 'linux.log'
@@ -671,6 +706,9 @@ try {
     }
     $tipProblem = Get-TipProblem
     if ($tipProblem) { Stop-Gate "after the Linux rows: $tipProblem" }
+    } else {
+        Write-Gate 'Linux rows deferred (Windows-only gate; pass -IncludeLinux to run the four Linux rows)'
+    }
 
     # ---- canonical Windows collections (only after every row is green) ------
     if ($SkipCanonical) {

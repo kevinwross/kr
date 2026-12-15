@@ -14,7 +14,7 @@ The merged tree's authoritative documents live at the repository root:
 | [docs/code-size.md](code-size.md) | the checked code-size measurement: audit source set, metrics and baseline |
 | [p0-checklist.md](../p0-checklist.md) | P0's execution checklist |
 | [p0/](../p0/) | P0 working papers, including the frozen parity corpus |
-| [scripts/](../scripts/) | the gate entry points (`gate-x64.ps1`/`gate-x64.sh` for the six-row x64 gate, `gate-windows.ps1`, `gate-linux.sh`), `doctor`, the row-count table, the code-size measurement, and the release/verify scripts |
+| [scripts/](../scripts/) | the gate entry points (`gate-x64.ps1` for the Windows Debug/Release gate by default, with `-IncludeLinux` for the full six-row x64 matrix; `gate-x64.sh`, `gate-windows.ps1`, `gate-linux.sh`), `doctor`, the row-count table, the code-size measurement, and the release/verify scripts |
 
 ## Quarantined component documentation
 
