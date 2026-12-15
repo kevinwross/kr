@@ -34,9 +34,9 @@ void append_member(std::string& archive, const std::string& name_field,
                    const std::string& data) {
     std::string header(60, ' ');
     header.replace(0, name_field.size(), name_field);
-    header.replace(16, 1, "0");       // mtime
-    header.replace(28, 1, "0");       // uid
-    header.replace(34, 1, "0");       // gid
+    header[16] = '0';                 // mtime
+    header[28] = '0';                 // uid
+    header[34] = '0';                 // gid
     header.replace(40, 6, "100644");  // mode
     const std::string size = std::to_string(data.size());
     header.replace(48, size.size(), size);

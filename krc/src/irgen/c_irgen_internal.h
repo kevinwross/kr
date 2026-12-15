@@ -315,7 +315,9 @@ inline std::string overload_type_key(const frontend::TypePtr& type) {
         key += overload_type_key(type->element);
         break;
     case frontend::TypeKind::Array:
-        key += "a" + std::to_string(type->array_count) + "_";
+        key += "a";
+        key += std::to_string(type->array_count);
+        key += "_";
         key += overload_type_key(type->element);
         break;
     case frontend::TypeKind::Function: {
@@ -330,12 +332,14 @@ inline std::string overload_type_key(const frontend::TypePtr& type) {
         break;
     }
     case frontend::TypeKind::Record:
-        key += "R" + (type->record ? overload_tag_key(type->record->tag)
-                                   : std::string("?"));
+        key += "R";
+        key += type->record ? overload_tag_key(type->record->tag)
+                            : std::string("?");
         break;
     case frontend::TypeKind::Enum:
-        key += "E" + (type->enum_info ? overload_tag_key(type->enum_info->tag)
-                                      : std::string("?"));
+        key += "E";
+        key += type->enum_info ? overload_tag_key(type->enum_info->tag)
+                               : std::string("?");
         break;
     }
     return key;

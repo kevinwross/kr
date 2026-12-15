@@ -195,19 +195,27 @@ std::string mnemonic(Opcode opcode) {
 
 namespace {
 
+// Prefix a formatted number without `"x" + std::to_string(...)`: GCC 12 at -O3
+// reports a -Wrestrict warning inside the inlined operator+.
+std::string prefixed(std::string_view prefix, std::int64_t value) {
+    std::string text(prefix);
+    text += std::to_string(value);
+    return text;
+}
+
 std::string format_operand(const Operand& operand) {
     switch (operand.kind) {
     case Operand::Kind::PhysicalRegister:
-        return "R" + std::to_string(operand.value);
+        return prefixed("R", operand.value);
     case Operand::Kind::FloatRegister:
-        return "F" + std::to_string(operand.value);
+        return prefixed("F", operand.value);
     case Operand::Kind::VirtualRegister:
         // A virtual register is printed where a physical one would go, so that a
         // lowered function is comparable to the emitter's output before allocation
         // has run. `%` keeps it visually distinct and cannot collide with `R<n>`.
-        return "%v" + std::to_string(operand.value);
+        return prefixed("%v", operand.value);
     case Operand::Kind::Immediate:
-        return "#" + std::to_string(operand.value);
+        return prefixed("#", operand.value);
     case Operand::Kind::FrameOffset: {
         // `[R7 + k]`, `[R7 - k]`, `[R7]` and `[SP]`: the base register is part of the
         // operand because the frame base is loaded off `SP`, which is not a frame

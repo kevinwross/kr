@@ -659,7 +659,11 @@ std::string register_text(std::uint8_t reg) {
         case 13: return "fp";
         case 14: return "pc";
         case 15: return "sp";
-        default: return "r" + std::to_string(reg);
+        default: {
+            std::string text = "r";
+            text += std::to_string(reg);
+            return text;
+        }
     }
 }
 

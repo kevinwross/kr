@@ -74,7 +74,12 @@ Liveness compute_liveness(const Function& function) {
 
     result.ranges.assign(ranges.size(), LiveRange{});
     result.crosses_call.assign(ranges.size(), false);
-    for (const auto& [number, range] : ranges) {
+    // Bind the entries to named references instead of a structured binding: Clang 14,
+    // the ARM64 sanitizer toolchain, rejects capturing a structured binding in the
+    // lambda below.
+    for (const auto& entry : ranges) {
+        const int number = entry.first;
+        const LiveRange& range = entry.second;
         if (number >= 0) {
             if (static_cast<std::size_t>(number) >= result.ranges.size()) {
                 result.ranges.resize(static_cast<std::size_t>(number) + 1);

@@ -549,7 +549,8 @@ TEST_CASE("KR232 spills three long-range values and keeps the fourth in R12") {
         if (colour->second == 5) {
             spilled_r5 = true;
         }
-        const std::string home = "r" + std::to_string(colour->second);
+        std::string home = "r";
+        home += std::to_string(colour->second);
         CHECK(has_spill_pair(emitted.text, "call barrier", home));
     }
     CHECK(spilled == 3);

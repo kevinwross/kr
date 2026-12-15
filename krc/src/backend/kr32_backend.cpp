@@ -45,7 +45,9 @@ std::uint64_t round_up(std::uint64_t value, std::uint64_t alignment) {
 }
 
 std::string register_name(std::size_t index) {
-    return "R" + std::to_string(index);
+    std::string name = "R";
+    name += std::to_string(index);
+    return name;
 }
 
 // A recorded source variable is the alloca IRGen named `<variable>.addr`; a

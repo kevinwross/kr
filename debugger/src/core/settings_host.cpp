@@ -225,7 +225,11 @@ bool SettingsAggregator::apply_resolved(const SettingsSnapshot& values,
     }
 
     std::map<ISettingsProvider*, SettingsSnapshot> local;
-    for (const auto& [id, value] : values.values) {
+    // Named references rather than a structured binding: Clang 14 rejects capturing
+    // a structured binding in the lambda below.
+    for (const auto& entry : values.values) {
+        const std::string& id = entry.first;
+        const SettingValue& value = entry.second;
         ISettingsProvider* provider = nullptr;
         std::string local_id;
         if (!provider_for(providers_, id, provider, local_id)) {

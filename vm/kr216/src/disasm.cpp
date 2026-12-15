@@ -90,7 +90,11 @@ std::string register_name(std::uint8_t reg) noexcept {
     case 13: return "fp";
     case 14: return "pc";
     case 15: return "sp";
-    default: return "r" + std::to_string(reg);
+    default: {
+        std::string name = "r";
+        name += std::to_string(reg);
+        return name;
+    }
     }
 }
 
@@ -122,21 +126,38 @@ std::string format_operand(const Operand& operand, const Instruction& instructio
         return {};
     case OperandKind::Register:
         return register_name(operand.reg);
-    case OperandKind::FpRegister:
-        return "f" + std::to_string(operand.reg);
+    case OperandKind::FpRegister: {
+        std::string text = "f";
+        text += std::to_string(operand.reg);
+        return text;
+    }
     case OperandKind::Immediate:
         if (operand.format == OperandFormat::Address) {
             return hex(static_cast<std::uint32_t>(operand.value), 4);
         }
-        return "#" + signed_hex(operand.value);
-    case OperandKind::Mask:
-        return operand.value == 0 ? "#0"
-                                  : "#" + hex(static_cast<std::uint32_t>(operand.value), 4);
+        {
+            std::string text = "#";
+            text += signed_hex(operand.value);
+            return text;
+        }
+    case OperandKind::Mask: {
+        std::string text = "#";
+        if (operand.value == 0) {
+            text += "0";
+        } else {
+            text += hex(static_cast<std::uint32_t>(operand.value), 4);
+        }
+        return text;
+    }
     case OperandKind::Address: {
         const std::string base = register_name(operand.reg);
         switch (operand.mode) {
-        case AddressMode::Absolute:
-            return "[" + hex(static_cast<std::uint32_t>(operand.value), 4) + "]";
+        case AddressMode::Absolute: {
+            std::string text = "[";
+            text += hex(static_cast<std::uint32_t>(operand.value), 4);
+            text += "]";
+            return text;
+        }
         case AddressMode::Indirect:
             return "[" + base + "]";
         case AddressMode::PostIncrement:

@@ -3350,7 +3350,8 @@ std::string reuse_frame_addresses(std::string_view assembly) {
     };
     std::vector<bool> dead(lines.size(), false);
     std::vector<std::string> replacements(lines.size());
-    std::optional<int> active;
+    int active = 0;
+    bool has_active = false;
     for (std::size_t index = 0; index < lines.size(); ++index) {
         const auto text = trim(lines[index]);
         if (text.empty() || text.front() == ';' ||
@@ -3366,12 +3367,12 @@ std::string reuse_frame_addresses(std::string_view assembly) {
                     trim(lines[add]) == "ADD R7, R6") {
                     const int offset = parse_offset(trim(lines[load]));
                     if (offset < 0) {
-                        active.reset();
+                        has_active = false;
                         index = add;
                         continue;
                     }
-                    if (active) {
-                        const int delta = offset - *active;
+                    if (has_active) {
+                        const int delta = offset - active;
                         if (delta == 0) {
                             dead[index] = true;
                             dead[load] = true;
@@ -3379,26 +3380,27 @@ std::string reuse_frame_addresses(std::string_view assembly) {
                         } else if (delta > 0 && delta <= 127) {
                             dead[index] = true;
                             dead[load] = true;
-                            replacements[add] = "    ADD R7, #" +
-                                                std::to_string(delta);
+                            replacements[add] = "    ADD R7, #";
+                            replacements[add] += std::to_string(delta);
                         } else if (delta < 0 && -delta <= 127) {
                             dead[index] = true;
                             dead[load] = true;
-                            replacements[add] = "    SUB R7, #" +
-                                                std::to_string(-delta);
+                            replacements[add] = "    SUB R7, #";
+                            replacements[add] += std::to_string(-delta);
                         }
                     }
                     active = offset;
+                    has_active = true;
                     index = add;
                     continue;
                 }
             }
         }
-        if (!active) {
+        if (!has_active) {
             continue;
         }
         if (text.back() == ':') {
-            active.reset();
+            has_active = false;
             continue;
         }
         const auto space = text.find_first_of(" \t");
@@ -3408,7 +3410,7 @@ std::string reuse_frame_addresses(std::string_view assembly) {
             mnemonic == "ENTER" || mnemonic == "LEAVE" ||
             mnemonic == "JMP" || mnemonic == "BRA" ||
             (mnemonic.size() > 1 && mnemonic.front() == 'B')) {
-            active.reset();
+            has_active = false;
             continue;
         }
         if (text.find("R7") == std::string_view::npos) {
@@ -3421,7 +3423,7 @@ std::string reuse_frame_addresses(std::string_view assembly) {
                                   : comma - mnemonic.size()));
         const bool access = text.find("[R7") != std::string_view::npos;
         if (!access || first == "R7") {
-            active.reset();
+            has_active = false;
         }
     }
     std::string result;
@@ -3964,7 +3966,8 @@ std::string fold_frame_addresses(std::string_view assembly) {
         return true;
     };
     const auto mentions_register = [&](std::string_view text, unsigned reg) {
-        const std::string needle = "R" + std::to_string(reg);
+        std::string needle = "R";
+        needle += std::to_string(reg);
         for (auto at = text.find(needle); at != std::string_view::npos;
              at = text.find(needle, at + needle.size())) {
             const auto before = at == 0 ? ' ' : text[at - 1];

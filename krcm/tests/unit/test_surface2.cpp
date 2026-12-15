@@ -211,7 +211,14 @@ TEST_CASE("surface2: the schema names the whole family and is stable") {
     CHECK(schema.find("\"spellings\"") == std::string::npos);
     CHECK(schema.find("\"exit_policy\"") != std::string::npos);
     for (const auto& option : spec().options) {
-        CHECK(schema.find("\"" + std::string(option.name) + "\"") != std::string::npos);
+        // Build the quoted name explicitly: GCC 12 at -O3 reports a -Wrestrict
+        // warning inside the inlined `const char* + std::string` operator.
+        std::string quoted;
+        quoted.reserve(option.name.size() + 2);
+        quoted.push_back('"');
+        quoted.append(option.name);
+        quoted.push_back('"');
+        CHECK(schema.find(quoted) != std::string::npos);
     }
 }
 

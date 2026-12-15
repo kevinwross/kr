@@ -64,11 +64,14 @@ anything that needs one are a diagnostic, not a pair of registers.
 | `R14` | program counter (`PC`) |
 | `R15` | stack pointer (`SP`), full-descending, 4-byte aligned, 8 recommended |
 
-The allocator uses R8, R9, R10 and R12 as long-range callee-saved homes, and
-R2/R4/R5 as block-local caller-saved homes. R3 is the second-operand scratch and
-R6/R7 are the value and address scratches. A member function's `this` is its first
-integer argument, in R2, so no register is reserved for it. Callee-saved registers
-are R8, R9, R10 and R12.
+The allocator uses R8, R9, R10 and R12 as long-range callee-saved homes, charged
+by a weighted profitability model (save/restore plus the frame slot), and R2/R4/R5
+as caller-saved homes. A caller home may span ordinary blocks when CFG liveness
+proves no fixed write reaches a live value, and is spilled to its existing frame
+slot around a call when that pair is cheaper than a callee colour. R3 is the
+second-operand scratch and R6/R7 are the value and address scratches. A member
+function's `this` is its first integer argument, in R2, so no register is reserved
+for it. Callee-saved registers are R8, R9, R10 and R12.
 
 K and I are not ordinary flag bits. Only trap entry sets K, only `IRET` clears
 it, and only `EI`/`DI` change I; no ordinary instruction or register write

@@ -301,14 +301,17 @@ std::vector<MemberView> expand_members(const DebugInfo& info, TypeId type_id,
         const std::size_t size = member_type != nullptr ? member_type->size : 0;
         if (size == 0 || member.offset > storage.size() ||
             size > storage.size() - member.offset) {
-            view.value = "?";
+            view.value.assign(1, '?');
             result.push_back(std::move(view));
             continue;
         }
         const auto member_bytes = storage.subspan(member.offset, size);
         view.storage.assign(member_bytes.begin(), member_bytes.end());
         if (member_type != nullptr && member_type->kind == TypeKind::Array) {
-            view.value = "[" + std::to_string(member_type->element_count) + "]";
+            view.value.clear();
+            view.value.push_back('[');
+            view.value += std::to_string(member_type->element_count);
+            view.value.push_back(']');
             view.has_children = true;
         } else if (member_type != nullptr &&
                    (member_type->kind == TypeKind::Struct ||

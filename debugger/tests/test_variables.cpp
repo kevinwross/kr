@@ -21,7 +21,7 @@ namespace {
 VariableInfo make_variable(std::uint32_t size, krdbg::TypeId type,
                            krdbg::Location location) {
     VariableInfo variable;
-    variable.name = "v";
+    variable.name.assign(1, 'v');
     variable.size = size;
     variable.type = type;
     variable.location = location;

@@ -94,7 +94,9 @@ if(NOT EXISTS "${image}")
     message(FATAL_ERROR "krld reported success but wrote no ${image}")
 endif()
 
-execute_process(COMMAND "${VM}" vm "${image}" --max-steps 200000
+# Run headless like the other executed rows: a host compositor would otherwise let
+# SDL2 open a window and leak through its Wayland backend under the sanitizer.
+execute_process(COMMAND "${VM}" vm "${image}" --display null --max-steps 200000
                 RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
 if(NOT status EQUAL EXPECT_EXIT)
     message(FATAL_ERROR

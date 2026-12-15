@@ -1219,7 +1219,8 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
         return;
     }
 
-    std::optional<unsigned> bit_width;
+    unsigned bit_width = 0;
+    bool has_bit_width = false;
     for (std::size_t index = 1; index < member.children.size(); ++index) {
         const auto* child = member.children[index].get();
         if (!child) {
@@ -1236,6 +1237,7 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
             long long width = 0;
             if (evaluate_constant(*child, width) && width >= 0) {
                 bit_width = static_cast<unsigned>(width);
+                has_bit_width = true;
             }
             continue;
         }
@@ -1333,7 +1335,7 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
                 error(child->location, "duplicate member '" + name + "'");
             }
         }
-        if (bit_width && type && type->is_atomic) {
+        if (has_bit_width && type && type->is_atomic) {
             error(child->location, "'_Atomic' cannot be applied to a bit-field");
         }
         RecordMember member_info;
@@ -1347,10 +1349,10 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
         member_info.is_mutable =
             std::find(specifier_labels.begin(), specifier_labels.end(), "mutable") !=
             specifier_labels.end();
-        if (bit_width) {
+        if (has_bit_width) {
             member_info.bit_field = true;
-            member_info.bit_width = *bit_width;
-            bit_width.reset();
+            member_info.bit_width = bit_width;
+            has_bit_width = false;
         }
         record.members.push_back(std::move(member_info));
     }

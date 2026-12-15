@@ -283,7 +283,7 @@ TEST_CASE("Truncated payloads and corrupted sections are rejected") {
 
     auto corrupted = bytes;
     // Flip a payload byte; the section CRC must catch it.
-    corrupted.back() ^= 0xFF;
+    corrupted.at(corrupted.size() - 1) ^= 0xFF;
     CHECK_FALSE(krc::debug::decode_kdbg(corrupted, decoded, error));
 }
 

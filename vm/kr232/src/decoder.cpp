@@ -19,12 +19,19 @@ std::string reg(unsigned index) {
             return "pc";
         case 15:
             return "sp";
-        default:
-            return "r" + std::to_string(index);
+        default: {
+            std::string text = "r";
+            text += std::to_string(index);
+            return text;
+        }
     }
 }
 
-std::string freg(unsigned index) { return "f" + std::to_string(index); }
+std::string freg(unsigned index) {
+    std::string text = "f";
+    text += std::to_string(index);
+    return text;
+}
 
 std::string hex(std::uint64_t value, bool pad4 = false) {
     char buffer[24];
@@ -237,18 +244,38 @@ std::string operand_text(const Operand& operand) {
     switch (operand.mode) {
         case 0:
             return reg(operand.reg);
-        case 1:
-            return "#" + hex(static_cast<std::uint32_t>(operand.value));
-        case 2:
-            return "[" + reg(operand.reg) + "]";
-        case 3:
-            return "[" + reg(operand.reg) + "]+";
-        case 4:
-            return "-[" + reg(operand.reg) + "]";
+        case 1: {
+            std::string text = "#";
+            text += hex(static_cast<std::uint32_t>(operand.value));
+            return text;
+        }
+        case 2: {
+            std::string text = "[";
+            text += reg(operand.reg);
+            text += "]";
+            return text;
+        }
+        case 3: {
+            std::string text = "[";
+            text += reg(operand.reg);
+            text += "]+";
+            return text;
+        }
+        case 4: {
+            std::string text = "-[";
+            text += reg(operand.reg);
+            text += "]";
+            return text;
+        }
         case 5:
         case 6:
-        case 7:
-            return "[" + reg(operand.reg) + displacement(operand.value) + "]";
+        case 7: {
+            std::string text = "[";
+            text += reg(operand.reg);
+            text += displacement(operand.value);
+            text += "]";
+            return text;
+        }
         default:
             return "?";
     }

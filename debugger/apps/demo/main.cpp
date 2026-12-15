@@ -413,7 +413,11 @@ public:
         const krdbg::SettingsSnapshot& next) override {
         krdbg::SettingsApplyResult result;
         const krdbg::SettingsSchema current = schema();
-        for (const auto& [id, value] : next.values) {
+        // Named references rather than a structured binding: Clang 14 rejects
+        // capturing a structured binding in the lambda below.
+        for (const auto& entry : next.values) {
+            const std::string& id = entry.first;
+            const krdbg::SettingValue& value = entry.second;
             if (id != "time_slice") {
                 continue;
             }

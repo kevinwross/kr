@@ -683,8 +683,10 @@ private:
         gpr.columns = 2;
         for (unsigned i = 0; i < 16; ++i) {
             RegisterDef def;
-            def.id = "r" + std::to_string(i);
-            def.label = "R" + std::to_string(i);
+            def.id.assign(1, 'r');
+            def.id += std::to_string(i);
+            def.label.assign(1, 'R');
+            def.label += std::to_string(i);
             def.bits = 32;
             def.format = ValueFormat::Hex;
             if (i == kPc) {

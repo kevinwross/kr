@@ -32,7 +32,7 @@ DebugInfo first_payload() {
 
     VariableInfo local;
     local.function = "fa";
-    local.name = "x";
+    local.name.assign(1, 'x');
     local.type = 0;
     local.size = 4;
     local.location = krdbg::Location{krdbg::LocationKind::FrameOffset, -4, {}, 0, 0};
@@ -74,7 +74,7 @@ DebugInfo second_payload() {
 
     VariableInfo aggregate;
     aggregate.function = "fb";
-    aggregate.name = "p";
+    aggregate.name.assign(1, 'p');
     aggregate.type = 0;
     aggregate.size = 8;
     aggregate.location = krdbg::Location{krdbg::LocationKind::FrameOffset, -8, {}, 0, 0};

@@ -21,15 +21,21 @@ std::uint32_t read32(const std::vector<std::uint8_t>& bytes, std::size_t offset)
 }
 
 std::string reg(std::uint32_t index) {
-    return "R" + std::to_string(index);
+    std::string text = "R";
+    text += std::to_string(index);
+    return text;
 }
 
 std::string freg(std::uint32_t index) {
-    return "F" + std::to_string(index);
+    std::string text = "F";
+    text += std::to_string(index);
+    return text;
 }
 
 std::string treg(std::uint32_t index) {
-    return "T" + std::to_string(index);
+    std::string text = "T";
+    text += std::to_string(index);
+    return text;
 }
 
 std::uint32_t payload(const isa::Instruction& instruction) {

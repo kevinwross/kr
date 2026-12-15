@@ -2227,7 +2227,9 @@ std::string fold_frame_addresses(std::string_view assembly) {
         lines.push_back(line);
     }
     const auto register_text = [](unsigned reg) {
-        return "r" + std::to_string(reg);
+        std::string text = "r";
+        text += std::to_string(reg);
+        return text;
     };
     const auto next_instruction = [&](std::size_t start) {
         std::size_t at = start;
@@ -3113,7 +3115,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     error = "kr232 backend: caller spill has no home or slot";
                     return false;
                 }
-                const std::string reg = "r" + std::to_string(home->second);
+                std::string reg = "r";
+                reg += std::to_string(home->second);
                 if (reload) {
                     frame_load("ld", slot->second, reg);
                 } else if (layout.debug_home_values.count(value) == 0) {

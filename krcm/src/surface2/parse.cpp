@@ -14,7 +14,16 @@ std::string line(VmId vm, std::string_view message) {
     return std::string(vm_name(vm)) + ": " + std::string(message);
 }
 
-std::string quote(std::string_view what) { return "'" + std::string(what) + "'"; }
+// Build the quoted text without `"'" + std::string(what) + "'"`: GCC 12 at -O3
+// reports a -Wrestrict warning inside the inlined std::string operator+.
+std::string quote(std::string_view what) {
+    std::string quoted;
+    quoted.reserve(what.size() + 2);
+    quoted.push_back('\'');
+    quoted.append(what);
+    quoted.push_back('\'');
+    return quoted;
+}
 
 bool all_digits(std::string_view text) {
     if (text.empty()) {

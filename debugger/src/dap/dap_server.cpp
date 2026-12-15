@@ -877,7 +877,7 @@ void Server::Impl::add_register_scope(std::uint32_t context, Json& scopes) {
                                    static_cast<int>(index), value)) {
                 entry.value = format_register_value(definition, value);
             } else {
-                entry.value = "?";
+                entry.value.assign(1, '?');
             }
             group.registers.push_back(std::move(entry));
         }
