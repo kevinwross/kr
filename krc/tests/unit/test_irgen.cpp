@@ -5349,6 +5349,11 @@ int use_overload(Box *box) { return *box->get(); }
 int use_overload_const(const Box *box) { return *box->get(); }
 _Atomic int *& ref_pointer(_Atomic int *&slot);
 int use_ref(_Atomic int *&slot) { return *ref_pointer(slot); }
+struct Functor {
+    _Atomic int *operator()();
+};
+int use_functor() { Functor functor; return *functor(); }
+void set_functor() { Functor functor; *functor() = 5; }
 int *plain_pointer();
 int use_plain() { return *plain_pointer(); }
 void set_plain() { *plain_pointer() = 5; }
@@ -5396,6 +5401,17 @@ void set_plain() { *plain_pointer() = 5; }
     const auto ref_body = body_of("i32 @use_ref(ptr<ptr<i32>> %slot)");
     CHECK(ref_body.find("call ptr<ptr<i32>> @ref_pointer") != std::string::npos);
     CHECK(ref_body.find("atomic.load(ptr<i32> %reference.result)") != std::string::npos);
+    // A call through a local functor's operator(): the callee is a record
+    // object rather than a function name or a function pointer, and the result
+    // type comes from the call type Sema cached. Without that cache the read
+    // fell back to a plain load.
+    const auto functor_body = body_of("i32 @use_functor()");
+    CHECK(functor_body.find("call ptr<i32> @Functor_op_call") != std::string::npos);
+    CHECK(functor_body.find("atomic.load(ptr<i32> %call.operator)") != std::string::npos);
+    CHECK(functor_body.find("deref = load i32") == std::string::npos);
+    const auto set_functor_body = body_of("void @set_functor()");
+    CHECK(set_functor_body.find("atomic.store(ptr<i32> %call.operator, i32 5)") !=
+          std::string::npos);
     // Negative control: a plain pointer call result stays an ordinary load and
     // an ordinary store, with no atomic intrinsic in either function.
     const auto plain_body = body_of("i32 @use_plain()");
@@ -5824,6 +5840,63 @@ int use(struct Pair *pointer) {
 }
 )SRC");
     CHECK(fetch.had_errors);
+}
+
+TEST_CASE("Aggregate compare-exchange compares value bits and ignores padding bits") {
+    const auto generated = generate_cxx_with_sysroot(R"SRC(
+#include <atomic>
+struct Padded { char c; int i; };
+struct Inner { char c; int i; };
+struct Outer { char tag; Inner inner; };
+struct Flags { unsigned a : 3; unsigned b : 2; };
+union Wide { long long word; unsigned char bytes[12]; };
+Padded padded_a = {1, 2};
+Padded padded_b = {3, 4};
+Outer outer_a = {7, {8, 9}};
+Outer outer_b = {10, {11, 12}};
+Flags flags_a = {5, 2};
+Flags flags_b = {1, 3};
+Wide wide_a = {0x0102030405060708LL};
+Wide wide_b = {0x1112131415161718LL};
+int use_padded() { std::atomic<Padded> s(padded_a); Padded e = padded_a; return s.compare_exchange_strong(e, padded_b) ? 1 : 0; }
+int use_outer() { std::atomic<Outer> s(outer_a); Outer e = outer_a; return s.compare_exchange_strong(e, outer_b) ? 1 : 0; }
+int use_flags() { std::atomic<Flags> s(flags_a); Flags e = flags_a; return s.compare_exchange_strong(e, flags_b) ? 1 : 0; }
+int use_wide() { std::atomic<Wide> s(wide_a); Wide e = wide_a; return s.compare_exchange_strong(e, wide_b) ? 1 : 0; }
+)SRC",
+                                                    krc::target::TargetId::Kr32);
+    CHECK_FALSE(generated.had_errors);
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    // Padded: bytes 1..3 are padding; the other five bytes carry value bits.
+    CHECK(text.find("@.atomic.mask.0 = constant [8 x i8] "
+                    "c\"\\ff\\00\\00\\00\\ff\\ff\\ff\\ff\"") != std::string::npos);
+    // Outer: padding after tag (bytes 1..3) and after inner.c (bytes 5..7);
+    // Inner's own padding is padding of Outer too.
+    CHECK(text.find("@.atomic.mask.1 = constant [12 x i8] "
+                    "c\"\\ff\\00\\00\\00\\ff\\00\\00\\00\\ff\\ff\\ff\\ff\"") !=
+          std::string::npos);
+    // Flags: five value bits (a:3, b:2) in the first byte; the remaining three
+    // bits of that byte and the rest of the image are padding.
+    CHECK(text.find("@.atomic.mask.2 = constant [8 x i8] "
+                    "c\"\\1f\\00\\00\\00\\00\\00\\00\\00\"") != std::string::npos);
+    // Wide: twelve value bytes, four trailing alignment-padding bytes.
+    CHECK(text.find("@.atomic.mask.3 = constant [16 x i8] "
+                    "c\"\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\00\\00\\00\\00\"") !=
+          std::string::npos);
+    // The helper receives the mask as a fourth pointer argument, before size.
+    CHECK(text.find("call i32 @__krc_atomic_compare_exchange_bytes(ptr<i8>") !=
+          std::string::npos);
+    CHECK(text.find("declare i32 @__krc_atomic_compare_exchange_bytes(ptr<i8>, "
+                    "ptr<i8>, ptr<i8>, ptr<i8>, i32)") != std::string::npos);
+    CHECK(text.find("bitcast ptr<[8 x i8]> @.atomic.mask.0 to ptr<i8>") !=
+          std::string::npos);
+    CHECK(text.find("bitcast ptr<[12 x i8]> @.atomic.mask.1 to ptr<i8>") !=
+          std::string::npos);
+    CHECK(text.find("bitcast ptr<[16 x i8]> @.atomic.mask.3 to ptr<i8>") !=
+          std::string::npos);
 }
 
 TEST_CASE("64-bit std::atomic values lower through the runtime lock and 64-bit operations") {

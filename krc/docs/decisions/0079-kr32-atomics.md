@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Accepted (amended 2026-12-14 for G-221..G-224) |
+| Status | Accepted (amended 2026-12-14 for G-221..G-224 and the P8 limits reassessment) |
 | Date | 2026-12-14 |
 | Scope | KR32 assembler, IR, KR32 backend, C/C++ front ends, `krc/sysroot`, `vm/kr32/include/kr32/thread.hpp`, KR32 runtime |
 | Supersedes | D-023's blanket `_Atomic` exclusion for KR32; plan §6.4's unimplemented atomics item |
@@ -48,9 +48,16 @@ surface and relies on flattening for qualified `std::` spellings.
    exchange and compare-exchange lower to the runtime byte helpers
    (`__krc_atomic_load_bytes`, `__krc_atomic_store_bytes`,
    `__krc_atomic_exchange_bytes`, `__krc_atomic_compare_exchange_bytes`) under the
-   same hash lock. The helpers copy or compare the object's true size, which is the
-   Sema size including trailing padding; compare-exchange compares the whole
-   representation and writes the observed image through `expected` on mismatch.
+   same hash lock. Load, store and exchange copy the complete image (the object's
+   Sema size, padding included). Compare-exchange compares value bits only:
+   IRGen derives a compare mask from Sema's member layout (whole-byte padding,
+   bit-field padding and a union's trailing alignment padding are cleared) and
+   passes it to
+   `__krc_atomic_compare_exchange_bytes(object, expected, desired, compare, size)`.
+   On a match the whole desired image is copied; on a mismatch the whole observed
+   image is written through `expected`. A union has no active-member tag, so its
+   mask covers the bytes up to its widest member and ignores only trailing
+   alignment padding; union interior bytes are compared conservatively.
    A union's IR type is one array field spanning the union's size with its strictest
    alignment (`map_record`), because member access addresses each member through
    Sema's byte offset and a union member may be the whole object. That keeps an
@@ -58,8 +65,20 @@ surface and relies on flattening for qualified `std::` spellings.
 4. **Language surface.** `_Atomic` qualification and `_Atomic(type)` are accepted
    on KR32 only; KR216/KR232 keep a named rejection. Supported value types are
    1/2/4/8-byte integers, 4/8-byte floating types, pointers, and trivially copyable
-   structs and unions; a record with a user-declared destructor, copy/move
-   constructor or assignment operator is not trivially copyable and is rejected.
+   structs and unions. The trivial-copyability test follows the standard's shape:
+   every base and member must be trivially copyable; the destructor must not be
+   user-provided (a defaulted destructor is allowed, a deleted one is rejected
+   conservatively); and a same-record copy or move constructor or assignment that
+   is user-provided makes the record non-trivial. Converting members -- a
+   constructor taking another record or a scalar, `operator=(int)` or
+   `operator=(const Other&)` -- leave the implicit copy operations trivial and
+   are allowed; defaulted and deleted same-record copy/move members are allowed
+   (the defaulted one is trivial with trivial bases and members; the deleted one
+   is not eligible). A constructor whose first parameter is this record, with
+   every remaining parameter defaulted, is treated as the copy/move form; a
+   second required parameter makes it converting. Parameter identity is the
+   resolved record, so a class-template instance's rewritten constructor name
+   still matches that instance.
    `__builtin_ll/sc/fence`, the GCC `__atomic_*` builtins and
    `__builtin_kr32_syscall` are wired in both Sema and IRGen. `stdatomic.h` defines
    the C11 typedefs/macros for the supported types; C++ `<atomic>` provides
@@ -92,7 +111,12 @@ surface and relies on flattening for qualified `std::` spellings.
    function pointer, a member call on a call-result base, an overloaded member
    selected by constness, and a reference-to-pointer (`T*&`) return before choosing
    an atomic or a plain load/store. A plain pointer result stays an ordinary load
-   or store.
+   or store. Sema also caches every call expression's result type while analysing
+   it, and IRGen asks that cache first: a call through a local functor's
+   `operator()` (or another analysed callee shape the shape-based resolver cannot
+   name) therefore resolves to its real return type. The shape-based resolution
+   remains for call nodes Sema did not analyse, and an expression whose type is
+   still unknown keeps the plain fallback.
 7. **Template matching for atomics.** Full class-template specializations match by
    the type their argument resolves to (so `size_t` selects `atomic<unsigned long>`)
    and partial specializations whose arguments spell a pattern match structurally
@@ -118,16 +142,37 @@ surface and relies on flattening for qualified `std::` spellings.
   false for 8-byte integers, `double`, `long double` and every aggregate. An
   aggregate atomic holds the runtime hash lock whatever its width, so a four-byte
   `_Atomic struct` is not lock-free.
-- An aggregate compare-exchange compares the full object representation, padding
-  included, as GCC's libatomic does; a struct with padding is therefore not
-  guaranteed to compare equal to a bytewise-different image of the same member
-  values. The aggregate path copies bytes through a temporary, so padding bytes are
-  not normalised.
+- An aggregate compare-exchange compares value bits only and ignores whole-byte
+  padding, bit-field padding and a union's trailing alignment padding (the
+  C++20/P0528 rule, implemented for the C++17 target too). Limits of the mask:
+  a union has no active-member tag, so bytes up to its widest member are compared
+  conservatively; padding bits inside a scalar member's storage (for example a
+  `bool`'s high bits or an enum's unused bits) are compared as part of that
+  scalar. Load, store and exchange copy the full image without normalising
+  padding, and a failed compare-exchange writes the full observed image through
+  `expected`.
 - Atomicity detection covers declared bindings, members, pointer returns,
   reference returns, function-pointer calls, call-result member bases, overloaded
-  members and reference-to-pointer returns. A call that cannot be resolved to a
-  return type still falls back to a plain access; that is a conservative limit of
-  the resolver, not a lowering change.
+  members, reference-to-pointer returns and calls through a local functor's
+  `operator()` (resolved from Sema's cached call result type). The shape-based
+  resolver remains for call nodes Sema did not analyse, and an expression whose
+  type cannot be determined still falls back to a plain access; that is a
+  conservative resolver limit, not a lowering change. Two cases remain on that
+  fallback: pointer casts are resolved from the operand's declared type, so
+  casting atomic qualification away keeps the access atomic and casting it on
+  (`*(_Atomic int *)plain`) leaves the access plain; and a pointer expression
+  that is neither an lvalue, a call nor a cached type (for example an assignment
+  expression used directly as a dereference operand) stays plain.
+- Trivial-copyability acceptance for aggregates: converting constructors and
+  assignments (`C(const Other&)`, `operator=(int)`) and defaulted or deleted
+  same-record copy/move members are allowed; user-provided same-record copy/move
+  constructors and assignments are rejected, as are user-provided or deleted
+  destructors. A constructor with a same-record first parameter is treated as a
+  copy/move form when every other parameter is defaulted (so a second required
+  parameter makes it converting); a by-value same-record first parameter is
+  treated as a copy form conservatively, and a deleted destructor is rejected
+  conservatively. Template-instance members are checked against the resolved
+  instance record.
 - C++ `<atomic>` deviations that remain: `char8_t`, `char16_t` and `char32_t`
   instances are not provided (their lock-free macros are 0); weak compare-exchange
   behaves strongly (a stronger guarantee than the standard requires); the free
@@ -138,7 +183,10 @@ surface and relies on flattening for qualified `std::` spellings.
   splicing), not an atomic restriction.
 - No ISA, VM, object-format or ABI change: the opcodes already existed and LL/SC
   remains word-granular and RAM-only. The aggregate helpers are new runtime entry
-  points in `libkrcrt`; the union IR layout is hidden behind Sema's byte offsets.
+  points in `libkrcrt`; `__krc_atomic_compare_exchange_bytes` takes the compare
+  mask as a fourth pointer argument before the size. That is an internal pairing
+  between generated code and the staged runtime, not an object-format change; the
+  union IR layout is hidden behind Sema's byte offsets.
 
 ## Evidence
 
@@ -147,20 +195,30 @@ surface and relies on flattening for qualified `std::` spellings.
   `krc/src/irgen/c_irgen*.cpp`, `krc/sysroot/include/{stdatomic.h,atomic}`,
   `krc/targets/kr32/runtime/libc.c`, `krc/sysroot/kr32/include/kr32/thread.hpp`.
 - Executed rows: `krc_asm_kr32_atomics`, `krc_run_kr32_atomics`, the `atomic_*`
-  C/C++ link/run pairs including `atomic_aggregate`, `cxx_atomic_aggregate` and
-  `cxx_atomic_long_double`, the compile-negative atomic rows
-  (`krc_cxx_atomic_copy_ctor_deleted`, `krc_cxx_atomic_copy_assign_deleted`,
+  C/C++ link/run pairs including `atomic_aggregate`, `atomic_padding`,
+  `cxx_atomic_aggregate` and `cxx_atomic_long_double`, the compile-negative atomic
+  rows (`krc_cxx_atomic_copy_ctor_deleted`, `krc_cxx_atomic_copy_assign_deleted`,
   `krc_cxx_atomic_aggregate_copy_*_deleted`,
   `krc_c_atomic_aggregate_fetch_rejected`,
-  `krc_cxx_atomic_nontrivial_aggregate_rejected`), and the `krc` unit suites;
-  rows and counts are in `migration.md` §7.2. The atomics gaps are G-220..G-224.
-- Aggregate atomic lowering and detection cases are pinned in
-  `krc/tests/unit/test_irgen.cpp` ("KR32 supports aggregate atomic value types
-  and rejects non-trivial ones", "Atomic access follows function pointers,
-  call-result bases and overloaded returns") and the header/specification
-  surface in `krc/tests/unit/test_sema.cpp`.
-- G-224 leak evidence: the sanitize (`linux-sanitize`) unit run is 660/660 with
-  no leak report. Reverting the teardown to clear only record members and to walk
-  live scopes reproduces `AddressSanitizer: 139244 byte(s) leaked in 810
-  allocation(s)` through `instantiate_class_template` for
-  `std::atomic<Owned>`; the teardown in decision 8 removes it.
+  `krc_cxx_atomic_nontrivial_aggregate_rejected`,
+  `krc_cxx_atomic_user_copy_rejected`), and the `krc` unit suites; rows and
+  counts are in `migration.md` §7.2. The atomics gaps are G-220..G-224.
+- Aggregate atomic lowering, compare-mask, trivial-copyability and detection cases
+  are pinned in `krc/tests/unit/test_irgen.cpp` ("KR32 supports aggregate atomic
+  value types and rejects non-trivial ones", "Aggregate compare-exchange compares
+  value bits and ignores padding bits", "Atomic access follows function pointers,
+  call-result bases and overloaded returns" including the `Functor` read/write)
+  and `krc/tests/unit/test_sema.cpp` (the converting/defaulted/deleted/recursive
+  trivial-copyability cases). The runtime compare policy is exercised by
+  `atomic_padding.c` and the padded `cxx_atomic_aggregate.cpp` cases.
+- Current verification: `krc_tests` 668/668 (8132 assertions); all 41 atomic CTest
+  rows; broad record/member/aggregate/call/conversion/template set 380/380; full
+  Windows Debug suite 1388/1388; sanitize (`linux-sanitize`) unit 668/668 and
+  atomic + `record_return_member` rows 45/45 with no leak report.
+- G-224 leak evidence: at the G-224 revision the sanitize (`linux-sanitize`) unit
+  run was 660/660 with no leak report. Reverting the teardown to clear only record
+  members and to walk live scopes reproduces
+  `AddressSanitizer: 139244 byte(s) leaked in 810 allocation(s)` through
+  `instantiate_class_template` for `std::atomic<Owned>`; the teardown in decision
+  8 removes it, and the current sanitize unit run passes with the mask and
+  trivial-copyability additions included.

@@ -501,6 +501,19 @@ private:
     [[nodiscard]] ir::Value* atomic_value_address(ir::Value* value,
                                                   ir::TypePtr type,
                                                   std::string_view name);
+    // Compare-exchange compares value bits only. The mask has one byte per
+    // object byte with a 1 bit for every bit that belongs to the value
+    // representation (whole padding bytes, bit-field padding and a union's
+    // trailing alignment padding are cleared). The mask is emitted once per
+    // distinct image as a read-only global and passed to the byte helper.
+    [[nodiscard]] ir::GlobalVariable* atomic_compare_mask(ir::TypePtr type);
+    void mark_atomic_record_bits(const frontend::RecordInfo& record,
+                                 std::uint64_t bit_offset,
+                                 std::uint64_t object_bits,
+                                 std::vector<std::uint8_t>& mask) const;
+    void mark_atomic_type_bits(const frontend::TypePtr& type,
+                               std::uint64_t bit_offset,
+                               std::vector<std::uint8_t>& mask) const;
     // Reinterpret a float value as its integer bit pattern through a frame slot:
     // the KR32 backend materialises a constant float to zero when it is the
     // operand of an integer BitCast, and a load can be folded to a constant.
@@ -724,6 +737,8 @@ private:
     // refer to and compares equal to itself.
     [[nodiscard]] ir::GlobalVariable* ensure_scalar_typeinfo(std::string_view name);
     std::unordered_map<std::string, ir::GlobalVariable*> scalar_typeinfos_;
+    std::uint64_t atomic_mask_counter_ = 0;
+    std::unordered_map<std::string, ir::GlobalVariable*> atomic_compare_masks_;
     [[nodiscard]] ir::GlobalVariable* ensure_typeinfo(
         const frontend::RecordInfo& record);
     [[nodiscard]] ir::GlobalVariable* ensure_vtable(

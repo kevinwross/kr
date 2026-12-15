@@ -225,13 +225,43 @@ TEST_CASE("Sema accepts _Atomic on KR32 and rejects it where atomics are unavail
     CHECK(analyze("int f(double *p) { return __atomic_fetch_and(p, 1, 0); }\n").had_errors);
     CHECK_FALSE(
         analyze("int f(long long *p) { return __atomic_load_n(p, 0); }\n").had_errors);
-    // In C++ a destructor, copy constructor or assignment operator declaration
-    // makes the record non-trivially-copyable.
+    // In C++ the trivial-copyability rules ignore converting members: a
+    // constructor from another record and an `operator=(int)` leave the
+    // implicit copy operations trivial. A user-provided same-record copy/move
+    // constructor or assignment is non-trivial; a defaulted or deleted one is
+    // not (a deleted copy constructor leaves the implicit copy assignment
+    // trivial), and a defaulted destructor is trivial while a user-provided or
+    // deleted one is not.
     CHECK_FALSE(analyze_cpp("struct Pair { int a; int b; }; _Atomic struct Pair value;\n")
                     .had_errors);
-    CHECK(analyze_cpp("struct N { int a; ~N() {} }; _Atomic struct N value;\n").had_errors);
-    CHECK(analyze_cpp("struct N { int a; N(const N&) = delete; }; _Atomic struct N value;\n")
+    CHECK_FALSE(analyze_cpp("struct Other { int v; }; struct C { int v; C(const Other& o) : v(o.v) {} C& operator=(int x) { v = x; return *this; } }; _Atomic struct C value;\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("struct C { int v; C(const C&) = default; C& operator=(const C&) = default; }; _Atomic struct C value;\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("struct C { int v; C(const C&) = delete; }; _Atomic struct C value;\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("struct C { int v; ~C() = default; }; _Atomic struct C value;\n")
+                    .had_errors);
+    CHECK_FALSE(analyze_cpp("struct C { int v; C& operator=(const C&) = delete; }; _Atomic struct C value;\n")
+                    .had_errors);
+    CHECK(analyze_cpp("struct C { int v; C(const C&) {} }; _Atomic struct C value;\n").had_errors);
+    CHECK(analyze_cpp("struct C { int v; C(const C&, int = 0) {} }; _Atomic struct C value;\n")
               .had_errors);
+    CHECK(analyze_cpp("struct C { int v; C(C&&) {} }; _Atomic struct C value;\n").had_errors);
+    CHECK(analyze_cpp("struct C { int v; C& operator=(const C&) { return *this; } }; _Atomic struct C value;\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int v; C& operator=(C&&) { return *this; } }; _Atomic struct C value;\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct N { int a; ~N() {} }; _Atomic struct N value;\n").had_errors);
+    CHECK(analyze_cpp("struct N { int a; ~N() = delete; }; _Atomic struct N value;\n").had_errors);
+    CHECK(analyze_cpp("struct N { int a; N(const N&) {} }; struct B : N {}; _Atomic struct B value;\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct N { int a; ~N() {} }; struct W { N items[2][2]; }; _Atomic struct W value;\n")
+              .had_errors);
+    CHECK(analyze_cpp("template <typename T> struct Box { T value; Box(const Box&) {} }; _Atomic Box<int> value;\n")
+              .had_errors);
+    CHECK_FALSE(analyze_cpp("template <typename T> struct Box { T value; Box(const Box&) = delete; }; _Atomic Box<int> value;\n")
+                    .had_errors);
 }
 
 TEST_CASE("Sema types the atomic and target builtins") {

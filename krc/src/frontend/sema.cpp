@@ -262,33 +262,77 @@ TypePtr Sema::qualify(TypePtr type, bool is_const, bool is_volatile,
 
 namespace {
 
-// A record is trivially copyable when it declares no destructor, copy/move
-// constructor or assignment operator of its own and every base and member is
-// trivially copyable. krc records only user-declared special members, so the
-// absence of those declarations is the test; a defaulted member is treated as
-// declared (stricter, never more permissive). Aggregate atomics copy bytes, so
-// only trivially copyable records have a representation that may be exchanged.
+// A copy/move constructor or assignment takes this very record, by value or
+// through a reference (cv-qualified either way). A constructor taking another
+// record, an integer or a pointer is a converting form and does not make the
+// copy operations non-trivial.
+bool same_record_parameter(const TypePtr& parameter, const RecordInfo& record) {
+    if (!parameter) {
+        return false;
+    }
+    const Type* type = parameter.get();
+    if (type->is_reference && type->element) {
+        type = type->element.get();
+    }
+    return type && type->kind == TypeKind::Record && type->record.get() == &record;
+}
+
+// A record is trivially copyable when its bases and members are, its destructor
+// is not user-provided, and its copy/move constructors and assignments are not
+// user-provided. A defaulted or deleted special member does not by itself make
+// the record non-trivial: a defaulted copy operation is trivial when the
+// members are (checked by recursion), and a deleted one is not eligible.
+// Constructors and assignments whose first parameter is not this record are
+// converting members and leave the implicit copy operations alone. A
+// user-declared destructor that is not defaulted is treated as non-trivial,
+// including a deleted one (conservative: a class with no destructor is not a
+// useful atomic value type).
 bool record_is_trivially_copyable(const RecordInfo& record) {
     if (!record.complete) {
         return false;
     }
     for (const auto& method : record.methods) {
         if (method.name == "~" + record.tag) {
-            return false;
+            if (!method.is_defaulted || method.is_deleted) {
+                return false;
+            }
+            continue;
         }
         if (method.name == record.tag ||
             method.name.rfind(record.tag + "#", 0) == 0) {
-            if (method.type && method.type->kind == TypeKind::Function &&
-                method.type->parameters.size() == 1 && method.type->parameters[0] &&
-                method.type->parameters[0]->is_reference &&
-                method.type->parameters[0]->element &&
-                method.type->parameters[0]->element->kind == TypeKind::Record) {
+            if (!method.type || method.type->kind != TypeKind::Function) {
+                continue;
+            }
+            const auto& parameters = method.type->parameters;
+            if (parameters.empty() ||
+                !same_record_parameter(parameters.front(), record)) {
+                continue;
+            }
+            // Every parameter after this record must be defaulted for the
+            // constructor to be the copy/move constructor; a required extra
+            // parameter makes it a converting constructor.
+            const auto required =
+                parameters.size() > method.type->default_argument_count
+                    ? parameters.size() - method.type->default_argument_count
+                    : 0;
+            if (required > 1) {
+                continue;
+            }
+            if (!method.is_defaulted && !method.is_deleted) {
                 return false;
             }
+            continue;
         }
         if (method.name == "operator=" ||
             method.name.rfind("operator=#", 0) == 0) {
-            return false;
+            if (!method.type || method.type->kind != TypeKind::Function ||
+                method.type->parameters.size() != 1 ||
+                !same_record_parameter(method.type->parameters.front(), record)) {
+                continue;
+            }
+            if (!method.is_defaulted && !method.is_deleted) {
+                return false;
+            }
         }
     }
     if (record.base && record.base->kind == TypeKind::Record &&
@@ -299,11 +343,12 @@ bool record_is_trivially_copyable(const RecordInfo& record) {
         if (!member.type) {
             continue;
         }
-        const Type* element = nullptr;
-        if (member.type->kind == TypeKind::Record) {
-            element = member.type.get();
-        } else if (member.type->kind == TypeKind::Array) {
-            element = member.type->element.get();
+        // A pointer member is trivially copyable whatever it points at; an
+        // array (including a multidimensional array) is trivially copyable when
+        // its element type is.
+        const Type* element = member.type.get();
+        while (element && element->kind == TypeKind::Array && element->element) {
+            element = element->element.get();
         }
         if (element && element->kind == TypeKind::Record && element->record &&
             !record_is_trivially_copyable(*element->record)) {
@@ -5902,6 +5947,13 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
         return int_type_;
     case AstKind::CallExpression: {
+        // The analysis has many early returns; compute the result in a lambda
+        // and cache it for every call, not only the builtin and constructor
+        // paths. Code generation then reads the result type Sema already
+        // determined instead of re-deriving it from the callee's shape, so a
+        // call through a functor or another non-obvious callee still resolves
+        // for atomic-access detection (G-223).
+        TypePtr result = [&]() -> TypePtr {
         if (expression.children.size() < 2 || !expression.children[0] ||
             !expression.children[1]) {
             return int_type_;
@@ -6190,6 +6242,11 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             }
         }
         return function->return_type ? function->return_type : int_type_;
+        }();
+        if (result) {
+            expression_types_[&expression] = result;
+        }
+        return result;
     }
     case AstKind::SubscriptExpression: {
         if (expression.children.size() < 2 || !expression.children[0] ||

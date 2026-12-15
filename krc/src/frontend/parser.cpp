@@ -1401,14 +1401,31 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
             definition->children.push_back(parse_compound_statement());
             return definition;
         }
+        bool destructor_defaulted = false;
+        bool destructor_deleted = false;
         if (match("=")) {
-            if (peek().kind == TokenKind::Integer || check("default") ||
-                check("delete")) {
+            if (check("default")) {
+                destructor_defaulted = true;
+                ++position_;
+            } else if (check("delete")) {
+                destructor_deleted = true;
+                ++position_;
+            } else if (peek().kind == TokenKind::Integer) {
                 ++position_;
             }
         }
         expect(";", "after destructor declaration");
         auto member = make_ast(AstKind::MemberDeclaration, location);
+        // The special-member markers travel on the member node, as they do
+        // for constructors, assignments and ordinary methods; Sema's
+        // trivial-copyability check needs to tell a defaulted destructor from
+        // a user-provided one.
+        if (destructor_defaulted) {
+            member->labels.push_back("defaulted");
+        }
+        if (destructor_deleted) {
+            member->labels.push_back("deleted");
+        }
         member->children.push_back(std::move(specifiers));
         member->children.push_back(std::move(declarator));
         return member;

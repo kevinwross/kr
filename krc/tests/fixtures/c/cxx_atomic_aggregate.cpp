@@ -31,6 +31,30 @@ union Wide {
     unsigned char bytes[12];
 };
 
+struct Other {
+    int value;
+};
+
+// Three padding bytes between `c` and `i`; compare-exchange ignores them.
+struct Padded {
+    char c;
+    int i;
+};
+
+// Converting special members do not make a record non-trivially copyable: the
+// implicit copy constructor and copy assignment remain trivial. std::atomic
+// therefore accepts a record that declares a constructor from another type and
+// an assignment operator from a scalar.
+struct Convertible {
+    int value;
+    Convertible() : value(0) {}
+    Convertible(const Other& other) : value(other.value) {}
+    Convertible& operator=(int next) {
+        value = next;
+        return *this;
+    }
+};
+
 struct Holder {
     int tag;
     std::atomic<Pair> pair;
@@ -289,6 +313,59 @@ int main() {
     global_loaded = global_pair;
     if (global_loaded.first != 3 || global_loaded.second != 4) {
         return 38;
+    }
+
+    // Converting special members do not affect trivial copyability, so a
+    // record that declares them is still a valid atomic value type.
+    Other other;
+    other.value = 55;
+    Convertible convertible(other);
+    std::atomic<Convertible> converted_slot(convertible);
+    Convertible converted_loaded = converted_slot.load();
+    if (converted_loaded.value != 55) {
+        return 43;
+    }
+    Convertible converted_next;
+    converted_next.value = 66;
+    converted_slot.store(converted_next);
+    Convertible converted_again = converted_slot;
+    if (converted_again.value != 66) {
+        return 44;
+    }
+    converted_slot = convertible;
+    if (converted_slot.load().value != 55) {
+        return 45;
+    }
+    if (converted_slot.is_lock_free()) {
+        return 46;
+    }
+
+    // Compare-exchange compares value bits: a padded struct's padding bytes do
+    // not prevent an otherwise equal value from matching.
+    if (sizeof(Padded) != 8) {
+        return 47;
+    }
+    Padded padded = {1, 2};
+    std::atomic<Padded> padded_slot(padded);
+    const unsigned char *padded_raw =
+        (const unsigned char *)&padded_slot;
+    Padded padded_expected;
+    padded_expected.c = 1;
+    padded_expected.i = 2;
+    unsigned char *padded_expected_raw =
+        (unsigned char *)&padded_expected;
+    padded_expected_raw[1] = (unsigned char)(padded_raw[1] ^ 0xFF);
+    padded_expected_raw[2] = (unsigned char)(padded_raw[2] ^ 0xFF);
+    padded_expected_raw[3] = (unsigned char)(padded_raw[3] ^ 0xFF);
+    Padded padded_desired;
+    padded_desired.c = 3;
+    padded_desired.i = 4;
+    if (!padded_slot.compare_exchange_strong(padded_expected, padded_desired)) {
+        return 48;
+    }
+    Padded padded_loaded = padded_slot.load();
+    if (padded_loaded.c != 3 || padded_loaded.i != 4) {
+        return 49;
     }
 
     return 42;

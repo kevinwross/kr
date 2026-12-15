@@ -13,9 +13,11 @@
 // (__krc_atomic_lock/__krc_atomic_unlock) around ordinary loads, stores and
 // arithmetic. A trivially copyable struct or union is an atomic byte image:
 // load, store, exchange and compare-exchange call the runtime byte helpers
-// (__krc_atomic_*_bytes) under the same hash lock. The VM is sequentially
-// consistent, so the memory_order arguments are accepted and ignored; every
-// operation is seq_cst.
+// (__krc_atomic_*_bytes) under the same hash lock. Aggregate compare-exchange
+// compares value bits only: whole-byte padding, bit-field padding and a union's
+// trailing alignment padding do not take part in the comparison. The VM is
+// sequentially consistent, so the memory_order arguments are accepted and
+// ignored; every operation is seq_cst.
 //
 // The primary template covers a trivially copyable aggregate (or enum) value
 // type: its load, store, exchange, compare-exchange, assignment and conversion

@@ -370,9 +370,11 @@ if(TARGET krc)
                     -DEXPECT_STATUS=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
-        # The same full-runtime image with the installed packages as well. GC is
-        # the default and drops the unreferenced package objects; the explicit
-        # opt-out keeps them. The map proves which side of the switch ran.
+        # The same full-runtime image with the installed far-call packages, the
+        # package set the debugger/project full-runtime fallback links. GC is the
+        # default and drops the unreferenced package objects; the explicit
+        # opt-out keeps them. The map proves which side of the switch ran. The
+        # narrow packages stay with the package-only and fileio-first rows.
         add_test(NAME krc_run_kr232_gc_full
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -384,6 +386,7 @@ if(TARGET krc)
                     -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
                     -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_PACKAGES=ON
                     -DFAR_CALLS=ON
                     -DREJECT_MAP=cons_puts
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_full
@@ -401,6 +404,7 @@ if(TARGET krc)
                     -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
                     -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_PACKAGES=ON
                     -DFAR_CALLS=ON
                     -DGC_SECTIONS=OFF
                     -DEXPECT_MAP=cons_puts
@@ -466,6 +470,7 @@ if(TARGET krc)
                     -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
                     -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_PACKAGES=ON
                     -DFAR_CALLS=ON
                     -DREJECT_MAP=unused_helper
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_debug_trim
@@ -483,6 +488,7 @@ if(TARGET krc)
                     -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
                     -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
                     -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_PACKAGES=ON
                     -DFAR_CALLS=ON
                     -DGC_SECTIONS=OFF
                     -DEXPECT_MAP=unused_helper
@@ -10743,7 +10749,7 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
         DEPENDS krc_asm_kr32_atomics)
 endif()
 
-foreach(atomic_fixture atomic_builtins atomic_llsc_loop atomic_qualifiers atomic_header atomic_pointer atomic_llong atomic_wide_builtins atomic_float atomic_wide_live atomic_aggregate)
+foreach(atomic_fixture atomic_builtins atomic_llsc_loop atomic_qualifiers atomic_header atomic_pointer atomic_llong atomic_wide_builtins atomic_float atomic_wide_live atomic_aggregate atomic_padding)
     add_test(NAME krc_link_${atomic_fixture}_kr32
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -10861,6 +10867,16 @@ add_test(NAME krc_cxx_atomic_nontrivial_aggregate_rejected
             -DEXE=$<TARGET_FILE:krc>
             -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_nontrivial_aggregate.cpp
             "-DEXPECT=atomic builtin '__atomic_load_n' does not support 'struct Owned'"
+            -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
+
+# A user-provided copy constructor is non-trivial, so std::atomic<UserCopy> is
+# rejected; a deleted copy constructor or a converting member is accepted (see
+# test_sema.cpp and cxx_atomic_aggregate.cpp).
+add_test(NAME krc_cxx_atomic_user_copy_rejected
+    COMMAND ${CMAKE_COMMAND}
+            -DEXE=$<TARGET_FILE:krc>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/atomic_user_copy_rejected.cpp
+            "-DEXPECT=atomic builtin '__atomic_load_n' does not support 'struct UserCopy'"
             -P ${PROJECT_SOURCE_DIR}/cmake/CheckDiagnostic.cmake)
 
 # G-227: data member access on a record returned by a call reads the returned

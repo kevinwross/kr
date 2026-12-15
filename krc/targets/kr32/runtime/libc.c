@@ -2955,8 +2955,14 @@ void __krc_atomic_unlock(void *address) {
  * these helpers with the object's address and the image's size. The hash lock
  * is held across the whole copy or compare, so the operation is atomic with
  * respect to every other atomic access to the same object (and to other
- * objects that hash to the same slot). Compare-exchange compares the complete
- * representation, padding included, as GCC's libatomic does.
+ * objects that hash to the same slot).
+ *
+ * Compare-exchange compares value bits only. The compiler passes a byte mask
+ * (`compare`) with a 1 bit for every bit that participates in the value
+ * representation; padding bits -- whole padding bytes of a struct, bit-field
+ * padding, and a union's trailing alignment padding -- have a 0 bit there and
+ * do not take part in the comparison. On a match the whole desired image is
+ * copied; on a mismatch the whole observed image is written through expected.
  */
 static void __krc_atomic_copy_bytes(unsigned char *to, const unsigned char *from,
                                     unsigned size) {
@@ -2996,7 +3002,9 @@ void __krc_atomic_exchange_bytes(void *object, void *inout, unsigned size) {
 }
 
 int __krc_atomic_compare_exchange_bytes(void *object, void *expected,
-                                        const void *desired, unsigned size) {
+                                        const void *desired,
+                                        const unsigned char *compare,
+                                        unsigned size) {
     __krc_atomic_lock(object);
     unsigned char *object_bytes = (unsigned char *)object;
     unsigned char *expected_bytes = (unsigned char *)expected;
@@ -3004,7 +3012,7 @@ int __krc_atomic_compare_exchange_bytes(void *object, void *expected,
     unsigned index = 0;
     int equal = 1;
     while (index < size) {
-        if (object_bytes[index] != expected_bytes[index]) {
+        if (((object_bytes[index] ^ expected_bytes[index]) & compare[index]) != 0) {
             equal = 0;
             break;
         }

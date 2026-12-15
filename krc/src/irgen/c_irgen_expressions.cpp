@@ -52,6 +52,21 @@ const frontend::RecordInfo* record_of(frontend::TypePtr type) {
     return type->record.get();
 }
 
+// Marks `count` value bits starting at `bit_offset` in a compare-exchange
+// mask. Bits beyond the object image are ignored, so a record whose Sema
+// layout is wider than its IR storage cannot read past the mask.
+void mark_atomic_bits(std::vector<std::uint8_t>& mask, std::uint64_t bit_offset,
+                      std::uint64_t count) {
+    for (std::uint64_t index = 0; index < count; ++index) {
+        const std::uint64_t bit = bit_offset + index;
+        const std::uint64_t byte = bit / 8;
+        if (byte >= mask.size()) {
+            break;
+        }
+        mask[byte] |= static_cast<std::uint8_t>(1u << (bit % 8));
+    }
+}
+
 }  // namespace
 
 frontend::TypePtr CIRGen::function_return_type(frontend::TypePtr callee_type) const {
@@ -194,6 +209,14 @@ const frontend::RecordInfo* CIRGen::record_of_expression(
 frontend::TypePtr CIRGen::call_result_frontend_type(const frontend::AstNode& call) {
     if (call.children.size() < 2 || !call.children[0]) {
         return nullptr;
+    }
+    // Sema analyses every call during the front-end pass and caches its result
+    // type; that answer covers callee shapes code generation cannot reconstruct
+    // from the callee's AST (a local functor's operator(), for one). The
+    // shape-based resolution below remains the fallback for call nodes Sema
+    // never analysed, such as ones synthesized while lowering.
+    if (const auto cached = sema_.cached_expression_type(call); cached) {
+        return cached;
     }
     // A ranked member call recorded its exact signature; that covers overloaded
     // methods with different return types and calls on call-result bases.
@@ -2125,6 +2148,135 @@ ir::Value* CIRGen::atomic_value_address(ir::Value* value, ir::TypePtr type,
     return storage;
 }
 
+void CIRGen::mark_atomic_type_bits(const frontend::TypePtr& type,
+                                   std::uint64_t bit_offset,
+                                   std::vector<std::uint8_t>& mask) const {
+    if (!type) {
+        return;
+    }
+    if (type->kind == frontend::TypeKind::Record) {
+        if (type->record) {
+            mark_atomic_record_bits(*type->record, bit_offset,
+                                    sema_.size_of_type(type) * 8, mask);
+        } else {
+            mark_atomic_bits(mask, bit_offset, sema_.size_of_type(type) * 8);
+        }
+        return;
+    }
+    if (type->kind == frontend::TypeKind::Array && type->element) {
+        const auto element_bits = sema_.size_of_type(type->element) * 8;
+        const auto count = type->array_has_count ? type->array_count : 0;
+        for (std::uint64_t index = 0; index < count; ++index) {
+            mark_atomic_type_bits(type->element,
+                                  bit_offset + index * element_bits, mask);
+        }
+        return;
+    }
+    if (type->kind == frontend::TypeKind::Function) {
+        return;
+    }
+    mark_atomic_bits(mask, bit_offset, sema_.size_of_type(type) * 8);
+}
+
+void CIRGen::mark_atomic_record_bits(const frontend::RecordInfo& record,
+                                     std::uint64_t bit_offset,
+                                     std::uint64_t object_bits,
+                                     std::vector<std::uint8_t>& mask) const {
+    if (object_bits == 0) {
+        return;
+    }
+    if (record.is_union) {
+        // A union has no active-member tag, so all bytes any member can occupy
+        // are value bytes: compare them conservatively up to the widest member.
+        // Trailing alignment padding beyond that member is padding. A union
+        // with a base, a vtable or a bit-field member is compared whole.
+        bool whole_image = record.base || record.polymorphic;
+        for (const auto& member : record.members) {
+            if (member.type && member.bit_field) {
+                whole_image = true;
+            }
+        }
+        if (whole_image) {
+            mark_atomic_bits(mask, bit_offset, object_bits);
+            return;
+        }
+        std::uint64_t span_bits = 0;
+        for (const auto& member : record.members) {
+            if (member.type) {
+                span_bits = std::max(span_bits, sema_.size_of_type(member.type) * 8);
+            }
+        }
+        mark_atomic_bits(mask, bit_offset, span_bits);
+        return;
+    }
+    // A struct or class: the vptr (when it is not inherited from a base), the
+    // base subobject's value bits, then each member at Sema's byte offset. A
+    // bit-field contributes exactly its width; another record or array recurses
+    // into its own value bits, so nested padding is padding too.
+    if (record.base) {
+        mark_atomic_type_bits(record.base, bit_offset, mask);
+    } else if (record.polymorphic) {
+        mark_atomic_bits(mask, bit_offset,
+                         static_cast<std::uint64_t>(profile_.pointer_bits));
+    }
+    const auto offsets = sema_.record_member_offsets(record);
+    for (std::size_t index = 0; index < record.members.size(); ++index) {
+        const auto& member = record.members[index];
+        if (!member.type) {
+            continue;
+        }
+        const auto member_bit = bit_offset + offsets[index] * 8;
+        if (member.bit_field) {
+            if (member.bit_width == 0) {
+                continue;
+            }
+            std::uint64_t within_unit = 0;
+            for (std::size_t previous = 0; previous < index; ++previous) {
+                const auto& earlier = record.members[previous];
+                if (earlier.bit_field && earlier.bit_width > 0 &&
+                    offsets[previous] == offsets[index]) {
+                    within_unit += earlier.bit_width;
+                }
+            }
+            mark_atomic_bits(mask, member_bit + within_unit, member.bit_width);
+        } else {
+            mark_atomic_type_bits(member.type, member_bit, mask);
+        }
+    }
+}
+
+ir::GlobalVariable* CIRGen::atomic_compare_mask(ir::TypePtr type) {
+    const auto size = ir_size_of(type);
+    std::vector<std::uint8_t> mask(static_cast<std::size_t>(size), 0);
+    const auto found = ir_records_.find(type);
+    if (found != ir_records_.end() && found->second) {
+        mark_atomic_record_bits(*found->second, 0, size * 8, mask);
+    } else {
+        std::fill(mask.begin(), mask.end(), static_cast<std::uint8_t>(0xFF));
+    }
+    std::string key;
+    key.reserve(mask.size());
+    for (const auto byte : mask) {
+        key.push_back(static_cast<char>(byte));
+    }
+    if (const auto cached = atomic_compare_masks_.find(key);
+        cached != atomic_compare_masks_.end()) {
+        return cached->second;
+    }
+    const auto mask_type = module_->types().array_type(
+        module_->types().int_type(8, false),
+        std::max<std::size_t>(1, mask.size()));
+    std::vector<std::uint8_t> initializer = mask;
+    if (initializer.empty()) {
+        initializer.push_back(0);
+    }
+    auto* global = module_->add_global(
+        ".atomic.mask." + std::to_string(atomic_mask_counter_++), mask_type, true, 1);
+    global->initializer = module_->constant_data_array(mask_type, std::move(initializer));
+    atomic_compare_masks_.emplace(std::move(key), global);
+    return global;
+}
+
 ir::Value* CIRGen::atomic_float_bits(ir::Value* value, ir::TypePtr bits_type,
                                      std::string_view name) {
     if (!value || !bits_type || !value->type) {
@@ -2582,17 +2734,22 @@ CIRGen::Expression CIRGen::emit_atomic_compare_exchange_value(
         return {ok, module_->types().bool_type()};
     };
     if (is_aggregate_atomic_ir_type(address.type)) {
-        // The helper compares the whole representation under the lock and
-        // writes the observed image through `expected` on mismatch.
+        // The helper compares the value bits under the lock (the mask clears
+        // padding bits) and writes the observed image through `expected` on a
+        // mismatch.
         auto* desired_image = atomic_value_address(
             converted, address.type, "atomic.aggregate.desired");
         if (!desired_image) {
             return {};
         }
+        auto* compare_mask = atomic_compare_mask(address.type);
+        if (!compare_mask) {
+            return {};
+        }
         auto* result = emit_atomic_byte_call(
             "__krc_atomic_compare_exchange_bytes",
-            {address.value, expected, desired_image}, ir_size_of(address.type),
-            int_type(), "atomic.aggregate");
+            {address.value, expected, desired_image, compare_mask},
+            ir_size_of(address.type), int_type(), "atomic.aggregate");
         if (!result) {
             return {};
         }
@@ -3559,11 +3716,22 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
     if (expression.children[0]->kind == frontend::AstKind::Identifier &&
         !lookup_local(expression.children[0]->text) &&
         !functions_.contains(expression.children[0]->text)) {
+        // A call whose callee names a type is a constructor call; a function
+        // call that returns a record is not. `type_of_name` decides that (and
+        // resolves a template-id constructor through its labels too); inside a
+        // template the cached call result is the correct instance where
+        // `type_of_name` can only answer with the pattern, so prefer the cached
+        // record once the callee is known to name a type. The cached type alone
+        // cannot decide constructor-ness: every call now carries one, and a
+        // record-returning function call (`std::atomic_load(&slot)`) would be
+        // mistaken for a constructor of its return type.
+        const auto callee_named = sema_.type_of_name(*expression.children[0]);
         const auto cached = sema_.cached_expression_type(expression);
         const auto named = cached && cached->kind == frontend::TypeKind::Record
                                ? cached
-                               : sema_.type_of_name(*expression.children[0]);
-        if (named && named->kind == frontend::TypeKind::Record) {
+                               : callee_named;
+        if (callee_named && callee_named->kind == frontend::TypeKind::Record &&
+            named && named->kind == frontend::TypeKind::Record) {
             const auto type = map_type(named);
             const auto record = ir_records_.find(type);
             if (record != ir_records_.end() && record->second) {
