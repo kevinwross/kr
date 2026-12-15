@@ -495,6 +495,31 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-14T16:35:00-08:00 — allocator, atomics, runtime-GC and ARM64-portability final gate (Windows + WSL + two-machine ARM64)
+Revision: 037fc2f
+
+windows-msvc-debug    PASS 1347/1347
+windows-msvc-release  PASS 1347/1347
+linux-gcc-debug       PASS 1347/1347
+linux-clang-debug     PASS 1347/1347
+linux-sanitize        PASS 1345/1345
+ARM64 Bitsmack        PASS linux-gcc-debug 1345/1345, linux-clang-debug 1345/1345, linux-sanitize 1343/1343, linux-gcc-release 1345/1345
+ARM64 Bitscratch      PASS linux-gcc-debug 1345/1345, linux-gcc-release 1345/1345
+
+not verified: a full 1343-row linux-sanitize run on Bitscratch
+(Bitscratch builds sanitize cleanly and passed a 56-row targeted subset at task-119;
+the full sanitize gate ran on Bitsmack. The Pi 4 full sanitize run is ~85 minutes.)
+
+All rows above are clean builds, one suite at a time, at 037fc2f. Default rows are
+1347 (krc_ 1099, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 39, kr32_ 58, krdbg_ 40,
+other 3); sanitize is 1345 (two release path-hygiene rows omitted); ARM64 omits the
+two x64-only visual goldens, so [arm64] is 1345 and [sanitize-arm64] is 1343. Bitsmack
+runs GCC 14.2.0/Clang 19.1.7; Bitscratch runs GCC 12.2.0/Clang 14.0.6 and now passes
+its assigned debug and release gates after the 24-file portability rewrites (task-119),
+including clean Clang 14 sanitize builds. Both machines recorded zero failures and
+exact row-count matches. Bitsmack refreshed its bin/ and bin/debug/ collections to
+037fc2f; the Windows-root canonical refresh follows this docs commit.
+
 2026-12-14T12:05:00-08:00 — allocator + runtime-GC final gate (Windows + WSL + ARM64 split)
 Revision: 9dcc60e
 

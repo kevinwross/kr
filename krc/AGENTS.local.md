@@ -38,7 +38,7 @@ Run only your host's row. Front-end, backend, runtime and test changes that cros
 
 **Build the row concurrently.** Each preset has its own binary directory and they are independent, so launch them as separate background jobs and collect the results rather than running them one after another — four at once on Windows, two on Linux. Never point two presets at one build directory.
 
-**3. Milestone gate — clean builds for this host.** Delete the build directories first; incremental output is not a gate. `scripts/gate-clean.ps1` is this gate as one command: it refuses on a dirty tree or a missing prerequisite before deleting anything, restores the VM copies into `vm/`, deletes the Windows trees and the WSL mirror trees, runs `gate-windows.ps1` and `gate-linux.sh --sanitize`, and prints the `## Gate verification` block (`-Record` appends it; the script never edits `implementation.md` without the flag). The BitWhiz ARM64 step is **suspended** (2026-12-01) and runs only with `-IncludeArm64`; see *ARM64 test suspension* below.
+**3. Milestone gate — clean builds for this host.** Delete the build directories first; incremental output is not a gate. `scripts/gate-clean.ps1` is this gate as one command: it refuses on a dirty tree or a missing prerequisite before deleting anything, restores the VM copies into `vm/`, deletes the Windows trees and the WSL mirror trees, runs `gate-windows.ps1` and `gate-linux.sh --sanitize`, and prints the `## Gate verification` block (`-Record` appends it; the script never edits `implementation.md` without the flag). Its BitWhiz ARM64 step remains opt-in (`-IncludeArm64`); the active ARM64 path is the manual two-machine split described under *ARM64 verification* below.
 
 **A gate is evidence for a revision, not a tax on every commit.** Run one before a milestone closes, before a tag, and at least once per session. It was previously required before every push, and that cost is measurable: about ten gates in one day, roughly twenty minutes each, and not one of them caught a defect the inner loop or a targeted `ctest -R` had not already surfaced. The configurations are still worth running; running all of them several times an hour is not.
 
@@ -80,7 +80,7 @@ A record saying "all configurations" or "six configurations" is not a record: na
 **This section authorises local commits without asking, and authorises pushing when the tier the change needed is green and, for a batch that changes compiler code, tests or a gate script, the batch's family gate has passed.**
 
 - Batch local commits rather than committing each change: hold a commit until five functional changes have accumulated, or the change to source and tests passes 180 lines, whichever comes first. Documentation (implementation.md, docs/) does not count toward that total. A batch is committed once the tier it required is green, and the regression tests covering the batch are run before the commit. Local commits need no permission.
-- **Before pushing a batch that changes compiler code, tests or a gate script, take exactly one family gate and record it in `implementation.md`.** The family gate is `../kr232/scripts/check-family.ps1`. The separate BitWhiz ARM64 run is **suspended as of 2026-12-01** (see *ARM64 test suspension*), so it is not part of the pre-push budget; when a batch needs a second family-gate run, say why in the tracker — a second run is a fact about the batch or the machine, and the record should say which. The gate inspects the working tree, not git, so run it on the tree you intend to publish. Then push when the tier your change needed is green. Documentation alone: no build. Source or test changes: the inner loop for this host, and the matrix when the change crosses a boundary. **The milestone gate is not a push step** — see tier 3 above. The trade is deliberate and worth restating: commits published between milestone gates are verified on the inner loop plus the batch's family gate, so a period with no milestone gate is a period with no clean-build evidence and one host's opinion, and the once-per-session floor is a floor, not a target.
+- **Before pushing a batch that changes compiler code, tests or a gate script, take exactly one family gate and record it in `implementation.md`.** The family gate is `../kr232/scripts/check-family.ps1`. The ARM64 two-machine split is a milestone check, not part of the per-push budget (see *ARM64 verification*); when a batch needs a second family-gate run, say why in the tracker — a second run is a fact about the batch or the machine, and the record should say which. The gate inspects the working tree, not git, so run it on the tree you intend to publish. Then push when the tier your change needed is green. Documentation alone: no build. Source or test changes: the inner loop for this host, and the matrix when the change crosses a boundary. **The milestone gate is not a push step** — see tier 3 above. The trade is deliberate and worth restating: commits published between milestone gates are verified on the inner loop plus the batch's family gate, so a period with no milestone gate is a period with no clean-build evidence and one host's opinion, and the once-per-session floor is a floor, not a target.
 - **Use `scripts/push.ps1` instead of a bare `git push`.** It is the fail-closed form of the rule above: it classifies `upstream..HEAD` plus uncommitted paths, skips the gate only when every path is Markdown, under `docs/` or `.agents/`, or `LICENSE`, runs the family gate on the working tree otherwise, and pushes only after it passes. A missing or failing gate, a mid-merge tree or an unclassifiable range refuses the push with a sentence naming the reason. `-DryRun` prints the decision without running or pushing; `-Base` covers a branch with no upstream and `-Gate` another family layout. It has no force path, and it is a command rather than an installed hook so it changes nothing about a clone that does not use it.
 - A tier 2 change runs its matrix before it is committed, and still takes the batch's one family gate before publication; the matrix is additional evidence for the configurations it names, not a substitute for the batch gate. It does not also wait for the milestone gate. If the change touches an ABI, the object format, the symbol format or the target descriptor, prefer the milestone gate anyway — those are the changes a second compiler or a sanitizer is most likely to disagree with.
 - **Tidy unpublished history before pushing** if that produces a clearer record — squash fixups, reorder, reword. That rewrites only commits nobody has seen.
@@ -109,7 +109,7 @@ A record saying "all configurations" or "six configurations" is not a record: na
 |---|---|---|---|
 | Windows | x64 | <windows-latest in CI, or name the dev machines> | MSVC 19.51 Debug/Release on the local dev machine. No CI workflow is configured (removed 2026-11-23), so the Windows rows are local only. |
 | Linux | x64 | <ubuntu-latest in CI> | WSL 2, Ubuntu 26.04.1 LTS. GCC 15.2 and Clang 21.1.8, Debug/Release and ASan/UBSan: all four Linux presets are built and tested here. Clang's ASan/UBSan runtimes come from `libclang-rt-21-dev`, a separate package from `clang`. |
-| Linux (Raspberry Pi) | ARM64 | <manual: machine name, last verified revision> | **ARM64 testing is suspended as of 2026-12-01; the last verified revision lives in `docs/arm64-test-log.md`, which is stale until the suspension is lifted. `../kr232/scripts/check-arm64.ps1` still runs the checks on request.** Raspberry Pi 5, Debian 13 (trixie), GCC 14.2.0 and Clang 19.1.7, Debug/Release and ASan/UBSan. The routine ARM64 row is `linux-gcc-debug`, `linux-clang-debug`, `linux-sanitize`; a milestone-closing gate adds `linux-gcc-release`. **This host runs the tester loop in `docs/arm64-tester.md`, not the gatekeeper loop: it watches `master` and builds it with `linux-gcc-debug` only when the change is more than documentation, and appends one `docs/arm64-test-log.md` entry per tested SHA. That log is where this host's latest tested revision lives, so the once-per-session floor does not apply to it.** The Windows-side `../kr232/scripts/check-arm64.ps1` automation appends that entry on success and writes none on failure. The same host recorded the `std::strlen` build failure at `1229297` before it was fixed, which is why the second-compiler trap above exists. `vm/` holds the arm64 VM copies outside `build/`; their hashes are in `implementation.md`. |
+| Linux (Raspberry Pi) | ARM64 | **Two-machine split active 2026-12-14**; evidence is in `krc/implementation.md` under Gate verification (last verified revision: `037fc2f`). | **Bitsmack** (Pi 5, Debian 13) has GCC 14.2.0 / Clang 19.1.7 and runs the full row: `linux-gcc-debug`, `linux-clang-debug`, `linux-sanitize`, `linux-gcc-release`. **Bitscratch** (Pi 4, Debian 12) has GCC 12.2.0 / Clang 14.0.6 and runs `linux-gcc-debug` and `linux-gcc-release`; it builds sanitize cleanly and passed a 56-row sanitize subset, while the full sanitize suite runs on Bitsmack. Both machines build from clean trees at a milestone tip. The old BitWhiz `check-arm64.ps1` automation and `scripts/gate-clean.ps1 -IncludeArm64` step remain available but are not the two-machine path. `vm/` holds the arm64 VM copies outside `build/`; their hashes are in `implementation.md`. |
 
 Target-specific notes:
 
@@ -178,24 +178,23 @@ Dependencies flow one way: **front end → IRGen → IR → backend → assemble
 - **The compiler is one program with many outputs** (`-c` object, `-S` assembly, `-o` linked image). Do not grow a second driver to handle a case; extend `krc`.
 - **No CI workflow is configured.** The GitHub Actions workflow was removed on 2026-11-23 (`e3bed04`), so every gate is a local run and nothing pushes on a schedule. A golden or differential test that passes locally on one host proves nothing about the other; report which toolchain you ran.
 
-## ARM64 test suspension
+## ARM64 verification (two-machine, from 2026-12-14)
 
-**BitWhiz ARM64 testing is suspended as of 2026-12-01.** The per-batch run cost
-more than it returned while the compiler is changing rapidly: each push needed a
-pull, build and five-suite run on the Pi (roughly 15-20 minutes), and the
-ARM64-only failures were almost always fixture drift caused by the preceding
-change rather than a new ARM64 defect. The family gate
-(`../kr232/scripts/check-family.ps1`) never included ARM64; what changes is the
-per-batch policy, which no longer requires a BitWhiz run before pushing, and
-`scripts/gate-clean.ps1`, which skips its ARM64 step unless `-IncludeArm64` is
-passed. `../kr232/scripts/check-arm64.ps1` is unchanged and remains the way to
-run the checks deliberately, and `docs/arm64-test-log.md` records the last
-verified revision; treat that log as stale until the suspension is lifted.
+**ARM64 is verified at milestones on two machines, not on every push.** Bitsmack
+(Pi 5, GCC 14.2.0 / Clang 19.1.7) runs the full four-gate row: `linux-gcc-debug`,
+`linux-clang-debug`, `linux-sanitize`, `linux-gcc-release`. Bitscratch (Pi 4,
+GCC 12.2.0 / Clang 14.0.6) runs `linux-gcc-debug` and `linux-gcc-release`, builds
+sanitize cleanly, and runs a sanitize subset; the full sanitize suite stays on
+Bitsmack because it takes ~85 minutes on the Pi 4. The 24-file portability rewrite
+in task-119 removed the GCC 12 `-O3 -Werror` and Clang 14 structured-binding
+blockers.
 
-Reintroduce when the pace of change diminishes: run the script manually on a
-milestone revision, then restore the per-batch requirement and the clean-gate
-default step in the same change that lifts the suspension. Windows and Linux x64
-rows are unaffected by the suspension.
+The old per-batch BitWhiz run remains **suspended** (`scripts/gate-clean.ps1`
+still needs `-IncludeArm64` for its BitWhiz step); the two-machine split replaces
+it at milestone tips. Record each split in the `## Gate verification` block of
+`krc/implementation.md` with both machines and row counts. The stale
+`docs/arm64-test-log.md` path is not the current record. Windows and Linux x64
+rows are unaffected.
 
 ## WSL builds
 
