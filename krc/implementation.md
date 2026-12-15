@@ -495,6 +495,36 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T10:36:00-08:00 — Windows Debug/Release gate for the members.cpp review batch
+Revision: 31b12b8
+
+windows-msvc-debug    PASS 1404/1404
+windows-msvc-release  PASS 1404/1404
+canonical Windows     PASS (bin, bin/debug at 31b12b8)
+
+not run (deferred by policy for this stretch): Linux gcc-debug, Linux clang-debug,
+Linux sanitize, Linux gcc-release, and the Linux canonical refresh. Restore with
+`pwsh -File scripts/gate-x64.ps1 -IncludeLinux -StopRunning`; the full six-row
+matrix last passed at 3a82dd0.
+not verified: ARM64 (builds are suspended; last ARM64-verified tip is 037fc2f).
+
+Gate method: scripts/gate-x64.ps1 -StopRunning (default Windows-only gate) on the
+clean committed tip 31b12b8; logs under build/gate-x64/20261215T183622Z/. Targeted
+Linux debugger checks were also run on the mirror for the new rows/goldens
+(krdbg_unit, krdbg_kr32_members, KR232 breakpoint/variable goldens and fixture
+drift) and passed, but they are not a substitute for the four deferred Linux rows.
+
+Default rows are 1404 (krc_ 1153, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 40,
+kr32_ 59, krdbg_ 41, other 3); sanitize expectations are 1402 (kr232_ 38) and
+remain in scripts/row-counts.tsv. The gate covers the five members.cpp
+observations: KR32 disassembly decorations (including the overlapping-runtime F
+range fix and krdbg_kr32_members), KR32 member offset addressing with the RMW
+peephole correction, KR216 cross-block join-load forwarding, KR232 push_back
+address/pointer-home folding and insert_sorted block layout. The batch added
+eight rows, regenerated KR216/KR232 debugger fixtures, KR232 memory/hashes and
+both KR32 loaded goldens, refreshed code-size baselines, and updated the
+committed stng two-target expectation. No failures.
+
 2026-12-15T08:06:00-08:00 — x64 gate for the new review observations (Windows + WSL, clean clone)
 Revision: 3a82dd0
 
