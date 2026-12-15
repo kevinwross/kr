@@ -495,6 +495,39 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T08:06:00-08:00 — x64 gate for the new review observations (Windows + WSL, clean clone)
+Revision: 3a82dd0
+
+windows-msvc-debug    PASS 1396/1396
+windows-msvc-release  PASS 1396/1396
+linux-gcc-debug       PASS 1396/1396
+linux-clang-debug     PASS 1396/1396
+linux-sanitize        PASS 1394/1394
+linux-gcc-release     PASS 1396/1396
+canonical Windows     PASS (bin, bin/debug at 3a82dd0)
+canonical Linux       PASS (mirror bin, bin/debug at 3a82dd0)
+
+not verified: ARM64 (builds are suspended; last ARM64-verified tip is 037fc2f)
+gate method: scripts/gate-x64.ps1 -StopRunning run end-to-end from a clean clone
+at 3a82dd0 (C:\Users\kevin\repos\kr-gate-clean2). The user's working tree at
+the same revision still carries their uncommitted formtest.cpp,
+display-resize-test.cpp and stng/project.krproj edits; the kr32 target they added
+to the stng project makes krdbg_unit's one-target manifest assertion fail there,
+so the dirty tree was not used as gate evidence.
+
+All six rows are clean builds, one suite at a time, at 3a82dd0. Default rows are
+1396 (krc_ 1146, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 40, kr32_ 59, krdbg_ 40,
+other 3); sanitize is 1394 (kr232_ 38), including the new
+krc_run_kr232_folded_addressing row. The gate covers the three new observations:
+KR232 constant-offset GEP load folding and direct allocated-home operands,
+KR216 pointer-to-pointer bitcast/zero-offset-GEP identity renames and pointer-home
+coalescing, plus the regenerated KR216/KR232 debugger fixtures, goldens, memory
+spans and refreshed code-size baselines. The earlier incremental main-mirror
+Linux build had produced stale KR232 frame hashes; the clean gate's Linux build
+renders the regenerated fixtures at the same hashes as Windows
+(5BBF32D4FF403EE8 / CED3E13900E137AA), and both goldens now record those values.
+No failures. Logs: build/gate-x64/20261215T160624Z/.
+
 2026-12-15T04:36:00-08:00 — x64 final gate for the review batch (Windows + WSL, clean)
 Revision: e9a8482
 
