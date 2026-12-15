@@ -510,7 +510,8 @@ not verified: a full 1343-row linux-sanitize run on Bitscratch
 (Bitscratch builds sanitize cleanly and passed a 56-row targeted subset at task-119;
 the full sanitize gate ran on Bitsmack. The Pi 4 full sanitize run is ~85 minutes.)
 
-All rows above are clean builds, one suite at a time, at 037fc2f. Default rows are
+All rows above are clean builds, one suite at a time, at 037fc2f. **ARM64 builds
+are suspended for now (2026-12-14); this is the last ARM64-verified tip.** Default rows are
 1347 (krc_ 1099, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 39, kr32_ 58, krdbg_ 40,
 other 3); sanitize is 1345 (two release path-hygiene rows omitted); ARM64 omits the
 two x64-only visual goldens, so [arm64] is 1345 and [sanitize-arm64] is 1343. Bitsmack
