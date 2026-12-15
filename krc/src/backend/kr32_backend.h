@@ -55,10 +55,11 @@ private:
     struct FrameLayout {
         std::unordered_map<const ir::Value*, std::uint32_t> slots;
         std::unordered_map<const ir::Instruction*, std::uint32_t> alloca_offsets;
-        // `-O1`: the store-only `<parameter>.addr` allocas that own no storage
-        // of their own because their object is aliased onto the parameter's ABI
-        // home, and the copy stores whose value the prologue already wrote.
-        // Both are omitted from the emitted function; see `parameter_alloca_aliases`.
+        // At every optimised level: the `<parameter>.addr` allocas that own no
+        // storage of their own because their object is aliased onto the
+        // parameter's ABI home, and the copy stores whose value the prologue
+        // already wrote. Both are omitted from the emitted function; see
+        // `parameter_alloca_aliases`.
         std::unordered_set<const ir::Instruction*> coalesced_allocas;
         std::unordered_set<const ir::Instruction*> coalesced_stores;
         std::uint32_t outgoing_size = 0;
@@ -152,16 +153,19 @@ private:
     [[nodiscard]] std::uint64_t layout_cost(
         const std::vector<const ir::BasicBlock*>& order) const;
     [[nodiscard]] FrameLayout layout_function(const ir::Function& function) const;
-    // `-O1` only, and the reason this is a layout decision rather than an IR
-    // pass: the IR passes that remove these allocas at `-O2`/`-Os` promote the
-    // recorded variable and drop its debug home, while a parameter's `V` record
-    // already names the ABI home. The predicate is conservative: a
-    // `<parameter>.addr = alloca <parameter type>` whose only use is the single
-    // entry-block store of that parameter, one word or narrower, not floating
-    // point, not volatile, in a non-variadic function. The returned value is the
-    // copy store; suppressing it leaves the prologue's store as the only write,
-    // so the parameter's value and its debug record are unchanged. More than one
-    // alloca for one parameter is refused.
+    // The optimised-level parameter home, and the reason this is a layout
+    // decision rather than an IR pass: the IR promotion at `-O2`/`-Os` would
+    // delete the recorded variable's debug home, while a parameter's `V` record
+    // already names the ABI home. A `<parameter>.addr = alloca <parameter type>`
+    // of one word or narrower, non-volatile, non-floating, in a non-variadic
+    // function, whose first access in the entry block is the copy store of the
+    // parameter, aliases the parameter's ABI home: the object and the alloca's
+    // pointer word disappear and the copy store is suppressed. Loads and later
+    // stores through the alloca then address the ABI home, which is sound only
+    // when every use of the parameter value precedes the first store of a
+    // different value and no use of the parameter value is in another block.
+    // More than one alloca for one parameter is refused. The map value is the
+    // copy store to suppress.
     [[nodiscard]] std::unordered_map<const ir::Instruction*, const ir::Instruction*>
     parameter_alloca_aliases(const ir::Function& function) const;
     [[nodiscard]] std::optional<std::uint32_t> value_slot(
@@ -263,9 +267,9 @@ private:
     // with dropped blocks already removed. See `plan_block_layout`.
     mutable std::vector<const ir::BasicBlock*> block_layout_;
 
-    // `-O1` only: the values that live in a register instead of a frame slot.
-    // Empty at `-O0`, which is what keeps that level's output byte-identical
-    // (ADR 0049). Filled per function by `compute_allocation`.
+    // At an optimised level: the values that live in a register instead of a
+    // frame slot. Empty at `-O0`, which is what keeps that level's output
+    // byte-identical (ADR 0049). Filled per function by `compute_allocation`.
     mutable std::unordered_map<const ir::Value*, std::uint32_t> allocated_registers_;
     // R8-R10 assigned to values that must survive calls, saved in frame slots.
     mutable std::vector<unsigned> callee_saved_;
@@ -345,11 +349,14 @@ private:
     // modify the recording only, never the text.
     void annotate_destination(const ir::Value* value) const;
     void annotate_source(const ir::Value* value) const;
-    // Runs the register allocator over one function and keeps only the values it
-    // is safe to honour: an allocator that mis-handles liveness produces wrong
-    // values rather than slow ones, so this stage accepts a value only when its
-    // definition and every use are in one block with no call between them — the
-    // case where no cross-block or call-clobber reasoning is needed at all.
+    // Runs the register allocator over one function and keeps the values KR32 can
+    // actually hold: a word integer or pointer defined by an instruction, never
+    // an alloca, a phi definition or a phi operand. The caller-saved R12-R15 pool
+    // keeps a value whose whole life is one block with no call
+    // (`keep_local_allocations`), or one that crosses blocks when no call-like
+    // instruction lies on a path from its definition to a use
+    // (`keep_cross_block_allocations`). A value that does cross a call is left
+    // to `allocate_callee_saved` (R8-R10) and `allocate_loop_local`.
     void compute_allocation(const ir::Function& function) const;
     void coalesce_call_arguments(const ir::Function& function) const;
     void allocate_callee_saved(const ir::Function& function) const;
@@ -360,9 +367,9 @@ private:
     // loop, more than one way out of the loop, or a call inside it.
     void allocate_loop_local(const ir::Function& function) const;
     // The register an instruction's result belongs in: its allocated register at
-    // `-O1`, `R0` otherwise. An operation that writes it directly saves the move
-    // that would otherwise carry the result out of `R0`, which is the whole
-    // reason allocation is worth wiring.
+    // an optimised level, `R0` otherwise. An operation that writes it directly
+    // saves the move that would otherwise carry the result out of `R0`, which is
+    // the whole reason allocation is worth wiring.
     [[nodiscard]] std::string result_register(const ir::Instruction& instruction) const;
     // Materializes a compare operand in its allocated register when it has one,
     // otherwise in `fallback`; returns the operand a CMP can name directly.

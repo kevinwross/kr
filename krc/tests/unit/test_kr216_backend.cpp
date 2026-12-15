@@ -1730,13 +1730,65 @@ TEST_CASE("kr216 keeps the fused comparison through the -O2 text passes") {
         ICmpPredicate::Ne, probe.constant(0), false,
         krc::backend::OptimizationLevel::O2);
     // The peephole passes run over the fused text and must not reintroduce the
-    // boolean: still one compare, no diamond labels and no 0/1 move.
+    // boolean: still one compare, no materialized compare labels and no 0/1 move.
     CHECK(assembly.find(".Lcmp.") == std::string::npos);
     CHECK(count_of(assembly, "CMP R2, R0") == 1u);
     CHECK(count_of(assembly, "MOV R2, R0") == 0u);
     CHECK(count_of(assembly, "MOV R2, R1") == 0u);
-    // Ne is false when equal, so the branch names the true block when unequal.
-    CHECK(assembly.find("BNE .Lprobe.then") != std::string::npos);
+    // Ne is false when equal, so the folded branch names the false successor and
+    // the true block follows it; the synthetic false label and both
+    // unconditional jumps are gone.
+    CHECK(assembly.find("CMP R2, R0\n    BEQ .Lprobe.else\n.Lprobe.then:") !=
+          std::string::npos);
+    CHECK(assembly.find(".Lcond.false.") == std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds a fused branch over its dead false label in one pass") {
+    for (const auto level : {krc::backend::OptimizationLevel::O1,
+                             krc::backend::OptimizationLevel::O2}) {
+        FusionProbe probe;
+        const auto assembly =
+            probe.emit(ICmpPredicate::Slt, probe.constant(0), false, level);
+        // The emitter's first fold leaves the synthetic false label between the
+        // conditional and the jump over the false block. Once the label's only
+        // reader is rewritten it is dead, and the residual
+        // `Bcc body; BRA else; body:` folds to one branch (`BGE .Lprobe.else`
+        // here: Slt is false when the compared value is not below zero).
+        CHECK(count_of(assembly, "CMP R2, R0") == 1u);
+        CHECK(assembly.find("BGE .Lprobe.else\n.Lprobe.then:") !=
+              std::string::npos);
+        CHECK(assembly.find(".Lcond.false.") == std::string::npos);
+        CHECK(assembly.find("BRA .Lprobe.") == std::string::npos);
+        CHECK(assembly.find(".Lprobe.then:") != std::string::npos);
+        CHECK(assembly.find(".Lprobe.else:") != std::string::npos);
+    }
+    // False-first layout: the false block follows the conditional, so the first
+    // fold plus the redundant-jump removal yields one branch to the true block,
+    // and the dead synthetic label is still removed.
+    FusionProbe false_first{16, false};
+    const auto false_first_assembly = false_first.emit(
+        ICmpPredicate::Eq, false_first.constant(0), false,
+        krc::backend::OptimizationLevel::O2);
+    CHECK(false_first_assembly.find(".Lcond.false.") == std::string::npos);
+    CHECK(false_first_assembly.find("BEQ .Lprobe.then\n.Lprobe.else:") !=
+          std::string::npos);
+    CHECK(false_first_assembly.find("BRA .Lprobe.") == std::string::npos);
+}
+
+TEST_CASE("kr216 folds a materialized-boolean diamond over its dead false label") {
+    FusionProbe probe{32};
+    const auto assembly = probe.emit(
+        ICmpPredicate::Eq, probe.constant(0x10000), false,
+        krc::backend::OptimizationLevel::O2);
+    // A wide comparison keeps its materialized boolean, so the branch tests the
+    // boolean against zero instead of comparing the operands itself; the same
+    // diamond fold applies to that path.
+    CHECK(assembly.find(".Lcmp.") != std::string::npos);
+    CHECK(assembly.find(".Lcond.false.") == std::string::npos);
+    CHECK(assembly.find("BRA .Lprobe.") == std::string::npos);
+    CHECK(assembly.find("BEQ .Lprobe.else\n.Lprobe.then:") !=
+          std::string::npos);
 }
 
 // --- Unconditional branches -------------------------------------------------
@@ -1764,14 +1816,99 @@ TEST_CASE("kr216 emits an unconditional label branch as BRA") {
     CHECK(assembly.find("JMP ") == std::string::npos);
 }
 
-TEST_CASE("kr216 keeps an unconditional branch compact through the -O2 text passes") {
-    FusionProbe probe;
-    const auto assembly = probe.emit(ICmpPredicate::Ne, probe.constant(0), false,
-                                     krc::backend::OptimizationLevel::O2);
-    // The text passes recognise the BRA spelling as control flow, so the
-    // branch the fused comparison leaves behind stays a label branch.
+TEST_CASE("kr216 keeps an unfolded branch compact through the -O2 text passes") {
+    // Block order is entry, gap, then, else, so neither successor of the
+    // conditional is printed next. The first fold removes the jump over the
+    // false label and leaves `BNE .Llayout.then; BRA .Llayout.else`; the second
+    // fold cannot fire because `.Lgap` sits between the jump and `.Lthen`. The
+    // remaining jumps must stay the compact BRA spelling, not an absolute JMP.
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "layout", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "value");
+    auto* entry = function->add_block("entry");
+    auto* gap = function->add_block("gap");
+    auto* when_true = function->add_block("then");
+    auto* when_false = function->add_block("else");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* compare = builder.create_icmp(ICmpPredicate::Ne, parameter,
+                                        module.constant_int(i16, 0), "cmp");
+    builder.create_cond_br(compare, when_true, when_false);
+    builder.set_insert_point(gap);
+    builder.create_ret(module.constant_int(i16, 5));
+    builder.set_insert_point(when_true);
+    builder.create_br(gap);
+    builder.set_insert_point(when_false);
+    builder.create_ret(module.constant_int(i16, 9));
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    CHECK(assembly.find("CMP R2, R0\n    BNE .Llayout.then\n"
+                        "    BRA .Llayout.else") != std::string::npos);
+    CHECK(assembly.find(".Lcond.false.") == std::string::npos);
     CHECK(count_of(assembly, "JMP ") == 0u);
-    CHECK(assembly.find("BRA .Lprobe.") != std::string::npos);
+}
+
+TEST_CASE("kr216 relaxes the folded branch when its false block is out of range") {
+    // Folding can turn a conditional that reached a nearby synthetic label into
+    // one that reaches the false block across the true block. The assembler must
+    // widen that site rather than truncate the disp9 field; the folded branch
+    // names the false successor directly and still assembles.
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    auto* function = module.add_function(
+        "far", module.types().function_type(i16, {i16}), Linkage::External);
+    auto* parameter = function->add_parameter(i16, "value");
+    auto* entry = function->add_block("entry");
+    auto* when_true = function->add_block("then");
+    auto* when_false = function->add_block("else");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* compare = builder.create_icmp(ICmpPredicate::Eq, parameter,
+                                        module.constant_int(i16, 0), "cmp");
+    builder.create_cond_br(compare, when_true, when_false);
+    builder.set_insert_point(when_true);
+    Value* shifted = parameter;
+    for (int step = 0; step < 200; ++step) {
+        shifted =
+            builder.create_add(shifted, module.constant_int(i16, 1),
+                               "step" + std::to_string(step));
+    }
+    builder.create_ret(shifted);
+    builder.set_insert_point(when_false);
+    builder.create_ret(module.constant_int(i16, 9));
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    // Eq is false when unequal: the one folded branch names the false block,
+    // which now follows the long true block.
+    CHECK(assembly.find("BNE .Lfar.else") != std::string::npos);
+    CHECK(assembly.find(".Lcond.false.") == std::string::npos);
+    krc::asmkr216::AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(krc::asmkr216::assemble_text(assembly, program, error), error);
+    // Out of disp9 range, the encoder emits the inverted branch over an absolute
+    // JMP (`0xA0 | ((condition ^ 1) << 1), disp 3, 0xCF`). A truncated two-byte
+    // branch would produce no such site. The function's code lives in its
+    // `.text.far` section, so its bytes are a text data section, not `bytes`.
+    const auto has_relaxed_site = [](const std::vector<std::uint8_t>& bytes) {
+        for (std::size_t at = 0; at + 2 < bytes.size(); ++at) {
+            if (bytes[at] == 0xA0 && bytes[at + 1] == 3 &&
+                bytes[at + 2] == 0xCF) {
+                return true;
+            }
+        }
+        return false;
+    };
+    bool relaxed = has_relaxed_site(program.bytes);
+    for (const auto& section : program.data_sections) {
+        if (section.type == 1) {
+            relaxed = relaxed || has_relaxed_site(section.bytes);
+        }
+    }
+    CHECK(relaxed);
 }
 
 // --- Register-indirect frame-address folding ---------------------------------
@@ -2012,4 +2149,94 @@ TEST_CASE("kr216 leaves the -O0 frame address in a register") {
     const auto assembly = emit_assembly(module);
     CHECK(assembly.find("    MOV R3, SP\n") != std::string::npos);
     CHECK(assembly.find("    LD R2, [R3]\n") != std::string::npos);
+}
+
+TEST_CASE("kr216 names R0 and R1 directly for constant ALU and store operands") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i16 = module.types().int_type(16);
+    const auto u16 = module.types().int_type(16, false);
+    const auto ptr = module.types().pointer_type(i16);
+    IRBuilder builder(module.types());
+
+    auto* bump = module.add_function(
+        "bump", module.types().function_type(u16, {u16}), Linkage::External);
+    auto* bump_value = bump->add_parameter(u16, "value");
+    auto* bump_entry = bump->add_block("entry");
+    builder.set_insert_point(bump_entry);
+    builder.create_ret(
+        builder.create_add(bump_value, module.constant_int(u16, 1), "sum"));
+
+    auto* clear = module.add_function(
+        "clear", module.types().function_type(u16, {u16}), Linkage::External);
+    auto* clear_value = clear->add_parameter(u16, "value");
+    auto* clear_entry = clear->add_block("entry");
+    builder.set_insert_point(clear_entry);
+    builder.create_ret(
+        builder.create_and(clear_value, module.constant_int(u16, 0), "masked"));
+
+    auto* store_one = module.add_function(
+        "store_one", module.types().function_type(i16, {ptr}), Linkage::External);
+    auto* one_pointer = store_one->add_parameter(ptr, "pointer");
+    auto* one_entry = store_one->add_block("entry");
+    builder.set_insert_point(one_entry);
+    builder.create_store(module.constant_int(i16, 1), one_pointer);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    auto* store_zero = module.add_function(
+        "store_zero", module.types().function_type(i16, {ptr}),
+        Linkage::External);
+    auto* zero_pointer = store_zero->add_parameter(ptr, "pointer");
+    auto* zero_entry = store_zero->add_block("entry");
+    builder.set_insert_point(zero_entry);
+    builder.create_store(module.constant_int(i16, 0), zero_pointer);
+    builder.create_ret(module.constant_int(i16, 0));
+
+    const auto assembly = emit_assembly(module);
+    // The ALU source is the architectural constant register, not a copied R3.
+    CHECK(assembly.find("    ADD R2, R1\n") != std::string::npos);
+    CHECK(assembly.find("    AND R2, R0\n") != std::string::npos);
+    // The store value reaches the memory operand as R1/R0 directly.
+    CHECK(assembly.find("    ST [R3], R1\n") != std::string::npos);
+    CHECK(assembly.find("    ST [R3], R0\n") != std::string::npos);
+    // No constant was materialised into a scratch register first.
+    CHECK(count_of(assembly, "MOV R3, R0") == 0u);
+    CHECK(count_of(assembly, "MOV R3, R1") == 0u);
+    CHECK(count_of(assembly, "LD R3, #0") == 0u);
+    CHECK(count_of(assembly, "LD R3, #1") == 0u);
+}
+
+TEST_CASE("kr216 elides a same-width integer bitcast and keeps its operand live") {
+    // The cast version is the plain computation with `%a` read through a
+    // same-width signedness cast later. Eliding the cast must leave both the
+    // frame and the code identical to the plain form: the cast owns no slot, and
+    // `%a`'s live range reaches the consumer, not the cast site.
+    const auto build = [](bool with_cast) {
+        Module module(krc::target::TargetId::Kr216);
+        const auto i16 = module.types().int_type(16);
+        const auto u16 = module.types().int_type(16, false);
+        auto* function = module.add_function(
+            "f",
+            module.types().function_type(with_cast ? u16 : i16, {i16, i16}),
+            Linkage::External);
+        auto* x = function->add_parameter(i16, "x");
+        auto* y = function->add_parameter(i16, "y");
+        auto* entry = function->add_block("entry");
+        IRBuilder builder(module.types());
+        builder.set_insert_point(entry);
+        auto* a = builder.create_add(x, y, "a");
+        Value* later = a;
+        if (with_cast) {
+            later = builder.create(Opcode::BitCast, u16, {a}, "retype");
+        }
+        auto* p = builder.create_add(x, module.constant_int(i16, 1), "p");
+        auto* q = builder.create_add(y, module.constant_int(i16, 1), "q");
+        auto* r = builder.create_add(p, q, "r");
+        auto* sum = builder.create_add(later, r, "sum");
+        builder.create_ret(sum);
+        return emit_with_frame(module, *function);
+    };
+    const auto plain = build(false);
+    const auto cast = build(true);
+    CHECK(plain.frame == cast.frame);
+    CHECK(plain.assembly == cast.assembly);
 }

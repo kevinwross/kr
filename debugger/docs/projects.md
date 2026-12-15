@@ -30,14 +30,14 @@ RECENT FILES
 ```
 
 - **OPEN IMAGE** / **OPEN SOURCE** / `O` / `Enter` keep their pre-project
-  behaviour: they call `IHostServices::choose_and_load()`. The LOAD picker also
-  accepts a `.krproj` file: the host opens that project, builds its preferred or
-  first buildable enabled target, and loads the resulting image with the project
-  root as the source root. A project document whose `build` section names an
-  external command is arbitrary code, so LOAD/OPEN stops at the same trust
-  boundary as the project editor's Build tab: the host resolves the expanded argv
-  without running it and reports the waiting load through
-  `pending_project_load()`; the surface draws the TRUST & RUN / CANCEL card
+  behaviour: they call `IHostServices::choose_and_load()`. The LOAD picker's
+  `Project files` filter accepts a `.krproj` file: the host opens that project,
+  builds its preferred or first buildable enabled target, and loads the
+  resulting image with the project root as the source root. A project document
+  whose `build` section names an external command is arbitrary code, so
+  LOAD/OPEN stops at the same trust boundary as the project editor's Build tab:
+  the host resolves the expanded argv without running it and reports the
+  waiting load through `pending_project_load()`; the surface draws the TRUST & RUN / CANCEL card
   (project name, enabled target, argv, image) over the chooser or debugger. Only
   `confirm_project_load()` records the trust and completes the build and load;
   CANCEL (or Escape) calls `cancel_project_load()`, runs nothing and leaves the
@@ -138,9 +138,11 @@ build root: .krdbg/build
 - **General** - name, description and build root. Click a row (or focus it and
   press Enter) to edit; typed characters go to an edit buffer, Enter commits and
   Escape reverts.
-- **Sources** - the shared ordered list. ADD FILES asks the host file picker and
-  stores the file root-relative; ADD FOLDER scans a picked folder with the same
-  recursive scan the wizard uses; REMOVE / MOVE UP / MOVE DOWN edit the order.
+- **Sources** - the shared ordered list. ADD FILES asks the host file picker
+  (the same target-aware default filter as LOAD, so a `.c`/`.cpp`/`.s` source is
+  selectable immediately) and stores the file root-relative; ADD FOLDER scans a
+  picked folder with the same recursive scan the wizard uses; REMOVE / MOVE UP /
+  MOVE DOWN edit the order.
   A file outside the root is refused with a diagnostic (external sources remain
   the document's explicit `external` list, Phase 4). The saved document keeps
   the editor's order.

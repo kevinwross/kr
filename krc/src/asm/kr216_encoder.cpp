@@ -266,7 +266,12 @@ bool encode_normal_cmp_imm8(std::uint8_t rd, std::int32_t value, Encoding& out,
         error = "kr216 imm8 out of range";
         return false;
     }
-    out.bytes[0] = 0xCA;
+    // The Normal class has two immediate compares: 0xC9 (`CMP Rd, #s8`) sign-
+    // extends imm8 and 0xCA (`CMP Rd, #u8`) zero-extends it. The backend spells
+    // a word in 0xFF80..0xFFFF as its signed value (#-128..#-1), so a negative
+    // immediate must use the sign-extending form; encoding it as 0xCA compared
+    // against the zero-extended 0x00..0x7F instead.
+    out.bytes[0] = value < 0 ? 0xC9 : 0xCA;
     out.bytes[1] = static_cast<std::uint8_t>(rd << 4);
     out.bytes[2] = static_cast<std::uint8_t>(value & 0xFF);
     out.size = 3;

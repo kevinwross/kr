@@ -220,6 +220,88 @@ TEST_CASE("KR232 keeps the pair when predecessor SP offsets differ") {
     CHECK(output.find("sub r7, #8") != std::string::npos);
 }
 
+TEST_CASE("KR232 forwards a frame load through a loop back edge") {
+    // The loop header has two predecessors: the entry edge and the back edge.
+    // The back edge's exit is not known when the header is first visited, so a
+    // join that waits for every predecessor leaves the header without a state
+    // and never forwards anything in a loop. The optimistic join lets the header
+    // take the entry state and narrows it once the back edge is known.
+    const std::string input =
+        ".text\n"
+        "loopfn:\n"
+        ".Lloopfn.begin:\n"
+        ".debug_function loopfn loopfn 8 i32\n"
+        "  enter #8, #0\n"
+        "  st [r13-8], r6\n"
+        "  bra .Lhead\n"
+        ".Lbody:\n"
+        "  bra .Lhead\n"
+        ".Lhead:\n"
+        "  ld r6, [r13-8]\n"
+        "  bra .Lbody\n"
+        ".Lexit:\n"
+        "  ret\n"
+        ".Lloopfn.end:\n";
+    const auto output = forward_frame_loads_across_blocks(input);
+    CHECK(output.find("ld r6, [r13-8]") == std::string::npos);
+}
+
+TEST_CASE("KR232 pointer reads ignore unaliased compiler frame slots") {
+    // `worker` never forms the address of -8, so a pointer load cannot observe
+    // it and the dead store goes. The same input without a `.debug_function`
+    // record is hand-written assembly and keeps the conservative barrier (the
+    // existing pointer-read test covers that case).
+    const std::string input =
+        ".text\n"
+        "worker:\n"
+        ".Lworker.begin:\n"
+        ".debug_function worker worker 8 i32\n"
+        "  enter #8, #0\n"
+        "  st [r13-8], r6\n"
+        "  ld r6, [r7]\n"
+        "  ret\n"
+        ".Lworker.end:\n";
+    const auto output = eliminate_dead_frame_stores(input);
+    CHECK(output.find("st [r13-8], r6") == std::string::npos);
+}
+
+TEST_CASE("KR232 keeps a frame store whose address the function formed") {
+    // `lea r7, [r13-12]` forms the address of -12, so the pointer load through
+    // R7 may observe it and the store survives.
+    const std::string input =
+        ".text\n"
+        "worker:\n"
+        ".Lworker.begin:\n"
+        ".debug_function worker worker 12 i32\n"
+        "  enter #12, #0\n"
+        "  lea r7, [r13-12]\n"
+        "  st [r13-12], r6\n"
+        "  ld r6, [r7]\n"
+        "  ret\n"
+        ".Lworker.end:\n";
+    const auto output = eliminate_dead_frame_stores(input);
+    CHECK(output.find("st [r13-12], r6") != std::string::npos);
+}
+
+TEST_CASE("KR232 forwards loads across a pointer store to an unaliased slot") {
+    // In compiler output a pointer store forgets only slots whose address the
+    // function formed; with no formed address the R6 value of -8 survives it.
+    const std::string input =
+        ".text\n"
+        "worker:\n"
+        ".Lworker.begin:\n"
+        ".debug_function worker worker 8 i32\n"
+        "  enter #8, #0\n"
+        "  st [r13-8], r6\n"
+        "  ld r6, [r13-8]\n"
+        "  st [r7], r3\n"
+        "  ld r6, [r13-8]\n"
+        "  ret\n"
+        ".Lworker.end:\n";
+    const auto output = forward_frame_loads_across_blocks(input);
+    CHECK(output.find("ld r6, [r13-8]") == std::string::npos);
+}
+
 TEST_CASE("KR232 keeps a frame store in one arm of a branch") {
     // A ternary stores 42 in one arm and 1 in the other and loads the slot after
     // the join. The dead-store pass built its CFG from a slot-only analyzer that

@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <ostream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "backend/register_allocator.h"
@@ -76,6 +77,75 @@ TEST_CASE("graph-colouring allocator reports spills under pressure") {
     REQUIRE_MESSAGE(krc::backend::allocate_registers(*fixture.function, {0}, allocation, error),
                     error);
     CHECK_FALSE(allocation.spilled.empty());
+}
+
+TEST_CASE("allocator ignores values outside the eligible set") {
+    Fixture fixture;
+    auto* types = fixture.types;
+    auto* left = fixture.function->parameters[0].get();
+    auto* right = fixture.function->parameters[1].get();
+
+    // Three values the KR32 backend never colours: an alloca whose address is
+    // live across the eligible value, a wide integer value, and a phi at a join.
+    auto* slot = fixture.builder.create_alloca(types->int_type(32), 0, "x.addr");
+    fixture.builder.create_store(left, slot);
+    const auto i64 = types->int_type(64);
+    auto* wide = fixture.builder.create_add(
+        fixture.module.constant_int(i64, 1), fixture.module.constant_int(i64, 2),
+        "wide");
+    static_cast<void>(fixture.builder.create_add(wide, wide, "wide.use"));
+    auto* loaded =
+        fixture.builder.create_load(types->int_type(32), slot, false, 0, "loaded");
+    auto* loaded_again =
+        fixture.builder.create_load(types->int_type(32), slot, false, 0, "loaded.again");
+    auto* then_block = fixture.function->add_block("then");
+    auto* else_block = fixture.function->add_block("else");
+    auto* join = fixture.function->add_block("join");
+    fixture.builder.create_cond_br(loaded, then_block, else_block);
+    fixture.builder.set_insert_point(then_block);
+    auto* then_value = fixture.builder.create_add(loaded, left, "then.value");
+    fixture.builder.create_br(join);
+    fixture.builder.set_insert_point(else_block);
+    auto* else_value = fixture.builder.create_add(loaded, right, "else.value");
+    fixture.builder.create_br(join);
+    fixture.builder.set_insert_point(join);
+    auto* merged = fixture.builder.create_phi(types->int_type(32), "merged");
+    merged->incoming.push_back({then_value, then_block});
+    merged->incoming.push_back({else_value, else_block});
+    auto* total = fixture.builder.create_add(merged, loaded_again, "total");
+    fixture.builder.create_ret(total);
+
+    // Without a filter every value is tracked, so the excluded values occupy
+    // allocation state alongside the one eligible value.
+    krc::backend::RegisterAllocation unfiltered;
+    std::string error;
+    REQUIRE_MESSAGE(krc::backend::allocate_registers(*fixture.function, {12}, unfiltered,
+                                                     error),
+                    error);
+    CHECK(unfiltered.registers.size() + unfiltered.spilled.size() > 1);
+    CHECK((unfiltered.registers.count(slot) != 0 || unfiltered.spilled.count(slot) != 0 ||
+           unfiltered.registers.count(wide) != 0 || unfiltered.spilled.count(wide) != 0 ||
+           unfiltered.registers.count(merged) != 0 ||
+           unfiltered.spilled.count(merged) != 0));
+
+    // With the eligible set naming only `loaded`, the alloca, wide value and phi
+    // are invisible: they take no colour and cannot push it to a spill, so the
+    // one allowed register goes to the eligible value.
+    std::unordered_set<const krc::ir::Value*> eligible{loaded};
+    krc::backend::RegisterAllocation filtered;
+    REQUIRE_MESSAGE(krc::backend::allocate_registers(*fixture.function, {12}, filtered,
+                                                     error, &eligible),
+                    error);
+    REQUIRE(filtered.registers.size() == 1);
+    REQUIRE(filtered.registers.count(loaded) == 1);
+    CHECK(filtered.registers.at(loaded) == 12u);
+    CHECK(filtered.spilled.empty());
+    CHECK(filtered.registers.count(slot) == 0);
+    CHECK(filtered.registers.count(wide) == 0);
+    CHECK(filtered.registers.count(merged) == 0);
+    CHECK(filtered.spilled.count(slot) == 0);
+    CHECK(filtered.spilled.count(wide) == 0);
+    CHECK(filtered.spilled.count(merged) == 0);
 }
 
 TEST_CASE("peephole removes identity and zero-strength operations") {

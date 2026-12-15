@@ -6,6 +6,7 @@
 
 #include "doctest.h"
 #include "ir/ir.h"
+#include "ir/passes.h"
 #include "krc/target/target.h"
 
 using namespace krc::ir;
@@ -281,4 +282,48 @@ TEST_CASE("IR accepts a typed byte image and rejects a malformed one") {
         CHECK_FALSE(verifier.verify(module, error));
         CHECK(error.find("data-array constant") != std::string::npos);
     }
+}
+
+TEST_CASE("an unsigned integer type is canonical by width") {
+    Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    for (const auto bits : {8u, 16u, 32u, 64u}) {
+        CHECK(types.int_type(bits, false) == types.int_type(bits, false));
+        CHECK(types.int_type(bits, true) == types.int_type(bits, true));
+        CHECK(types.int_type(bits, false) != types.int_type(bits, true));
+    }
+    CHECK(types.int_type(16, false) != types.int_type(32, false));
+    // The one-bit unsigned integer is the boolean type, not a second type.
+    CHECK(types.int_type(1, false) == types.bool_type());
+}
+
+TEST_CASE("load forwarding reads two unsigned integer types as the same type") {
+    // A store whose value is a fresh `unsigned i32` (the result of an arithmetic
+    // instruction) into a local whose alloca was typed by another `int_type`
+    // call is forwarded only when the two unsigned type pointers are the same.
+    // Before the type context interned unsigned widths the pass refused it and
+    // the load survived as a frame round trip.
+    Module module(krc::target::TargetId::Kr32);
+    auto& types = module.types();
+    const auto u32 = types.int_type(32, false);
+    const auto other_u32 = types.int_type(32, false);
+    REQUIRE(u32 == other_u32);
+    auto* function = module.add_function(
+        "read", types.function_type(u32, {u32}), Linkage::External);
+    auto* value = function->add_parameter(u32, "value");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(other_u32, 0, "x.addr");
+    auto* sum = builder.create_add(value, module.constant_int(u32, 1), "sum");
+    builder.create_store(sum, home);
+    auto* load = builder.create_load(other_u32, home, false, 0, "reload");
+    builder.create_ret(load);
+
+    const auto change = eliminate_redundant_loads(module);
+    CHECK(change.instructions_removed >= 1);
+    std::ostringstream out;
+    print_module(module, out);
+    CHECK(out.str().find("load i32") == std::string::npos);
+    CHECK(out.str().find("ret i32 %sum") != std::string::npos);
 }

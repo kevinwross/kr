@@ -37,8 +37,8 @@ The fixtures record their source paths relative to the repository root, so
 defaults `--source-root` to the current directory when it is not given.
 
 `krdbg_demo` opens the startup chooser with no arguments. `--kr216 FILE` loads
-an image on the command line; the picker accepts `.kr216` images alongside the
-other VM images.
+an image on the command line; the picker's default filter accepts `.kr216`
+images plus C/C++/assembly sources, with the other VM images one filter away.
 
 ## Fixtures
 

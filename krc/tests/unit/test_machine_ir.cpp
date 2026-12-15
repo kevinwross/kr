@@ -1189,9 +1189,9 @@ TEST_CASE("Every instruction the compiler emits for the whole corpus round-trips
     }
     INFO("first unmatched: " << first_unmatched);
     // A floor on the corpus actually being processed, not a byte budget: layout-aware
-    // conditional branches remove the unconditional jump of a foldable pair, so the
-    // emitted instruction count is lower than before that selection.
-    CHECK(checked_lines > 9000);
+    // conditional branches and KR32's parameter-home and cross-block allocation
+    // remove instructions, so this floor tracks the corpus being read, not a size.
+    CHECK(checked_lines > 8500);
     CHECK(unmatched == 0);
 }
 TEST_CASE("Every instruction the backend emits for the runtime round-trips") {

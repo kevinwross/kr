@@ -113,10 +113,12 @@ public:
 // M0 stubs: the host wires the picker and the clipboard when LOAD and the COM
 // panel land (M5 and M2).
 // Opens the native picker, starting in `initial_directory` when it is not empty.
-// `target` is the active VM id ("kr32", "kr216", "kr232", ...); when known, the
-// image filter defaults to that model before the source/assembly and all-files
-// filters. A cancelled dialog is a refusal, not an error: the function returns
-// false and leaves `path` untouched.
+// `target` is the active VM id ("kr32", "kr216", "kr232", ...). The default
+// filter accepts that model's image extension plus C/C++/assembly sources, so a
+// source file or its built image can be chosen without changing filters; the
+// image-only, source-only, project, all-machine-image and all-files filters
+// remain available (see krdbg/file_filters.h). A cancelled dialog is a refusal,
+// not an error: the function returns false and leaves `path` untouched.
 bool open_file_dialog(std::string& path, std::string_view initial_directory = {},
                       std::string_view target = {});
 

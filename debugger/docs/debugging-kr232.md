@@ -30,8 +30,10 @@ directory.
 
 With no arguments the window opens on the startup chooser: **OPEN IMAGE**,
 **OPEN SOURCE**, **QUIT**, and up to five recent files from this session. `O` or
-Enter opens the picker, `Q` or `Esc` quits. The picker accepts `.kr232`, `.kr32`
-and `.kr216` images, and C/C++/assembly sources when a toolchain is configured.
+Enter opens the picker, `Q` or `Esc` quits. The picker's default filter accepts
+`.kr232` images plus C/C++/assembly sources; `.kr32`, `.kr216`, `.bin`, project
+files and all files remain one filter away. Building a source still needs a
+configured toolchain.
 
 ## Load an image from the command line
 

@@ -4,7 +4,14 @@
 [ADR 0060](0060-o1-default.md) on 2026-11-24. **Wiring update (2026-12-14):** KR32
 uses the allocator for caller-saved homes and KR232 uses it for R8/R9/R10/R12
 callee-saved homes plus block-local R2/R4/R5 caller homes (O1–Os); KR216 remains
-frame-per-value. See `implementation.md` entries from 2026-12-13/14.
+frame-per-value. **Wiring update (2026-12-15):** `allocate_registers` takes an
+optional eligible-value set so values a backend will not honour do not consume
+colors; KR32 passes its word integer/pointer candidates, keeps R12–R15 across
+ordinary blocks when CFG liveness and call/EH checks allow, and coalesces
+parameter allocas onto their ABI homes; KR232 keeps the default whole-function
+behavior and gained direct R0/R1 operands and alias-aware frame forwarding. Named
+source locals remain frame-resident on KR32/KR232 until register-location debug
+records exist. See `implementation.md` entries from 2026-12-13/14/15.
 **Date:** 2026-11-18.
 **Relates to:** `D-049` (optimisation contract), [ADR 0016](0016-kr16-scalar-abi.md),
 `src/backend/register_allocator.cpp`.

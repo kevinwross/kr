@@ -1,5 +1,6 @@
 #include "backend/kr232_cfg.h"
 
+#include <array>
 #include <cctype>
 #include <cstdlib>
 #include <map>
@@ -297,6 +298,17 @@ InstructionFlow analyze(std::string_view raw) {
     if (mnemonic == "enter" || mnemonic == "leave" || mnemonic == "nop") {
         return flow;
     }
+    if (mnemonic == "lea") {
+        int destination = 0;
+        if (!operands.empty() && parse_register_operand(operands[0], destination)) {
+            flow.defs.push_back(destination);
+        }
+        if (operands.size() > 1) {
+            const auto sources = registers_in(operands[1]);
+            flow.uses.insert(flow.uses.end(), sources.begin(), sources.end());
+        }
+        return flow;
+    }
     flow.uses = all_registers();
     return flow;
 }
@@ -375,7 +387,7 @@ InstructionFlow analyze_slots(std::string_view raw) {
         mnemonic == "bra" || (mnemonic.size() > 1 && mnemonic.front() == 'b') ||
         mnemonic == "enter" || mnemonic == "leave" || mnemonic == "nop" ||
         mnemonic == "mov" || mnemonic == "cmp" || mnemonic == "push" ||
-        mnemonic == "pop" || is_arithmetic(mnemonic)) {
+        mnemonic == "pop" || is_arithmetic(mnemonic) || mnemonic == "lea") {
         return flow;
     }
     flow.uses.push_back(kAnyFrameSlot);
@@ -487,11 +499,371 @@ bool register_destination(std::string_view line, int& destination) {    const au
     if (operands.empty()) {
         return false;
     }
-    if (mnemonic != "mov" && !is_load(mnemonic) && !is_arithmetic(mnemonic) &&
-        mnemonic != "pop") {
+    if (mnemonic != "mov" && mnemonic != "lea" && !is_load(mnemonic) &&
+        !is_arithmetic(mnemonic) && mnemonic != "pop") {
         return false;
     }
     return parse_register_operand(operands[0], destination);
+}
+
+// --- frame-alias analysis -------------------------------------------------
+//
+// One function's frame slots are invisible to pointers unless that function
+// forms their addresses. Compiler-emitted code forms a frame address only via
+// `mov rD, r13; add/sub rD, #N`, `lea rD, [r13±N]`, a copy of such a register,
+// or an address based on one. A direct `[r13-N]` access is not an escape. A
+// region beginning at `.debug_function` is compiler output and is analysed this
+// way; hand-written assembly (no `.debug_function` marker) keeps the old
+// conservative rule that any pointer access may observe any slot.
+//
+// The set records slot offsets (the negative numbers in `[r13-N]`), and only
+// the base offset of each formed address is recorded. Interior words of an
+// aggregate are only reached through that address, never by a direct
+// `[r13-N]` access, so they need no separate entry: a direct store to a word
+// is either a base access or not part of any address-taken object.
+struct FrameAliasInfo {
+    bool compiler_function = false;
+    // An EH function is entered at its landing pad by the unwinder, an edge the
+    // text CFG does not model. Its prologue saves R8/R9/R10/R12 for the pad and
+    // its saved slots are often never read by the emitted text; the old
+    // conservative rules must keep them. Such a region keeps the conservative
+    // slot analysis and the all-predecessors-ready join.
+    bool conservative = false;
+    std::set<int> slots;
+};
+
+struct ParsedAddress {
+    bool ok = false;
+    int base = -1;
+    int displacement = 0;
+};
+
+ParsedAddress parse_address_operand(std::string_view text) {
+    ParsedAddress result;
+    text = trim(text);
+    if (text.size() < 3 || text.front() != '[' || text.back() != ']') {
+        return result;
+    }
+    const auto body = text.substr(1, text.size() - 2);
+    if (body.size() < 2 || body.front() != 'r' ||
+        !std::isdigit(static_cast<unsigned char>(body[1]))) {
+        return result;
+    }
+    int base = 0;
+    std::size_t cursor = 1;
+    while (cursor < body.size() &&
+           std::isdigit(static_cast<unsigned char>(body[cursor]))) {
+        base = base * 10 + (body[cursor] - '0');
+        ++cursor;
+    }
+    int displacement = 0;
+    if (cursor < body.size()) {
+        if (body[cursor] != '+' && body[cursor] != '-') {
+            return result;
+        }
+        const bool negative = body[cursor] == '-';
+        ++cursor;
+        if (cursor >= body.size()) {
+            return result;
+        }
+        int magnitude = 0;
+        while (cursor < body.size() &&
+               std::isdigit(static_cast<unsigned char>(body[cursor]))) {
+            magnitude = magnitude * 10 + (body[cursor] - '0');
+            ++cursor;
+        }
+        if (cursor != body.size()) {
+            return result;
+        }
+        displacement = negative ? -magnitude : magnitude;
+    }
+    result.ok = true;
+    result.base = base;
+    result.displacement = displacement;
+    return result;
+}
+
+std::set<int> direct_frame_slots(const std::vector<std::string>& lines,
+                                 std::size_t begin, std::size_t end) {
+    std::set<int> slots;
+    for (std::size_t index = begin; index < end; ++index) {
+        const auto line = trim(without_comment(lines[index]));
+        if (line.empty() || line.front() == '.' || line.front() == ';' ||
+            line.front() == '#') {
+            continue;
+        }
+        for (const auto operand : operands_of(line)) {
+            int slot = 0;
+            if (parse_frame_slot(operand, slot)) {
+                slots.insert(slot);
+            }
+        }
+    }
+    return slots;
+}
+
+FrameAliasInfo collect_frame_aliases(const std::vector<std::string>& lines,
+                                     std::size_t begin, std::size_t end) {
+    FrameAliasInfo info;
+    const auto first = begin < end ? trim(without_comment(lines[begin]))
+                                   : std::string_view{};
+    info.compiler_function = first.rfind(".debug_function ", 0) == 0;
+    if (!info.compiler_function) {
+        return info;
+    }
+    // EH functions carry a `.cpp_except` descriptor and their pad restores SP
+    // with `lea r15, [r13-frame]`. Both are absent from ordinary functions and
+    // mark a region where the conservative rules apply.
+    for (std::size_t index = begin; index < end; ++index) {
+        const auto line = trim(without_comment(lines[index]));
+        if (line.rfind(".cpp_except", 0) == 0 ||
+            line.rfind("lea r15, [r13-", 0) == 0) {
+            info.conservative = true;
+            break;
+        }
+    }
+    std::array<std::optional<int>, 16> frame;
+    frame.fill(std::nullopt);
+    bool unknown = false;
+    const auto mark = [&](int offset) {
+        if (offset < 0) {
+            info.slots.insert(offset);
+        }
+    };
+    const auto invalidate = [&](int reg) {
+        if (reg >= 0 && reg < 16) {
+            frame[static_cast<std::size_t>(reg)].reset();
+        }
+    };
+    const auto writes_register = [](std::string_view mnemonic) {
+        return mnemonic == "add" || mnemonic == "sub" || mnemonic == "mul" ||
+               mnemonic == "div" || mnemonic == "divs" || mnemonic == "mod" ||
+               mnemonic == "mods" || mnemonic == "and" || mnemonic == "or" ||
+               mnemonic == "xor" || mnemonic == "shl" || mnemonic == "shr" ||
+               mnemonic == "sar" || mnemonic == "neg" || mnemonic == "not" ||
+               mnemonic == "pop" || is_load(mnemonic) || mnemonic == "f2i" ||
+               mnemonic == "f2u";
+    };
+    for (std::size_t index = begin; index < end && !unknown; ++index) {
+        const auto raw = trim(lines[index]);
+        if (raw.empty() || raw.front() == '.' || raw.front() == ';' ||
+            raw.front() == '#') {
+            continue;
+        }
+        const auto line = trim(without_comment(lines[index]));
+        if (line.back() == ':' && line.find(' ') == std::string_view::npos) {
+            continue;
+        }
+        const auto mnemonic = mnemonic_of(line);
+        const auto operands = operands_of(line);
+        // Any r13 mention outside the recognised forms is treated as unknown,
+        // which falls back to marking every direct slot of the function.
+        if (line.find("r13") != std::string_view::npos &&
+            line.find("[r13") == std::string_view::npos &&
+            !(mnemonic == "mov" && operands.size() > 1 && operands[1] == "r13")) {
+            unknown = true;
+            break;
+        }
+        // A memory operand based on a register that holds a frame offset names
+        // that slot (plus the displacement), which exposes it to a pointer.
+        for (const auto operand : operands) {
+            const auto address = parse_address_operand(operand);
+            if (!address.ok || address.base == 13 || address.base < 0 ||
+                address.base >= 16) {
+                continue;
+            }
+            const auto held = frame[static_cast<std::size_t>(address.base)];
+            if (held) {
+                mark(*held + address.displacement);
+            }
+        }
+        if (mnemonic == "mov" && operands.size() >= 2) {
+            int destination = 0;
+            if (parse_register_operand(operands[0], destination)) {
+                std::optional<int> value;
+                if (operands[1] == "r13") {
+                    value = 0;
+                } else {
+                    int source = 0;
+                    if (parse_register_operand(operands[1], source)) {
+                        value = frame[static_cast<std::size_t>(source)];
+                    }
+                }
+                frame[static_cast<std::size_t>(destination)] = value;
+            }
+            continue;
+        }
+        if (mnemonic == "lea" && operands.size() >= 2) {
+            int destination = 0;
+            if (parse_register_operand(operands[0], destination)) {
+                const auto address = parse_address_operand(operands[1]);
+                std::optional<int> value;
+                if (address.ok && address.base == 13) {
+                    value = address.displacement;
+                    mark(address.displacement);
+                } else if (address.ok && address.base >= 0 &&
+                           address.base < 16) {
+                    const auto held = frame[static_cast<std::size_t>(address.base)];
+                    if (held) {
+                        value = *held + address.displacement;
+                        mark(*value);
+                    }
+                }
+                frame[static_cast<std::size_t>(destination)] = value;
+            }
+            continue;
+        }
+        if ((mnemonic == "add" || mnemonic == "sub") && operands.size() >= 2) {
+            int destination = 0;
+            int immediate = 0;
+            if (parse_register_operand(operands[0], destination)) {
+                const auto held = frame[static_cast<std::size_t>(destination)];
+                if (held && parse_immediate_operand(operands[1], immediate)) {
+                    const int value =
+                        *held + (mnemonic == "add" ? immediate : -immediate);
+                    frame[static_cast<std::size_t>(destination)] = value;
+                    mark(value);
+                } else {
+                    frame[static_cast<std::size_t>(destination)].reset();
+                }
+            }
+            continue;
+        }
+        if (mnemonic == "call") {
+            for (int reg = 2; reg <= 7; ++reg) {
+                invalidate(reg);
+            }
+            continue;
+        }
+        if (mnemonic == "enter" || mnemonic == "leave") {
+            for (int reg = 0; reg < 16; ++reg) {
+                invalidate(reg);
+            }
+            continue;
+        }
+        if (writes_register(mnemonic) && !operands.empty()) {
+            int destination = 0;
+            if (parse_register_operand(operands[0], destination)) {
+                invalidate(destination);
+            }
+        }
+    }
+    if (unknown) {
+        info.slots = direct_frame_slots(lines, begin, end);
+    }
+    return info;
+}
+
+struct TextRegion {
+    std::size_t begin = 0;
+    std::size_t end = 0;
+    FrameAliasInfo aliases;
+};
+
+// A region starts at each `.debug_function` record. Everything before the first
+// record is hand-written/preamble text and keeps the conservative rules; the
+// region beginning at a record is compiler output (the record's function). The
+// trailing labels and directives of one function fall at the end of its region
+// because the next function's record opens the next one; they carry no
+// instruction, so the control flow is unaffected.
+std::vector<TextRegion> split_regions(const std::vector<std::string>& lines) {
+    std::vector<std::size_t> starts;
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        if (trim(lines[index]).rfind(".debug_function ", 0) == 0) {
+            starts.push_back(index);
+        }
+    }
+    std::vector<TextRegion> regions;
+    if (starts.empty()) {
+        regions.push_back(TextRegion{0, lines.size(), FrameAliasInfo{}});
+        return regions;
+    }
+    if (starts.front() > 0) {
+        regions.push_back(TextRegion{0, starts.front(), FrameAliasInfo{}});
+    }
+    for (std::size_t index = 0; index < starts.size(); ++index) {
+        const std::size_t begin = starts[index];
+        const std::size_t end =
+            index + 1 < starts.size() ? starts[index + 1] : lines.size();
+        regions.push_back(TextRegion{begin, end,
+                                     collect_frame_aliases(lines, begin, end)});
+    }
+    return regions;
+}
+
+std::vector<std::string> region_lines(const std::vector<std::string>& lines,
+                                      const TextRegion& region) {
+    return std::vector<std::string>(lines.begin() +
+                                        static_cast<std::ptrdiff_t>(region.begin),
+                                    lines.begin() +
+                                        static_cast<std::ptrdiff_t>(region.end));
+}
+
+// The slot-only effects for compiler output: a pointer load or call may read
+// only the slots whose address the function formed, and a `lea` reads no
+// memory. Frame loads/stores and `fld`/`fst` keep their direct forms.
+InstructionFlow analyze_slots_with_aliases(std::string_view raw,
+                                           const std::set<int>& aliased) {
+    InstructionFlow flow;
+    const auto line = trim(without_comment(raw));
+    if (line.empty()) {
+        return flow;
+    }
+    const auto mnemonic = mnemonic_of(line);
+    const auto operands = operands_of(line);
+    const auto add_aliased_uses = [&]() {
+        for (const auto slot : aliased) {
+            flow.uses.push_back(slot);
+        }
+    };
+    if (mnemonic == "st" || mnemonic == "stb" || mnemonic == "stw") {
+        int slot = 0;
+        if (!operands.empty() && parse_frame_slot(operands[0], slot)) {
+            flow.defs.push_back(slot);
+        }
+        return flow;
+    }
+    if (mnemonic == "fst") {
+        int slot = 0;
+        if (!operands.empty() && parse_frame_slot(operands[0], slot)) {
+            flow.defs.push_back(slot);
+        }
+        return flow;
+    }
+    if (is_load(mnemonic) || mnemonic == "fld") {
+        constexpr std::size_t address_operand = 1;
+        if (operands.size() <= address_operand) {
+            add_aliased_uses();
+            return flow;
+        }
+        int slot = 0;
+        if (parse_frame_slot(operands[address_operand], slot)) {
+            flow.uses.push_back(slot);
+            return flow;
+        }
+        const auto address = trim(operands[address_operand]);
+        if (!address.empty() && address.front() == '#') {
+            return flow;
+        }
+        add_aliased_uses();
+        return flow;
+    }
+    if (mnemonic == "call") {
+        add_aliased_uses();
+        return flow;
+    }
+    if (mnemonic == "ret" || mnemonic == "halt" || mnemonic == "jmp" ||
+        mnemonic == "bra" || (mnemonic.size() > 1 && mnemonic.front() == 'b') ||
+        mnemonic == "enter" || mnemonic == "leave" || mnemonic == "nop" ||
+        mnemonic == "mov" || mnemonic == "cmp" || mnemonic == "push" ||
+        mnemonic == "pop" || is_arithmetic(mnemonic) || mnemonic == "lea" ||
+        mnemonic == "fadd" || mnemonic == "fsub" || mnemonic == "fmul" ||
+        mnemonic == "fdiv" || mnemonic == "fcmp" || mnemonic == "f2i" ||
+        mnemonic == "f2u" || mnemonic == "i2f" || mnemonic == "u2f") {
+        return flow;
+    }
+    add_aliased_uses();
+    return flow;
 }
 
 std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
@@ -511,6 +883,13 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
         }
     }
     std::vector<bool> dead(lines.size(), false);
+    const auto regions = split_regions(lines);
+    std::vector<const FrameAliasInfo*> aliases(lines.size(), nullptr);
+    for (const auto& region : regions) {
+        for (std::size_t index = region.begin; index < region.end; ++index) {
+            aliases[index] = &region.aliases;
+        }
+    }
     RecordedFrameSlots recorded;
     collect_recorded_frame_slots(lines, recorded);
     for (std::size_t index = 0; index < lines.size(); ++index) {
@@ -530,6 +909,12 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
         if (recorded.per_line[index]->count(slot) != 0) {
             continue;
         }
+        const auto* alias = aliases[index];
+        const bool compiler =
+            alias != nullptr && alias->compiler_function &&
+            !alias->conservative;
+        const bool slot_aliased =
+            compiler && alias->slots.count(slot) != 0;
         for (std::size_t next = index + 1; next < lines.size(); ++next) {
             const auto candidate = trim(without_comment(lines[next]));
             if (candidate.empty() || candidate.front() == ';' ||
@@ -541,19 +926,34 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
                 break;
             }
             const auto next_mnemonic = mnemonic_of(candidate);
-            if (next_mnemonic == "call" || next_mnemonic == "ret" ||
-                next_mnemonic == "halt" || next_mnemonic == "enter" ||
-                next_mnemonic == "leave" || next_mnemonic == "jmp" ||
-                next_mnemonic == "bra" ||
+            const auto next_operands = operands_of(candidate);
+            if (next_mnemonic == "call") {
+                // In compiler output a call observes only slots whose address
+                // escaped to a pointer. In hand-written assembly it may read
+                // any slot.
+                if (!compiler || slot_aliased) {
+                    break;
+                }
+                continue;
+            }
+            if (next_mnemonic == "ret" || next_mnemonic == "halt" ||
+                next_mnemonic == "enter" || next_mnemonic == "leave" ||
+                next_mnemonic == "jmp" || next_mnemonic == "bra" ||
                 (next_mnemonic.size() > 1 && next_mnemonic.front() == 'b')) {
                 break;
             }
-            const auto next_operands = operands_of(candidate);
-            if (next_mnemonic == "st" || next_mnemonic == "stb" ||
-                next_mnemonic == "stw") {
+            const auto is_store = next_mnemonic == "st" ||
+                                  next_mnemonic == "stb" ||
+                                  next_mnemonic == "stw" ||
+                                  next_mnemonic == "fst";
+            if (is_store) {
+                // `fst` names its FP source first, so its address is operand 1;
+                // the integer stores name the address first.
+                const std::size_t address_operand =
+                    next_mnemonic == "fst" ? 1 : 0;
                 int next_slot = 0;
-                if (!next_operands.empty() &&
-                    parse_frame_slot(next_operands[0], next_slot)) {
+                if (next_operands.size() > address_operand &&
+                    parse_frame_slot(next_operands[address_operand], next_slot)) {
                     if (next_slot == slot) {
                         dead[index] = true;
                         break;
@@ -563,7 +963,7 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
                 // A store through a pointer cannot observe the pending slot.
                 continue;
             }
-            if (is_load(next_mnemonic)) {
+            if (is_load(next_mnemonic) || next_mnemonic == "fld") {
                 int next_slot = 0;
                 if (next_operands.size() > 1 &&
                     parse_frame_slot(next_operands[1], next_slot)) {
@@ -578,7 +978,10 @@ std::string eliminate_local_dead_frame_stores(std::string_view assembly) {
                 if (!address.empty() && address.front() == '#') {
                     continue;
                 }
-                break;
+                if (!compiler || slot_aliased) {
+                    break;
+                }
+                continue;
             }
         }
     }
@@ -616,46 +1019,65 @@ std::string eliminate_dead_frame_stores(std::string_view assembly) {
     // 42 : 1` lost the 42. The CFG needs the branch targets and the register
     // effects from `analyze` together with the slot uses and defs, so combine
     // them into one analyzer.
-    const auto analyze_flow = [](std::string_view raw) {
-        InstructionFlow flow = analyze(raw);
-        const InstructionFlow slots = analyze_slots(raw);
-        flow.uses.insert(flow.uses.end(), slots.uses.begin(), slots.uses.end());
-        flow.defs.insert(flow.defs.end(), slots.defs.begin(), slots.defs.end());
-        return flow;
-    };
-    auto flow = machine::build_control_flow(lines, analyze_flow);
-    machine::compute_liveness(flow);
-
-    // A store to a slot a debug record of this function names is observable even
-    // when nothing in the emitted code reads the slot again: the debugger's
-    // Variables window reads it. Keep every such store.
+    //
+    // Compiler functions are analysed one region at a time so a pointer access
+    // only keeps the slots whose address that function formed alive. Hand-written
+    // assembly keeps the conservative `analyze_slots` view.
     RecordedFrameSlots recorded;
     collect_recorded_frame_slots(lines, recorded);
     std::vector<bool> dead(lines.size(), false);
-    for (const auto& block : flow.blocks) {
-        std::set<int> live(block.live_out.begin(), block.live_out.end());
-        for (auto position = block.instructions.size(); position-- > 0;) {
-            const auto line_index = block.instructions[position];
-            const auto line = trim(without_comment(lines[line_index]));
-            const auto mnemonic = mnemonic_of(line);
-            const auto operands = operands_of(line);
-            const bool is_store = mnemonic == "st" || mnemonic == "stb" ||
-                                  mnemonic == "stw";
-            int slot = 0;
-            if (is_store && !operands.empty() &&
-                parse_frame_slot(operands[0], slot) &&
-                live.find(slot) == live.end() &&
-                live.find(kAnyFrameSlot) == live.end() &&
-                recorded.per_line[line_index]->count(slot) == 0) {
-                dead[line_index] = true;
-                continue;
-            }
-            const auto effects = analyze_slots(line);
-            for (const auto def : effects.defs) {
-                live.erase(def);
-            }
-            for (const auto use : effects.uses) {
-                live.insert(use);
+    for (const auto& region : split_regions(lines)) {
+        if (region.begin == region.end) {
+            continue;
+        }
+        const auto sublines = region_lines(lines, region);
+        const bool compiler = region.aliases.compiler_function &&
+                              !region.aliases.conservative;
+        const auto analyze_flow = [&](std::string_view raw) {
+            InstructionFlow flow = analyze(raw);
+            const InstructionFlow slots =
+                compiler ? analyze_slots_with_aliases(raw, region.aliases.slots)
+                         : analyze_slots(raw);
+            flow.uses.insert(flow.uses.end(), slots.uses.begin(),
+                             slots.uses.end());
+            flow.defs.insert(flow.defs.end(), slots.defs.begin(),
+                             slots.defs.end());
+            return flow;
+        };
+        auto flow = machine::build_control_flow(sublines, analyze_flow);
+        if (flow.blocks.empty()) {
+            continue;
+        }
+        machine::compute_liveness(flow);
+        for (const auto& block : flow.blocks) {
+            std::set<int> live(block.live_out.begin(), block.live_out.end());
+            for (auto position = block.instructions.size(); position-- > 0;) {
+                const auto local_index = block.instructions[position];
+                const auto line_index = region.begin + local_index;
+                const auto line = trim(without_comment(sublines[local_index]));
+                const auto mnemonic = mnemonic_of(line);
+                const auto operands = operands_of(line);
+                const bool is_store = mnemonic == "st" || mnemonic == "stb" ||
+                                      mnemonic == "stw";
+                int slot = 0;
+                if (is_store && !operands.empty() &&
+                    parse_frame_slot(operands[0], slot) &&
+                    live.find(slot) == live.end() &&
+                    live.find(kAnyFrameSlot) == live.end() &&
+                    recorded.per_line[line_index]->count(slot) == 0) {
+                    dead[line_index] = true;
+                    continue;
+                }
+                const auto effects =
+                    compiler ? analyze_slots_with_aliases(
+                                   line, region.aliases.slots)
+                             : analyze_slots(line);
+                for (const auto def : effects.defs) {
+                    live.erase(def);
+                }
+                for (const auto use : effects.uses) {
+                    live.insert(use);
+                }
             }
         }
     }
@@ -688,12 +1110,6 @@ std::string forward_frame_loads_across_blocks(std::string_view assembly) {
         }
     }
 
-    auto flow = machine::build_control_flow(lines, analyze);
-    // See reuse_frame_addresses_across_blocks: a flow with no blocks is a
-    // function-free translation unit, and there is nothing to analyse.
-    if (flow.blocks.empty()) {
-        return std::string(assembly);
-    }
     using State = std::map<int, int>;
     const auto invalidate = [](State& state, int register_number) {
         for (auto entry = state.begin(); entry != state.end();) {
@@ -704,138 +1120,226 @@ std::string forward_frame_loads_across_blocks(std::string_view assembly) {
             }
         }
     };
-
-    const auto transfer = [&](const machine::TextBlock& block, State state,
-                              std::vector<bool>* dead) {
-        for (const auto line_index : block.instructions) {
-            const auto line = trim(without_comment(lines[line_index]));
-            const auto mnemonic = mnemonic_of(line);
-            const auto operands = operands_of(line);
-            if (mnemonic == "st" || mnemonic == "stb" || mnemonic == "stw") {
-                int slot = 0;
-                int value = 0;
-                if (!operands.empty() && parse_frame_slot(operands[0], slot) &&
-                    operands.size() > 1 &&
-                    parse_register_operand(operands[1], value)) {
-                    state[slot] = value;
-                } else {
-                    // A store through a pointer may alias any frame slot.
-                    state.clear();
-                }
-                continue;
+    const auto erase_aliased = [](State& state, const std::set<int>& aliased) {
+        for (auto entry = state.begin(); entry != state.end();) {
+            if (aliased.count(entry->first) != 0) {
+                entry = state.erase(entry);
+            } else {
+                ++entry;
             }
-            if (is_load(mnemonic)) {
-                int destination = 0;
-                if (operands.empty() ||
-                    !parse_register_operand(operands[0], destination)) {
+        }
+    };
+
+    std::vector<bool> dead(lines.size(), false);
+    // Compiler functions are analysed region by region so a pointer store or a
+    // call forgets only the slots whose address the function formed; hand-written
+    // assembly keeps the conservative "a pointer may alias any slot" rule. The
+    // join below is optimistic: a back edge whose exit is not computed yet is
+    // treated as "no constraint", so a loop header receives facts from its entry
+    // edge and the fixed point then shrinks them as the back edge arrives. The
+    // earlier all-predecessors-ready rule never gave a loop header an entry state
+    // at all, so loop bodies were never forwarded.
+    for (const auto& region : split_regions(lines)) {
+        if (region.begin == region.end) {
+            continue;
+        }
+        const auto sublines = region_lines(lines, region);
+        const bool compiler = region.aliases.compiler_function &&
+                              !region.aliases.conservative;
+        const auto& aliased = region.aliases.slots;
+        auto flow = machine::build_control_flow(sublines, analyze);
+        if (flow.blocks.empty()) {
+            continue;
+        }
+        const auto transfer = [&](const machine::TextBlock& block, State state,
+                                  std::vector<bool>* dead_lines) {
+            for (const auto local_index : block.instructions) {
+                const auto line_index = region.begin + local_index;
+                const auto line = trim(without_comment(sublines[local_index]));
+                const auto mnemonic = mnemonic_of(line);
+                const auto operands = operands_of(line);
+                if (mnemonic == "st" || mnemonic == "stb" ||
+                    mnemonic == "stw") {
+                    int slot = 0;
+                    int value = 0;
+                    if (!operands.empty() &&
+                        parse_frame_slot(operands[0], slot) &&
+                        operands.size() > 1 &&
+                        parse_register_operand(operands[1], value)) {
+                        state[slot] = value;
+                    } else if (compiler) {
+                        // A store through a pointer may alias only the slots
+                        // whose address this function formed.
+                        erase_aliased(state, aliased);
+                    } else {
+                        state.clear();
+                    }
+                    continue;
+                }
+                if (mnemonic == "fld" || mnemonic == "fst") {
                     state.clear();
                     continue;
                 }
-                int slot = 0;
-                if (operands.size() > 1 && parse_frame_slot(operands[1], slot)) {
-                    const auto found = state.find(slot);
-                    if (found != state.end() && found->second == destination) {
-                        if (dead != nullptr) {
-                            (*dead)[line_index] = true;
+                if (is_load(mnemonic)) {
+                    int destination = 0;
+                    if (operands.empty() ||
+                        !parse_register_operand(operands[0], destination)) {
+                        state.clear();
+                        continue;
+                    }
+                    int slot = 0;
+                    if (operands.size() > 1 &&
+                        parse_frame_slot(operands[1], slot)) {
+                        const auto found = state.find(slot);
+                        if (found != state.end() &&
+                            found->second == destination) {
+                            if (dead_lines != nullptr) {
+                                (*dead_lines)[line_index] = true;
+                            }
+                        } else {
+                            invalidate(state, destination);
+                            state[slot] = destination;
                         }
                     } else {
                         invalidate(state, destination);
-                        state[slot] = destination;
                     }
-                } else {
-                    invalidate(state, destination);
-                }
-                continue;
-            }
-            if (mnemonic == "mov") {
-                int destination = 0;
-                int source = 0;
-                if (operands.size() > 1 &&
-                    parse_register_operand(operands[0], destination) &&
-                    parse_register_operand(operands[1], source)) {
-                    invalidate(state, destination);
-                    for (auto& entry : state) {
-                        if (entry.second == source) {
-                            entry.second = destination;
-                        }
-                    }
-                } else if (!operands.empty() &&
-                           parse_register_operand(operands[0], destination)) {
-                    invalidate(state, destination);
-                }
-                continue;
-            }
-            if (mnemonic == "call" || mnemonic == "enter" ||
-                mnemonic == "leave") {
-                state.clear();
-                continue;
-            }
-            int destination = 0;
-            if (register_destination(line, destination)) {
-                invalidate(state, destination);
-                continue;
-            }
-            if (mnemonic == "ret" || mnemonic == "halt" || mnemonic == "jmp" ||
-                mnemonic == "bra" ||
-                (mnemonic.size() > 1 && mnemonic.front() == 'b') ||
-                mnemonic == "cmp" || mnemonic == "push" || mnemonic == "nop") {
-                continue;
-            }
-            state.clear();
-        }
-        return state;
-    };
-
-    std::vector<std::optional<State>> entries(flow.blocks.size());
-    std::vector<std::optional<State>> exits(flow.blocks.size());
-    entries[0] = State{};
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::size_t index = 0; index < flow.blocks.size(); ++index) {
-            State entry;
-            if (index != 0) {
-                std::optional<State> joined;
-                bool ready = true;
-                for (const auto predecessor : flow.blocks[index].predecessors) {
-                    if (!exits[predecessor]) {
-                        ready = false;
-                        break;
-                    }
-                    if (!joined) {
-                        joined = *exits[predecessor];
-                        continue;
-                    }
-                    for (auto candidate = joined->begin();
-                         candidate != joined->end();) {
-                        const auto found = exits[predecessor]->find(candidate->first);
-                        if (found == exits[predecessor]->end() ||
-                            found->second != candidate->second) {
-                            candidate = joined->erase(candidate);
-                        } else {
-                            ++candidate;
-                        }
-                    }
-                }
-                if (!ready) {
                     continue;
                 }
-                entry = joined.value_or(State{});
+                if (mnemonic == "mov") {
+                    int destination = 0;
+                    int source = 0;
+                    if (operands.size() > 1 &&
+                        parse_register_operand(operands[0], destination) &&
+                        parse_register_operand(operands[1], source)) {
+                        invalidate(state, destination);
+                        for (auto& entry : state) {
+                            if (entry.second == source) {
+                                entry.second = destination;
+                            }
+                        }
+                    } else if (!operands.empty() &&
+                               parse_register_operand(operands[0],
+                                                      destination)) {
+                        invalidate(state, destination);
+                    }
+                    continue;
+                }
+                if (mnemonic == "call") {
+                    if (compiler) {
+                        erase_aliased(state, aliased);
+                        // The callee owns the caller-saved set; a fact held in
+                        // one of those registers no longer holds after the call.
+                        for (int reg = 2; reg <= 7; ++reg) {
+                            invalidate(state, reg);
+                        }
+                    } else {
+                        state.clear();
+                    }
+                    continue;
+                }
+                if (mnemonic == "enter" || mnemonic == "leave") {
+                    state.clear();
+                    continue;
+                }
+                // Floating-point arithmetic changes no integer register or
+                // frame slot these facts name. The conservative regions keep
+                // the old "unknown instruction forgets everything" rule.
+                if (compiler &&
+                    (mnemonic == "fadd" || mnemonic == "fsub" ||
+                     mnemonic == "fmul" || mnemonic == "fdiv" ||
+                     mnemonic == "fcmp" || mnemonic == "i2f" ||
+                     mnemonic == "u2f")) {
+                    continue;
+                }
+                // A `lea` writes its destination register (handled below in
+                // compiler regions); in conservative regions it was an unknown
+                // instruction before and still clears the facts.
+                if (mnemonic == "lea" && !compiler) {
+                    state.clear();
+                    continue;
+                }
+                int destination = 0;
+                if (register_destination(line, destination)) {
+                    invalidate(state, destination);
+                    continue;
+                }
+                if (mnemonic == "ret" || mnemonic == "halt" ||
+                    mnemonic == "jmp" || mnemonic == "bra" ||
+                    (mnemonic.size() > 1 && mnemonic.front() == 'b') ||
+                    mnemonic == "cmp" || mnemonic == "push" ||
+                    mnemonic == "nop") {
+                    continue;
+                }
+                state.clear();
             }
-            const auto exit = transfer(flow.blocks[index], entry, nullptr);
-            if (!entries[index] || *entries[index] != entry || !exits[index] ||
-                *exits[index] != exit) {
-                entries[index] = entry;
-                exits[index] = exit;
-                changed = true;
+            return state;
+        };
+
+        std::vector<std::optional<State>> entries(flow.blocks.size());
+        std::vector<std::optional<State>> exits(flow.blocks.size());
+        entries[0] = State{};
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (std::size_t index = 0; index < flow.blocks.size(); ++index) {
+                State entry;
+                if (index != 0) {
+                    std::optional<State> joined;
+                    bool ready = true;
+                    for (const auto predecessor :
+                         flow.blocks[index].predecessors) {
+                        if (!exits[predecessor]) {
+                            // Compiler functions join optimistically so a loop
+                            // header can be forwarded; EH and hand-written
+                            // regions keep the old all-predecessors-ready rule.
+                            if (!compiler) {
+                                ready = false;
+                                break;
+                            }
+                            continue;
+                        }
+                        if (!joined) {
+                            joined = *exits[predecessor];
+                            continue;
+                        }
+                        for (auto candidate = joined->begin();
+                             candidate != joined->end();) {
+                            const auto found =
+                                exits[predecessor]->find(candidate->first);
+                            if (found == exits[predecessor]->end() ||
+                                found->second != candidate->second) {
+                                candidate = joined->erase(candidate);
+                            } else {
+                                ++candidate;
+                            }
+                        }
+                    }
+                    if (!compiler) {
+                        if (!ready) {
+                            continue;
+                        }
+                    } else if (!joined &&
+                               !flow.blocks[index].predecessors.empty()) {
+                        continue;
+                    }
+                    entry = joined.value_or(State{});
+                }
+                const auto exit =
+                    transfer(flow.blocks[index], entry, nullptr);
+                if (!entries[index] || *entries[index] != entry ||
+                    !exits[index] || *exits[index] != exit) {
+                    entries[index] = entry;
+                    exits[index] = exit;
+                    changed = true;
+                }
             }
         }
-    }
 
-    std::vector<bool> dead(lines.size(), false);
-    for (std::size_t index = 0; index < flow.blocks.size(); ++index) {
-        State state = entries[index].value_or(State{});
-        static_cast<void>(transfer(flow.blocks[index], std::move(state), &dead));
+        for (std::size_t index = 0; index < flow.blocks.size(); ++index) {
+            State state = entries[index].value_or(State{});
+            static_cast<void>(
+                transfer(flow.blocks[index], std::move(state), &dead));
+        }
     }
 
     std::string result;

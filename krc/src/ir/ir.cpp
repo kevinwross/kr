@@ -287,6 +287,36 @@ TypePtr TypeContext::int_type(unsigned bits, bool is_signed) {
             return i64_;
         }
     }
+    // An unsigned integer type is the same canonical type wherever it is
+    // asked for. Without the cache `int_type(16, false)` returned a fresh
+    // pointer each call, so two `unsigned i16` values failed the pointer
+    // equality the verifier and the passes use for "same type"; the verifier
+    // saw a mismatch and `eliminate_redundant_loads` refused to forward a
+    // store into a recorded local whose alloca type was another pointer.
+    if (bits == 8) {
+        if (!u8_) {
+            u8_ = primitive(TypeKind::Integer, 8, false);
+        }
+        return u8_;
+    }
+    if (bits == 16) {
+        if (!u16_) {
+            u16_ = primitive(TypeKind::Integer, 16, false);
+        }
+        return u16_;
+    }
+    if (bits == 32) {
+        if (!u32_) {
+            u32_ = primitive(TypeKind::Integer, 32, false);
+        }
+        return u32_;
+    }
+    if (bits == 64) {
+        if (!u64_) {
+            u64_ = primitive(TypeKind::Integer, 64, false);
+        }
+        return u64_;
+    }
     return primitive(TypeKind::Integer, bits, is_signed);
 }
 

@@ -103,6 +103,10 @@ private:
     TypePtr i16_ = nullptr;
     TypePtr i32_ = nullptr;
     TypePtr i64_ = nullptr;
+    TypePtr u8_ = nullptr;
+    TypePtr u16_ = nullptr;
+    TypePtr u32_ = nullptr;
+    TypePtr u64_ = nullptr;
     TypePtr f32_ = nullptr;
     TypePtr f64_ = nullptr;
     // Constructed types are cached by shape so structural equality and pointer

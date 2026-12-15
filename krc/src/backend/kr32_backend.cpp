@@ -11,6 +11,8 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -96,6 +98,203 @@ bool is_call_like(const ir::Instruction& instruction) {
            instruction.opcode == ir::Opcode::SDiv ||
            instruction.opcode == ir::Opcode::URem ||
            instruction.opcode == ir::Opcode::SRem;
+}
+
+// A value the KR32 emitter can hold in an R12-R15 home: a word integer or
+// pointer produced by an instruction. Alloca values are frame addresses, Phi
+// values are written on edges, and wide, floating and aggregate values travel
+// other paths; none of those is an allocation candidate, so the shared allocator
+// must not colour them.
+bool is_allocatable_value(const ir::Instruction& instruction) {
+    if (instruction.opcode == ir::Opcode::Phi ||
+        instruction.opcode == ir::Opcode::Alloca) {
+        return false;
+    }
+    if (!instruction.type) {
+        return false;
+    }
+    if (instruction.type->kind != ir::TypeKind::Integer &&
+        instruction.type->kind != ir::TypeKind::Pointer) {
+        return false;
+    }
+    return instruction.type->bits <= 32;
+}
+
+// Every block a terminator can reach. `switch` keeps its case targets beside the
+// default in `successors`, but reading both here costs nothing and cannot miss
+// an edge if a producer sets only one of the two.
+std::vector<const ir::BasicBlock*> branch_targets(const ir::Instruction& terminator) {
+    std::vector<const ir::BasicBlock*> targets;
+    for (const auto* successor : terminator.successors) {
+        if (successor != nullptr) {
+            targets.push_back(successor);
+        }
+    }
+    for (const auto& entry : terminator.switch_cases) {
+        if (entry.second != nullptr) {
+            targets.push_back(entry.second);
+        }
+    }
+    if (terminator.default_successor != nullptr) {
+        targets.push_back(terminator.default_successor);
+    }
+    return targets;
+}
+
+// Keeps the caller-saved allocations the shared allocator produced for values
+// that cross blocks, when no call-like instruction sits on a path from the
+// definition to a use. The shared liveness model knows nothing about calls, so
+// a value that lives in an R12-R15 home across a call would be clobbered.
+// Candidates are never phi operands (see `compute_allocation`), so the shared
+// model's omission of phi-edge uses does not affect this walk. Functions with EH
+// edges are refused whole for the same reason `allocate_callee_saved` refuses
+// them: the unwinder enters a landing pad with its own register state.
+void keep_cross_block_allocations(
+    const ir::Function& function, const RegisterAllocation& allocation,
+    const std::unordered_set<const ir::Value*>& call_like,
+    std::unordered_map<const ir::Value*, std::uint32_t>& kept) {
+    if (function.blocks.empty() || allocation.registers.empty()) {
+        return;
+    }
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (instruction && (instruction->opcode == ir::Opcode::Invoke ||
+                                instruction->opcode == ir::Opcode::LandingPad)) {
+                return;
+            }
+        }
+    }
+    const std::size_t block_count = function.blocks.size();
+    std::unordered_map<const ir::BasicBlock*, std::size_t> block_index;
+    for (std::size_t index = 0; index < block_count; ++index) {
+        if (function.blocks[index]) {
+            block_index.emplace(function.blocks[index].get(), index);
+        }
+    }
+    std::vector<std::vector<std::size_t>> successors(block_count);
+    for (std::size_t index = 0; index < block_count; ++index) {
+        const auto& block = function.blocks[index];
+        if (!block || !block->terminator()) {
+            continue;
+        }
+        for (const auto* target : branch_targets(*block->terminator())) {
+            const auto found = block_index.find(target);
+            if (found != block_index.end()) {
+                successors[index].push_back(found->second);
+            }
+        }
+    }
+    std::unordered_set<const ir::Value*> tracked;
+    for (const auto& entry : allocation.registers) {
+        tracked.insert(entry.first);
+    }
+    std::vector<std::unordered_set<const ir::Value*>> uses(block_count);
+    std::vector<std::unordered_set<const ir::Value*>> defs(block_count);
+    std::unordered_map<const ir::Value*, std::size_t> use_count;
+    for (std::size_t index = 0; index < block_count; ++index) {
+        const auto& block = function.blocks[index];
+        if (!block) {
+            continue;
+        }
+        std::unordered_set<const ir::Value*> defined_so_far;
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            for (const auto* operand : instruction->operands) {
+                if (operand != nullptr && tracked.count(operand) != 0) {
+                    ++use_count[operand];
+                    if (defined_so_far.count(operand) == 0) {
+                        uses[index].insert(operand);
+                    }
+                }
+            }
+            if (tracked.count(instruction.get()) != 0) {
+                defs[index].insert(instruction.get());
+                defined_so_far.insert(instruction.get());
+            }
+        }
+    }
+    std::vector<std::unordered_set<const ir::Value*>> live_in(block_count);
+    std::vector<std::unordered_set<const ir::Value*>> live_out(block_count);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t reverse = 0; reverse < block_count; ++reverse) {
+            const auto index = block_count - 1 - reverse;
+            std::unordered_set<const ir::Value*> outgoing;
+            for (const auto successor : successors[index]) {
+                outgoing.insert(live_in[successor].begin(), live_in[successor].end());
+            }
+            std::unordered_set<const ir::Value*> incoming = uses[index];
+            for (const auto value : outgoing) {
+                if (defs[index].count(value) == 0) {
+                    incoming.insert(value);
+                }
+            }
+            if (outgoing != live_out[index]) {
+                live_out[index] = std::move(outgoing);
+                changed = true;
+            }
+            if (incoming != live_in[index]) {
+                live_in[index] = std::move(incoming);
+                changed = true;
+            }
+        }
+    }
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            const auto found = allocation.registers.find(instruction.get());
+            if (found == allocation.registers.end() ||
+                kept.count(instruction.get()) != 0 ||
+                use_count.find(instruction.get()) == use_count.end()) {
+                continue;
+            }
+            bool crosses_call = false;
+            for (std::size_t index = 0; index < block_count && !crosses_call; ++index) {
+                const auto& candidate_block = function.blocks[index];
+                if (!candidate_block) {
+                    continue;
+                }
+                bool live = live_out[index].count(instruction.get()) != 0;
+                for (auto iterator = candidate_block->instructions.rbegin();
+                     iterator != candidate_block->instructions.rend(); ++iterator) {
+                    const auto& current = *iterator;
+                    if (!current) {
+                        continue;
+                    }
+                    const bool is_definition = current.get() == instruction.get();
+                    if (!is_definition && live && call_like.count(current.get()) != 0) {
+                        crosses_call = true;
+                        break;
+                    }
+                    if (is_definition) {
+                        live = false;
+                    } else {
+                        for (const auto* operand : current->operands) {
+                            if (operand == instruction.get()) {
+                                live = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (crosses_call) {
+                continue;
+            }
+            kept.emplace(instruction.get(), found->second);
+        }
+    }
 }
 
 std::string wide_helper_name(ir::Opcode opcode) {
@@ -600,24 +799,52 @@ std::string Kr32Backend::escape_string(const std::vector<std::uint8_t>& bytes) c
 std::unordered_map<const ir::Instruction*, const ir::Instruction*>
 Kr32Backend::parameter_alloca_aliases(const ir::Function& function) const {
     std::unordered_map<const ir::Instruction*, const ir::Instruction*> aliases;
-    // The promotion that removes these allocas at `-O2`/`-Os` would delete the
-    // recorded variable's debug home; `-O1` keeps the home and aliases the object
-    // onto it instead, so the transform belongs to the level that lacks the pass.
-    if (level_ != OptimizationLevel::O1 || function.parameters.empty() ||
+    // The IR promotion at `-O2`/`-Os` would delete the recorded variable's debug
+    // home, while a parameter's `V` record already names its ABI home. The alias
+    // is therefore a lowering for every optimised level: the object and its
+    // pointer word disappear, the copy store is already written by the prologue,
+    // and every load or store through the alloca addresses the ABI home. `-O0`
+    // stays frame-per-value.
+    if (!optimizes(level_) || function.parameters.empty() ||
         (function.type != nullptr && function.type->variadic) ||
         function.blocks.empty()) {
         return aliases;
     }
     std::unordered_set<const ir::Value*> parameters;
     for (const auto& parameter : function.parameters) {
-        if (parameter != nullptr) {
+        if (parameter != nullptr && parameter->type != nullptr &&
+            (parameter->type->kind == ir::TypeKind::Integer ||
+             parameter->type->kind == ir::TypeKind::Pointer) &&
+            !is_wide(parameter->type)) {
             parameters.insert(parameter.get());
         }
     }
-    // A candidate has exactly one use, so count every operand and phi edge of
-    // every alloca: a load, an address escape or a second store all refuse it.
-    std::unordered_map<const ir::Value*, std::size_t> uses;
-    std::unordered_map<const ir::Instruction*, const ir::Instruction*> stores;
+    if (parameters.empty()) {
+        return aliases;
+    }
+    const ir::BasicBlock* entry = function.blocks.front().get();
+    // A block that is itself a branch target can run more than once; the
+    // first-access ordering below assumes the entry block runs once.
+    for (const auto& block : function.blocks) {
+        if (!block || !block->terminator()) {
+            continue;
+        }
+        for (const auto* target : branch_targets(*block->terminator())) {
+            if (target == entry) {
+                return aliases;
+            }
+        }
+    }
+    std::unordered_map<const ir::Instruction*, std::size_t> entry_position;
+    for (std::size_t index = 0; index < entry->instructions.size(); ++index) {
+        entry_position.emplace(entry->instructions[index].get(), index);
+    }
+    struct Access {
+        const ir::Instruction* instruction = nullptr;
+        bool store = false;
+    };
+    std::unordered_map<const ir::Instruction*, std::vector<Access>> accesses;
+    std::unordered_set<const ir::Instruction*> escaped;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction == nullptr) {
@@ -629,66 +856,159 @@ Kr32Backend::parameter_alloca_aliases(const ir::Function& function) const {
                 if (alloca == nullptr || alloca->opcode != ir::Opcode::Alloca) {
                     continue;
                 }
-                ++uses[alloca];
-                if (instruction->opcode == ir::Opcode::Store && index == 1) {
-                    stores.emplace(alloca, instruction.get());
+                const bool load = instruction->opcode == ir::Opcode::Load && index == 0 &&
+                                  instruction->operands[0] == alloca;
+                const bool store = instruction->opcode == ir::Opcode::Store && index == 1 &&
+                                   instruction->operands[1] == alloca;
+                if ((!load && !store) || instruction->is_volatile) {
+                    escaped.insert(alloca);
+                    continue;
                 }
+                accesses[alloca].push_back({instruction.get(), store});
             }
             for (const auto& incoming : instruction->incoming) {
-                const auto* alloca =
-                    dynamic_cast<const ir::Instruction*>(incoming.first);
+                const auto* alloca = dynamic_cast<const ir::Instruction*>(incoming.first);
                 if (alloca != nullptr && alloca->opcode == ir::Opcode::Alloca) {
-                    ++uses[alloca];
+                    escaped.insert(alloca);
                 }
             }
         }
     }
-    const ir::BasicBlock* entry = function.blocks.front().get();
     std::unordered_map<const ir::Value*, std::size_t> claimed;
-    for (const auto& block : function.blocks) {
-        for (const auto& instruction : block->instructions) {
-            if (instruction == nullptr || instruction->opcode != ir::Opcode::Alloca ||
-                instruction->allocated_type == nullptr || instruction->is_volatile) {
-                continue;
-            }
-            if (uses[instruction.get()] != 1 || block.get() != entry) {
-                continue;
-            }
-            const auto store = stores.find(instruction.get());
-            if (store == stores.end() || store->second == nullptr ||
-                store->second->operands.size() < 2 || store->second->is_volatile) {
-                continue;
-            }
-            const ir::Value* source = store->second->operands[0];
-            if (source == nullptr || source->kind != ir::ValueKind::Parameter ||
-                parameters.count(source) == 0 || source->type == nullptr) {
-                continue;
-            }
-            // The object is the parameter's own storage: IRGen names it
-            // `<parameter>.addr`, allocates the parameter's type, and the debug
-            // record for that name is the parameter's `V` record, which already
-            // points at the ABI home. A narrower object fits inside the four-byte
-            // home; a wider one, a float (whose slot is read differently) or an
-            // aggregate is refused.
-            if (instruction->name != source->name + ".addr" ||
-                !ir::same_type(instruction->allocated_type, source->type)) {
-                continue;
-            }
-            if (source->type->kind != ir::TypeKind::Integer &&
-                source->type->kind != ir::TypeKind::Pointer) {
-                continue;
-            }
-            if (is_wide(source->type)) {
-                continue;
-            }
-            std::string size_error;
-            const auto size = size_of(source->type, size_error);
-            if (!size_error.empty() || size > 4) {
-                continue;
-            }
-            ++claimed[source];
-            aliases.emplace(instruction.get(), store->second);
+    for (const auto& instruction : entry->instructions) {
+        if (instruction == nullptr || instruction->opcode != ir::Opcode::Alloca ||
+            instruction->allocated_type == nullptr || instruction->is_volatile ||
+            escaped.count(instruction.get()) != 0) {
+            continue;
         }
+        const auto access_it = accesses.find(instruction.get());
+        if (access_it == accesses.end() || access_it->second.empty()) {
+            continue;
+        }
+        const ir::Value* source = nullptr;
+        for (const auto& parameter : function.parameters) {
+            if (parameter != nullptr && parameters.count(parameter.get()) != 0 &&
+                instruction->name == parameter->name + ".addr") {
+                source = parameter.get();
+                break;
+            }
+        }
+        // The object is the parameter's own storage: IRGen names it
+        // `<parameter>.addr`, allocates the parameter's type, and the debug
+        // record for that name is the parameter's `V` record, which already
+        // points at the ABI home. A narrower object fits inside the four-byte
+        // home; a wider one, a float (whose slot is read differently) or an
+        // aggregate is refused.
+        if (source == nullptr ||
+            !ir::same_type(instruction->allocated_type, source->type)) {
+            continue;
+        }
+        std::string size_error;
+        const auto size = size_of(source->type, size_error);
+        if (!size_error.empty() || size > 4) {
+            continue;
+        }
+        // The first access to the object must be the copy store of the
+        // parameter. A load before it would read the parameter home where the
+        // separate object was uninitialised; an earlier store would make the
+        // parameter home hold something the parameter never had.
+        std::vector<const ir::Instruction*> entry_accesses;
+        for (const auto& access : access_it->second) {
+            if (access.instruction->parent == entry) {
+                entry_accesses.push_back(access.instruction);
+            }
+        }
+        std::sort(entry_accesses.begin(), entry_accesses.end(),
+                  [&](const ir::Instruction* left, const ir::Instruction* right) {
+                      return entry_position.at(left) < entry_position.at(right);
+                  });
+        if (entry_accesses.empty()) {
+            continue;
+        }
+        const ir::Instruction* copy_store = entry_accesses.front();
+        if (copy_store->opcode != ir::Opcode::Store || copy_store->operands.size() < 2 ||
+            copy_store->operands[0] != source ||
+            copy_store->operands[1] != instruction.get()) {
+            continue;
+        }
+        // Any later store of a different value overwrites the same word the
+        // parameter's SSA home reads. It is safe only when every use of the
+        // parameter value precedes the first such store and none is in another
+        // block; otherwise the alias would change what the parameter reads.
+        bool has_other_store = false;
+        std::size_t first_other_store = std::numeric_limits<std::size_t>::max();
+        for (const auto& access : access_it->second) {
+            if (!access.store || access.instruction == copy_store) {
+                continue;
+            }
+            const ir::Value* stored = access.instruction->operands.empty()
+                                          ? nullptr
+                                          : access.instruction->operands[0];
+            if (stored == source) {
+                continue;
+            }
+            has_other_store = true;
+            if (access.instruction->parent == entry) {
+                const auto position = entry_position.find(access.instruction);
+                if (position != entry_position.end()) {
+                    first_other_store = std::min(first_other_store, position->second);
+                }
+            }
+        }
+        if (has_other_store) {
+            bool uses_ok = true;
+            for (const auto& block : function.blocks) {
+                if (block.get() == entry) {
+                    continue;
+                }
+                for (const auto& other : block->instructions) {
+                    if (other == nullptr) {
+                        continue;
+                    }
+                    for (const auto* operand : other->operands) {
+                        if (operand == source) {
+                            uses_ok = false;
+                        }
+                    }
+                    for (const auto& incoming : other->incoming) {
+                        if (incoming.first == source) {
+                            uses_ok = false;
+                        }
+                    }
+                }
+            }
+            if (uses_ok && first_other_store != std::numeric_limits<std::size_t>::max()) {
+                for (const auto& other : entry->instructions) {
+                    if (other == nullptr || other.get() == copy_store) {
+                        continue;
+                    }
+                    bool uses_source = false;
+                    for (const auto* operand : other->operands) {
+                        if (operand == source) {
+                            uses_source = true;
+                        }
+                    }
+                    for (const auto& incoming : other->incoming) {
+                        if (incoming.first == source) {
+                            uses_source = true;
+                        }
+                    }
+                    if (!uses_source) {
+                        continue;
+                    }
+                    const auto position = entry_position.find(other.get());
+                    if (position != entry_position.end() &&
+                        position->second >= first_other_store) {
+                        uses_ok = false;
+                    }
+                }
+            }
+            if (!uses_ok) {
+                continue;
+            }
+        }
+        ++claimed[source];
+        aliases.emplace(instruction.get(), copy_store);
     }
     // Two allocas for one parameter would alias one home twice: refuse both
     // rather than pick which one owns it.
@@ -779,11 +1099,11 @@ Kr32Backend::FrameLayout Kr32Backend::layout_function(const ir::Function& functi
         offset += static_cast<std::uint32_t>(std::max<std::uint64_t>(4, size_of(parameter->type, error)));
     }
 
-    // `-O1`: a store-only parameter alloca aliases the parameter's ABI home. The
-    // decision is taken after the home is placed and before any alloca reserves,
-    // and it removes both words the duplicate home used: the object and the
-    // alloca's own pointer slot, which nothing reads once its single store is
-    // suppressed.
+    // At every optimised level a parameter alloca whose only writes are the
+    // parameter's own copy store aliases the parameter's ABI home. The decision
+    // is taken after the home is placed and before any alloca reserves, and it
+    // removes both words the duplicate home used: the object and the alloca's
+    // own pointer slot, which nothing reads once its copy store is suppressed.
     for (const auto& [alloca, store] : parameter_alloca_aliases(function)) {
         const auto home = layout.slots.find(store->operands[0]);
         if (home == layout.slots.end()) {
@@ -2672,20 +2992,60 @@ void Kr32Backend::compute_allocation(const ir::Function& function) const {
     if (!optimizes(level_)) {
         return;
     }
-    // R0-R2 carry expression results and arguments, R4/R5 aggregates and returns,
-    // R7 is the frame pointer, and R8-R11 are callee-saved (R11 is the thread
-    // pointer). The filter keeps a value only inside one block with no call
-    // between its definition and last use, so the register never has to survive a
-    // call; R12-R15 are the caller-saved scratch registers the emitter never
-    // writes itself. Allocating only those avoids a save/restore prologue and
-    // leaves the callee-saved set and the thread pointer untouched.
+    // R0-R6 carry expression results, arguments, aggregates and returns; R7 is
+    // the frame pointer; R8-R10 are callee-saved homes and R11 is the thread
+    // pointer; R12-R15 are the caller-saved scratch registers the emitter never
+    // writes itself. A value in R12-R15 costs no prologue save/restore, so the
+    // caller-saved pool is tried first: `keep_local_allocations` accepts a value
+    // whose whole life is one block with no call, `keep_cross_block_allocations`
+    // accepts one that crosses blocks when no call-like instruction lies on a
+    // path from its definition to a use. A value that does cross a call is left
+    // to `allocate_callee_saved`, which gives it R8-R10 and pays the
+    // save/restore; `allocate_loop_local` pins a recorded loop counter the same
+    // way. No value is ever placed in R7 or R11.
     std::vector<std::uint32_t> allowed;
     for (std::uint32_t index = 12; index <= 15; ++index) {
         allowed.push_back(index);
     }
+    // KR32 colours only values it can actually keep. Everything else the shared
+    // allocator would track -- allocas, parameters, phi definitions, wide and
+    // floating or aggregate values -- is excluded so it neither consumes an
+    // R12-R15 colour nor forces an eligible value to spill. Values used as phi
+    // incoming operands are excluded too: the shared liveness model does not
+    // follow phi edges, so an allocated value whose only use is on an edge could
+    // share its colour with a value live at that edge.
+    std::unordered_set<const ir::Value*> phi_incoming;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction) {
+                continue;
+            }
+            for (const auto& incoming : instruction->incoming) {
+                if (incoming.first != nullptr) {
+                    phi_incoming.insert(incoming.first);
+                }
+            }
+        }
+    }
+    std::unordered_set<const ir::Value*> eligible;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction || !is_allocatable_value(*instruction) ||
+                phi_incoming.count(instruction.get()) != 0) {
+                continue;
+            }
+            eligible.insert(instruction.get());
+        }
+    }
     RegisterAllocation allocation;
     std::string error;
-    if (!allocate_registers(function, allowed, allocation, error)) {
+    if (!allocate_registers(function, allowed, allocation, error, &eligible)) {
         return;
     }
     // A wide integer division or remainder is not an IR call, but it lowers to
@@ -2703,6 +3063,7 @@ void Kr32Backend::compute_allocation(const ir::Function& function) const {
         }
     }
     keep_local_allocations(function, allocation, call_like, allocated_registers_);
+    keep_cross_block_allocations(function, allocation, call_like, allocated_registers_);
     coalesce_call_arguments(function);
     allocate_callee_saved(function);
     allocate_loop_local(function);

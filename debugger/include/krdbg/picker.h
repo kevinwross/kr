@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "krdbg/file_filters.h"
+
 // The POSIX picker *command* layer, split out of the SDL2 window implementation
 // so the boundary behaviour is testable without a display: which commands the
 // host runs, exactly how one user-supplied directory is quoted, and what a
@@ -61,6 +63,69 @@ namespace krdbg::platform {
     }
     zenity += " 2>/dev/null";
     kdialog += " 2>/dev/null";
+    return {std::move(zenity), std::move(kdialog)};
+}
+
+// The `zenity --file-selection` filter arguments for the LOAD picker, one
+// `--file-filter='Label | pattern pattern'` per row in load_file_filters()
+// order. The first row is therefore zenity's default.
+[[nodiscard]] inline std::string zenity_file_filter_arguments(
+    std::string_view target) {
+    std::string arguments;
+    for (const FileFilter& filter : load_file_filters(target)) {
+        arguments += " --file-filter='";
+        arguments += filter.label;
+        arguments += " | ";
+        bool first = true;
+        for (const std::string& pattern : filter.patterns) {
+            if (!first) {
+                arguments.push_back(' ');
+            }
+            first = false;
+            arguments += pattern;
+        }
+        arguments += "'";
+    }
+    return arguments;
+}
+
+// `kdialog --getopenfilename`'s single filter argument:
+// "Label (pattern pattern)|Label2 (...)". kdialog uses the first row as its
+// default, the target-aware images-and-sources row that Win32 and zenity also
+// open on.
+[[nodiscard]] inline std::string kdialog_file_filter_argument(
+    std::string_view target) {
+    std::string argument;
+    for (const FileFilter& filter : load_file_filters(target)) {
+        if (!argument.empty()) {
+            argument.push_back('|');
+        }
+        argument += filter.label;
+        argument += " (";
+        bool first = true;
+        for (const std::string& pattern : filter.patterns) {
+            if (!first) {
+                argument.push_back(' ');
+            }
+            first = false;
+            argument += pattern;
+        }
+        argument += ")";
+    }
+    return argument;
+}
+
+// The two commands LOAD runs on Linux, in order: zenity, then the kdialog
+// fallback. Only fixed literals (and a target id validated into the filter
+// list) reach these strings; the kdialog filter argument is one shell-quoted
+// word, so a label or pattern could never split into flags.
+[[nodiscard]] inline std::vector<std::string> file_picker_commands(
+    std::string_view target) {
+    std::string zenity = "zenity --file-selection" +
+                         zenity_file_filter_arguments(target) + " 2>/dev/null";
+    std::string kdialog = "kdialog --getopenfilename . " +
+                          shell_quote(kdialog_file_filter_argument(target)) +
+                          " 2>/dev/null";
     return {std::move(zenity), std::move(kdialog)};
 }
 

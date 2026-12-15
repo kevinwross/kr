@@ -68,6 +68,16 @@ The empirical evidence in §6 was produced with the installed KRCompiler package
 `.debug_line` bridge (uncommitted working-tree change) but do not touch the promotion
 or `V`-record paths relied on here. §6 states this caveat where it matters.
 
+> **Update 2026-12-15.** KR32 now keeps cross-block expression values in
+> R12–R15 when CFG liveness proves no call/EH clobber, coalesces a parameter's
+> `<name>.addr` alloca onto its ABI home at every optimised level (the parameter
+> `V` record still names that home), and excludes allocas, parameters, phis,
+> wide and floating values from register coloring. KR232 coalesces loaded or
+> rewritten parameter allocas onto their ABI homes as well. Named source locals
+> still keep their frame homes; register-location `.kdbg_loc` records remain the
+> prerequisite for promoting them. The historical file paths and line numbers
+> below describe the earlier wiring and are retained as the design record.
+
 ---
 
 ## 1. KR32's mechanism, end to end

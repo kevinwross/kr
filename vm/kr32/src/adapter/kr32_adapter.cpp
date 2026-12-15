@@ -323,25 +323,25 @@ public:
             return true;
         }
         if (group == "core") {
+            // pc, sp, ticks, tsp, mctl, ptbr, far -- the CORE register order.
             switch (index) {
             case 0: value = ScalarValue{machine_.pc(), 32}; return true;
             case 1: value = ScalarValue{machine_.sp(), 32}; return true;
-            case 2: value = ScalarValue{machine_.reg(7), 32}; return true;
-            case 3: value = ScalarValue{machine_.ticks(), 64}; return true;
-            case 4: value = ScalarValue{machine_.tsp(), 32}; return true;
-            case 5: {
+            case 2: value = ScalarValue{machine_.ticks(), 64}; return true;
+            case 3: value = ScalarValue{machine_.tsp(), 32}; return true;
+            case 4: {
                 std::uint32_t control = 0;
                 if (!machine_.read_control_register(10, control)) return false;
                 value = ScalarValue{control, 32};
                 return true;
             }
-            case 6: {
+            case 5: {
                 std::uint32_t control = 0;
                 if (!machine_.read_control_register(8, control)) return false;
                 value = ScalarValue{control, 32};
                 return true;
             }
-            case 7: {
+            case 6: {
                 std::uint32_t control = 0;
                 if (!machine_.read_control_register(9, control)) return false;
                 value = ScalarValue{control, 32};
@@ -390,14 +390,15 @@ public:
             return true;
         }
         if (group == "core") {
+            // pc, sp, ticks, tsp, mctl, ptbr, far -- the CORE register order;
+            // ticks is read-only and has no write case.
             switch (index) {
             case 0: machine_.set_pc(static_cast<std::uint32_t>(value.bits)); return true;
             case 1: machine_.set_sp(static_cast<std::uint32_t>(value.bits)); return true;
-            case 2: machine_.set_reg(7, static_cast<std::uint32_t>(value.bits)); return true;
-            case 4: machine_.set_tsp(static_cast<std::uint32_t>(value.bits)); return true;
-            case 5: return machine_.write_control_register(10, static_cast<std::uint32_t>(value.bits));
-            case 6: return machine_.write_control_register(8, static_cast<std::uint32_t>(value.bits));
-            case 7: return machine_.write_control_register(9, static_cast<std::uint32_t>(value.bits));
+            case 3: machine_.set_tsp(static_cast<std::uint32_t>(value.bits)); return true;
+            case 4: return machine_.write_control_register(10, static_cast<std::uint32_t>(value.bits));
+            case 5: return machine_.write_control_register(8, static_cast<std::uint32_t>(value.bits));
+            case 6: return machine_.write_control_register(9, static_cast<std::uint32_t>(value.bits));
             default: return false;
             }
         }
@@ -910,12 +911,19 @@ private:
             definition.bits = 32;
             definition.format = ValueFormat::Hex;
             if (index == 7) {
+                // R7 is the frame pointer. Show it as FP like kr216/kr232; the
+                // id stays "r7" so the architectural register name and its
+                // GPR index remain addressable (debugger expressions, DAP).
                 definition.role = RegisterRole::Fp;
+                definition.label = "FP";
             }
             gpr.registers.push_back(std::move(definition));
         }
         layout_.groups.push_back(std::move(gpr));
 
+        // CORE holds PC, SP and the machine state. The frame pointer is not
+        // repeated here: it is R7 in REGISTERS, already marked with the Fp
+        // role, and a second FP row would expose one register twice.
         RegisterGroup core;
         core.id = "core";
         core.title = "CORE";
@@ -924,7 +932,6 @@ private:
         core.registers = {
             RegisterDef{"pc", "PC", 32, ValueFormat::Hex, RegisterRole::Pc, true},
             RegisterDef{"sp", "SP", 32, ValueFormat::Hex, RegisterRole::Sp, true},
-            RegisterDef{"fp", "FP", 32, ValueFormat::Hex, RegisterRole::Fp, true},
             RegisterDef{"ticks", "TICKS", 64, ValueFormat::Unsigned,
                         RegisterRole::Other, false},
             RegisterDef{"tsp", "TSP", 32, ValueFormat::Hex, RegisterRole::Other, true},

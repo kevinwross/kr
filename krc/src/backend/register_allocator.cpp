@@ -30,7 +30,8 @@ bool is_tracked_value(const ir::Value* value) {
 
 bool allocate_registers(const ir::Function& function,
                         const std::vector<std::uint32_t>& allowed_registers,
-                        RegisterAllocation& allocation, std::string& error) {
+                        RegisterAllocation& allocation, std::string& error,
+                        const std::unordered_set<const ir::Value*>* eligible) {
     allocation = RegisterAllocation{};
     if (allowed_registers.empty()) {
         error = "register allocation requires at least one register";
@@ -44,7 +45,8 @@ bool allocate_registers(const ir::Function& function,
     std::vector<const ir::Value*> values;
     std::unordered_map<const ir::Value*, std::size_t> ids;
     const auto intern = [&](const ir::Value* value) -> std::size_t {
-        if (!is_tracked_value(value)) {
+        if (!is_tracked_value(value) ||
+            (eligible != nullptr && eligible->count(value) == 0)) {
             return static_cast<std::size_t>(-1);
         }
         const auto found = ids.find(value);
@@ -83,10 +85,10 @@ bool allocate_registers(const ir::Function& function,
                     uses[index].insert(operand_id);
                 }
             }
-            if (is_tracked_value(instruction.get())) {
-                const auto defined = ids.at(instruction.get());
-                defs[index].insert(defined);
-                defined_so_far.insert(defined);
+            const auto defined_it = ids.find(instruction.get());
+            if (defined_it != ids.end()) {
+                defs[index].insert(defined_it->second);
+                defined_so_far.insert(defined_it->second);
             }
         }
     }
@@ -144,8 +146,9 @@ bool allocate_registers(const ir::Function& function,
              ++iterator) {
             const auto& instruction = *iterator;
             live_after.emplace(instruction.get(), live);
-            if (is_tracked_value(instruction.get())) {
-                live.erase(ids.at(instruction.get()));
+            const auto defined_it = ids.find(instruction.get());
+            if (defined_it != ids.end()) {
+                live.erase(defined_it->second);
             }
             for (const auto& operand : instruction->operands) {
                 const auto operand_id = intern(operand);
@@ -158,10 +161,11 @@ bool allocate_registers(const ir::Function& function,
 
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
-            if (!is_tracked_value(instruction.get())) {
+            const auto defined_it = ids.find(instruction.get());
+            if (defined_it == ids.end()) {
                 continue;
             }
-            const auto defined = ids.at(instruction.get());
+            const auto defined = defined_it->second;
             const auto found = live_after.find(instruction.get());
             if (found == live_after.end()) {
                 continue;

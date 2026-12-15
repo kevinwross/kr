@@ -1,3 +1,4 @@
+#include "krdbg/file_filters.h"
 #include "krdbg/window.h"
 
 #ifndef NOMINMAX
@@ -802,6 +803,24 @@ std::wstring wide(const std::string& text) {
     return converted;
 }
 
+// Converts an explicit byte span rather than a C string, so the embedded NUL
+// separators in a Win32 filter list survive the conversion.
+std::wstring wide_exact(std::string_view text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int length =
+        MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                            static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) {
+        return {};
+    }
+    std::wstring converted(static_cast<std::size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        converted.data(), length);
+    return converted;
+}
+
 std::string narrow(const wchar_t* text) {
     if (text == nullptr || text[0] == L'\0') {
         return {};
@@ -822,31 +841,17 @@ std::string narrow(const wchar_t* text) {
 
 bool open_file_dialog(std::string& path, std::string_view initial_directory,
                       std::string_view target) {
-    // The picker the LOAD button needs. The first filter is the active model's
-    // image type, so a kr216 session starts on *.kr216; source and assembly
-    // filters follow, and All files remains available for anything else.
-    std::wstring filters;
-    const auto add_filter = [&filters](const std::wstring& label,
-                                       const std::wstring& pattern) {
-        filters += label;
-        filters.push_back(L'\0');
-        filters += pattern;
-        filters.push_back(L'\0');
-    };
-    const std::wstring machine_all =
-        L"*.kr32;*.kr216;*.kr232;*.bin";
-    if (target == "kr32" || target == "kr216" || target == "kr232") {
-        add_filter(wide(std::string(target)) + L" images",
-                   L"*." + wide(std::string(target)));
-    } else {
-        add_filter(L"Machine images", machine_all);
+    // The picker the LOAD button needs. The first filter accepts the active
+    // model's image type plus C/C++/assembly sources, so either a source or a
+    // built image is selectable without switching filters; image-only,
+    // source-only, project, all-machine-image and all-files filters follow.
+    // krdbg/file_filters.h owns the list so Windows, zenity and kdialog offer
+    // the same rows in the same order.
+    const std::wstring filters =
+        wide_exact(windows_file_filter_string(target));
+    if (filters.empty()) {
+        return false;
     }
-    add_filter(L"Source and assembly files",
-               L"*.c;*.cc;*.cpp;*.cxx;*.s");
-    add_filter(L"Project files", L"*.krproj");
-    add_filter(L"All machine images", machine_all);
-    add_filter(L"All files", L"*.*");
-    filters.push_back(L'\0');
 
     wchar_t buffer[4096] = {};
     OPENFILENAMEW dialog = {};

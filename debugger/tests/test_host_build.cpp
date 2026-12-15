@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -582,3 +583,68 @@ KRDBG_TEST(host_build_chain_kr232_far_packages_required_for_full_fallback) {
     std::filesystem::remove_all(temp_root, code);
 }
 #endif
+
+// Every source extension the LOAD picker offers must build for every VM: a raw
+// `.s` program is the case that needs the build target named to krld, which
+// otherwise assembles `.s` input as kr32.
+KRDBG_TEST(host_build_chain_builds_every_source_extension_for_every_vm) {
+    const std::string prefix = env_value("KRDBG_KRC_PREFIX");
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    CHECK(krdbg::host::discover_toolchain(prefix, paths, error));
+    krdbg::host::BuildChain chain(paths);
+    const std::string root = source_root().string();
+    const auto stamp =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path work =
+        std::filesystem::path("build") / "m5-host" /
+        ("load-extensions-" + std::to_string(stamp));
+    std::filesystem::create_directories(work);
+    const auto write = [&work](const std::filesystem::path& file,
+                               const std::string& text) {
+        std::ofstream output(work / file, std::ios::binary);
+        output << text;
+        CHECK(output.good());
+    };
+
+    struct Probe {
+        const char* target;
+        const char* extension;
+        const char* text;
+    };
+    const Probe probes[] = {
+        {"kr32", ".c", "int main(void) { return 3; }\n"},
+        {"kr32", ".cpp", "int main() { return 3; }\n"},
+        {"kr32", ".s", ".text\n.global main\nmain:\n MOV R0, #7\n RET\n"},
+        {"kr216", ".c", "int main(void) { return 3; }\n"},
+        {"kr216", ".cpp", "int main() { return 3; }\n"},
+        {"kr216", ".s", ".text\n.global main\nmain:\n ld r2, #7\n ret\n"},
+        {"kr232", ".c", "int main(void) { return 3; }\n"},
+        {"kr232", ".cpp", "int main() { return 3; }\n"},
+        {"kr232", ".s", ".text\n.globl main\nmain:\n ld r2, #7\n ret\n"},
+    };
+    for (const Probe& probe : probes) {
+        const std::string language = std::string(probe.extension).substr(1);
+        const std::string stem =
+            "load-" + std::to_string(stamp) + "-" + probe.target + "-" + language;
+        const std::filesystem::path source =
+            work / (stem + probe.extension);
+        write(source.filename(), probe.text);
+        const krdbg::host::BuildResult built =
+            chain.build(source, build_options(probe.target, root));
+        CHECK(built.ok);
+        if (!built.ok) {
+            std::fprintf(stderr, "build %s %s: %s\n", probe.target,
+                         probe.extension, built.error.c_str());
+            continue;
+        }
+        CHECK(std::filesystem::exists(built.image));
+        CHECK_EQ(built.image.extension().string(),
+                 "." + std::string(probe.target));
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(work, ignored);
+}

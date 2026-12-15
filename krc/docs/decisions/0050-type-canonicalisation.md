@@ -71,3 +71,15 @@ verifier message above cost a round to diagnose.
   in any inner loop, and the maps are small.
 - Determinism: lookups only, no iteration over the caches, so output order is unchanged.
 - No change to the object format, the symbol format, the ABI or the instruction set.
+
+## Amendment 2026-12-15 — unsigned integer types
+
+The original cache covered `void`, `bool`, the signed integers and the floats, but
+`int_type(bits, false)` still constructed a fresh `Type` on every call. Two
+`unsigned i16` values therefore had different addresses: the verifier and the
+passes compare `TypePtr`s, and `eliminate_redundant_loads` refused to forward a
+store of an `and i16` result into a recorded local whose alloca was another
+`unsigned i16` instance. `TypeContext::int_type` now caches `u8`, `u16`, `u32`
+and `u64` alongside the signed types, so unsigned integer types are canonical for
+the same reason as the constructed types above. No object, debug or ABI format
+changes; deterministic lookup order is unchanged.

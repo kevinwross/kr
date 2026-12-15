@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 
 #include "backend/peephole.h"
@@ -55,5 +56,12 @@ private:
     mutable std::string debug_directives_;
     mutable std::unordered_set<std::string> debug_types_;
 };
+
+// The argument-move peephole that folds `mov rT, r6` (T in R2-R5) into its
+// producer. It refuses the fold unless R6 is dead after the move: a later store
+// or copy may still name R6, and moving the producer into R2-R5 would then leave
+// R6 holding a stale value. Exposed beside the kr232_cfg text passes so the
+// liveness guard can be tested directly.
+[[nodiscard]] std::string coalesce_argument_moves(std::string_view assembly);
 
 }  // namespace krc::backend

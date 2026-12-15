@@ -794,32 +794,21 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
         return g_active_window != nullptr &&
                g_active_window->pick_path(path, initial_directory, false);
     }
-    // LOAD's picker on Linux. The commands are fixed literals: no user data
-    // reaches the shell, and each picker runs only if the previous one produced
-    // no path. A cancelled dialog and a missing program are the same answer,
-    // "the user chose nothing", so the caller keeps the current image. The
-    // picker tools have no portable initial-directory argument, so it is not
-    // forwarded here (the demo still opens at the project root on Win32).
+    // LOAD's picker on Linux. The commands are fixed literals (see
+    // file_picker_commands()): no user data reaches the shell, and each picker
+    // runs only if the previous one produced no path. A cancelled dialog and a
+    // missing program are the same answer, "the user chose nothing", so the
+    // caller keeps the current image. Both tools open on the target-aware
+    // images-and-sources row; the picker tools have no portable
+    // initial-directory argument, so it is not forwarded here (the demo still
+    // opens at the project root on Win32).
     (void)initial_directory;
-    std::string target_filter;
-    if (target == "kr32" || target == "kr216" || target == "kr232") {
-        target_filter = " --file-filter='" + std::string(target) +
-                        " images | *." + std::string(target) + "'";
+    for (const std::string& command : file_picker_commands(target)) {
+        if (run_picker(command.c_str(), path)) {
+            return true;
+        }
     }
-    const std::string source_filter =
-        " --file-filter='Source and assembly files | *.c *.cc *.cpp *.cxx *.s'";
-    const std::string project_filter =
-        " --file-filter='Project files | *.krproj'";
-    const std::string machine_filter =
-        " --file-filter='All machine images | *.kr32 *.kr216 *.kr232 *.bin'";
-    const std::string all_filter = " --file-filter='All files | *'";
-    const std::string zenity = "zenity --file-selection" + target_filter +
-                               source_filter + project_filter + machine_filter +
-                               all_filter + " 2>/dev/null";
-    const std::string kdialog =
-        "kdialog --getopenfilename . 'Project files (*.krproj)|Source and "
-        "assembly files (*.c *.cc *.cpp *.cxx *.s)|All files (*)' 2>/dev/null";
-    return run_picker(zenity.c_str(), path) || run_picker(kdialog.c_str(), path);
+    return false;
 }
 
 bool open_folder_dialog(std::string& path, std::string_view initial_directory) {

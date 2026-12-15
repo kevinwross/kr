@@ -741,17 +741,20 @@ TEST_CASE("KR232 refuses R5 across an aggregate store") {
         if (colour == proposed.end()) {
             continue;
         }
-        const std::string r5_definition = std::string(mnemonic) + " r5, r3";
+        // The second operand may be a constant register directly (R1 for the
+        // +1 of `first`) or the R3 scratch, so only the definition's destination
+        // is asserted here.
+        const std::string r5_definition = std::string(mnemonic) + " r5, ";
         if (colour->second == 5) {
             proposed_r5 = true;
             CHECK(before_copy.find(r5_definition) == std::string::npos);
         }
         if (colour->second == 4) {
-            CHECK(before_copy.find(std::string(mnemonic) + " r4, r3") !=
+            CHECK(before_copy.find(std::string(mnemonic) + " r4, ") !=
                   std::string::npos);
         }
         if (colour->second == 2) {
-            CHECK(before_copy.find(std::string(mnemonic) + " r2, r3") !=
+            CHECK(before_copy.find(std::string(mnemonic) + " r2, ") !=
                   std::string::npos);
         }
     }
@@ -1195,6 +1198,89 @@ TEST_CASE("KR232 refuses an SSA alloca whose stored value is a parameter") {
     CHECK(emitted.text.find(".debug_var probe status -4 ") != std::string::npos);
 }
 
+// A parameter alloca that is read and rewritten uses the ABI home for its whole
+// life: the initialising copy and the alloca word disappear, and the debug
+// record names the ABI slot. The parameter may still be read in the entry block
+// before the first rewrite.
+TEST_CASE("KR232 coalesces a rewritten parameter alloca") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* function = module.add_function(
+        "probe", types.function_type(i32, {i32}), Linkage::External);
+    auto* seed = function->add_parameter(i32, "seed");
+    BasicBlock* entry = function->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i32, 0, "seed.addr");
+    builder.create_store(seed, home);
+    auto* next = builder.create_add(seed, module.constant_int(i32, 1), "next");
+    builder.create_store(next, home);
+    auto* loaded = builder.create_load(i32, home, false, 0, "seed.load");
+    builder.create_ret(loaded);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(emitted.text.find(".debug_var probe seed -4 ") != std::string::npos);
+    // No copy from the ABI home into a second slot: the rewrite writes the ABI
+    // home directly and the load reads it.
+    CHECK(emitted.text.find("ld r6, [r13-4]\n  st [r13-") ==
+          std::string::npos);
+}
+
+// The ABI home now holds the variable, so a read of the parameter after the
+// first rewrite would see the rewritten value. That shape stays uncoalesced.
+TEST_CASE("KR232 keeps a parameter read after its alloca is rewritten") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* function = module.add_function(
+        "probe", types.function_type(i32, {i32}), Linkage::External);
+    auto* seed = function->add_parameter(i32, "seed");
+    BasicBlock* entry = function->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i32, 0, "seed.addr");
+    builder.create_store(seed, home);
+    auto* next = builder.create_add(seed, module.constant_int(i32, 1), "next");
+    builder.create_store(next, home);
+    auto* later = builder.create_add(seed, module.constant_int(i32, 2), "later");
+    builder.create_ret(later);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    // The alloca keeps its own frame word: the debug record names -12 and the
+    // ABI home is copied into it.
+    CHECK(emitted.text.find(".debug_var probe seed -12 ") != std::string::npos);
+    CHECK(emitted.text.find("st [r13-12], ") != std::string::npos);
+}
+
+// Only the parameter's own `<parameter>.addr` alloca aliases the ABI home. A
+// differently named local initialised from the parameter keeps its own slot.
+TEST_CASE("KR232 refuses to alias a differently named parameter copy") {
+    Module module(krc::target::TargetId::Kr232);
+    auto& types = module.types();
+    const TypePtr i32 = types.int_type(32);
+    Function* function = module.add_function(
+        "probe", types.function_type(i32, {i32}), Linkage::External);
+    auto* seed = function->add_parameter(i32, "seed");
+    BasicBlock* entry = function->add_block("entry");
+    IRBuilder builder(types);
+    builder.set_insert_point(entry);
+    auto* home = builder.create_alloca(i32, 0, "copy.addr");
+    builder.create_store(seed, home);
+    auto* next = builder.create_add(seed, module.constant_int(i32, 1), "next");
+    builder.create_store(next, home);
+    auto* loaded = builder.create_load(i32, home, false, 0, "copy.load");
+    builder.create_ret(loaded);
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    CHECK(emitted.text.find(".debug_var probe copy -12 ") != std::string::npos);
+    CHECK(emitted.text.find(".debug_var probe copy -4 ") == std::string::npos);
+    CHECK(emitted.text.find("st [r13-12], ") != std::string::npos);
+}
+
 // `.indirect` is a compiler-private parameter slot, never a recorded variable.
 TEST_CASE("KR232 keeps a store-only .indirect alloca") {
     Module module(krc::target::TargetId::Kr232);
@@ -1402,10 +1488,12 @@ TEST_CASE("KR232 recorded frame slots are per function") {
     CHECK(output.find("st [r13-4], r2") != std::string::npos);
     CHECK(output.find("st [r13-8], r3") != std::string::npos);
     CHECK(output.find("st [r13-28], r6") != std::string::npos);
-    // A pointer load may observe the conservative -16/-20 value slots, so those
-    // stores stay for a reason unrelated to the debug records.
-    CHECK(output.find("st [r13-16], r6") != std::string::npos);
-    CHECK(output.find("st [r13-20], r6") != std::string::npos);
+    // -16 and -20 are ordinary value slots whose address the function never
+    // forms, so the pointer load cannot observe them: both stores go. The
+    // per-function debug set, not a blanket pointer barrier, decides what
+    // survives.
+    CHECK(output.find("st [r13-16], r6") == std::string::npos);
+    CHECK(output.find("st [r13-20], r6") == std::string::npos);
     // The dead -24 store goes: another function recording -24 is not this
     // function's debug observation.
     CHECK(output.find("st [r13-24], r2") == std::string::npos);
@@ -1466,6 +1554,37 @@ TEST_CASE("KR232 keeps an indirect debug record's pointer home") {
         ".Lby_value.end:\n";
     const std::string output = krc::backend::eliminate_dead_frame_stores(input);
     CHECK(output.find("st [r13-4], r2") != std::string::npos);
+}
+
+// Folding `mov r5, r6` into a `ld r6, [r7]` producer moves the destination to
+// R5, so R6 must be dead afterwards. A later store of the same value still names
+// R6; moving the producer away would leave that store reading a stale register.
+TEST_CASE("KR232 refuses an argument-move fold when R6 is still read") {
+    const std::string input =
+        ".Lf:\n"
+        "  ld r6, [r7]\n"
+        "  st [r13-8], r6\n"
+        "  mov r5, r6\n"
+        "  st [r13-12], r6\n"
+        "  ret\n";
+    const auto output = krc::backend::coalesce_argument_moves(input);
+    CHECK(output.find("mov r5, r6") != std::string::npos);
+    CHECK(output.find("ld r5, [r7]") == std::string::npos);
+    CHECK(output.find("st [r13-12], r6") != std::string::npos);
+}
+
+TEST_CASE("KR232 folds an argument move when R6 is dead afterwards") {
+    const std::string input =
+        ".Lf:\n"
+        "  ld r6, [r7]\n"
+        "  st [r13-8], r6\n"
+        "  mov r5, r6\n"
+        "  st [r13-12], r5\n"
+        "  ret\n";
+    const auto output = krc::backend::coalesce_argument_moves(input);
+    CHECK(output.find("mov r5, r6") == std::string::npos);
+    CHECK(output.find("ld r5, [r7]") != std::string::npos);
+    CHECK(output.find("st [r13-8], r5") != std::string::npos);
 }
 
 // `--dump-stats` is the frame oracle's other consumer. It must report the frame

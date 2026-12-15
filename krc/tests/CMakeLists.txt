@@ -10924,3 +10924,57 @@ if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
     set_tests_properties(krc_run_cxx_record_return_member_kr32 PROPERTIES
         DEPENDS krc_link_cxx_record_return_member_kr32)
 endif()
+
+# Review #2/#6: the KR216 CMP immediate sign-encoding regression. A word in
+# 0xFF80..0xFFFF is compared as its signed #imm8 spelling, so the encoder must
+# choose 0xC9 (CMP Rd,#s8) for negative values rather than 0xCA (CMP Rd,#u8).
+# Baseline krc exits 1 on this fixture; the fixed compiler returns 42.
+if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
+    add_test(NAME krc_run_kr216_cmp_immediate
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR216_VM}
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cmp_immediate_kr216.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_cmp_immediate
+                -DEXPECT_EXIT=42
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+endif()
+
+# Review #3: KR32 allocation homes. The fixture pins parameter homes across
+# reassignment, values crossing branches/loops without calls, values crossing a
+# call (callee-saved R8-R10 or frame), and caller-saved refusal across calls.
+# Run at -O0, -O1 and -O2: the coalescing/cross-block policy is gated by level.
+foreach(alloc_level IN ITEMS o2 o1 o0)
+    if(alloc_level STREQUAL "o2")
+        set(alloc_suffix "")
+        set(alloc_flag "-O2")
+    elseif(alloc_level STREQUAL "o1")
+        set(alloc_suffix "_o1")
+        set(alloc_flag "-O1")
+    else()
+        set(alloc_suffix "_o0")
+        set(alloc_flag "-O0")
+    endif()
+    add_test(NAME krc_link_kr32_allocation_homes${alloc_suffix}
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr32_allocation_homes.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DLEVEL=${alloc_flag}
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_allocation_homes${alloc_suffix}.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+        add_test(NAME krc_run_kr32_allocation_homes${alloc_suffix}
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_allocation_homes${alloc_suffix}.kr32
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_allocation_homes${alloc_suffix} PROPERTIES
+            DEPENDS krc_link_kr32_allocation_homes${alloc_suffix})
+    endif()
+endforeach()

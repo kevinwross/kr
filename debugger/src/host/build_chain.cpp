@@ -279,6 +279,12 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         link.insert(link.end(), runtime_objects.begin(), runtime_objects.end());
         link.push_back("-o");
         link.push_back(image.string());
+        // The runtime objects are compiled for kr216, but a raw `.s` program is
+        // assembled by krld itself, which otherwise defaults to kr32. Name the
+        // target so the assembly and the compiled runtime agree.
+        if (assembly) {
+            link.push_back("--target=" + options.target);
+        }
         link.push_back("--entry=" + options.entry);
         if (gc_sections_enabled(options)) {
             link.push_back("--gc-sections");
@@ -341,6 +347,12 @@ BuildResult BuildChain::build(const std::filesystem::path& source,
         link.insert(link.end(), runtime.begin(), runtime.end());
         link.push_back("-o");
         link.push_back(image.string());
+        // A raw `.s` program is assembled by krld, which defaults to kr32 when
+        // no target is named; pass the build target so kr216/kr232 assembly is
+        // parsed by its own assembler.
+        if (assembly) {
+            link.push_back("--target=" + options.target);
+        }
         // A kr232 container records its base itself; a kernel image is based at 0.
         if (options.target != "kr232") {
             link.push_back("--base=" + options.base);

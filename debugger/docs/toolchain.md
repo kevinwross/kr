@@ -102,15 +102,23 @@ resolution.
 
 The LOAD button opens the platform picker with these filters, in order:
 
-1. the active model's image type (`.kr216` in a kr216 session, `.kr32` in
-   kr32, `.kr232` in kr232); with no active target, all machine images;
-2. `Source and assembly files` — `.c`, `.cc`, `.cpp`, `.cxx` and `.s`;
-3. `All machine images` — `.kr32`, `.kr216`, `.kr232` and `.bin`;
-4. `All files`.
+1. `<model> images and sources` — the active model's image type (`.kr216` in a
+   kr216 session, `.kr32` in kr32, `.kr232` in kr232) plus `.c`, `.cc`, `.cpp`,
+   `.cxx` and `.s`; with no active target it is `Machine images and sources`
+   (all machine images plus those sources);
+2. `<model> images` — the active model's image type only (with no active
+   target: `Machine images`);
+3. `Source and assembly files` — `.c`, `.cc`, `.cpp`, `.cxx` and `.s`;
+4. `Project files` — `.krproj`;
+5. `All machine images` — `.kr32`, `.kr216`, `.kr232` and `.bin`;
+6. `All files`.
 
-The active model filter is selected by default, so a kr232 session starts on
-its own image type while C, C++ and assembly sources remain one choice away.
-Linux uses the same filter order through `zenity` (with a `kdialog` fallback).
+The first filter is selected by default, so a source file or a built image of
+the active model can be picked without changing filters; the image-only,
+source-only, project and all-files rows remain one choice away. The one list is
+defined in `include/krdbg/file_filters.h` and rendered by the Win32 common
+dialog, `zenity` and the `kdialog` fallback in that same order; kdialog's first
+filter is the target-aware default too.
 
 ## Project documents on LOAD
 
@@ -136,11 +144,14 @@ refusal is the same one `docs/projects.md` describes for the editor.
   <sysroot>/kr32/lib/fileio.s <sysroot>/kr32/lib/eh.s
   <sysroot>/kr32/lib/libkrcrt.kro -o <image> --base=0x10000 --entry=_start
   --source-root=<root>`.
-- KR32 assembly: the same `krld` link with the `.s` input instead of an object.
+- KR32 assembly: the same `krld` link with the `.s` input instead of an object;
+  the chain names `--target=kr32` when the program source is assembly.
 - KR232 C/C++: compile the source and the installed `kr232/lib/crt0.s` to KRO
   objects, then link the packages in `kr232/lib` with `krld -o <image>.kr232
-  --entry=_start` and `--gc-sections` by default. A program that needs file or
-  console I/O first retries with `fileio_full`; one that needs malloc, stdio or
+  --entry=_start` and `--gc-sections` by default. A `.s` program is passed to
+  `krld` with `--target=kr232` so its own assembler parses it. A program that
+  needs file or console I/O first retries with `fileio_full`; one that needs
+  malloc, stdio or
   the full file API recompiles wide and links `libc_full`, `fileio_full`, `eh`
   and the far-call packages in `kr232/lib/debug-runtime/far`, the same package
   set `BuildAndRunKr232` links with `FAR_PACKAGES=ON`. Both retry links inherit
@@ -150,8 +161,11 @@ refusal is the same one `docs/projects.md` describes for the editor.
   `--base`.
 - KR216 C/C++: compile the source, compile the staged runtime
   (`kr216/lib/{crt0.s,syscalls.s,eh.s,libc.c,display.c}`), then link the objects
-  with `krld -o <image>.kr216 --entry=_start` and no explicit `--target`. The
-  host build chain drives this; a prebuilt image still loads directly.
+  with `krld -o <image>.kr216 --entry=_start` and no explicit `--target`. A `.s`
+  program has no compiled object to carry the target, so the chain passes
+  `--target=kr216` to `krld` for that link; a raw `.s` link would otherwise
+  default to the kr32 assembler. The host build chain drives this; a prebuilt
+  image still loads directly.
 
 The external settings contract is `krdbg_settings --describe-settings` and
 `krdbg_settings --settings <file.json>`.

@@ -16,6 +16,18 @@ bool contains(const std::string& haystack, const std::string& needle) {
     return haystack.find(needle) != std::string::npos;
 }
 
+std::string join_patterns(const std::vector<std::string>& patterns,
+                          char separator) {
+    std::string joined;
+    for (const std::string& pattern : patterns) {
+        if (!joined.empty()) {
+            joined.push_back(separator);
+        }
+        joined += pattern;
+    }
+    return joined;
+}
+
 } // namespace
 
 // The user-supplied part of a folder-picker command is one quoted shell word, so
@@ -43,6 +55,168 @@ KRDBG_TEST(picker_folder_commands_without_an_initial_directory) {
     // current directory, which is the documented "no seed" behaviour.
     CHECK(!contains(commands[0], "--filename"));
     CHECK(contains(commands[1], "kdialog --getexistingdirectory ."));
+}
+
+// LOAD's filter list: the default row is the active VM's image extension plus
+// C/C++/assembly sources, and the image-only, source-only, project,
+// all-machine-image and all-files rows stay in that order. The same model feeds
+// Win32, zenity and kdialog.
+KRDBG_TEST(picker_load_filters_lead_with_the_active_vm_and_sources) {
+    const char* targets[] = {"kr32", "kr216", "kr232"};
+    for (const char* target : targets) {
+        const std::vector<platform::FileFilter> filters =
+            platform::load_file_filters(target);
+        CHECK_EQ(filters.size(), static_cast<std::size_t>(6));
+        if (filters.size() != 6U) {
+            continue;
+        }
+        const std::string vm(target);
+        CHECK_EQ(filters[0].label, vm + " images and sources");
+        CHECK_EQ(join_patterns(filters[0].patterns, ' '),
+                 "*." + vm + " *.c *.cc *.cpp *.cxx *.s");
+        CHECK_EQ(filters[1].label, vm + " images");
+        CHECK_EQ(join_patterns(filters[1].patterns, ' '), "*." + vm);
+        CHECK_EQ(filters[2].label, std::string("Source and assembly files"));
+        CHECK_EQ(join_patterns(filters[2].patterns, ' '),
+                 std::string("*.c *.cc *.cpp *.cxx *.s"));
+        CHECK_EQ(filters[3].label, std::string("Project files"));
+        CHECK_EQ(join_patterns(filters[3].patterns, ' '),
+                 std::string("*.krproj"));
+        CHECK_EQ(filters[4].label, std::string("All machine images"));
+        CHECK_EQ(join_patterns(filters[4].patterns, ' '),
+                 std::string("*.kr32 *.kr216 *.kr232 *.bin"));
+        CHECK_EQ(filters[5].label, std::string("All files"));
+        CHECK_EQ(join_patterns(filters[5].patterns, ' '), std::string("*"));
+    }
+}
+
+// With no active target (or one the debugger does not build) the default row
+// opens on every machine image plus sources; the image-only row is the same
+// machine-image list, so no VM is silently preferred.
+KRDBG_TEST(picker_load_filters_without_a_target_default_to_machine_images) {
+    const char* targets[] = {"", "kr16", "unknown"};
+    for (const char* target : targets) {
+        const std::vector<platform::FileFilter> filters =
+            platform::load_file_filters(target);
+        CHECK_EQ(filters.size(), static_cast<std::size_t>(6));
+        if (filters.size() != 6U) {
+            continue;
+        }
+        CHECK_EQ(filters[0].label, std::string("Machine images and sources"));
+        CHECK_EQ(join_patterns(filters[0].patterns, ' '),
+                 std::string("*.kr32 *.kr216 *.kr232 *.bin *.c *.cc *.cpp *.cxx *.s"));
+        CHECK_EQ(filters[1].label, std::string("Machine images"));
+        CHECK_EQ(join_patterns(filters[1].patterns, ' '),
+                 std::string("*.kr32 *.kr216 *.kr232 *.bin"));
+        CHECK_EQ(filters[2].label, std::string("Source and assembly files"));
+        CHECK_EQ(filters[3].label, std::string("Project files"));
+        CHECK_EQ(filters[4].label, std::string("All machine images"));
+        CHECK_EQ(filters[5].label, std::string("All files"));
+    }
+}
+
+// The Win32 filter list is a NUL-separated multi-string: label, patterns joined
+// by ';', for every row, then the extra terminating NUL. It is built from the
+// shared list rather than hand-maintained in the window code.
+KRDBG_TEST(picker_windows_filter_string_matches_the_shared_list) {
+    const char expected[] =
+        "kr216 images and sources\0*.kr216;*.c;*.cc;*.cpp;*.cxx;*.s\0"
+        "kr216 images\0*.kr216\0"
+        "Source and assembly files\0*.c;*.cc;*.cpp;*.cxx;*.s\0"
+        "Project files\0*.krproj\0"
+        "All machine images\0*.kr32;*.kr216;*.kr232;*.bin\0"
+        "All files\0*.*\0\0";
+    const std::string actual = platform::windows_file_filter_string("kr216");
+    CHECK_EQ(actual, std::string(expected, sizeof(expected) - 1));
+    CHECK_EQ(actual.size(), sizeof(expected) - 1);
+    CHECK_EQ(actual.back(), '\0');
+    // The all-files row keeps the common dialog's "*.*" spelling on Windows.
+    CHECK(contains(actual, std::string("All files") + '\0' + "*.*"));
+    // The shared model still carries "*" for the POSIX tools.
+    const std::vector<platform::FileFilter> filters =
+        platform::load_file_filters("kr216");
+    CHECK(!filters.empty() && filters.back().patterns.size() == 1U &&
+          filters.back().patterns.front() == "*");
+}
+
+// The Linux picker runs zenity and then kdialog, and both open on the same
+// target-aware images-and-sources row; every row is present in both tools.
+KRDBG_TEST(picker_file_picker_commands_are_target_aware_for_zenity_and_kdialog) {
+    const std::vector<std::string> commands =
+        platform::file_picker_commands("kr216");
+    CHECK_EQ(commands.size(), static_cast<std::size_t>(2));
+    if (commands.size() != 2U) {
+        return;
+    }
+    const std::string& zenity = commands[0];
+    const std::string& kdialog = commands[1];
+    CHECK(contains(zenity, "zenity --file-selection"));
+    CHECK(contains(zenity,
+                   "--file-filter='kr216 images and sources | "
+                   "*.kr216 *.c *.cc *.cpp *.cxx *.s'"));
+    CHECK(contains(zenity, "--file-filter='kr216 images | *.kr216'"));
+    CHECK(contains(zenity,
+                   "--file-filter='Source and assembly files | "
+                   "*.c *.cc *.cpp *.cxx *.s'"));
+    CHECK(contains(zenity, "--file-filter='Project files | *.krproj'"));
+    CHECK(contains(zenity,
+                   "--file-filter='All machine images | "
+                   "*.kr32 *.kr216 *.kr232 *.bin'"));
+    CHECK(contains(zenity, "--file-filter='All files | *'"));
+    CHECK(contains(zenity, "2>/dev/null"));
+    CHECK(zenity.find("--file-filter='kr216 images and sources") <
+          zenity.find("--file-filter='kr216 images |"));
+    CHECK(zenity.find("--file-filter='kr216 images and sources") <
+          zenity.find("--file-filter='Project files"));
+
+    CHECK(contains(kdialog, "kdialog --getopenfilename . "));
+    CHECK(contains(kdialog,
+                   "'kr216 images and sources "
+                   "(*.kr216 *.c *.cc *.cpp *.cxx *.s)|"
+                   "kr216 images (*.kr216)|"
+                   "Source and assembly files (*.c *.cc *.cpp *.cxx *.s)|"
+                   "Project files (*.krproj)|"
+                   "All machine images (*.kr32 *.kr216 *.kr232 *.bin)|"
+                   "All files (*)'"));
+    CHECK(contains(kdialog, "2>/dev/null"));
+    CHECK(kdialog.find("kr216 images and sources") <
+          kdialog.find("Project files"));
+}
+
+// The commands follow the session's active target, and an unknown target falls
+// back to "Machine images and sources" without leaking user text into the
+// shell. The kdialog filter argument stays a single quoted word.
+KRDBG_TEST(picker_file_picker_commands_follow_the_target_and_fall_back) {
+    for (const char* target : {"kr32", "kr232"}) {
+        const std::vector<std::string> commands =
+            platform::file_picker_commands(target);
+        CHECK_EQ(commands.size(), static_cast<std::size_t>(2));
+        if (commands.size() != 2U) {
+            continue;
+        }
+        const std::string vm(target);
+        CHECK(contains(commands[0], "--file-filter='" + vm +
+                                        " images and sources | *." + vm +
+                                        " *.c *.cc *.cpp *.cxx *.s'"));
+        CHECK(contains(commands[1],
+                       "'" + vm + " images and sources (*." + vm +
+                           " *.c *.cc *.cpp *.cxx *.s)|" + vm + " images (*." +
+                           vm + ")|"));
+    }
+    const std::vector<std::string> fallback =
+        platform::file_picker_commands("not-a-vm");
+    CHECK_EQ(fallback.size(), static_cast<std::size_t>(2));
+    if (fallback.size() == 2U) {
+        CHECK(contains(fallback[0],
+                       "--file-filter='Machine images and sources | "
+                       "*.kr32 *.kr216 *.kr232 *.bin *.c *.cc *.cpp *.cxx *.s'"));
+        CHECK(contains(fallback[1],
+                       "'Machine images and sources (*.kr32 *.kr216 *.kr232 "
+                       "*.bin *.c *.cc *.cpp *.cxx *.s)|Machine images (*.kr32 "
+                       "*.kr216 *.kr232 *.bin)|"));
+        CHECK(!contains(fallback[0], "not-a-vm"));
+        CHECK(!contains(fallback[1], "not-a-vm"));
+    }
 }
 
 KRDBG_TEST(picker_shell_quote_makes_one_safe_word) {

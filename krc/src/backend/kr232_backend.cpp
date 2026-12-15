@@ -175,10 +175,23 @@ bool returns_record_value(const ir::Function& function) {
             function.type->return_type->kind == ir::TypeKind::Array);
 }
 
-// A parameter that CIRGen lowers to a store-only alloca can use its ABI
-// parameter home instead. The predicate is deliberately conservative: one
-// non-debug use, a store of the matching parameter, in the entry block, with no
-// address escape.
+// A parameter that CIRGen lowers to a `<parameter>.addr` alloca can use its ABI
+// parameter home instead. Two shapes are accepted:
+//
+//  - the original store-only shape: the alloca's only use is a store of a
+//    parameter. The slot is never rewritten, so every other use of the
+//    parameter is safe.
+//  - the loaded/mutable shape of the parameter's own `<parameter>.addr` alloca:
+//    its first use is an entry-block store of the parameter, every other use is
+//    a load or a direct store (no address escape, no volatile access), and when
+//    the alloca is rewritten the parameter may only be read in the entry block
+//    before the first rewrite. After the first rewrite the ABI home holds the
+//    variable, so a later read of the parameter would see the new value.
+//
+// The alloca word and the initialising copy disappear; the parameter home is
+// the variable's home, both for the code and for its `.debug_var` record. Each
+// parameter may be claimed by at most one alias, so two mutable allocas never
+// end up sharing one ABI home.
 struct ParameterAllocaAlias {
     const ir::Value* source = nullptr;
     const ir::Instruction* store = nullptr;
@@ -193,6 +206,7 @@ parameter_alloca_aliases(const ir::Function& function) {
         return aliases;
     }
     std::unordered_set<const ir::Value*> parameters;
+    std::unordered_map<std::string, const ir::Value*> parameters_by_name;
     for (const auto& parameter : function.parameters) {
         if (parameter == nullptr || parameter->type == nullptr ||
             type_bytes(parameter->type) != 4u ||
@@ -200,65 +214,235 @@ parameter_alloca_aliases(const ir::Function& function) {
             return aliases;
         }
         parameters.insert(parameter.get());
+        parameters_by_name.emplace(parameter->name, parameter.get());
     }
     if (function.blocks.empty()) {
         return aliases;
     }
     const ir::BasicBlock* entry = function.blocks.front().get();
-    std::unordered_map<const ir::Instruction*, std::size_t> use_count;
-    std::unordered_map<const ir::Instruction*, const ir::Instruction*> store;
+    std::unordered_map<const ir::Instruction*, std::size_t> position;
+    std::size_t next_position = 0;
     for (const auto& block : function.blocks) {
+        for (const auto& instruction : block->instructions) {
+            position.emplace(instruction.get(), next_position++);
+        }
+    }
+    struct AllocaShape {
+        std::vector<const ir::Instruction*> stores;
+        std::size_t load_count = 0;
+        std::size_t first_use = static_cast<std::size_t>(-1);
+        bool escaped = false;
+        bool volatile_access = false;
+    };
+    std::unordered_map<const ir::Instruction*, AllocaShape> shapes;
+    // Operand uses of each parameter, and whether a PHI incoming names it.
+    std::unordered_map<const ir::Value*, std::vector<const ir::Instruction*>>
+        parameter_uses;
+    std::unordered_set<const ir::Value*> parameter_incoming;
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
         for (const auto& instruction : block->instructions) {
             if (instruction == nullptr) {
                 continue;
             }
-            for (std::size_t index = 0; index < instruction->operands.size();
-                 ++index) {
+            for (std::size_t index = 0;
+                 index < instruction->operands.size(); ++index) {
                 const auto* operand = instruction->operands[index];
-                if (operand == nullptr ||
-                    operand->kind != ir::ValueKind::Instruction) {
+                if (operand == nullptr) {
                     continue;
                 }
-                const auto* alloca = dynamic_cast<const ir::Instruction*>(operand);
-                if (alloca == nullptr || alloca->opcode != ir::Opcode::Alloca) {
-                    continue;
+                if (operand->kind == ir::ValueKind::Instruction) {
+                    const auto* alloca =
+                        dynamic_cast<const ir::Instruction*>(operand);
+                    if (alloca != nullptr &&
+                        alloca->opcode == ir::Opcode::Alloca) {
+                        auto& shape = shapes[alloca];
+                        const auto at = position.find(instruction.get());
+                        if (at != position.end()) {
+                            shape.first_use =
+                                std::min(shape.first_use, at->second);
+                        }
+                        if (instruction->opcode == ir::Opcode::Load &&
+                            index == 0) {
+                            ++shape.load_count;
+                            shape.volatile_access =
+                                shape.volatile_access || instruction->is_volatile;
+                        } else if (instruction->opcode == ir::Opcode::Store &&
+                                   index == 1) {
+                            shape.stores.push_back(instruction.get());
+                            shape.volatile_access =
+                                shape.volatile_access || instruction->is_volatile;
+                        } else {
+                            shape.escaped = true;
+                        }
+                    }
                 }
-                ++use_count[alloca];
-                if (instruction->opcode == ir::Opcode::Store && index == 1) {
-                    store.emplace(alloca, instruction.get());
+                if (parameters.count(operand) != 0) {
+                    parameter_uses[operand].push_back(instruction.get());
                 }
             }
             for (const auto& incoming : instruction->incoming) {
-                if (incoming.first != nullptr &&
-                    incoming.first->kind == ir::ValueKind::Instruction) {
+                if (incoming.first == nullptr) {
+                    continue;
+                }
+                if (incoming.first->kind == ir::ValueKind::Instruction) {
                     const auto* alloca =
                         dynamic_cast<const ir::Instruction*>(incoming.first);
-                    if (alloca != nullptr && alloca->opcode == ir::Opcode::Alloca) {
-                        ++use_count[alloca];
+                    if (alloca != nullptr &&
+                        alloca->opcode == ir::Opcode::Alloca) {
+                        shapes[alloca].escaped = true;
                     }
+                }
+                if (parameters.count(incoming.first) != 0) {
+                    parameter_incoming.insert(incoming.first);
                 }
             }
         }
     }
+    std::unordered_set<const ir::Value*> claimed;
+    const auto is_one_word_scalar = [](const ir::Type* type) {
+        return type != nullptr && type_bytes(type) == 4u &&
+               type->kind != ir::TypeKind::Float &&
+               type->kind != ir::TypeKind::Struct &&
+               type->kind != ir::TypeKind::Union &&
+               type->kind != ir::TypeKind::Array;
+    };
+    // Store-only shape: the alloca lives in the entry block and its only use is
+    // a store of a parameter. The slot is never rewritten, so other uses of the
+    // parameter are safe; this is the original predicate and is kept for the
+    // allocas that are not the parameter's own `<parameter>.addr` (and for the
+    // store-only `<parameter>.addr` case).
     for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
         for (const auto& instruction : block->instructions) {
-            if (instruction == nullptr || instruction->opcode != ir::Opcode::Alloca) {
+            if (instruction == nullptr ||
+                instruction->opcode != ir::Opcode::Alloca ||
+                block.get() != entry) {
                 continue;
             }
-            if (use_count[instruction.get()] != 1 || block.get() != entry) {
+            const auto shape = shapes.find(instruction.get());
+            if (shape == shapes.end() || shape->second.escaped ||
+                shape->second.volatile_access ||
+                shape->second.load_count != 0 ||
+                shape->second.stores.size() != 1) {
                 continue;
             }
-            const auto store_it = store.find(instruction.get());
-            if (store_it == store.end() || store_it->second == nullptr ||
-                store_it->second->operands.size() < 2) {
+            const ir::Instruction* store = shape->second.stores.front();
+            if (store == nullptr || store->operands.size() < 2) {
                 continue;
             }
-            const ir::Value* source = store_it->second->operands[0];
+            const ir::Value* source = store->operands[0];
             if (source == nullptr || parameters.count(source) == 0) {
                 continue;
             }
             aliases.emplace(instruction.get(),
-                            ParameterAllocaAlias{source, store_it->second});
+                            ParameterAllocaAlias{source, store});
+            claimed.insert(source);
+        }
+    }
+    // Loaded/mutable shape: only the parameter's own `<parameter>.addr` alloca.
+    for (const auto& block : function.blocks) {
+        if (block == nullptr) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (instruction == nullptr ||
+                instruction->opcode != ir::Opcode::Alloca ||
+                block.get() != entry ||
+                !is_one_word_scalar(instruction->allocated_type)) {
+                continue;
+            }
+            const std::string marker = ".addr";
+            if (instruction->name.size() <= marker.size() ||
+                instruction->name.compare(instruction->name.size() -
+                                              marker.size(),
+                                          marker.size(), marker) != 0) {
+                continue;
+            }
+            const std::string variable =
+                instruction->name.substr(0, instruction->name.size() -
+                                                marker.size());
+            const auto named = parameters_by_name.find(variable);
+            if (named == parameters_by_name.end() ||
+                claimed.count(named->second) != 0) {
+                continue;
+            }
+            const ir::Value* parameter = named->second;
+            const auto shape = shapes.find(instruction.get());
+            if (shape == shapes.end() || shape->second.escaped ||
+                shape->second.volatile_access ||
+                shape->second.stores.empty()) {
+                continue;
+            }
+            // The initialising store is in the entry block, writes a value of
+            // this parameter, and is the alloca's first use.
+            const ir::Instruction* init_store = nullptr;
+            std::size_t init_position = 0;
+            std::size_t rewrite_position = static_cast<std::size_t>(-1);
+            for (const auto* store : shape->second.stores) {
+                if (store == nullptr || store->operands.size() < 2) {
+                    init_store = nullptr;
+                    break;
+                }
+                const auto at = position.find(store);
+                if (at == position.end()) {
+                    init_store = nullptr;
+                    break;
+                }
+                if (store->operands[0] == parameter) {
+                    if (init_store != nullptr) {
+                        init_store = nullptr;
+                        break;
+                    }
+                    init_store = store;
+                    init_position = at->second;
+                } else {
+                    rewrite_position =
+                        std::min(rewrite_position, at->second);
+                }
+            }
+            if (init_store == nullptr || init_store->parent != entry ||
+                shape->second.first_use != init_position) {
+                continue;
+            }
+            if (shape->second.stores.size() == 1u) {
+                // Read-only: the slot always holds the parameter value, so any
+                // other use of the parameter stays correct.
+                aliases.emplace(instruction.get(),
+                                ParameterAllocaAlias{parameter, init_store});
+                claimed.insert(parameter);
+                continue;
+            }
+            if (rewrite_position == static_cast<std::size_t>(-1) ||
+                parameter_incoming.count(parameter) != 0) {
+                continue;
+            }
+            bool safe = true;
+            const auto uses = parameter_uses.find(parameter);
+            if (uses != parameter_uses.end()) {
+                for (const auto* user : uses->second) {
+                    if (user == init_store) {
+                        continue;
+                    }
+                    const auto at = position.find(user);
+                    if (at == position.end() || user->parent != entry ||
+                        at->second <= init_position ||
+                        at->second >= rewrite_position) {
+                        safe = false;
+                        break;
+                    }
+                }
+            }
+            if (!safe) {
+                continue;
+            }
+            aliases.emplace(instruction.get(),
+                            ParameterAllocaAlias{parameter, init_store});
+            claimed.insert(parameter);
         }
     }
     return aliases;
@@ -1908,7 +2092,7 @@ std::string forward_frame_loads(std::string_view assembly) {
     return result;
 }
 
-std::string coalesce_argument_moves(std::string_view assembly) {
+std::string coalesce_argument_moves_impl(std::string_view assembly) {
     std::istringstream input{std::string(assembly)};
     std::string line;
     std::vector<std::string> lines;
@@ -1917,6 +2101,134 @@ std::string coalesce_argument_moves(std::string_view assembly) {
     }
     std::vector<bool> dead(lines.size(), false);
     std::vector<std::string> replacements(lines.size());
+    const auto mentions_register = [](std::string_view text, unsigned reg) {
+        const std::string needle = "r" + std::to_string(reg);
+        for (auto at = text.find(needle); at != std::string_view::npos;
+             at = text.find(needle, at + 1)) {
+            const bool before_ok =
+                at == 0 ||
+                (!std::isalnum(static_cast<unsigned char>(text[at - 1])) &&
+                 text[at - 1] != '_');
+            const auto after = at + needle.size();
+            const bool after_ok =
+                after >= text.size() ||
+                !std::isdigit(static_cast<unsigned char>(text[after]));
+            if (before_ok && after_ok) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto split_operands = [](std::string_view text) {
+        std::vector<std::string_view> operands;
+        const auto space = text.find_first_of(" \t");
+        if (space == std::string_view::npos) {
+            return operands;
+        }
+        auto rest = text.substr(space + 1);
+        while (true) {
+            const auto comma = rest.find(',');
+            operands.push_back(
+                trim_text(comma == std::string_view::npos ? rest
+                                                          : rest.substr(0, comma)));
+            if (comma == std::string_view::npos) {
+                break;
+            }
+            rest = rest.substr(comma + 1);
+        }
+        return operands;
+    };
+    // The rewrite below moves the producer into `target` and drops the move, so
+    // it is only sound while the producer's result is dead in R6 after the move.
+    // It is not always dead: a later store can still name R6, and a value copied
+    // R5 -> R6 -> R5 by a previous peephole leaves the later store reading R6.
+    // Walk forward until R6 is read, redefined or control leaves the block; any
+    // path that could still observe the old R6 refuses the coalesce.
+    const auto r6_dead_after = [&](std::size_t move_index) {
+        for (std::size_t at = move_index + 1; at < lines.size(); ++at) {
+            const auto text = trim_text(lines[at]);
+            if (text.empty() || text.front() == ';') {
+                continue;
+            }
+            if (text.front() == '.') {
+                if (text.back() == ':' && text.rfind(".Ldbg.", 0) == 0) {
+                    continue;
+                }
+                if (text.back() == ':') {
+                    // Another block can reach the merge and read R6.
+                    return false;
+                }
+                continue;
+            }
+            if (text.back() == ':') {
+                return false;
+            }
+            const auto space = text.find_first_of(" \t");
+            const auto mnemonic =
+                space == std::string_view::npos ? text : text.substr(0, space);
+            const auto operands = split_operands(text);
+            if (mnemonic == "call") {
+                // The callee may clobber R6; an indirect target naming R6
+                // reads it first.
+                for (const auto operand : operands) {
+                    if (mentions_register(operand, 6)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if (mnemonic == "enter" || mnemonic == "leave" ||
+                mnemonic == "ret" || mnemonic == "halt" ||
+                mnemonic == "nop") {
+                return true;
+            }
+            if (mnemonic == "jmp" || is_branch(mnemonic)) {
+                return false;
+            }
+            const bool writes_only_first =
+                mnemonic == "mov" || mnemonic == "lea" || mnemonic == "pop" ||
+                mnemonic == "ld" || mnemonic == "ldbu" ||
+                mnemonic == "ldbs" || mnemonic == "ldhu" ||
+                mnemonic == "ldhs" || mnemonic == "f2i" ||
+                mnemonic == "f2u";
+            const bool two_address =
+                mnemonic == "add" || mnemonic == "sub" || mnemonic == "mul" ||
+                mnemonic == "and" || mnemonic == "or" || mnemonic == "xor" ||
+                mnemonic == "shl" || mnemonic == "shr" || mnemonic == "sar" ||
+                mnemonic == "neg" || mnemonic == "not" || mnemonic == "div" ||
+                mnemonic == "divs" || mnemonic == "mod" ||
+                mnemonic == "mods";
+            bool reads_r6 = false;
+            bool writes_r6 = false;
+            std::size_t first_source = 0;
+            if (writes_only_first) {
+                if (!operands.empty() && mentions_register(operands[0], 6)) {
+                    writes_r6 = true;
+                }
+                first_source = 1;
+            } else if (two_address) {
+                if (!operands.empty() && mentions_register(operands[0], 6)) {
+                    reads_r6 = true;
+                    writes_r6 = true;
+                }
+                first_source = 1;
+            }
+            for (std::size_t i = first_source; i < operands.size(); ++i) {
+                if (mentions_register(operands[i], 6)) {
+                    reads_r6 = true;
+                }
+            }
+            if (reads_r6) {
+                return false;
+            }
+            if (writes_r6) {
+                return true;
+            }
+        }
+        // Running into the end of the function without a terminator is not
+        // something the emitter produces; be conservative.
+        return false;
+    };
     for (std::size_t index = 0; index < lines.size(); ++index) {
         const auto move = trim_text(lines[index]);
         if (move.rfind("mov r", 0) != 0) {
@@ -1931,6 +2243,9 @@ std::string coalesce_argument_moves(std::string_view assembly) {
         if (trim_text(move.substr(move_comma + 1)) != "r6" ||
             (target != "r2" && target != "r3" && target != "r4" &&
              target != "r5")) {
+            continue;
+        }
+        if (!r6_dead_after(index)) {
             continue;
         }
         std::vector<std::size_t> stores;
@@ -1958,7 +2273,10 @@ std::string coalesce_argument_moves(std::string_view assembly) {
             }
             const auto address = trim_text(candidate.substr(
                 mnemonic.size(), comma - mnemonic.size()));
-            if (address.find(target) != std::string_view::npos) {
+            // The address must not name the target (it is about to change) or
+            // R6 (the producer is about to move away from R6).
+            if (address.find(target) != std::string_view::npos ||
+                mentions_register(address, 6)) {
                 stores.clear();
                 break;
             }
@@ -2767,6 +3085,10 @@ std::string coalesce_address_moves(std::string_view assembly) {
 
 }  // namespace
 
+std::string coalesce_argument_moves(std::string_view assembly) {
+    return coalesce_argument_moves_impl(assembly);
+}
+
 void Kr232Backend::add_debug_type(ir::TypePtr type) const {
     if (!type || ir::is_void(type)) {
         return;
@@ -3382,6 +3704,24 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 }
             }
         }
+        // R0 and R1 read as the constants 0 and 1 and need no materialisation.
+        // A consumer that can name them directly (a store source, an ALU
+        // operand, one side of a compare) skips the `mov` into a scratch.
+        const auto constant_register = [](const ir::Value* value) -> const char* {
+            if (value == nullptr) {
+                return nullptr;
+            }
+            if (value->kind == ir::ValueKind::ConstantNull) {
+                return "r0";
+            }
+            if (const auto* constant =
+                    dynamic_cast<const ir::ConstantInt*>(value);
+                constant != nullptr &&
+                (constant->value == 0 || constant->value == 1)) {
+                return constant->value == 0 ? "r0" : "r1";
+            }
+            return nullptr;
+        };
         const auto zero_into = [&](unsigned reg) {
             if (reg != 0) {
                 out << "  mov r" << reg << ", r0\n";
@@ -3452,15 +3792,20 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
         // materialized R0 into R7 and compared against R7, paying a move for the
         // most common comparison in the generated code.
         const auto compare_second_register = [&](const ir::Value* value) -> unsigned {
-            if (value != nullptr && value->kind == ir::ValueKind::ConstantNull) {
-                return 0;
-            }
-            if (const auto* constant = dynamic_cast<const ir::ConstantInt*>(value);
-                constant != nullptr && (constant->value == 0 || constant->value == 1)) {
-                return static_cast<unsigned>(constant->value);
+            if (const char* constant = constant_register(value)) {
+                return constant[1] == '0' ? 0u : 1u;
             }
             materialize(value, kSecondReg);
             return kSecondReg;
+        };
+        // The left side of a compare: a constant register when the value is 0
+        // or 1, otherwise the value scratch loaded by `materialize`.
+        const auto compare_first_register = [&](const ir::Value* value) -> unsigned {
+            if (const char* constant = constant_register(value)) {
+                return constant[1] == '0' ? 0u : 1u;
+            }
+            materialize(value, kValueReg);
+            return kValueReg;
         };
         // A load or store address: FP-relative for an alloca, R8 for a computed
         // pointer. Naming R8 keeps the address out of the value register.
@@ -3878,15 +4223,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 const unsigned base_reg = allocated_base->second;
                                 const ir::Value* value = instruction->operands[0];
                                 std::string source;
-                                if (value != nullptr &&
-                                    value->kind == ir::ValueKind::ConstantNull) {
-                                    source = "r0";
-                                } else if (const auto* constant =
-                                               dynamic_cast<const ir::ConstantInt*>(value);
-                                           constant != nullptr &&
-                                           (constant->value == 0 ||
-                                            constant->value == 1)) {
-                                    source = constant->value == 0 ? "r0" : "r1";
+                                if (const char* constant = constant_register(value)) {
+                                    source = constant;
                                 } else {
                                     materialize(value, kValueReg);
                                     source = "r" + std::to_string(kValueReg);
@@ -3915,25 +4253,40 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     << ", " << source << "\n";
                                 break;
                             }
-                            materialize(instruction->operands[0], kValueReg);
+                            std::string source;
+                            if (const char* constant =
+                                    constant_register(instruction->operands[0])) {
+                                source = constant;
+                            } else {
+                                materialize(instruction->operands[0], kValueReg);
+                                source = "r" + std::to_string(kValueReg);
+                            }
                             const auto mnemonic = bytes == 1
                                                       ? "stb"
                                                       : (bytes == 2 ? "sth" : "st");
                             out << "  " << mnemonic << " [r" << kAddressReg
-                                << "], r" << kValueReg << "\n";
+                                << "], " << source << "\n";
                             break;
                         }
                         // The value first, then the address into R8: a global's
                         // address is an `ld`, and loading it first would overwrite
-                        // the value.
-                        materialize(instruction->operands[0], kValueReg);
+                        // the value. A constant 0 or 1 names R0/R1 directly and
+                        // needs no value register at all.
+                        std::string source;
+                        if (const char* constant =
+                                constant_register(instruction->operands[0])) {
+                            source = constant;
+                        } else {
+                            materialize(instruction->operands[0], kValueReg);
+                            source = "r" + std::to_string(kValueReg);
+                        }
                         const std::string address = address_of(instruction->operands[1]);
                         if (bytes == 1) {
-                            out << "  stb " << address << ", r" << kValueReg << "\n";
+                            out << "  stb " << address << ", " << source << "\n";
                         } else if (bytes == 2) {
-                            out << "  sth " << address << ", r" << kValueReg << "\n";
+                            out << "  sth " << address << ", " << source << "\n";
                         } else {
-                            out << "  st " << address << ", r" << kValueReg << "\n";
+                            out << "  st " << address << ", " << source << "\n";
                         }
                         break;
                     }
@@ -4053,25 +4406,14 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: binary operation without two operands";
                             return std::nullopt;
                         }
+                        const ir::Value* left = instruction->operands[0];
+                        const ir::Value* right = instruction->operands[1];
+                        const char* left_constant = constant_register(left);
+                        const char* right_constant = constant_register(right);
                         const auto home = layout.registers.find(instruction.get());
                         unsigned destination =
                             home != layout.registers.end() ? home->second
                                                            : kValueReg;
-                        // The result may legally share a colour with an operand
-                        // whose last use is this instruction. Threading would
-                        // materialise that operand into the destination and
-                        // destroy the other operand, so fall back to R6 then.
-                        for (const auto* operand_value : instruction->operands) {
-                            const auto operand_home =
-                                layout.registers.find(operand_value);
-                            if (operand_home != layout.registers.end() &&
-                                operand_home->second == destination) {
-                                destination = kValueReg;
-                                break;
-                            }
-                        }
-                        operand(0, destination);
-                        operand(1, kSecondReg);
                         const char* op_name = "add";
                         switch (instruction->opcode) {
                             case ir::Opcode::Add: op_name = "add"; break;
@@ -4086,6 +4428,49 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::Opcode::UDiv: op_name = "div"; break;
                             default: op_name = "divs"; break;
                         }
+                        // A 0/1 second operand names R0/R1 directly: the
+                        // two-address form only reads the left value, so the
+                        // destination may be the left value's own home without
+                        // destroying anything the operation still needs.
+                        if (right_constant != nullptr) {
+                            materialize(left, destination);
+                            out << "  " << op_name << " r" << destination
+                                << ", " << right_constant << "\n";
+                            store_result(instruction.get(), destination);
+                            break;
+                        }
+                        // For a commutative operation a constant left operand
+                        // is moved to the second position, so the non-constant
+                        // right operand is materialised into the destination
+                        // and the constant register is named directly.
+                        const bool commutative =
+                            instruction->opcode == ir::Opcode::Add ||
+                            instruction->opcode == ir::Opcode::Mul ||
+                            instruction->opcode == ir::Opcode::And ||
+                            instruction->opcode == ir::Opcode::Or ||
+                            instruction->opcode == ir::Opcode::Xor;
+                        if (left_constant != nullptr && commutative) {
+                            materialize(right, destination);
+                            out << "  " << op_name << " r" << destination
+                                << ", " << left_constant << "\n";
+                            store_result(instruction.get(), destination);
+                            break;
+                        }
+                        // The result may legally share a colour with an operand
+                        // whose last use is this instruction. Threading would
+                        // materialise that operand into the destination and
+                        // destroy the other operand, so fall back to R6 then.
+                        for (const auto* operand_value : instruction->operands) {
+                            const auto operand_home =
+                                layout.registers.find(operand_value);
+                            if (operand_home != layout.registers.end() &&
+                                operand_home->second == destination) {
+                                destination = kValueReg;
+                                break;
+                            }
+                        }
+                        materialize(left, destination);
+                        materialize(right, kSecondReg);
                         out << "  " << op_name << " r" << destination << ", r"
                             << kSecondReg << "\n";
                         store_result(instruction.get(), destination);
@@ -4163,7 +4548,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             error = "kr232 backend: comparison without two operands";
                             return std::nullopt;
                         }
-                        operand(0, kValueReg);
+                        const unsigned left =
+                            compare_first_register(instruction->operands[0]);
                         const unsigned compared =
                             compare_second_register(instruction->operands[1]);
                         const std::string tail = label_tag + "cmp" + std::to_string(next_compare++);
@@ -4180,7 +4566,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             case ir::ICmpPredicate::Slt: branch = "blt"; break;
                             case ir::ICmpPredicate::Sle: branch = "ble"; break;
                         }
-                        out << "  cmp r" << kValueReg << ", r" << compared << "\n";
+                        out << "  cmp r" << left << ", r" << compared << "\n";
                         zero_into(kValueReg);
                         out << "  " << branch << " " << tail << "\n";
                         out << "  bra " << tail << "end\n";
@@ -4229,7 +4615,8 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         const auto* condition =
                             dynamic_cast<const ir::Instruction*>(instruction->operands[0]);
                         if (condition != nullptr && direct_icmp.count(condition) != 0) {
-                            materialize(condition->operands[0], kValueReg);
+                            const unsigned left = compare_first_register(
+                                condition->operands[0]);
                             const unsigned compared = compare_second_register(
                                 condition->operands[1]);
                             const char* branch = "beq";
@@ -4246,7 +4633,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 case ir::ICmpPredicate::Slt: branch = "blt"; inverse = "bge"; break;
                                 case ir::ICmpPredicate::Sle: branch = "ble"; inverse = "bgt"; break;
                             }
-                            out << "  cmp r" << kValueReg << ", r" << compared << "\n";
+                            out << "  cmp r" << left << ", r" << compared << "\n";
                             if (false_is_next) {
                                 out << "  " << branch << " " << block_label(true_target)
                                     << "\n";
@@ -4402,6 +4789,15 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     argument->type->kind == ir::TypeKind::Float;
                                 if (argument_float) {
                                     materialize_float(argument, 0);
+                                } else if (const char* constant =
+                                               constant_register(argument)) {
+                                    // The argument is 0 or 1: the constant
+                                    // register is the stack word, and the
+                                    // padding word is always R0.
+                                    out << "  sub r15, #8\n";
+                                    out << "  st [r15], " << constant << "\n";
+                                    out << "  st [r15+4], r0\n";
+                                    continue;
                                 } else {
                                     materialize(argument, kValueReg);
                                 }
@@ -4410,8 +4806,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     out << "  fst f0, [r15]\n";
                                 } else {
                                     out << "  st [r15], r" << kValueReg << "\n";
-                                    zero_into(kSecondReg);
-                                    out << "  st [r15+4], r" << kSecondReg << "\n";
+                                    out << "  st [r15+4], r0\n";
                                 }
                             }
                         } else {
@@ -4627,7 +5022,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             text = reuse_frame_addresses_across_blocks(text);
             text = fold_frame_addresses_to_lea(text);
             text = fold_frame_arithmetic_to_lea(text);
-            text = coalesce_argument_moves(text);
+            text = coalesce_argument_moves_impl(text);
             text = coalesce_address_moves(text);
             text = forward_frame_loads_across_blocks(text);
             text = eliminate_local_dead_frame_stores(text);

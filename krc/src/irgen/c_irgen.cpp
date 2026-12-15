@@ -5611,33 +5611,36 @@ ir::TypePtr CIRGen::type_for_integer_literal(std::string_view text, std::int64_t
                 : (static_cast<std::uint64_t>(1) << (bits - 1)) - 1;
         return magnitude <= maximum;
     };
-    frontend::TypeKind chosen = frontend::TypeKind::Int;
-    if (long_count >= 2) {
-        chosen = frontend::TypeKind::LongLong;
-    } else if (long_count == 1) {
-        chosen = frontend::TypeKind::Long;
-        // C11 6.4.4.1: an `L` suffix names `long`, but the literal may still be
-        // represented by `long long` when `long` cannot hold it.
-        if (!fits(chosen, is_unsigned) &&
-            fits(frontend::TypeKind::LongLong, is_unsigned)) {
-            chosen = frontend::TypeKind::LongLong;
+    const auto typed = [&](frontend::TypeKind kind, bool unsigned_type) {
+        return module_->types().int_type(width(kind), !unsigned_type);
+    };
+    // C11 6.4.4.1, the same choice Sema::analyze_expression makes. The suffix
+    // is part of the type: `0xFFFEu` names unsigned int, which is 16 bits on
+    // kr216 even though the value fits in the 32-bit `long` the old search
+    // reached first. Typing it `long` widened the surrounding `&` to a 32-bit
+    // operation wrapped in zext/trunc.
+    if (long_count > 0 || is_unsigned) {
+        const auto chosen = long_count >= 2   ? frontend::TypeKind::LongLong
+                            : long_count == 1 ? frontend::TypeKind::Long
+                                              : frontend::TypeKind::Int;
+        return typed(chosen, is_unsigned);
+    }
+    // An unsuffixed decimal literal takes the first of `int`, `long`,
+    // `long long` that can represent it; a hexadecimal or octal literal may
+    // also take the unsigned type of the same width. Choosing `int`
+    // unconditionally made `long x = 32768;` an i16 constant on kr216,
+    // contradicting the target's own 32-bit `long`.
+    const bool prefixed_base = text.size() > 1 && text.front() == '0';
+    for (const auto candidate : {frontend::TypeKind::Int, frontend::TypeKind::Long,
+                                 frontend::TypeKind::LongLong}) {
+        if (fits(candidate, false)) {
+            return typed(candidate, false);
         }
-    } else {
-        // C11 6.4.4.1: an unsuffixed decimal literal takes the first of
-        // `int`, `long`, `long long` that can represent it. Choosing `int`
-        // unconditionally made `long x = 32768;` an i16 constant on kr216,
-        // contradicting the target's own 32-bit `long`.
-        chosen = frontend::TypeKind::LongLong;
-        for (const auto candidate :
-             {frontend::TypeKind::Int, frontend::TypeKind::Long,
-              frontend::TypeKind::LongLong}) {
-            if (fits(candidate, false)) {
-                chosen = candidate;
-                break;
-            }
+        if (prefixed_base && fits(candidate, true)) {
+            return typed(candidate, true);
         }
     }
-    return module_->types().int_type(width(chosen), !is_unsigned);
+    return module_->types().int_type(width(frontend::TypeKind::LongLong), false);
 }
 
 CIRGen::Expression CIRGen::emit_string_literal(const frontend::AstNode& expression) {

@@ -286,41 +286,131 @@ FoldedGeps collect_folded_geps(const ir::Function& function, bool fold_casts) {
     return folded;
 }
 
-ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
-                                       std::uint32_t base,
-                                       const FoldedGeps& folded) {
+// An integer bitcast whose source and result have the same width is the same
+// machine word under another signedness. The emitter treats it as a rename of
+// its operand: the cast owns no frame word and emits no code, every read of it
+// resolves to the operand, and a cast of a constant resolves to that constant.
+// Storage and arithmetic are word-based, comparisons name their predicate and
+// extensions name their opcode, so the signedness the cast records reaches no
+// instruction. This is a lowering decision, not an IR rewrite: the verifier
+// still requires the cast for its type rules.
+struct FoldedIntegerCasts {
+    std::unordered_map<const ir::Instruction*, const ir::Value*> renames;
+    std::unordered_map<const ir::Instruction*, std::int64_t> constants;
+};
+
+FoldedIntegerCasts collect_folded_integer_casts(const ir::Function& function) {
+    FoldedIntegerCasts folded;
+    for (const auto& block : function.blocks) {
+        if (!block) {
+            continue;
+        }
+        for (const auto& instruction : block->instructions) {
+            if (!instruction || instruction->opcode != ir::Opcode::BitCast ||
+                instruction->operands.size() != 1 ||
+                instruction->operands[0] == nullptr ||
+                instruction->type == nullptr ||
+                instruction->operands[0]->type == nullptr ||
+                !ir::is_integer(instruction->type) ||
+                !ir::is_integer(instruction->operands[0]->type) ||
+                instruction->type->bits != instruction->operands[0]->type->bits ||
+                instruction->type->bits == 0 || instruction->type->bits > 64) {
+                continue;
+            }
+            const ir::Value* operand = instruction->operands[0];
+            if (operand->kind == ir::ValueKind::ConstantInt) {
+                folded.constants.emplace(
+                    instruction.get(),
+                    static_cast<const ir::ConstantInt*>(operand)->value);
+                continue;
+            }
+            if (operand->kind == ir::ValueKind::Instruction) {
+                folded.renames.emplace(instruction.get(), operand);
+            }
+        }
+    }
+    // A chain of casts is still one rename, or one constant when it ends at a
+    // literal. Resolve chains here so every read has one step to follow.
+    for (int pass = 0; pass < 64; ++pass) {
+        bool changed = false;
+        for (auto entry = folded.renames.begin();
+             entry != folded.renames.end();) {
+            const ir::Value* operand = entry->second;
+            if (operand != nullptr &&
+                operand->kind == ir::ValueKind::Instruction) {
+                const auto constant = folded.constants.find(
+                    static_cast<const ir::Instruction*>(operand));
+                if (constant != folded.constants.end()) {
+                    folded.constants.emplace(entry->first, constant->second);
+                    entry = folded.renames.erase(entry);
+                    changed = true;
+                    continue;
+                }
+            }
+            ++entry;
+        }
+        if (!changed) {
+            break;
+        }
+    }
+    return folded;
+}
+
+ByteSlotPlan plan_two_byte_value_slots(
+    const ir::Function& function, std::uint32_t base, const FoldedGeps& folded,
+    const FoldedIntegerCasts& integer_casts) {
     std::unordered_map<const ir::Value*, std::size_t> first;
     std::unordered_map<const ir::Value*, std::size_t> last;
+    // A read that names an elided integer bitcast reads its operand where the
+    // consumer stands, not where the cast stands. Liveness follows the resolved
+    // value, or the operand's colour could be reused before the real read and
+    // the consumer would read a later value from the same slot.
+    const auto live_value = [&](const ir::Value* value) -> const ir::Value* {
+        std::size_t guard = 0;
+        while (value != nullptr && value->kind == ir::ValueKind::Instruction &&
+               guard++ < 64) {
+            const auto* instruction = static_cast<const ir::Instruction*>(value);
+            const auto rename = integer_casts.renames.find(instruction);
+            if (rename == integer_casts.renames.end()) {
+                break;
+            }
+            value = rename->second;
+        }
+        return value;
+    };
     std::size_t position = 0;
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (folded.elided_casts.count(instruction.get()) == 0 &&
+                integer_casts.renames.count(instruction.get()) == 0 &&
+                integer_casts.constants.count(instruction.get()) == 0 &&
                 instruction->opcode != ir::Opcode::Alloca &&
                 instruction->type && !ir::is_void(instruction->type)) {
                 first[instruction.get()] = position;
                 last[instruction.get()] = position;
             }
             for (const auto* operand : instruction->operands) {
-                if (operand == nullptr) {
+                const auto* live = live_value(operand);
+                if (live == nullptr) {
                     continue;
                 }
-                const auto inserted = first.emplace(operand, position);
+                const auto inserted = first.emplace(live, position);
                 if (inserted.second) {
-                    last[operand] = position;
+                    last[live] = position;
                 } else {
-                    last[operand] = std::max(last[operand], position);
+                    last[live] = std::max(last[live], position);
                 }
             }
             for (const auto& incoming : instruction->incoming) {
-                if (incoming.first == nullptr) {
+                const auto* live = live_value(incoming.first);
+                if (live == nullptr) {
                     continue;
                 }
-                const auto inserted = first.emplace(incoming.first, position);
+                const auto inserted = first.emplace(live, position);
                 if (inserted.second) {
-                    last[incoming.first] = position;
+                    last[live] = position;
                 } else {
-                    last[incoming.first] =
-                        std::max(last[incoming.first], position);
+                    last[live] = std::max(last[live], position);
                 }
             }
             ++position;
@@ -339,7 +429,8 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
                 const auto it = address != nullptr ? folded.locations.find(address)
                                                    : folded.locations.end();
                 if (it != folded.locations.end()) {
-                    const auto live = last.find(it->second.first);
+                    const auto* live_base = live_value(it->second.first);
+                    const auto live = last.find(live_base);
                     if (live != last.end()) {
                         live->second = std::max(live->second, position);
                     }
@@ -360,6 +451,8 @@ ByteSlotPlan plan_two_byte_value_slots(const ir::Function& function,
          ++block_index) {
         for (const auto& instruction : function.blocks[block_index]->instructions) {
             if (folded.elided_casts.count(instruction.get()) != 0 ||
+                integer_casts.renames.count(instruction.get()) != 0 ||
+                integer_casts.constants.count(instruction.get()) != 0 ||
                 instruction->opcode == ir::Opcode::Alloca ||
                 !instruction->type || ir::is_void(instruction->type) ||
                 type_size(instruction->type) != kSlotSize) {
@@ -655,9 +748,11 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
         }
     }
     const auto folded_geps = collect_folded_geps(function, false);
+    const auto integer_casts = collect_folded_integer_casts(function);
     // The last owner of each colour, from a plan run at any base: the reuse
     // decision compares colour indices, so the answer is base-independent.
-    const auto plan = plan_two_byte_value_slots(function, 0, folded_geps);
+    const auto plan =
+        plan_two_byte_value_slots(function, 0, folded_geps, integer_casts);
 
     std::unordered_map<const ir::Instruction*, std::size_t> position;
     std::size_t next_position = 0;
@@ -743,6 +838,12 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
             const auto* source = dynamic_cast<const ir::Instruction*>(stored);
             if (source == nullptr || source->parent != store_instruction->parent ||
                 !stores_result_in_home(source->opcode)) {
+                continue;
+            }
+            // An integer bitcast that the emitter resolves to its operand owns no
+            // frame word, so it cannot be the home of a pinned variable.
+            if (integer_casts.renames.count(source) != 0 ||
+                integer_casts.constants.count(source) != 0) {
                 continue;
             }
             const auto definition = position.find(source);
@@ -896,7 +997,9 @@ Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& func
         offset += std::max<std::uint32_t>(kSlotSize, type_size(parameter->type));
     }
     const auto folded_geps = collect_folded_geps(function, optimizes(level_));
-    const auto plan = plan_two_byte_value_slots(function, offset, folded_geps);
+    const auto integer_casts = collect_folded_integer_casts(function);
+    const auto plan =
+        plan_two_byte_value_slots(function, offset, folded_geps, integer_casts);
     for (const auto& [instruction, slot] : plan.slots) {
         layout.slots[instruction] = slot;
     }
@@ -904,6 +1007,8 @@ Kr216Backend::FrameLayout Kr216Backend::layout_function(const ir::Function& func
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
             if (instruction->opcode == ir::Opcode::Alloca ||
+                integer_casts.renames.count(instruction.get()) != 0 ||
+                integer_casts.constants.count(instruction.get()) != 0 ||
                 !instruction->type || ir::is_void(instruction->type) ||
                 type_size(instruction->type) == kSlotSize) {
                 continue;
@@ -1150,24 +1255,104 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         out += width == 8 ? "    FLD " + std::string(reg) + ", [R2]\n"
                           : "    FLDS " + std::string(reg) + ", [R2]\n";
     };
+    const auto folded_casts = collect_folded_integer_casts(function);
+    // The value a read names after following the integer bitcasts the emitter
+    // treats as renames. A read of a cast is a read of its operand.
+    const auto resolve_elided = [&](const ir::Value* value) -> const ir::Value* {
+        std::size_t guard = 0;
+        while (value != nullptr &&
+               value->kind == ir::ValueKind::Instruction && guard++ < 64) {
+            const auto rename = folded_casts.renames.find(
+                static_cast<const ir::Instruction*>(value));
+            if (rename == folded_casts.renames.end()) {
+                break;
+            }
+            value = rename->second;
+        }
+        return value;
+    };
+    // The 16-bit word of a value that is constant without an instruction: a
+    // literal, null/undef, or an integer bitcast of one. A caller that can name
+    // R0/R1 for a zero/one word avoids materialising it into a scratch register
+    // first.
+    const auto constant_word = [&](const ir::Value* value, std::uint32_t word,
+                                   std::uint16_t& bits) -> bool {
+        if (value == nullptr) {
+            return false;
+        }
+        std::uint64_t constant_bits = 0;
+        bool constant = false;
+        if (value->kind == ir::ValueKind::ConstantInt) {
+            constant_bits = static_cast<std::uint64_t>(
+                static_cast<const ir::ConstantInt*>(value)->value);
+            constant = true;
+        } else if (value->kind == ir::ValueKind::ConstantNull ||
+                   value->kind == ir::ValueKind::ConstantUndef) {
+            constant_bits = 0;
+            constant = true;
+        } else if (value->kind == ir::ValueKind::Instruction) {
+            const auto found = folded_casts.constants.find(
+                static_cast<const ir::Instruction*>(value));
+            if (found != folded_casts.constants.end()) {
+                constant_bits = static_cast<std::uint64_t>(found->second);
+                constant = true;
+            }
+        }
+        if (!constant) {
+            return false;
+        }
+        bits = static_cast<std::uint16_t>((constant_bits >> (word * 16)) & 0xFFFF);
+        return true;
+    };
+    // The whole 64-bit constant a value names, for a wide store that needs every
+    // word, through the same constant-cast resolution as `constant_word`.
+    const auto constant_value = [&](const ir::Value* value,
+                                    std::uint64_t& bits) -> bool {
+        if (value == nullptr) {
+            return false;
+        }
+        if (value->kind == ir::ValueKind::ConstantInt) {
+            bits = static_cast<std::uint64_t>(
+                static_cast<const ir::ConstantInt*>(value)->value);
+            return true;
+        }
+        if (value->kind == ir::ValueKind::ConstantNull ||
+            value->kind == ir::ValueKind::ConstantUndef) {
+            bits = 0;
+            return true;
+        }
+        if (value->kind == ir::ValueKind::Instruction) {
+            const auto found = folded_casts.constants.find(
+                static_cast<const ir::Instruction*>(value));
+            if (found != folded_casts.constants.end()) {
+                bits = static_cast<std::uint64_t>(found->second);
+                return true;
+            }
+        }
+        return false;
+    };
+    // The architectural constant register that already reads as `bits`, or null
+    // when the word needs a register load. R0 reads as 0 and R1 as 1, so naming
+    // either as an ALU source or a store value removes the MOV that would
+    // otherwise materialise it (docs/abi-kr216.md, `vm/kr216/kr216-isa.md`).
+    const auto constant_register = [](std::uint16_t bits) -> const char* {
+        if (bits == 0) return "R0";
+        if (bits == 1) return "R1";
+        return nullptr;
+    };
     const auto load_word_at = [&](const ir::Value* value, std::string_view reg,
                                   std::uint32_t word_index, std::uint32_t adjust = 0) {
         if (!value) {
             out += "    LD " + std::string(reg) + ", #0\n";
             return;
         }
-        if (value->kind == ir::ValueKind::ConstantInt) {
-            const auto constant = static_cast<const ir::ConstantInt*>(value)->value;
-            const auto word = static_cast<std::uint16_t>(
-                (static_cast<std::uint64_t>(constant) >> (word_index * 16)) & 0xFFFF);
-            out += "    LD " + std::string(reg) + ", #" + std::to_string(word) + "\n";
+        std::uint16_t constant_bits = 0;
+        if (constant_word(value, word_index, constant_bits)) {
+            out += "    LD " + std::string(reg) + ", #" +
+                   std::to_string(constant_bits) + "\n";
             return;
         }
-        if (value->kind == ir::ValueKind::ConstantNull ||
-            value->kind == ir::ValueKind::ConstantUndef) {
-            out += "    LD " + std::string(reg) + ", #0\n";
-            return;
-        }
+        value = resolve_elided(value);
         if (value->kind == ir::ValueKind::Global) {
             out += "    LD " + std::string(reg) + ", #" + value->name + "\n";
             return;
@@ -1203,6 +1388,19 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                bool high = false, std::uint32_t adjust = 0) {
         load_word_at(value, reg, high ? 1u : 0u, adjust);
     };
+    // The second operand of an ALU operation: R0/R1 when the word is a constant
+    // 0/1, otherwise the word loaded into R3.
+    const auto alu_second_operand = [&](const ir::Value* value,
+                                        std::uint32_t word = 0) -> std::string {
+        std::uint16_t bits = 0;
+        if (constant_word(value, word, bits)) {
+            if (const char* reg = constant_register(bits); reg != nullptr) {
+                return reg;
+            }
+        }
+        load_word_at(value, "R3", word);
+        return "R3";
+    };
     // A compare names its second operand directly when the encoding has a cheap
     // form for it. R0 reads as 0 and R1 as 1 (docs/abi-kr216.md,
     // `vm/kr216/kr216-isa.md`), so `CMP Rd, R0` is the compact two-byte form and
@@ -1215,13 +1413,8 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     // compare sites already used.
     const auto compare_second_operand = [&](const ir::Value* value,
                                             std::uint32_t word = 0) -> std::string {
-        if (value != nullptr && value->kind == ir::ValueKind::ConstantNull) {
-            return "R0";
-        }
-        if (const auto* constant = dynamic_cast<const ir::ConstantInt*>(value);
-            constant != nullptr) {
-            const auto bits = static_cast<std::uint16_t>(
-                (static_cast<std::uint64_t>(constant->value) >> (word * 16)) & 0xFFFF);
+        std::uint16_t bits = 0;
+        if (constant_word(value, word, bits)) {
             if (bits == 0) return "R0";
             if (bits == 1) return "R1";
             const auto signed_word = static_cast<std::int16_t>(bits);
@@ -1255,6 +1448,19 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     const auto store_word = [&](const ir::Instruction& instruction, std::string_view reg,
                                 bool high = false, std::uint32_t adjust = 0) {
         store_word_at(instruction, reg, high ? 1u : 0u, adjust);
+    };
+    // Store a known constant word into an instruction's frame home, naming R0 or
+    // R1 for 0/1 so the value never sits in a scratch register on the way in.
+    const auto store_constant_word_at = [&](const ir::Instruction& instruction,
+                                            std::uint16_t bits,
+                                            std::uint32_t word,
+                                            std::uint32_t adjust = 0) {
+        if (const char* reg = constant_register(bits); reg != nullptr) {
+            store_word_at(instruction, reg, word, adjust);
+            return;
+        }
+        out += "    LD R2, #" + std::to_string(bits) + "\n";
+        store_word_at(instruction, "R2", word, adjust);
     };
     const auto copy_from_pointer = [&](std::string_view pointer, std::uint32_t destination,
                                        std::uint32_t size) {
@@ -1398,7 +1604,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         for (const auto& instruction : block->instructions) {
             const bool elided_cast =
                 instruction->opcode == ir::Opcode::BitCast &&
-                folded_geps.elided_casts.count(instruction.get()) != 0;
+                (folded_geps.elided_casts.count(instruction.get()) != 0 ||
+                 folded_casts.renames.count(instruction.get()) != 0 ||
+                 folded_casts.constants.count(instruction.get()) != 0);
             const bool folded_gep =
                 instruction->opcode == ir::Opcode::GetElementPtr &&
                 folded_geps.locations.count(instruction.get()) != 0;
@@ -1498,6 +1706,22 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 const auto r3_address = [&](std::uint32_t extra) {
                     return memory_operand("R3", address_offset + extra);
                 };
+                // A constant word stored through the computed address names R0
+                // or R1 directly for 0/1; anything else still needs the one
+                // `LD R2, #word`.
+                const auto store_constant = [&](std::uint32_t extra,
+                                                std::uint16_t bits,
+                                                bool byte = false) {
+                    if (const char* reg = constant_register(bits);
+                        reg != nullptr) {
+                        out += "    " + std::string(byte ? "STB " : "ST ") +
+                               r3_address(extra) + ", " + reg + "\n";
+                        return;
+                    }
+                    out += "    LD R2, #" + std::to_string(bits) + "\n";
+                    out += "    " + std::string(byte ? "STB " : "ST ") +
+                           r3_address(extra) + ", R2\n";
+                };
                 if (const auto* floating =
                         dynamic_cast<const ir::ConstantFloat*>(instruction->operands[0])) {
                     std::uint64_t bits = 0;
@@ -1508,24 +1732,19 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         std::memcpy(&bits, &floating->value, sizeof(floating->value));
                     }
                     for (std::uint32_t offset = 0; offset < size; offset += 2) {
-                        out += "    LD R2, #" +
-                               std::to_string(static_cast<std::uint16_t>(
-                                   (bits >> (offset * 8)) & 0xFFFF)) +
-                               "\n";
-                        out += "    ST " + r3_address(offset) + ", R2\n";
+                        store_constant(offset,
+                                       static_cast<std::uint16_t>(
+                                           (bits >> (offset * 8)) & 0xFFFF));
                     }
                     break;
                 }
-                if (const auto* integer =
-                        dynamic_cast<const ir::ConstantInt*>(instruction->operands[0]);
-                    integer && size > 2) {
-                    const auto bits = static_cast<std::uint64_t>(integer->value);
+                std::uint64_t integer_bits = 0;
+                if (size > 2 &&
+                    constant_value(instruction->operands[0], integer_bits)) {
                     for (std::uint32_t offset = 0; offset < size; offset += 2) {
-                        out += "    LD R2, #" +
-                               std::to_string(static_cast<std::uint16_t>(
-                                   (bits >> (offset * 8)) & 0xFFFF)) +
-                               "\n";
-                        out += "    ST " + r3_address(offset) + ", R2\n";
+                        store_constant(offset,
+                                       static_cast<std::uint16_t>(
+                                           (integer_bits >> (offset * 8)) & 0xFFFF));
                     }
                     break;
                 }
@@ -1538,13 +1757,13 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     }
                     break;
                 }
-                if (size == 1) {
-                    load_word(instruction->operands[0], "R2");
-                    out += "    STB " + r3_address(0) + ", R2\n";
-                    break;
-                }
-                const auto* source = instruction->operands[0];
+                const auto* source = resolve_elided(instruction->operands[0]);
                 if (size <= 2) {
+                    std::uint16_t constant_bits = 0;
+                    if (constant_word(source, 0, constant_bits)) {
+                        store_constant(0, constant_bits, size == 1);
+                        break;
+                    }
                     load_word(source, "R2");
                     out += size == 1 ? "    STB " + r3_address(0) + ", R2\n" : "    ST " + r3_address(0) + ", R2\n";
                     break;
@@ -1612,6 +1831,39 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                        : instruction->opcode == ir::Opcode::Sub
                                              ? "SUBB"
                                              : mnemonic;
+                // Both operands constant in a one-word operation: the result is
+                // a compile-time word, so no register or ALU instruction is
+                // involved. This covers `-1`-style idioms (`sub i16 0, 1`) that
+                // the 32/64-bit IR folder leaves for the backend.
+                if (words == 1 && instruction->type &&
+                    instruction->type->bits <= 16) {
+                    std::uint16_t left_bits = 0;
+                    std::uint16_t right_bits = 0;
+                    if (constant_word(instruction->operands[0], 0, left_bits) &&
+                        constant_word(instruction->operands[1], 0, right_bits)) {
+                        std::uint32_t result = 0;
+                        switch (instruction->opcode) {
+                        case ir::Opcode::Add:
+                            result = static_cast<std::uint32_t>(left_bits) + right_bits;
+                            break;
+                        case ir::Opcode::Sub:
+                            result = static_cast<std::uint32_t>(left_bits) - right_bits;
+                            break;
+                        case ir::Opcode::And:
+                            result = left_bits & right_bits;
+                            break;
+                        case ir::Opcode::Or:
+                            result = left_bits | right_bits;
+                            break;
+                        default:
+                            result = left_bits ^ right_bits;
+                            break;
+                        }
+                        store_constant_word_at(
+                            *instruction, static_cast<std::uint16_t>(result), 0);
+                        break;
+                    }
+                }
                 for (std::uint32_t word = 0; word < words; ++word) {
                     if (instruction->opcode == ir::Opcode::Sub && word != 0) {
                         const auto suffix = "." + function.name + "." +
@@ -1622,21 +1874,23 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         ++synthetic_label;
                         out += "    BCC " + borrow_label + "\n";
                         load_word_at(instruction->operands[0], "R2", word);
-                        load_word_at(instruction->operands[1], "R3", word);
-                        out += "    SUB R2, R3\n";
+                        out += "    SUB R2, " +
+                               alu_second_operand(instruction->operands[1], word) +
+                               "\n";
                         out += "    BRA " + done_label + "\n";
                         out += borrow_label + ":\n";
                         load_word_at(instruction->operands[0], "R2", word);
-                        load_word_at(instruction->operands[1], "R3", word);
-                        out += "    SUB R2, R3\n";
-                        out += "    LD R3, #1\n";
-                        out += "    SUB R2, R3\n";
+                        out += "    SUB R2, " +
+                               alu_second_operand(instruction->operands[1], word) +
+                               "\n";
+                        out += "    SUB R2, R1\n";
                         out += done_label + ":\n";
                     } else {
                         load_word_at(instruction->operands[0], "R2", word);
-                        load_word_at(instruction->operands[1], "R3", word);
                         out += "    " + std::string(word == 0 ? mnemonic : carry) +
-                               " R2, R3\n";
+                               " R2, " +
+                               alu_second_operand(instruction->operands[1], word) +
+                               "\n";
                     }
                     store_word_at(*instruction, "R2", word);
                 }
@@ -2176,7 +2430,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 break;
             }
             case ir::Opcode::BitCast:
-                if (folded_geps.elided_casts.count(instruction.get()) != 0) {
+                if (folded_geps.elided_casts.count(instruction.get()) != 0 ||
+                    folded_casts.renames.count(instruction.get()) != 0 ||
+                    folded_casts.constants.count(instruction.get()) != 0) {
                     break;
                 }
                 [[fallthrough]];
@@ -2189,19 +2445,46 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     instruction->opcode == ir::Opcode::ZExt) {
                     const auto source_words = word_count(instruction->operands[0]->type);
                     const auto target_words = word_count(instruction->type);
+                    std::uint16_t sign_word = 0;
+                    bool sign_constant = false;
                     if (instruction->opcode == ir::Opcode::SExt) {
-                        load_word_at(instruction->operands[0], "R3", source_words - 1);
-                        out += "    SAR R3, #15\n";
-                    } else {
-                        out += "    LD R3, #0\n";
+                        std::uint16_t source_high = 0;
+                        if (constant_word(instruction->operands[0],
+                                          source_words - 1, source_high)) {
+                            sign_word =
+                                (source_high & 0x8000u) != 0 ? 0xFFFFu : 0;
+                            sign_constant = true;
+                        } else {
+                            load_word_at(instruction->operands[0], "R3",
+                                         source_words - 1);
+                            out += "    SAR R3, #15\n";
+                        }
                     }
                     for (std::uint32_t word = 0; word < target_words; ++word) {
                         if (word < source_words) {
-                            load_word_at(instruction->operands[0], "R2", word);
+                            std::uint16_t bits = 0;
+                            if (constant_word(instruction->operands[0], word,
+                                              bits)) {
+                                store_constant_word_at(*instruction, bits, word);
+                            } else {
+                                load_word_at(instruction->operands[0], "R2", word);
+                                store_word_at(*instruction, "R2", word);
+                            }
+                        } else if (instruction->opcode == ir::Opcode::ZExt ||
+                                   sign_constant) {
+                            // A zero extension has zero high words, which R0
+                            // already reads as; a constant sign extension's
+                            // high word is a constant too.
+                            store_constant_word_at(
+                                *instruction,
+                                instruction->opcode == ir::Opcode::ZExt
+                                    ? 0
+                                    : sign_word,
+                                word);
                         } else {
                             out += "    MOV R2, R3\n";
+                            store_word_at(*instruction, "R2", word);
                         }
-                        store_word_at(*instruction, "R2", word);
                     }
                     break;
                 }
@@ -2216,11 +2499,16 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 const auto target_words = word_count(instruction->type);
                 for (std::uint32_t word = 0; word < target_words; ++word) {
                     if (word < source_words) {
-                        load_word_at(instruction->operands[0], "R2", word);
+                        std::uint16_t bits = 0;
+                        if (constant_word(instruction->operands[0], word, bits)) {
+                            store_constant_word_at(*instruction, bits, word);
+                        } else {
+                            load_word_at(instruction->operands[0], "R2", word);
+                            store_word_at(*instruction, "R2", word);
+                        }
                     } else {
-                        out += "    LD R2, #0\n";
+                        store_constant_word_at(*instruction, 0, word);
                     }
-                    store_word_at(*instruction, "R2", word);
                 }
                 break;
             }
@@ -3013,13 +3301,18 @@ bool is_unconditional_label_jump(std::string_view text) {
     return text.rfind("JMP ", 0) == 0 || text.rfind("BRA ", 0) == 0;
 }
 
+// A conditional branch over a following branch is a two-step fold:
+//   `Bcc target; BRA body; target:; BRA else; body:`
+// first becomes `B!cc body; target:; BRA else; body:` and then, because `body`
+// follows the unconditional branch, `Bcc else; body:`. The emitter names the
+// false target with the synthetic `.Lcond.false.*` prefix and that conditional
+// is its only reader, so rewriting it also removes the now-dead label; the
+// branch-reference count guards that deletion. Both folds run to a fixed point
+// here so the single text pass at `-O1` reaches the one-branch form as well as
+// the two-pass `-O2` pipeline. A folded conditional can name a farther block
+// than before, so this pass computes no distance: the assembler's disp9
+// relaxation widens an out-of-range branch to an inverted branch over a JMP.
 std::string invert_branch_diamonds(std::string_view assembly) {
-    std::istringstream input{std::string(assembly)};
-    std::string line;
-    std::vector<std::string> lines;
-    while (std::getline(input, line)) {
-        lines.push_back(line);
-    }
     const auto trim = [](std::string_view text) {
         while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
             text.remove_prefix(1);
@@ -3046,76 +3339,122 @@ std::string invert_branch_diamonds(std::string_view assembly) {
         if (condition == "BLS") return "BHI";
         return {};
     };
-    std::vector<bool> dead(lines.size(), false);
-    std::vector<std::string> replacements(lines.size());
-    for (std::size_t index = 0; index < lines.size(); ++index) {
-        const auto branch = trim(lines[index]);
-        const auto space = branch.find_first_of(" \t");
-        if (space == std::string_view::npos) {
-            continue;
+    const auto is_synthetic_false_label = [](std::string_view label) {
+        return label.rfind(".Lcond.false.", 0) == 0;
+    };
+    const auto branch_target = [&](std::string_view candidate)
+        -> std::string_view {
+        candidate = trim(candidate);
+        if (candidate.empty() || candidate.front() == ';') return {};
+        const auto space = candidate.find_first_of(" \t");
+        if (space == std::string_view::npos) return {};
+        const auto mnemonic = candidate.substr(0, space);
+        if (mnemonic.rfind("B", 0) != 0 && mnemonic != "JMP" &&
+            mnemonic != "CALL") {
+            return {};
         }
-        const auto condition = branch.substr(0, space);
-        const auto inverted = inverse(condition);
-        if (inverted.empty()) {
-            continue;
+        auto operand = trim(candidate.substr(space));
+        const auto comment = operand.find(';');
+        if (comment != std::string_view::npos) {
+            operand = trim(operand.substr(0, comment));
         }
-        const auto target = trim(branch.substr(space));
-        std::size_t jump = index + 1;
-        while (jump < lines.size()) {
-            const auto candidate = trim(lines[jump]);
-            if (candidate.empty() || candidate.front() == ';' ||
-                (candidate.back() == ':' &&
-                 candidate.rfind(".Ldbg.", 0) == 0)) {
-                ++jump;
+        return operand;
+    };
+    std::string text(assembly);
+    for (;;) {
+        std::istringstream input{text};
+        std::string line;
+        std::vector<std::string> lines;
+        while (std::getline(input, line)) {
+            lines.push_back(line);
+        }
+        // Deleting a label is only safe while the branch being rewritten is its
+        // sole reader, so count every branch target before folding.
+        std::unordered_map<std::string, std::size_t> branch_references;
+        for (const auto& candidate : lines) {
+            const auto target = branch_target(candidate);
+            if (!target.empty()) ++branch_references[std::string(target)];
+        }
+        std::vector<bool> dead(lines.size(), false);
+        std::vector<std::string> replacements(lines.size());
+        bool changed = false;
+        for (std::size_t index = 0; index < lines.size(); ++index) {
+            const auto branch = trim(lines[index]);
+            const auto space = branch.find_first_of(" \t");
+            if (space == std::string_view::npos) {
                 continue;
             }
-            break;
-        }
-        if (jump >= lines.size()) {
-            continue;
-        }
-        const auto jump_text = trim(lines[jump]);
-        if (!is_unconditional_label_jump(jump_text)) {
-            continue;
-        }
-        const auto body = trim(jump_text.substr(4));
-        std::size_t label = jump + 1;
-        while (label < lines.size()) {
-            const auto candidate = trim(lines[label]);
-            if (candidate.empty() || candidate.front() == ';' ||
-                (candidate.back() == ':' &&
-                 candidate.rfind(".Ldbg.", 0) == 0)) {
-                ++label;
+            const auto condition = branch.substr(0, space);
+            const auto inverted = inverse(condition);
+            if (inverted.empty()) {
                 continue;
             }
-            break;
+            const auto target = trim(branch.substr(space));
+            std::size_t jump = index + 1;
+            while (jump < lines.size()) {
+                const auto candidate = trim(lines[jump]);
+                if (candidate.empty() || candidate.front() == ';' ||
+                    (candidate.back() == ':' &&
+                     candidate.rfind(".Ldbg.", 0) == 0)) {
+                    ++jump;
+                    continue;
+                }
+                break;
+            }
+            if (jump >= lines.size()) {
+                continue;
+            }
+            const auto jump_text = trim(lines[jump]);
+            if (!is_unconditional_label_jump(jump_text)) {
+                continue;
+            }
+            const auto body = trim(jump_text.substr(4));
+            std::size_t label = jump + 1;
+            while (label < lines.size()) {
+                const auto candidate = trim(lines[label]);
+                if (candidate.empty() || candidate.front() == ';' ||
+                    (candidate.back() == ':' &&
+                     candidate.rfind(".Ldbg.", 0) == 0)) {
+                    ++label;
+                    continue;
+                }
+                break;
+            }
+            if (label >= lines.size()) {
+                continue;
+            }
+            const auto label_text = trim(lines[label]);
+            if (label_text.back() != ':' ||
+                label_text.substr(0, label_text.size() - 1) != target) {
+                continue;
+            }
+            replacements[index] =
+                "    " + std::string(inverted) + " " + std::string(body);
+            dead[jump] = true;
+            if (is_synthetic_false_label(target) &&
+                branch_references[std::string(target)] == 1) {
+                dead[label] = true;
+            }
+            changed = true;
         }
-        if (label >= lines.size()) {
-            continue;
+        if (!changed) {
+            return text;
         }
-        const auto label_text = trim(lines[label]);
-        if (label_text.back() != ':' ||
-            label_text.substr(0, label_text.size() - 1) != target) {
-            continue;
-        }
-        replacements[index] =
-            "    " + std::string(inverted) + " " + std::string(body);
-        dead[jump] = true;
-    }
-    std::string result;
-    for (std::size_t index = 0; index < lines.size(); ++index) {
-        if (dead[index]) {
-            continue;
-        }
-        if (!replacements[index].empty()) {
-            result += replacements[index];
+        std::string result;
+        for (std::size_t index = 0; index < lines.size(); ++index) {
+            if (dead[index]) {
+                continue;
+            }
+            if (!replacements[index].empty()) {
+                result += replacements[index];
+                result += '\n';
+                continue;
+            }
+            result += lines[index];
             result += '\n';
-            continue;
         }
-        result += lines[index];
-        result += '\n';
+        text = std::move(result);
     }
-    return result;
 }
 
 std::string remove_kr216_redundant_jumps(std::string_view assembly) {

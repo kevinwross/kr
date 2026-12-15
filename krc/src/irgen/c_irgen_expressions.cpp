@@ -6613,6 +6613,16 @@ CIRGen::Expression CIRGen::emit_cast(const frontend::AstNode& expression) {    i
             }
         }
     }
+    // A constant same-width integer cast is the same bits under another
+    // signedness, so it needs no `cast` bitcast instruction or frame word.
+    if (ir::is_integer(operand.type) && ir::is_integer(target) &&
+        operand.type->bits == target->bits) {
+        if (const auto* constant =
+                dynamic_cast<const ir::ConstantInt*>(operand.value);
+            constant != nullptr) {
+            return {module_->constant_int(target, constant->value), target};
+        }
+    }
     ir::Opcode opcode = ir::Opcode::BitCast;
     if (ir::is_integer(operand.type) && ir::is_integer(target)) {
         if (operand.type->bits == target->bits) {
@@ -6780,9 +6790,19 @@ ir::Value* CIRGen::promote(ir::Value* value, ir::TypePtr from, ir::TypePtr to) {
     }
     if (ir::is_integer(from) && ir::is_integer(to)) {
         if (from->bits == to->bits) {
-            return from->is_signed == to->is_signed
-                       ? value
-                       : builder_.create(ir::Opcode::BitCast, to, {value}, "retype");
+            if (from->is_signed == to->is_signed) {
+                return value;
+            }
+            // A same-width signedness change on a constant is the same bits
+            // under the other type: the constant carries its type directly
+            // instead of a `retype` bitcast that would give it a frame word and
+            // a store where the consumer can name it (R0/R1, a compare
+            // immediate, or a direct constant store).
+            if (const auto* constant = dynamic_cast<const ir::ConstantInt*>(value);
+                constant != nullptr) {
+                return module_->constant_int(to, constant->value);
+            }
+            return builder_.create(ir::Opcode::BitCast, to, {value}, "retype");
         }
         if (from->bits > to->bits) {
             return builder_.create(ir::Opcode::Trunc, to, {value}, "trunc");

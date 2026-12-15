@@ -177,8 +177,11 @@ int main() {
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
     const auto text = out.str();
-    CHECK(text.find("bitcast i32 16") != std::string::npos);
-    CHECK(text.find("bitcast i32 32") != std::string::npos);
+    // The sizes reach the signed locals as constants: a same-width conversion
+    // of a constant is the same bits under the other signedness, so it stays a
+    // constant rather than a `cast` bitcast instruction.
+    CHECK(text.find("store i32 16") != std::string::npos);
+    CHECK(text.find("store i32 32") != std::string::npos);
 
     const auto c_generated = generate(R"SRC(
 struct Person {
@@ -193,7 +196,7 @@ int main(void) {
     CHECK_FALSE(c_generated.had_errors);
     std::ostringstream c_out;
     krc::ir::print_module(*c_generated.module, c_out);
-    CHECK(c_out.str().find("bitcast i32 16") != std::string::npos);
+    CHECK(c_out.str().find("ret i32 16") != std::string::npos);
 }
 
 TEST_CASE("C IRGen lowers a scalar function") {
@@ -316,9 +319,32 @@ TEST_CASE("KR232 uses the constant registers for zero and one") {
     std::string assembly_error;
     const auto assembly = backend.emit(assembly_error);
     REQUIRE_MESSAGE(assembly, assembly_error);
-    CHECK(assembly->find("mov r6, r0") != std::string::npos);
-    CHECK(assembly->find("mov r6, r1") != std::string::npos);
+    // The stores name the constant registers directly: no `mov r6, r0` or
+    // `mov r6, r1` materialisation. The backend runs at -O0 in this unit module
+    // (the slot offsets are the unoptimised layout).
+    CHECK(assembly->find("st [r13-16], r0") != std::string::npos);
+    CHECK(assembly->find("st [r13-20], r1") != std::string::npos);
+    CHECK(assembly->find("mov r6, r0") == std::string::npos);
+    CHECK(assembly->find("mov r6, r1") == std::string::npos);
     CHECK(assembly->find("ld r6, #0") == std::string::npos);
+}
+
+TEST_CASE("KR232 names a constant ALU operand directly") {
+    const auto generated = generate_for(
+        "int one(int a) { return a + 1; }\n"
+        "int zero(int a) { return a & 0; }\n",
+        krc::target::TargetId::Kr232, false);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::backend::Kr232Backend backend(*generated.module, profile);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    // The second operand is R1/R0 directly, not a scratch copy of it.
+    CHECK(assembly->find("add r6, r1") != std::string::npos);
+    CHECK(assembly->find("and r6, r0") != std::string::npos);
+    CHECK(assembly->find("mov r3, r1") == std::string::npos);
+    CHECK(assembly->find("mov r3, r0") == std::string::npos);
 }
 
 TEST_CASE("KR232 folds a sole comparison into its conditional branch") {
@@ -367,7 +393,7 @@ TEST_CASE("KR232 coalesces a store-only parameter alloca") {
     CHECK(assembly->find("ld r6, [r13-4]\n  st [r13-") == std::string::npos);
 }
 
-TEST_CASE("KR232 keeps a loaded parameter alloca") {
+TEST_CASE("KR232 coalesces a loaded parameter alloca") {
     const auto generated = generate_for(
         "int read(int *p) { return *p; }\n",
         krc::target::TargetId::Kr232, false);
@@ -378,10 +404,15 @@ TEST_CASE("KR232 keeps a loaded parameter alloca") {
     std::string assembly_error;
     const auto assembly = backend.emit(assembly_error);
     REQUIRE_MESSAGE(assembly, assembly_error);
-    CHECK(assembly->find("enter #16, #0") != std::string::npos);
-    CHECK(assembly->find(".debug_var read p -16 ") != std::string::npos);
-    CHECK(assembly->find("ld r6, [r13-4]\n  st [r13-16], r6") !=
-          std::string::npos);
+    // A never-rewritten parameter alloca is the parameter's home: the ABI slot
+    // serves the load, the alloca word and the initialising copy are gone, and
+    // the debug record names the ABI slot. (The unit module goes straight from
+    // CIRGen to the backend, so its SSA temporaries still hold frame slots the
+    // CLI's IR passes would remove: ENTER is 12, not 8.)
+    CHECK(assembly->find("enter #12, #0") != std::string::npos);
+    CHECK(assembly->find(".debug_var read p -4 ") != std::string::npos);
+    CHECK(assembly->find("ld r6, [r13-4]") != std::string::npos);
+    CHECK(assembly->find("st [r13-8]") == std::string::npos);
 }
 
 TEST_CASE("KR232 keeps an address-taken parameter alloca") {
@@ -438,10 +469,10 @@ TEST_CASE("KR216 keeps a loaded parameter alloca") {
           std::string::npos);
 }
 
-// The `-O1`-only parameter home. Four parameters make the duplicate home visible
-// in the frame: one word each is 24 bytes, while a second word per parameter
-// plus the alloca's own pointer word is 56. A one-parameter function rounds to
-// the same frame either way.
+// The parameter home. Four parameters make the duplicate home visible in the
+// frame: one word each is 24 bytes, while a second word per parameter plus the
+// alloca's own pointer word is 56. A one-parameter function rounds to the same
+// frame either way.
 constexpr const char* kFourParameters =
     "int passthrough4(int a, int b, int c, int d) { return 0; }\n";
 
@@ -455,34 +486,36 @@ const krc::ir::Function* find_ir_function(const krc::ir::Module& module,
     return nullptr;
 }
 
-TEST_CASE("KR32 coalesces a store-only parameter alloca at -O1") {
-    const auto generated = generate(kFourParameters);
-    REQUIRE(generated.module);
-    CHECK(generated.verifier_error.empty());
-    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
-    krc::backend::Kr32Backend backend(*generated.module, profile,
-                                      krc::backend::OptimizationLevel::O1);
-    std::string assembly_error;
-    const auto assembly = backend.emit(assembly_error);
-    REQUIRE_MESSAGE(assembly, assembly_error);
-    const auto* function = find_ir_function(*generated.module, "passthrough4");
-    REQUIRE(function != nullptr);
-    // One object word per parameter and no alloca words at all.
-    CHECK(backend.frame_bytes(*function) == 24u);
-    CHECK(assembly->find("ADJSP #-24") != std::string::npos);
-    CHECK(assembly->find("ADJSP #-56") == std::string::npos);
-    // The parameter's own `V` record keeps naming the ABI home, so the debugger
-    // sees the same slot with or without the duplicate copy.
-    CHECK(backend.debug_info().find("V passthrough4 a 8 i32 4") !=
-          std::string::npos);
-    CHECK(backend.debug_info().find("V passthrough4 d 20 i32 4") !=
-          std::string::npos);
-    // The copy read the ABI home; with the alias it is the only read of that
-    // home in this function, so it disappears too.
-    CHECK(assembly->find("LOAD R0, [R7 + 8]") == std::string::npos);
+TEST_CASE("KR32 coalesces a store-only parameter alloca at every optimised level") {
+    for (const auto level : {krc::backend::OptimizationLevel::O1,
+                             krc::backend::OptimizationLevel::O2}) {
+        const auto generated = generate(kFourParameters);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+        krc::backend::Kr32Backend backend(*generated.module, profile, level);
+        std::string assembly_error;
+        const auto assembly = backend.emit(assembly_error);
+        REQUIRE_MESSAGE(assembly, assembly_error);
+        const auto* function = find_ir_function(*generated.module, "passthrough4");
+        REQUIRE(function != nullptr);
+        // One object word per parameter and no alloca words at all.
+        CHECK(backend.frame_bytes(*function) == 24u);
+        CHECK(assembly->find("ADJSP #-24") != std::string::npos);
+        CHECK(assembly->find("ADJSP #-56") == std::string::npos);
+        // The parameter's own `V` record keeps naming the ABI home, so the debugger
+        // sees the same slot with or without the duplicate copy.
+        CHECK(backend.debug_info().find("V passthrough4 a 8 i32 4") !=
+              std::string::npos);
+        CHECK(backend.debug_info().find("V passthrough4 d 20 i32 4") !=
+              std::string::npos);
+        // The copy read the ABI home; with the alias it is the only read of that
+        // home in this function, so it disappears too.
+        CHECK(assembly->find("LOAD R0, [R7 + 8]") == std::string::npos);
+    }
 }
 
-TEST_CASE("KR32 keeps a loaded parameter alloca at -O1") {
+TEST_CASE("KR32 coalesces a loaded parameter alloca at -O1") {
     const auto generated = generate("int read_two(int *p, int *q) { return *p + *q; }\n");
     REQUIRE(generated.module);
     CHECK(generated.verifier_error.empty());
@@ -494,33 +527,150 @@ TEST_CASE("KR32 keeps a loaded parameter alloca at -O1") {
     REQUIRE_MESSAGE(assembly, assembly_error);
     const auto* function = find_ir_function(*generated.module, "read_two");
     REQUIRE(function != nullptr);
-    // Two parameter homes, two alloca objects and two pointer words; at `-O1`
-    // the loaded values themselves stay in registers, so only the alloca homes
-    // are reserved. The loads read those allocas and the copy stays.
-    CHECK(backend.frame_bytes(*function) == 40u);
-    CHECK(assembly->find("ADJSP #-40") != std::string::npos);
+    // Two parameter homes and no alloca object or pointer words: the loaded
+    // pointers and the sum stay in caller-saved registers, and the two loads
+    // through the allocas read the ABI homes directly.
+    CHECK(backend.frame_bytes(*function) == 24u);
+    CHECK(assembly->find("ADJSP #-24") != std::string::npos);
+    CHECK(assembly->find("ADJSP #-40") == std::string::npos);
+    // Both alloca sites and both copy stores are gone, so the entry body writes
+    // no frame memory at all, and the loads read the parameter homes directly.
+    const auto entry = assembly->find(".Lread_two.entry:");
+    const auto exit = assembly->find(".Lread_two.ret:");
+    REQUIRE(entry != std::string::npos);
+    REQUIRE(exit != std::string::npos);
+    CHECK(assembly->substr(entry, exit - entry).find("STORE") == std::string::npos);
+    CHECK(assembly->find("[R7 + 8]") != std::string::npos);
+    CHECK(assembly->find("[R7 + 12]") != std::string::npos);
+    // The parameters' `V` records still name the ABI homes, so coalescing the
+    // alloca does not move what the debugger reads.
+    CHECK(backend.debug_info().find("V read_two p 8 ptr<i32> 4") !=
+          std::string::npos);
+    CHECK(backend.debug_info().find("V read_two q 12 ptr<i32> 4") !=
+          std::string::npos);
 }
 
-TEST_CASE("KR32 leaves the store-only parameter alloca to -O1") {
-    // The transform is -O1-only: -O0 is the frame-per-value level, and -O2/-Os
-    // remove the alloca in the IR pipeline before the backend sees it, so a
-    // store-only alloca that does reach this backend at either level keeps its
-    // second home rather than silently changing the level's output.
-    for (const auto level : {krc::backend::OptimizationLevel::O0,
-                             krc::backend::OptimizationLevel::O2}) {
-        const auto generated = generate(kFourParameters);
-        REQUIRE(generated.module);
-        const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
-        krc::backend::Kr32Backend backend(*generated.module, profile, level);
-        std::string assembly_error;
-        const auto assembly = backend.emit(assembly_error);
-        REQUIRE_MESSAGE(assembly, assembly_error);
-        const auto* function = find_ir_function(*generated.module, "passthrough4");
-        REQUIRE(function != nullptr);
-        CHECK(backend.frame_bytes(*function) == 56u);
-        CHECK(assembly->find("ADJSP #-56") != std::string::npos);
-        CHECK(assembly->find("ADJSP #-24") == std::string::npos);
+TEST_CASE("KR32 keeps the duplicate parameter home at -O0") {
+    // `-O0` is the frame-per-value level: neither the IR promotion nor the
+    // backend alias runs, so the store-only alloca keeps its second home.
+    const auto generated = generate(kFourParameters);
+    REQUIRE(generated.module);
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O0);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    const auto* function = find_ir_function(*generated.module, "passthrough4");
+    REQUIRE(function != nullptr);
+    CHECK(backend.frame_bytes(*function) == 56u);
+    CHECK(assembly->find("ADJSP #-56") != std::string::npos);
+    CHECK(assembly->find("ADJSP #-24") == std::string::npos);
+}
+
+TEST_CASE("KR32 refuses to alias a parameter home read after a write") {
+    // The redundant-load pass forwards the two reads: `b.load` becomes the
+    // incoming `%a` and `a.load.3` becomes `9`, so the promoted arithmetic reads
+    // `%a` after the alloca has been written with 9. Aliasing the alloca onto the
+    // parameter home would then make that read see 9; the duplicate home stays.
+    auto generated = generate(
+        "int reassign(int a) { int b = a; a = 9; b = b + a; return b; }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    static_cast<void>(krc::ir::eliminate_redundant_loads(
+        *generated.module, krc::ir::LoadForwardingPolicy::RegisterLocalValues));
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    const auto* function = find_ir_function(*generated.module, "reassign");
+    REQUIRE(function != nullptr);
+    CHECK(backend.frame_bytes(*function) == 40u);
+    CHECK(assembly->find("ADJSP #-40") != std::string::npos);
+    CHECK(assembly->find("ADJSP #-24") == std::string::npos);
+}
+
+TEST_CASE("KR32 keeps a cross-block value in a caller-saved home") {
+    const auto generated = generate(
+        "int cross(int a, int b, int c, int d) { return (a + b) + (c ? d : -d); }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    const auto* function = find_ir_function(*generated.module, "cross");
+    REQUIRE(function != nullptr);
+    // `%arith = a + b` is defined before the ternary and used at the join with no
+    // call on either path, so it lives in R12. The only frame store in the entry
+    // block is the address of the temporary ternary slot; the parameter copy
+    // stores are gone and `%arith` itself is never written to a home.
+    CHECK(backend.frame_bytes(*function) == 40u);
+    const auto entry = assembly->find(".Lcross.entry:");
+    const auto then_block = assembly->find(".Lcross.cond.then:");
+    REQUIRE(entry != std::string::npos);
+    REQUIRE(then_block != std::string::npos);
+    const auto entry_text = assembly->substr(entry, then_block - entry);
+    std::size_t stores = 0;
+    for (auto at = entry_text.find("STORE"); at != std::string::npos;
+         at = entry_text.find("STORE", at + 1)) {
+        ++stores;
     }
+    CHECK(stores == 1);
+    CHECK(assembly->find("ADD R12, R0, R1") != std::string::npos);
+}
+
+TEST_CASE("KR32 keeps a value live across a call in its frame slot") {
+    const auto generated = generate(
+        "int helper(int);\n"
+        "int call_span(int a, int b, int c, int d) { return (a + b) + helper(c); }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    const auto* function = find_ir_function(*generated.module, "call_span");
+    REQUIRE(function != nullptr);
+    // `%arith = a + b` is live across the call and used once: a caller-saved
+    // home would not survive the call and one use does not pay for an R8
+    // save/restore pair, so it keeps the frame slot at offset 24.
+    CHECK(backend.frame_bytes(*function) == 40u);
+    CHECK(assembly->find("STORE [R7 + 24], R0") != std::string::npos);
+    CHECK(assembly->find("LOAD R0, [R7 + 24]") != std::string::npos);
+}
+
+TEST_CASE("KR32 does not keep a cross-block value across a call in a caller-saved home") {
+    // `%arith = a + b` is defined before the call and used at the ternary join:
+    // it crosses a call and the branch. Its single use does not pay for an R8
+    // save/restore pair, so it keeps a frame slot instead of R12.
+    const auto generated = generate(
+        "int helper(int);\n"
+        "int span_call(int a, int b, int c, int d) "
+        "{ return (a + b) + (helper(a) ? c : d); }\n");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    krc::backend::Kr32Backend backend(*generated.module, profile,
+                                      krc::backend::OptimizationLevel::O1);
+    std::string assembly_error;
+    const auto assembly = backend.emit(assembly_error);
+    REQUIRE_MESSAGE(assembly, assembly_error);
+    const auto entry = assembly->find(".Lspan_call.entry:");
+    const auto then_block = assembly->find(".Lspan_call.cond.then:");
+    REQUIRE(entry != std::string::npos);
+    REQUIRE(then_block != std::string::npos);
+    const auto entry_text = assembly->substr(entry, then_block - entry);
+    CHECK(entry_text.find("CALL helper") != std::string::npos);
+    CHECK(entry_text.find("ADD R0, R0, R1") != std::string::npos);
+    CHECK(entry_text.find("ADD R12, R0, R1") == std::string::npos);
+    CHECK(entry_text.find("STORE [R7 + 24], R0") != std::string::npos);
 }
 
 TEST_CASE("KR216 folds constant compare operands into R0 and R1") {
@@ -563,10 +713,12 @@ TEST_CASE("KR216 tests a boolean branch against R0 and keeps its successors") {
     // The lowered CondBr tests the materialized boolean against the architectural
     // zero register: no immediate `#0` compare remains.
     CHECK(assembly->find("CMP R2, #0") == std::string::npos);
-    // The compare keeps its polarity: R0-equal falls to the false path, and a
-    // non-zero condition jumps to the true successor.
-    CHECK(assembly->find("CMP R2, R0\n    BNE .Lpick.if.then") !=
+    // The compare keeps its polarity and folds the two-branch diamond: R0-equal
+    // branches to the false successor, which does not follow, and a non-zero
+    // condition falls through to the true successor, which does.
+    CHECK(assembly->find("CMP R2, R0\n    BEQ .Lpick.if.else") !=
           std::string::npos);
+    CHECK(assembly->find(".Lcond.false.") == std::string::npos);
     CHECK(assembly->find(".Lpick.if.else:") != std::string::npos);
     // Both successors survive: the taken branch returns 1 and the false path 2.
     CHECK(assembly->find(".Lpick.if.then:") != std::string::npos);
@@ -6514,4 +6666,82 @@ long long use_aliases() {
     CHECK(text.find("atomic__uint_fast") == std::string::npos);
     CHECK(text.find("atomic__int64") == std::string::npos);
     CHECK(text.find("atomic__uint64") == std::string::npos);
+}
+
+TEST_CASE("KR216 types a suffixed unsigned literal at the suffix width") {
+    // `0xFFFEu` is unsigned int, which is 16 bits on kr216 even though the value
+    // fits the 32-bit `long`. Typing it `long` widened the surrounding `&` into
+    // zext/and i32/trunc around a 16-bit result.
+    const auto generated = generate_kr216(R"SRC(
+unsigned int round_size(unsigned int size) {
+    return (size + 1) & 0xFFFEu;
+}
+unsigned long widened(void) {
+    return 0xFFFEuL;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("add i16 ") != std::string::npos);
+    CHECK(text.find("and i16 ") != std::string::npos);
+    CHECK(text.find("65534") != std::string::npos);
+    CHECK(text.find("zext") == std::string::npos);
+    CHECK(text.find("trunc") == std::string::npos);
+    CHECK(text.find("add i32 ") == std::string::npos);
+    CHECK(text.find("and i32 ") == std::string::npos);
+    // The `L` suffix still selects the target's 32-bit long; the `u` keeps it
+    // unsigned, so the constant prints as the unsigned 65534.
+    CHECK(text.find("ret i32 65534") != std::string::npos);
+}
+
+TEST_CASE("KR32 and KR232 keep a suffixed unsigned literal at 32 bits") {
+    for (const auto target :
+         {krc::target::TargetId::Kr32, krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(
+            "unsigned int round_size(unsigned int size) {\n"
+            "    return (size + 1) & 0xFFFEu;\n"
+            "}\n"
+            "unsigned int high(void) { return 0x80000000u; }\n",
+            target, false);
+        REQUIRE(generated.module);
+        CHECK_FALSE(generated.had_errors);
+        CHECK(generated.verifier_error.empty());
+        std::ostringstream out;
+        krc::ir::print_module(*generated.module, out);
+        const auto text = out.str();
+        CHECK(text.find("add i32 ") != std::string::npos);
+        CHECK(text.find("and i32 ") != std::string::npos);
+        CHECK(text.find("65534") != std::string::npos);
+        CHECK(text.find("zext") == std::string::npos);
+        CHECK(text.find("trunc") == std::string::npos);
+        // The high-bit `u` literal is unsigned int (32 bits), not a 64-bit
+        // `long long` or, on kr232 where long long does not exist, a zero-width
+        // type from the old signed-first search.
+        CHECK(text.find("ret i32 2147483648") != std::string::npos);
+    }
+}
+
+TEST_CASE("a same-width constant integer cast stays a constant") {
+    const auto generated = generate_kr216(R"SRC(
+int explicit_cast(void) {
+    return (int)0xFFFEu;
+}
+int implicit_cast(void) {
+    int value = 1u;
+    return value;
+}
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("bitcast") == std::string::npos);
+    CHECK(text.find("ret i16 65534") != std::string::npos);
+    CHECK(text.find("store i16 1") != std::string::npos);
 }

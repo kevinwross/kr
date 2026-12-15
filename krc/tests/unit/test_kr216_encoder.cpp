@@ -330,6 +330,47 @@ TEST_CASE("kr216 assembles the ALU register and immediate forms") {
     REQUIRE(assemble_line("cmp r2, r3", out, error));    CHECK(out.bytes[0] == 0x88);
     CHECK_FALSE(assemble_line("and r2, #5", out, error));
 }
+TEST_CASE("kr216 CMP immediates pick the sign- or zero-extending opcode") {
+    // A negative immediate is a word in 0xFF80..0xFFFF: only `CMP Rd, #s8`
+    // (0xC9) sign-extends it. Encoding it as `CMP Rd, #u8` (0xCA) compared
+    // against the zero-extended 0x00..0x7F instead.
+    Encoding out;
+    std::string error;
+    REQUIRE(assemble_line("cmp r2, #-3", out, error));
+    CHECK(out.size == 3);
+    CHECK(out.bytes[0] == 0xC9);
+    CHECK(out.bytes[1] == 0x20);
+    CHECK(out.bytes[2] == 0xFD);
+    REQUIRE(assemble_line("cmp r2, #-128", out, error));
+    CHECK(out.bytes[0] == 0xC9);
+    CHECK(out.bytes[2] == 0x80);
+    REQUIRE(assemble_line("cmp r2, #-1", out, error));
+    CHECK(out.bytes[0] == 0xC9);
+    CHECK(out.bytes[2] == 0xFF);
+    // Non-negative immediates keep the zero-extending form; the two encodings
+    // agree for 0..127.
+    REQUIRE(assemble_line("cmp r2, #0", out, error));
+    CHECK(out.bytes[0] == 0xCA);
+    REQUIRE(assemble_line("cmp r2, #127", out, error));
+    CHECK(out.bytes[0] == 0xCA);
+    CHECK(out.bytes[2] == 0x7F);
+    // The range stays the signed eight-bit field, as ADD and SUB use.
+    CHECK_FALSE(assemble_line("cmp r2, #-129", out, error));
+    CHECK_FALSE(assemble_line("cmp r2, #128", out, error));
+    // The sibling immediate forms have a single opcode each: ADD/SUB imm8 are
+    // signed, and the AND/OR/XOR #u8 forms are not emitted by the backend yet
+    // but the assembler must reject them rather than pick a wrong opcode.
+    REQUIRE(assemble_line("add r2, #-3", out, error));
+    CHECK(out.bytes[0] == 0xC7);
+    CHECK(out.bytes[2] == 0xFD);
+    REQUIRE(assemble_line("sub r2, #-3", out, error));
+    CHECK(out.bytes[0] == 0xC8);
+    CHECK(out.bytes[2] == 0xFD);
+    CHECK_FALSE(assemble_line("and r2, #5", out, error));
+    CHECK_FALSE(assemble_line("or r2, #5", out, error));
+    CHECK_FALSE(assemble_line("xor r2, #5", out, error));
+}
+
 TEST_CASE("kr216 assembles mask pushes, neg/not and shifts") {
     Encoding out;
     std::string error;

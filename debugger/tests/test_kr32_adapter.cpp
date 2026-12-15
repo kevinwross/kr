@@ -111,6 +111,104 @@ KRDBG_TEST(kr32_adapter_exposes_the_tile_as_a_4x4_matrix) {
     CHECK(!program.target->read_matrix("tile", 4, 0, value));
     CHECK(!program.target->read_matrix("tile", 0, 4, value));
 }
+// R7 (GPR index 7) is the family frame pointer: it stays in REGISTERS with the
+// Fp role and the FP label, and CORE does not repeat the same value as a second
+// FP row. The CORE order is pinned so read_value, write_value and the layout
+// cannot drift apart.
+KRDBG_TEST(kr32_layout_marks_r7_as_fp_without_a_duplicate_core_row) {
+    krdbg::kr32adapter::LoadedProgram program;
+    std::string error;
+    CHECK(krdbg::kr32adapter::load_standalone(KRDBG_KR32_FIXTURE,
+                                              fixture_options(), program, error));
+    CHECK(program.target != nullptr);
+    if (program.target == nullptr) {
+        return;
+    }
+    krdbg::IDebugTarget& target = *program.target;
+    const krdbg::TargetLayout& layout = target.layout(1);
+
+    const krdbg::RegisterGroup* gpr = nullptr;
+    const krdbg::RegisterGroup* core = nullptr;
+    for (const krdbg::RegisterGroup& group : layout.groups) {
+        if (group.id == "gpr") {
+            gpr = &group;
+        } else if (group.id == "core") {
+            core = &group;
+        }
+    }
+    CHECK(gpr != nullptr);
+    CHECK(core != nullptr);
+    if (gpr != nullptr) {
+        CHECK_EQ(gpr->registers.size(), 16U);
+        int frame_pointers = 0;
+        for (const krdbg::RegisterDef& definition : gpr->registers) {
+            if (definition.role == krdbg::RegisterRole::Fp) {
+                ++frame_pointers;
+            }
+        }
+        CHECK_EQ(frame_pointers, 1);
+        CHECK_EQ(gpr->registers[7].id, std::string("r7"));
+        CHECK_EQ(gpr->registers[7].label, std::string("FP"));
+        CHECK(gpr->registers[7].role == krdbg::RegisterRole::Fp);
+    }
+    if (core != nullptr) {
+        // pc, sp, ticks, tsp, mctl, ptbr, far: the FP alias is gone and no
+        // CORE row carries the frame-pointer role.
+        const char* ids[] = {"pc", "sp", "ticks", "tsp", "mctl", "ptbr", "far"};
+        CHECK_EQ(core->registers.size(), 7U);
+        for (std::size_t index = 0;
+             index < core->registers.size() && index < 7U; ++index) {
+            CHECK_EQ(core->registers[index].id, std::string(ids[index]));
+            CHECK(core->registers[index].role != krdbg::RegisterRole::Fp);
+        }
+        // Index 2 is TICKS (64-bit, read-only) now, not a 32-bit FP alias.
+        krdbg::ScalarValue value;
+        CHECK(target.read_value("core", 2, value));
+        CHECK_EQ(value.width, 64U);
+        CHECK_EQ(value.bits, target.instructions_executed());
+        CHECK(!target.write_value("core", 2, krdbg::ScalarValue{0x1234, 64}));
+        // Index 6 is FAR (read-only in the layout) and index 7 no longer
+        // exists, so the removed FP alias cannot be addressed as a CORE value.
+        CHECK(!core->registers[6].writable);
+        CHECK(!target.read_value("core", 7, value));
+        CHECK(!target.write_value("core", 7, krdbg::ScalarValue{0x1234, 32}));
+        // TSP stays a writable 32-bit value after the index shift.
+        CHECK(target.write_value("core", 3,
+                                 krdbg::ScalarValue{0xA5A5A5A5U, 32}));
+        CHECK(target.read_value("core", 3, value));
+        CHECK_EQ(value.bits, std::uint64_t{0xA5A5A5A5U});
+        CHECK(target.write_value("core", 3, krdbg::ScalarValue{0, 32}));
+        // CORE's MCTL/PTBR/FAR rows still read the same control registers as
+        // the CONTROL group after the renumbering.
+        krdbg::ScalarValue core_value;
+        krdbg::ScalarValue control_value;
+        const int core_indices[] = {4, 5, 6};
+        const int control_indices[] = {2, 3, 4};
+        for (int slot = 0; slot < 3; ++slot) {
+            CHECK(target.read_value("core", core_indices[slot], core_value));
+            CHECK(target.read_value("control", control_indices[slot],
+                                    control_value));
+            CHECK_EQ(core_value.bits, control_value.bits);
+        }
+    }
+
+    // R7 is still the writable GPR frame pointer; writing it must not change
+    // any CORE row, because CORE no longer aliases it.
+    krdbg::ScalarValue before;
+    CHECK(target.read_value("gpr", 7, before));
+    const std::uint64_t sentinel = 0x13579BDFU;
+    CHECK(target.write_value("gpr", 7, krdbg::ScalarValue{sentinel, 32}));
+    krdbg::ScalarValue after;
+    CHECK(target.read_value("gpr", 7, after));
+    CHECK_EQ(after.bits, sentinel);
+    for (int index = 0; index < 7; ++index) {
+        krdbg::ScalarValue value;
+        CHECK(target.read_value("core", index, value));
+        CHECK(value.bits != sentinel);
+    }
+    CHECK(target.write_value("gpr", 7, before));
+}
+
 KRDBG_TEST(kr32_adapter_breakpoint_step_locals_stack_and_globals) {
     krdbg::kr32adapter::LoadedProgram program;
     std::string error;
