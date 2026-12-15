@@ -333,7 +333,10 @@ fitting it back into a fixed 640x480 frame.
   their own; the scales in this document are debugger presentation preferences.
 - `vm.time_slice` is an instruction budget per screen update, not a wall-clock
   interval. krdbg has no wall-clock guard, so a target's slice is an
-  approximation, not a time conversion.
+  approximation, not a time conversion — with one exception: a guest `sleep`
+  (SYS 64) is reported to the debugger as a recoverable "sleep" budget stop and
+  waited out in 20 ms frames, so a program that prints, sleeps and prints again
+  repaints the line before each pause and leaves the window responsive.
 - `ld.base` is inert for kr232 and kr216 and advanced so it is hidden by
   default; the dialog still shows it (with its unit) when ADV is on.
 - No VM API exposes a configurable device setting in this host, so the table has

@@ -802,7 +802,11 @@ StepResult Machine::execute(const Decoded& d) {
                             // guest retires no instructions while it waits, and
                             // 0 returns immediately. User mode reaches this
                             // through the kernel's SYS 64 forwarding.
-                            sleep_milliseconds(regs_[2]);
+                            if (sleep_handler_) {
+                                sleep_handler_(regs_[2]);
+                            } else {
+                                sleep_milliseconds(regs_[2]);
+                            }
                             regs_[2] = 0;
                             return retired;
                         }

@@ -6,8 +6,10 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -124,6 +126,12 @@ public:
     // K = 1. Trap entry sets it and only IRET clears it (ISA §2.2).
     [[nodiscard]] bool kernel_mode() const noexcept { return flag(6); }
 
+    // Debugger seam for SYS 64: when set, the sleep reports its duration and
+    // returns immediately; the caller (the debugger adapter) schedules the
+    // wait as recoverable frames. Unset keeps the blocking sleep.
+    using SleepHandler = std::function<void(std::uint32_t)>;
+    void set_sleep_handler(SleepHandler handler) { sleep_handler_ = std::move(handler); }
+
     // The memory access that took the last trap. `pc` is the instruction that
     // made it, not the vector handler the machine has moved to, and `address` is
     // the address it could not serve: a report needs both to name the cause.
@@ -168,6 +176,7 @@ private:
     bool halted_ = false;
     std::uint32_t exit_status_ = 0;
     unsigned access_vector_ = 0;
+    SleepHandler sleep_handler_;
     Fault fault_;
 
     // Decoding an instruction formats its disassembly text, which allocates for

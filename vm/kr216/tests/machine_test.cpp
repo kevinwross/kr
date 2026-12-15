@@ -422,6 +422,24 @@ void test_sleep() {
     std::printf("kr216 sleep(0): wall %.2f ms\n", zero_ms);
     check(zero.get(2) == 0 && zero.get(3) == 0, "SYS 64 with zero answers 0 in R2:R3");
     check(zero_ms < 100.0, "SYS 64 with zero returns immediately");
+
+    // A debugger handler receives the duration and the machine retires at once.
+    Fixture handled({0x52, 0x50, 0x00,  // ld r2, #80
+                     0x53, 0x00, 0x00,  // ld r3, #0
+                     0x57, 0x40, 0x00,  // ld r7, #64
+                     0x73});            // sys
+    std::uint32_t reported = 0;
+    handled.machine.set_sleep_handler([&reported](std::uint32_t milliseconds) {
+        reported = milliseconds;
+    });
+    const auto handled_before = std::chrono::steady_clock::now();
+    handled.run(4);
+    const auto handled_after = std::chrono::steady_clock::now();
+    const auto handled_ms = wall_milliseconds(handled_before, handled_after);
+    check(reported == 80, "the sleep handler receives the requested milliseconds");
+    check(handled.get(2) == 0, "SYS 64 still answers 0 in R2");
+    check(handled.get(3) == 0, "SYS 64 still answers 0 in R3");
+    check(handled_ms < 100.0, "a debugger handler makes the step non-blocking");
 }
 
 void test_fpu() {

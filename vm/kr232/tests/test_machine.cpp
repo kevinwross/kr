@@ -464,6 +464,28 @@ TEST_CASE(sys_sleep_releases_the_host_for_the_requested_milliseconds) {
     CHECK(cpu_ms < wall_ms / 2.0);
 }
 
+TEST_CASE(sys_sleep_reports_to_a_debugger_handler_without_blocking) {
+    // With a handler installed the machine reports the request and retires at
+    // once; the debugger adapter turns these reports into recoverable frames.
+    Program program{0x73}; // sys
+    program.machine.set_reg(7, 64);
+    program.machine.set_reg(2, 80);
+    std::uint32_t reported = 0;
+    program.machine.set_sleep_handler([&reported](std::uint32_t milliseconds) {
+        reported = milliseconds;
+    });
+
+    const auto wall_before = std::chrono::steady_clock::now();
+    const kr232::StepResult result = program.machine.step();
+    const auto wall_after = std::chrono::steady_clock::now();
+    const double wall_ms = wall_milliseconds(wall_before, wall_after);
+
+    CHECK(result.stop == Stop::Retired);
+    CHECK(reported == 80U);
+    CHECK(program.machine.reg(2) == 0);
+    CHECK(wall_ms < 100.0);
+}
+
 TEST_CASE(sys_sleep_zero_returns_immediately) {
     Program program{0x73}; // sys
     program.machine.set_reg(7, 64);

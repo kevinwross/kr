@@ -13,9 +13,9 @@ krcm_	11
 kr216_	96
 kr232_	40
 kr32_	59
-krdbg_	41
+krdbg_	42
 other	3
-total	1404
+total	1405
 
 [sanitize]
 krc_	1153
@@ -24,9 +24,9 @@ krcm_	11
 kr216_	96
 kr232_	38
 kr32_	59
-krdbg_	41
+krdbg_	42
 other	3
-total	1402
+total	1403
 
 [arm64]
 krc_	1153
@@ -35,9 +35,9 @@ krcm_	11
 kr216_	96
 kr232_	40
 kr32_	59
-krdbg_	39
+krdbg_	40
 other	3
-total	1402
+total	1403
 
 [sanitize-arm64]
 krc_	1153
@@ -46,6 +46,6 @@ krcm_	11
 kr216_	96
 kr232_	38
 kr32_	59
-krdbg_	39
+krdbg_	40
 other	3
-total	1400
+total	1401

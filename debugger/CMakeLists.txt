@@ -111,6 +111,7 @@ if(KRDBG_BUILD_TESTS)
         tests/test_video_fit.cpp
         tests/test_golden.cpp
         tests/test_version.cpp
+        tests/test_sleep_gate.cpp
     )
     target_link_libraries(krdbg_tests PRIVATE
         krdbg_ui krdbg_kdbg krdbg_host krdbg_platform_null krdbg_warnings)
@@ -743,6 +744,29 @@ if(TARGET krdbg_tests AND TARGET krc AND TARGET krld AND TARGET kr32)
                     -P "${_kr32_members_contract}")
         set_tests_properties(krdbg_kr32_members PROPERTIES
             PASS_REGULAR_EXPRESSION "\\[ PASS \\] kr32_adapter_decorates_members_source_when_toolchain_is_configured"
+            TIMEOUT 600)
+    endif()
+endif()
+
+# KR232 sleep/display interaction: a real printf+sleep program must yield to the
+# debugger at each sleep so the line printed before it is visible. The row builds
+# a throwaway prefix and runs the host-build test on the actual sleep-print sample.
+if(TARGET krdbg_kr232_tests AND TARGET krc AND TARGET krld AND TARGET kr232)
+    set(_kr232_sleep_contract
+        "${PROJECT_SOURCE_DIR}/../krc/tests/CheckKr232StngPaths.cmake")
+    if(EXISTS "${_kr232_sleep_contract}")
+        add_test(NAME krdbg_kr232_sleep
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSYSROOT=${KRDBG_FIXTURE_SYSROOT}
+                    -DTEST_EXE=$<TARGET_FILE:krdbg_kr232_tests>
+                    -DFILTER=kr232_adapter_sleep_yields_to_the_debugger
+                    -DDEBUGGER_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+                    -DWORK=${CMAKE_BINARY_DIR}/kr232-sleep
+                    -P "${_kr232_sleep_contract}")
+        set_tests_properties(krdbg_kr232_sleep PROPERTIES
+            PASS_REGULAR_EXPRESSION "\\[ PASS \\] kr232_adapter_sleep_yields_to_the_debugger"
             TIMEOUT 600)
     endif()
 endif()

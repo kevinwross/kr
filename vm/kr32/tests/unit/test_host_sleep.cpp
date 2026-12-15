@@ -202,7 +202,16 @@ TEST_CASE("the kr32 dbg adapter serves a loaded guest's SYS 64") {
     REQUIRE_MESSAGE(loaded, error);
     REQUIRE(program.target != nullptr);
 
-    const krdbg::StopResult stop = program.target->run(5'000'000);
+    // The surface drives step_instruction(); a positive sleep must return a
+    // recoverable "sleep" Budget rather than blocking the whole run in one call.
+    bool saw_sleep = false;
+    for (int step = 0; step < 1000000 && !program.target->halted(); ++step) {
+        const krdbg::StopResult stop = program.target->step_instruction();
+        CHECK(stop.kind != krdbg::StopKind::Fault);
+        if (stop.kind == krdbg::StopKind::Budget && stop.message == "sleep") {
+            saw_sleep = true;
+        }
+    }
     std::string output;
     krdbg::IComPort* port = program.target->com_port();
     std::uint8_t byte = 0;
@@ -210,7 +219,7 @@ TEST_CASE("the kr32 dbg adapter serves a loaded guest's SYS 64") {
         output.push_back(static_cast<char>(byte));
     }
 
-    CHECK(stop.kind != krdbg::StopKind::Fault);
+    CHECK(saw_sleep);
     CHECK(program.target->halted());
     // Family stdio is DISPLAY, not the debug serial COM page.
     const std::string screen = display_text(*program.target);

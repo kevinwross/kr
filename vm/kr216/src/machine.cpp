@@ -621,7 +621,11 @@ bool Machine::do_sys() {
         const std::uint32_t milliseconds =
             static_cast<std::uint32_t>(reg_read(2)) |
             (static_cast<std::uint32_t>(reg_read(3)) << 16);
-        sleep_milliseconds(milliseconds);
+        if (sleep_handler_) {
+            sleep_handler_(milliseconds);
+        } else {
+            sleep_milliseconds(milliseconds);
+        }
         reg_write(2, 0);
         reg_write(3, 0);
         return true;

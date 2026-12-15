@@ -13,6 +13,7 @@
 
 #include "krdbg/guest_display.h"
 #include "krdbg/kdbg.h"
+#include "krdbg/sleep_gate.h"
 #include "kr216/encoding.h"
 #include "kr216/image.h"
 #include "kr216/machine.h"
@@ -304,7 +305,7 @@ void append_image_spans(std::vector<MemorySpan>& spans, const kr216::Image& imag
 
 class Kr216Target final : public IDebugTarget {
 public:
-    Kr216Target() { build_layout(); }
+    Kr216Target() { build_layout(); install_sleep_handler(); }
 
     const TargetLayout& layout(std::uint32_t) const override { return layout_; }
 
@@ -322,20 +323,36 @@ public:
     std::uint32_t current_context() const override { return kContextId; }
 
     StopResult step_instruction() override {
+        // A guest sleep yields to the surface after the SYS 64 instruction so a
+        // line printed before it is visible; the next frame waits one slice.
+        if (sleep_gate_.wait_slice()) {
+            return StopResult{StopKind::Budget, "sleep"};
+        }
         // The step and the exit code must be sequenced: as one argument list,
         // the compiler may read exit_code() before the instruction that sets it,
         // which reported "exited with code 0" whenever single-stepping reached
         // the SYS exit.
         const kr216::StopReason reason = machine_.step();
-        return stop_from(reason, machine_.exit_code());
+        StopResult stop = stop_from(reason, machine_.exit_code());
+        if (sleep_gate_.waiting()) {
+            return StopResult{StopKind::Budget, "sleep"};
+        }
+        return stop;
     }
 
     StopResult run(std::uint64_t budget) override {
-        const auto reason = machine_.run(static_cast<std::size_t>(budget));
-        if (reason == kr216::StopReason::Running) {
-            return StopResult{StopKind::Budget, "instruction budget"};
+        // Direct target.run() callers keep the blocking contract.
+        for (std::uint64_t i = 0; i < budget; ++i) {
+            sleep_gate_.wait_fully();
+            const kr216::StopReason reason = machine_.step();
+            if (reason != kr216::StopReason::Running) {
+                return stop_from(reason, machine_.exit_code());
+            }
+            if (sleep_gate_.waiting()) {
+                sleep_gate_.wait_fully();
+            }
         }
-        return stop_from(reason, machine_.exit_code());
+        return StopResult{StopKind::Budget, "instruction budget"};
     }
 
     bool halted() const override {
@@ -350,12 +367,19 @@ public:
         return machine_.state().retired;
     }
 
+    void install_sleep_handler() {
+        machine_.set_sleep_handler(
+            [this](std::uint32_t milliseconds) { sleep_gate_.request(milliseconds); });
+    }
+
     bool reset(std::string& error) override {
         // Rebuild the machine from the image the debugger opened rather than
         // resetting it in place: RAM the image does not cover (the stack, a
         // scratch write) and the console queues start clean, exactly as a fresh
         // load would leave them, while the image and its entry survive.
         machine_ = kr216::Machine{};
+        install_sleep_handler();
+        sleep_gate_.reset();
         if (!kr216::load(image_, bytes_.data(), machine_, error)) {
             return false;
         }
@@ -654,6 +678,8 @@ public:
         // A fresh machine guarantees the first load starts from the reset state,
         // with no memory left from an earlier program.
         machine_ = kr216::Machine{};
+        install_sleep_handler();
+        sleep_gate_.reset();
         if (!kr216::load(image_, bytes_.data(), machine_, error)) {
             return false;
         }
@@ -915,6 +941,7 @@ private:
     }
 
     kr216::Machine machine_;
+    krdbg::SleepGate sleep_gate_;
     // Constructed lazily and declared after the machine, so it is destroyed
     // before the machine whose console or display it reads.
     mutable std::unique_ptr<Kr216ComPort> com_;

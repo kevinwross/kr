@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 
 #include "kr216/encoding.h"
 #include "krcm/display/display_abi.h"
@@ -116,6 +117,12 @@ public:
     [[nodiscard]] const std::string& debug_output() const noexcept { return debug_output_; }
     void set_time(std::uint32_t seconds) noexcept { time_ = seconds; }
 
+    // Debugger seam for SYS 64: when set, the sleep reports its duration and
+    // returns immediately; the caller (the debugger adapter) schedules the
+    // wait as recoverable frames. Unset keeps the blocking sleep.
+    using SleepHandler = std::function<void(std::uint32_t)>;
+    void set_sleep_handler(SleepHandler handler) { sleep_handler_ = std::move(handler); }
+
     // The host text display behind SYS 5, from the shared krcm::display package. It is the
     // program's stdin/stdout: the C runtime's putchar/puts/printf write it and getchar/getc
     // read its host line editor. A front end renders it; the emulator itself does not draw.
@@ -227,6 +234,7 @@ private:
 
     std::uint16_t current_pc_ = 0;
     std::uint8_t current_length_ = 0;
+    SleepHandler sleep_handler_;
     bool pc_set_ = false;  // set by a control-flow instruction, so execute_one must not advance
     Trap trap_;
 

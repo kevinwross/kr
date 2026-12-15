@@ -1,6 +1,7 @@
 #include "test_framework.h"
 
 #include "adapter_display_parity.h"
+#include "build_chain.h"
 
 #include <filesystem>
 #include <cstdint>
@@ -1404,4 +1405,99 @@ KRDBG_TEST(kr232_adapter_display_parity_with_the_family) {
         return;
     }
     CHECK_DISPLAY_PARITY(*display);
+}
+
+// The user-visible sleep/display interaction: a real printf+sleep program under
+// the KR232 adapter must yield to the debugger at each positive sleep, with the
+// line printed before the sleep already on DISPLAY and the next line not yet
+// printed. The adapter's sleep hook is driven through the host build chain so
+// the row runs the actual sleep-print sample rather than a synthetic stub.
+KRDBG_TEST(kr232_adapter_sleep_yields_to_the_debugger) {
+    std::string prefix;
+#if defined(_WIN32)
+    char* prefix_value = nullptr;
+    std::size_t prefix_length = 0;
+    if (_dupenv_s(&prefix_value, &prefix_length, "KRDBG_KRC_PREFIX") == 0 &&
+        prefix_value != nullptr) {
+        prefix = prefix_value;
+        std::free(prefix_value);
+    }
+#else
+    const char* prefix_value = std::getenv("KRDBG_KRC_PREFIX");
+    prefix = prefix_value == nullptr ? std::string{} : prefix_value;
+#endif
+    if (prefix.empty()) {
+        return;
+    }
+    krdbg::host::ToolchainPaths paths;
+    std::string error;
+    if (!krdbg::host::discover_toolchain(prefix, paths, error)) {
+        CHECK(false);
+        return;
+    }
+    const std::filesystem::path root =
+        std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path();
+    krdbg::host::BuildChain chain(paths);
+    krdbg::host::BuildOptions build;
+    build.target = "kr232";
+    build.source_root = root.string();
+    const krdbg::host::BuildResult built =
+        chain.build(root / "krc" / "examples" / "sleep-print.cpp", build);
+    CHECK(built.ok);
+    if (!built.ok) {
+        return;
+    }
+    krdbg::kr232adapter::LoadedProgram loaded;
+    if (!krdbg::kr232adapter::load_image(built.image.string(), {}, loaded, error)) {
+        CHECK(false);
+        return;
+    }
+    CHECK(loaded.target != nullptr);
+    if (loaded.target == nullptr) {
+        return;
+    }
+    krdbg::ITextDisplay* display = loaded.target->text_display();
+    CHECK(display != nullptr);
+    if (display == nullptr) {
+        return;
+    }
+
+    // The loop prints "Slept for 0" then sleep(100) yields. Before the sleep
+    // finishes, line 0 is on DISPLAY and line 100 is not.
+    bool first_yield = false;
+    for (int step = 0; step < 5000000; ++step) {
+        const krdbg::StopResult stop = loaded.target->step_instruction();
+        if (stop.kind == krdbg::StopKind::Budget && stop.message == "sleep") {
+            const std::string screen = display_text(display);
+            CHECK(screen.find("Slept for 0 milliseconds") != std::string::npos);
+            CHECK(screen.find("Slept for 100 milliseconds") == std::string::npos);
+            first_yield = true;
+            break;
+        }
+        if (stop.kind == krdbg::StopKind::Halted ||
+            stop.kind == krdbg::StopKind::Fault) {
+            break;
+        }
+    }
+    CHECK(first_yield);
+
+    // Let the 100 ms sleep finish; the line after it must be visible before the
+    // next (200 ms) sleep yields.
+    bool second_yield = false;
+    for (int step = 0; step < 5000000; ++step) {
+        const krdbg::StopResult stop = loaded.target->step_instruction();
+        if (stop.kind == krdbg::StopKind::Budget && stop.message == "sleep") {
+            const std::string screen = display_text(display);
+            if (screen.find("Slept for 100 milliseconds") != std::string::npos) {
+                second_yield = true;
+                break;
+            }
+            continue;
+        }
+        if (stop.kind == krdbg::StopKind::Halted ||
+            stop.kind == krdbg::StopKind::Fault) {
+            break;
+        }
+    }
+    CHECK(second_yield);
 }

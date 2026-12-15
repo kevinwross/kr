@@ -2,6 +2,7 @@
 
 #include <krdbg/guest_display.h>
 #include <krdbg/kdbg.h>
+#include <krdbg/sleep_gate.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -282,7 +283,7 @@ void append_section_spans(std::vector<MemorySpan>& spans,
 
 class Kr232Target final : public IDebugTarget {
 public:
-    Kr232Target() : layout_(make_layout()) {}
+    Kr232Target() : layout_(make_layout()) { install_sleep_handler(); }
 
     const TargetLayout& layout(std::uint32_t) const override { return layout_; }
 
@@ -299,14 +300,30 @@ public:
     std::uint32_t current_context() const override { return 0; }
 
     StopResult step_instruction() override {
+        // A guest sleep yields the debugger after the SYS 64 instruction, so
+        // the surface repaints the line printed before it; subsequent calls
+        // wait one short slice each until the guest deadline.
+        if (sleep_gate_.wait_slice()) {
+            return StopResult{StopKind::Budget, "sleep"};
+        }
         const kr232::StepResult result = machine_.step();
-        return to_stop(result);
+        StopResult stop = to_stop(result);
+        if (sleep_gate_.waiting()) {
+            return StopResult{StopKind::Budget, "sleep"};
+        }
+        return stop;
     }
     StopResult run(std::uint64_t budget) override {
+        // Direct target.run() callers (tests and host-side helpers) keep the
+        // old blocking contract: wait out each guest sleep and continue.
         for (std::uint64_t i = 0; i < budget; ++i) {
+            sleep_gate_.wait_fully();
             const kr232::StepResult result = machine_.step();
             if (result.stop != kr232::Stop::Retired) {
                 return to_stop(result);
+            }
+            if (sleep_gate_.waiting()) {
+                sleep_gate_.wait_fully();
             }
         }
         StopResult stop;
@@ -320,8 +337,15 @@ public:
         return true;
     }
     std::uint64_t instructions_executed() const override { return machine_.cycles(); }
+    void install_sleep_handler() {
+        machine_.set_sleep_handler(
+            [this](std::uint32_t milliseconds) { sleep_gate_.request(milliseconds); });
+    }
+
     bool reset(std::string& error) override {
         machine_ = kr232::Machine{};
+        install_sleep_handler();
+        sleep_gate_.reset();
         if (!image_.empty()) {
             const kr232::LoadOutcome loaded =
                 kr232::load_image(machine_, image_, base_);
@@ -766,6 +790,7 @@ private:
     mutable std::unique_ptr<Kr232Video> video_;
     mutable std::unique_ptr<Kr232TextDisplay> display_;
     kr232::Machine machine_;
+    krdbg::SleepGate sleep_gate_;
     std::vector<std::uint8_t> image_;
     std::uint32_t base_ = 0;
     // The allocated sections of the loaded images, for the memory summary.

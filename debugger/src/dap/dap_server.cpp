@@ -1419,8 +1419,13 @@ void Server::Impl::handle_continue(const Json& request, bool step,
     // Continue/step from a breakpoint stop executes the breakpoint instruction
     // once; otherwise the synchronous continue would stop at the same PC.
     session.resume_over_current_breakpoint();
-    const StopResult result =
-        step ? session.step(mode) : session.run(kRunBudget);
+    StopResult result = step ? session.step(mode) : session.run(kRunBudget);
+    // A guest sleep is reported as a short "sleep" budget frame so the current
+    // PC stays truthful; a synchronous continue keeps going through those
+    // frames until a real stop, just as the UI's run loop does.
+    while (!step && result.kind == StopKind::Budget && result.message == "sleep") {
+        result = session.run(kRunBudget);
+    }
     report_stop(result, step);
 }
 

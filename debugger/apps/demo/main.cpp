@@ -2914,7 +2914,13 @@ int run(std::span<const std::string_view> arguments) {
         // A scripted run, so a screenshot can show the committed frame or a
         // populated stack without anyone pressing RUN.
         apply_pending_stop();
-        (void)session->run(static_cast<std::uint64_t>(options.run_instructions));
+        for (;;) {
+            const krdbg::StopResult result =
+                session->run(static_cast<std::uint64_t>(options.run_instructions));
+            if (result.kind != krdbg::StopKind::Budget || result.message != "sleep") {
+                break;
+            }
+        }
         options.loaded = true;
     }
     if (options.video) {

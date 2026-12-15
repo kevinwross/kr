@@ -19,6 +19,7 @@
 #include "krdbg/disassembly.h"
 #include "krdbg/guest_display.h"
 #include "krdbg/kdbg.h"
+#include "krdbg/sleep_gate.h"
 #include "kr32/container/container.h"
 #include "kr32/core/devices.h"
 #include "kr32/core/machine.h"
@@ -994,12 +995,32 @@ public:
     std::uint32_t current_context() const override { return kContextId; }
 
     StopResult step_instruction() override {
+        if (sleep_gate_.wait_slice()) {
+            return StopResult{StopKind::Budget, "sleep"};
+        }
         const kr32::core::StepResult result = machine_.step();
-        return convert(result);
+        StopResult stop = convert(result);
+        if (sleep_gate_.waiting()) {
+            return StopResult{StopKind::Budget, "sleep"};
+        }
+        return stop;
     }
 
     StopResult run(std::uint64_t budget) override {
-        return convert(machine_.run(budget));
+        // Direct target.run() callers keep the blocking contract; the debugger
+        // surface drives step_instruction so a guest sleep yields and repaints.
+        for (std::uint64_t i = 0; i < budget; ++i) {
+            sleep_gate_.wait_fully();
+            const kr32::core::StepResult result = machine_.step();
+            StopResult stop = convert(result);
+            if (stop.kind != StopKind::Retired) {
+                return stop;
+            }
+            if (sleep_gate_.waiting()) {
+                sleep_gate_.wait_fully();
+            }
+        }
+        return StopResult{StopKind::Budget, "instruction budget"};
     }
 
     bool halted() const override { return machine_.halted(); }
@@ -1769,6 +1790,7 @@ private:
         images_.clear();
         images_.push_back(collect_sections(image, ""));
         machine_.reset(image.entry);
+        sleep_gate_.reset();
         // A load is a fresh device state: the display starts blank with its
         // default geometry, colours and input queues, as it does under `kr32 vm`.
         display_.reset();
@@ -1806,6 +1828,7 @@ private:
         images_.push_back(collect_sections(kernel_image, "kernel"));
         images_.push_back(collect_sections(bios_image, "bios"));
         machine_.reset();
+        sleep_gate_.reset();
         // KR32OS boots with a fresh common display; the kernel and its user
         // programs then own it through SYS 60.
         display_.reset();
@@ -1909,7 +1932,9 @@ private:
                 // sleep must block the host here exactly as it does under
                 // `kr32 vm`; falling through would trap on the vector table.
                 if (vector == kr32::vm::syscall::Sleep) {
-                    kr32::vm::sleep_milliseconds(current.reg(0));
+                    // Yield the debugger for this sleep instead of blocking the
+                    // UI thread; `kr32 vm`'s host still sleeps synchronously.
+                    sleep_gate_.request(current.reg(0));
                     current.set_reg(0, 0);
                     return true;
                 }
@@ -1977,6 +2002,7 @@ private:
     }
 
     kr32::core::Machine machine_;
+    krdbg::SleepGate sleep_gate_;
     kr32::core::DeviceBus devices_;
     TargetLayout layout_;
     // The allocated sections of every loaded image, for the memory summary.
