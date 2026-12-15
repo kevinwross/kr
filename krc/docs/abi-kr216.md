@@ -207,8 +207,16 @@ conversion, which C++ leaves undefined and the machine makes visible.
   free list; `sbrk` fails when it would come within a 256-byte guard band of SP.
 - `SYS` is a one-byte hypercall, not an architectural trap: the call number is
   in R7, arguments are in R2–R5, the result is in R2, and R7 is not preserved.
-  The initial calls are `exit`, `write`, `read`, `time` and `debug_write`;
-  `open`/`close`/`seek` arrive with a filesystem.
+  The calls are `exit`, `write`, `read`, `time` and `debug_write` (SYS 0–4),
+  the family memory hypercall (SYS 6), the host filesystem calls (SYS 35–39)
+  and `sleep` (SYS 64: a 32-bit unsigned long in milliseconds passed in the
+  R2:R3 pair, low word R2, answering 0 in R2:R3 after the host releases the
+  CPU); `kr216-isa.md` §13 and `host-services.md` are the lists.
+- `void sleep(unsigned long milliseconds)` is declared in `<stdlib.h>` as a krc
+  extension (ADR 0081): milliseconds, not the POSIX seconds of `<unistd.h>`'s
+  `sleep`, which is not provided. The runtime's `libc.c` wrapper calls the
+  `__krc_sleep` trampoline in `syscalls.s`; the host blocks, so the guest
+  retires no instructions while it waits.
 
 Default memory map (the linker may place sections elsewhere):
 

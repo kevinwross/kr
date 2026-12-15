@@ -376,9 +376,20 @@ caller-saved like R2–R7.
   calls `dynamic_cast` links against it. The minimal `libc.c` provides none of
   these; a program that needs them links the full runtime.
 - `SYS` is a one-byte hypercall, not an architectural trap: the call number is in
-  R7, arguments in R2–R5, the result in R2, and R7 is not preserved. The initial
-  calls are `exit`, `write`, `read`, `time` and `debug_write` (ISA §13); user code
-  reaches the same services through `SYSCALL` once a kernel exists.
+  R7, arguments in R2–R5, the result in R2, and R7 is not preserved. The calls
+  are `exit`, `write`, `read`, `time` and `debug_write` (SYS 0–4, ISA §13), the
+  family memory hypercall (SYS 6), the host filesystem calls (SYS 35–39 and
+  52–57, `../kr232/kr232-devices.md` §15.3) and `sleep` (SYS 64: R2 = milliseconds,
+  R2 = 0 after the host releases the CPU). User code reaches the same services
+  through `SYSCALL` once a kernel exists; the guest kernel forwards these host
+  numbers unchanged.
+- `void sleep(unsigned long milliseconds)` is declared in `<stdlib.h>` as a krc
+  extension (ADR 0081): milliseconds, not the POSIX seconds of `<unistd.h>`'s
+  `sleep`, which is not provided. The full and minimal kernel runtimes
+  (`libc_full.c`, `libc.c`) and the user runtime (`libc_user.c`, over
+  `syscall.s`) provide it; it reaches SYS 64 directly in kernel mode and through
+  the kernel's forwarding in user mode. The host blocks, so the guest retires
+  no instructions while it waits.
 
 Default layout for a kernel program (the linker may place sections elsewhere
 inside kernel RAM):

@@ -1,10 +1,12 @@
 # Host services and sandbox
 
-The guest reaches the host through `SYSCALL` vectors 6 and 32..60 and the
-bulk-memory vectors 77/78. Vectors 32..43 and 51..59 are host services; 44..50 are the thread
+The guest reaches the host through `SYSCALL` vectors 6 and 32..60, vector 64
+and the bulk-memory vectors 77/78. Vectors 32..43, 51..59 and 64 are host
+services; 44..50 are the thread
 and futex services, provided by `vm::ClusterHost` rather than by `vm::Host`;
 vector 60 is the common display family (`docs/display-abi.md`); vector 6 is the
-family memory hypercall. Arguments are in `R0..R3`; the result is in `R0`. Errors
+family memory hypercall; vector 64 is the family millisecond sleep. Arguments
+are in `R0..R3`; the result is in `R0`. Errors
 are small negative values (`0xFFFFFFFF` for an unsupported or failed operation,
 `0xFFFFFFFC` for a bad argument or buffer).
 
@@ -48,6 +50,7 @@ host hypercall and keeps the ISA rule unchanged.
 | 58 | dup | descriptor | new descriptor or error |
 | 59 | dup2 | source, target | target or error |
 | 60 | display | command, block address, block length | status or result |
+| 64 | sleep | milliseconds | 0 |
 | 77 | mem_copy | destination, source, count | count or `-errno` |
 | 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 
@@ -77,6 +80,32 @@ stack pointer, FPR save pointer, current exception, TLS block) followed by a
 
 Open flags: bits 0..1 select read/write (`0` read, `1` write, `2` both),
 bit 2 creates, bit 3 truncates, bit 4 appends.
+
+## Millisecond sleep (SYS 64)
+
+Vector 64 is the family sleep service (ADR 0081): the guest passes a duration
+in `R0` and the host releases the CPU for that many milliseconds, then answers
+`0` in `R0`.
+
+```text
+R0  milliseconds  unsigned long on the guest; 0 returns immediately
+returns 0
+```
+
+The guest API is `void sleep(unsigned long milliseconds)`, declared in
+`<stdlib.h>` as a krc extension. It is milliseconds, not the POSIX seconds of
+`sleep(unsigned int)` in `<unistd.h>`; that header and function are not
+provided. `targets/kr32/runtime/fileio.s` holds the `krc_sys_sleep` stub and
+`libc.c` the C wrapper.
+
+The host blocks on the operating system's sleep — `Sleep` on Windows,
+`nanosleep` on Unix, retrying `EINTR` with the remaining time — so the guest
+retires no instructions while it waits; the host does not busy-wait either.
+`vm::Host` serves the vector for `vm`, `run` and `os`; the debugger `Session`
+and the `kr32 dbg` adapter route it through the same service, so a loaded or
+debugged guest blocks identically. Because the host handler answers vector 64
+before the guest vector table is consulted, a KR32OS user program can issue it
+directly as well.
 
 ## Family memory hypercall (SYS 61)
 
@@ -162,8 +191,8 @@ returns  count      on success
 ## Runtime wrappers
 
 The krc sysroot and KR32 runtime supply the C wrappers over these vectors —
-`getchar`, `open`, `close`, `read`, `write`, `seek`, `sys_time`, `sys_random`,
-`sys_argc`, and `sys_arg` — together with the standard headers that declare
+`getchar`, `open`, `close`, `read`, `write`, `seek`, `sys_time`, `sleep`,
+`sys_random`, `sys_argc`, and `sys_arg` — together with the standard headers that declare
 them. This repository ships only the guest device and syscall headers under
 `include/kr32/`; [libc.md](libc.md) lists them.
 
@@ -174,9 +203,9 @@ The guest headers still declare the vector 77/78 wrappers as `sys_mem_copy` and
 result.
 
 The standalone debugger `Session` installs its own handler for vectors 32..43,
-46, 50, and 51, and delegates 6, 35..41, 51, 60, 77 and 78 to a `vm::Host`
+46, 50, and 51, and delegates 6, 35..41, 51, 60, 64, 77 and 78 to a `vm::Host`
 rooted at the current directory, so a file selected through the dialog can be
-opened by the guest.
+opened by the guest and a sleeping guest blocks identically to `kr32 vm`.
 Vectors 44, 45, 47..49, and 52..59 are not served there: a guest that needs
 threads, futexes, or the extra file calls runs under `kr32 vm`.
 

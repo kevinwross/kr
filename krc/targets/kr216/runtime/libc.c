@@ -28,6 +28,7 @@ int __krc_file_close(int descriptor);
 int __krc_file_read(int descriptor, void *buffer, int count);
 int __krc_file_write(int descriptor, const void *buffer, int count);
 int __krc_file_seek(int descriptor, int offset, int whence);
+void __krc_sleep(unsigned long milliseconds);
 void *malloc(unsigned int size);
 void free(void *pointer);
 void _Unwind_Resume(void *exception);
@@ -740,6 +741,13 @@ int write(int descriptor, const void *buffer, int count) {
 
 int seek(int descriptor, int offset, int whence) {
     return __krc_file_seek(descriptor, offset, whence);
+}
+
+/* krc extension (ADR 0081): milliseconds, not the POSIX seconds of <unistd.h>'s
+   sleep. The argument is a 32-bit unsigned long, which this ABI passes as the
+   R2:R3 pair; the emulator releases the host CPU and answers 0 in R2:R3. */
+void sleep(unsigned long milliseconds) {
+    __krc_sleep(milliseconds);
 }
 
 /*

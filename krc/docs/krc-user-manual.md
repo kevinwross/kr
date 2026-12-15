@@ -149,6 +149,35 @@ startup calls `main` and passes the returned status to the VM's exit service.
 `main` therefore has the usual `int main(void)` shape, and the value it returns
 becomes the program's exit status on every target.
 
+### Guest API: millisecond sleep
+
+`<stdlib.h>` declares one krc extension beyond the C standard:
+
+```c
+void sleep(unsigned long milliseconds);
+```
+
+It releases the calling guest for that many milliseconds on the host and
+returns once the time has passed; `0` returns immediately. The unit is
+milliseconds and the name is not POSIX's: POSIX `sleep(unsigned int)` counts
+seconds and belongs to `<unistd.h>`, which this sysroot does not provide. The
+declaration's comment carries the same contract.
+
+The host blocks on the operating system's sleep — `Sleep` on Windows,
+`nanosleep` on Unix — so the guest retires no instructions while it waits and
+the host does not busy-wait. The guest-visible call is SYS 64 on all three
+targets: KR32 passes the duration in `R0`; KR216 passes the 32-bit `unsigned
+long` in the `R2:R3` pair with the low word in `R2`; KR232 passes it in `R2`.
+The host answers `0`. ADR 0081 records the ABI.
+
+The linked runtime supplies the wrapper: `targets/kr32/runtime/fileio.s` stubs
+SYS 64 for `libc.c`; `targets/kr216/runtime/syscalls.s` holds `__krc_sleep` for
+`libc.c`; on KR232 the full and minimal kernel runtimes (`libc_full.c`,
+`libc.c`) and the user runtime (`libc_user.c`) each define `sleep`. A user
+program under the KR232 kernel reaches the call through `SYSCALL 64`, which the
+guest kernel forwards. `kr32 vm`, `kr32 dbg` and the debugger adapter route SYS
+64, so a loaded guest sleeps the same way as a plain run.
+
 ### The VM
 
 The VMs are separate programs, not part of this repository. The CTest suite
@@ -1107,7 +1136,7 @@ A missing file input is reported before compilation:
   target's profile and ABI remain as history: [abi-kr16.md](abi-kr16.md),
   [targets/kr16.md](targets/kr16.md).
 - [targets/kr32.md](targets/kr32.md) — target profiles.
-- [host-services.md](host-services.md) — KR32 host service calls.
+- [host-services.md](host-services.md) — host service calls on KR32, KR216 and KR232.
 - [optimize.md](optimize.md) — what `-O1` runs.
 - [cxx-front-end-gaps.md](cxx-front-end-gaps.md) — C++ constructs the compiler
   rejects, with reproducers.

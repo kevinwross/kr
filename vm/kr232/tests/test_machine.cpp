@@ -4,17 +4,60 @@
 
 #include <kr232/machine.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <ctime>
 #include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 using kr232::Machine;
 using kr232::Stop;
 
 namespace {
+
+// Process CPU time in milliseconds, so the sleep case can tell a host sleep
+// (little CPU used) from a host spin (CPU time close to wall time).
+double process_cpu_milliseconds() {
+#if defined(_WIN32)
+    FILETIME created {};
+    FILETIME exited {};
+    FILETIME kernel {};
+    FILETIME user {};
+    if (::GetProcessTimes(::GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) {
+        return 0.0;
+    }
+    ULARGE_INTEGER kernel_ticks {};
+    ULARGE_INTEGER user_ticks {};
+    kernel_ticks.LowPart = kernel.dwLowDateTime;
+    kernel_ticks.HighPart = kernel.dwHighDateTime;
+    user_ticks.LowPart = user.dwLowDateTime;
+    user_ticks.HighPart = user.dwHighDateTime;
+    // FILETIME counts 100 ns units: 10,000 ticks per millisecond.
+    return static_cast<double>(kernel_ticks.QuadPart + user_ticks.QuadPart) / 10000.0;
+#else
+    return static_cast<double>(std::clock()) * 1000.0 /
+           static_cast<double>(CLOCKS_PER_SEC);
+#endif
+}
+
+double wall_milliseconds(std::chrono::steady_clock::time_point start,
+                         std::chrono::steady_clock::time_point end) {
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
 
 // Loads a byte sequence at 0x1000, which is inside kernel RAM, and points PC at
 // it. Each test then steps a known number of instructions.
@@ -391,6 +434,50 @@ TEST_CASE(sys_exit_halts_with_the_status_in_r2) {
     CHECK(result.stop == Stop::Halted);
     CHECK(result.status == 42);
     CHECK(program.machine.halted());
+}
+
+TEST_CASE(sys_sleep_releases_the_host_for_the_requested_milliseconds) {
+    // SYS 64 (ADR 0081): R2 is milliseconds and R2 is 0 on return. An 80 ms
+    // request must take about 80 ms of wall time with little process CPU time,
+    // proving the host blocks instead of spinning and does not treat the value
+    // as seconds.
+    Program program{0x73}; // sys
+    program.machine.set_reg(7, 64);
+    program.machine.set_reg(2, 80);
+
+    const double cpu_before = process_cpu_milliseconds();
+    const auto wall_before = std::chrono::steady_clock::now();
+    const kr232::StepResult result = program.machine.step();
+    const auto wall_after = std::chrono::steady_clock::now();
+    const double cpu_after = process_cpu_milliseconds();
+
+    const double wall_ms = wall_milliseconds(wall_before, wall_after);
+    const double cpu_ms = cpu_after - cpu_before;
+    std::printf("kr232 sleep: requested 80 ms, wall %.2f ms, process CPU %.2f ms\n",
+                wall_ms, cpu_ms);
+
+    CHECK(result.stop == Stop::Retired);
+    CHECK(program.machine.reg(2) == 0);
+    CHECK(wall_ms >= 50.0);
+    CHECK(wall_ms < 2000.0);
+    CHECK(cpu_ms >= 0.0);
+    CHECK(cpu_ms < wall_ms / 2.0);
+}
+
+TEST_CASE(sys_sleep_zero_returns_immediately) {
+    Program program{0x73}; // sys
+    program.machine.set_reg(7, 64);
+    program.machine.set_reg(2, 0);
+
+    const auto wall_before = std::chrono::steady_clock::now();
+    const kr232::StepResult result = program.machine.step();
+    const auto wall_after = std::chrono::steady_clock::now();
+    const double wall_ms = wall_milliseconds(wall_before, wall_after);
+    std::printf("kr232 sleep(0): wall %.2f ms\n", wall_ms);
+
+    CHECK(result.stop == Stop::Retired);
+    CHECK(program.machine.reg(2) == 0);
+    CHECK(wall_ms < 100.0);
 }
 
 TEST_CASE(division_by_zero_is_an_illegal_operand_trap) {

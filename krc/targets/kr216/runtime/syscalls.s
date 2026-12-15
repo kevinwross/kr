@@ -89,3 +89,16 @@ __krc_file_seek:
         sys
         pop fp
         ret
+
+; SYS 64, the family millisecond sleep (krc/docs/decisions/0081-millisecond-sleep-host-service.md):
+; R2:R3 carries the 32-bit long argument (low word R2) and the emulator answers 0
+; in R2:R3 after releasing the host CPU for that many milliseconds. The trampoline
+; only selects the call: the C ABI already put the long pair where the machine reads it.
+        .global __krc_sleep
+__krc_sleep:
+        push fp
+        mov fp, sp
+        ld r7, #64
+        sys
+        pop fp
+        ret

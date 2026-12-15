@@ -15,6 +15,12 @@
 
 #include "../../common/runtime/memory.inc"
 
+/* SYS 64, the family millisecond sleep (ADR 0081). A kernel-mode image has no
+   kernel to SYSCALL, so the call is `sys` directly. fileio_full.s carries the
+   strong krc_sys_sleep; crt0.s carries a weak fallback so a minimal-runtime
+   link resolves the same entry point, and the linker prefers the strong one. */
+extern int krc_sys_sleep(unsigned long milliseconds);
+
 int putchar_(int ch) {
     TERMINAL_CELL_OUT = (unsigned int)ch;
     return ch;
@@ -26,4 +32,10 @@ int puts_(const char* text) {
         ++text;
     }
     return 0;
+}
+
+/* krc extension (ADR 0081): milliseconds, not the POSIX seconds of <unistd.h>'s
+   sleep; the host releases the CPU for the duration and answers 0 in R2. */
+void sleep(unsigned long milliseconds) {
+    (void)krc_sys_sleep(milliseconds);
 }

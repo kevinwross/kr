@@ -16,6 +16,20 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <time.h>
+#include <unistd.h>
+#endif
+
 namespace kr32::vm {
 namespace {
 
@@ -57,6 +71,23 @@ bool starts_with_path(const std::string& candidate, const std::string& root) {
 }
 
 } // namespace
+
+void sleep_milliseconds(std::uint32_t milliseconds) {
+    if (milliseconds == 0) {
+        return;
+    }
+#if defined(_WIN32)
+    ::Sleep(static_cast<DWORD>(milliseconds));
+#else
+    // POSIX: EINTR means the sleep was interrupted early, so continue with the
+    // time that was left rather than returning before the request elapsed.
+    struct timespec remaining {};
+    remaining.tv_sec = static_cast<time_t>(milliseconds / 1000U);
+    remaining.tv_nsec = static_cast<long>((milliseconds % 1000U) * 1000000U);
+    while (::nanosleep(&remaining, &remaining) != 0 && errno == EINTR) {
+    }
+#endif
+}
 
 Host::Host(HostOptions options) : options_(std::move(options)) {
     input_ = options_.input;
@@ -440,6 +471,12 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
                                0xFFFF'FFFFU));
         return true;
     }
+    case syscall::Sleep:
+        // Block the host, not the guest: the CPU is released to the operating
+        // system and the guest retires no instructions while it waits.
+        sleep_milliseconds(machine.reg(0));
+        machine.set_reg(0, 0);
+        return true;
     case syscall::Random:
         machine.set_reg(0, random_value());
         return true;

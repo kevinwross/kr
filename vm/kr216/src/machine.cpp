@@ -3,11 +3,43 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <time.h>
+#include <unistd.h>
+#endif
+
 #include "krcm/display/display_service.h"
 #include "krcm/memory/bulk.h"
 
 namespace kr216 {
 namespace {
+
+// SYS 64 (ADR 0081): release the host CPU for the guest's millisecond duration.
+// Zero returns immediately; POSIX retries a signal-interrupted sleep with the
+// time that was left so it never returns before the request elapsed.
+void sleep_milliseconds(std::uint32_t milliseconds) {
+    if (milliseconds == 0) {
+        return;
+    }
+#if defined(_WIN32)
+    ::Sleep(static_cast<DWORD>(milliseconds));
+#else
+    struct timespec remaining {};
+    remaining.tv_sec = static_cast<time_t>(milliseconds / 1000U);
+    remaining.tv_nsec = static_cast<long>((milliseconds % 1000U) * 1000000U);
+    while (::nanosleep(&remaining, &remaining) != 0 && errno == EINTR) {
+    }
+#endif
+}
 
 constexpr std::uint16_t kZ = 0x0001;
 constexpr std::uint16_t kN = 0x0002;
@@ -581,6 +613,19 @@ bool Machine::do_sys() {
         reg_write(2, static_cast<std::uint16_t>(time_ & 0xFFFF));
         reg_write(3, static_cast<std::uint16_t>(time_ >> 16));
         return true;
+    case 64: {  // sleep: R2:R3, a 32-bit millisecond long (low word R2); 0 in R2:R3
+        // The C ABI passes a long as a register pair, so the high word of the
+        // millisecond value is R3 even though the value is 32 bits. The host
+        // releases the CPU for the duration; the guest retires no instructions
+        // while it waits.
+        const std::uint32_t milliseconds =
+            static_cast<std::uint32_t>(reg_read(2)) |
+            (static_cast<std::uint32_t>(reg_read(3)) << 16);
+        sleep_milliseconds(milliseconds);
+        reg_write(2, 0);
+        reg_write(3, 0);
+        return true;
+    }
     case 4: {  // debug_write(address, length)
         const std::uint16_t address = reg_read(2);
         const std::uint16_t length = reg_read(3);

@@ -37,6 +37,14 @@ krc_sys_time:
         SYSCALL #40
         RET
 
+; SYS 64, the family millisecond sleep (krc/docs/decisions/0081-millisecond-sleep-host-service.md):
+; R0 is the duration in milliseconds and the host answers 0 in R0 after releasing
+; the CPU for that long. A zero duration returns immediately.
+        .global krc_sys_sleep
+krc_sys_sleep:
+        SYSCALL #64
+        RET
+
         .global krc_sys_argc
 krc_sys_argc:
         SYSCALL #42

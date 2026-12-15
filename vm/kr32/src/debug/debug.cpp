@@ -404,6 +404,12 @@ void Session::install_syscall_handler() {
             vector == vm::syscall::MemFill) {
             return host_.handle(current, vector);
         }
+        // The family millisecond sleep (SYS 64, ADR 0081) is the same host
+        // service under the debugger as under `kr32 vm`: the session's handler
+        // must not let a loaded guest's sleep fall through to the vector table.
+        if (vector == vm::syscall::Sleep) {
+            return host_.handle(current, vector);
+        }
         if (vector == 42) {
             current.set_reg(0, static_cast<std::uint32_t>(arguments_.size()));
             return true;

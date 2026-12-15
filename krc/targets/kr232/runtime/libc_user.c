@@ -11,6 +11,9 @@
    The graphics blitter stays reachable through SYSCALL 25/26 for programs that
    draw; the memory functions no longer touch it. */
 extern int __kr232_syscall(int number, int argument0, int argument1, int argument2);
+/* SYS 64, the family millisecond sleep (ADR 0081): the user-mode trampoline in
+   syscall.s traps to the kernel, which forwards the call to the host. */
+extern int __krc_sleep(unsigned long milliseconds);
 
 #define KR232_CALL_EXIT 0
 #define KR232_CALL_WRITE 1
@@ -33,4 +36,11 @@ int puts_(const char* text) {
 
 void kr232_exit(int status) {
     (void)__kr232_syscall(KR232_CALL_EXIT, status, 0, 0);
+}
+
+/* krc extension (ADR 0081): milliseconds, not the POSIX seconds of <unistd.h>'s
+   sleep. The kernel forwards SYS 64 to the host, which releases the CPU for the
+   duration and answers 0 in R2. */
+void sleep(unsigned long milliseconds) {
+    (void)__krc_sleep(milliseconds);
 }

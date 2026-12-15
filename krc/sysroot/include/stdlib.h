@@ -10,6 +10,14 @@ void exit(int status);
 void abort(void);
 void _Exit(int status);
 
+/* krc extension: release the calling guest for `milliseconds` on the host and
+ * return once that much time has passed. This is milliseconds, not the POSIX
+ * seconds of `sleep(unsigned int)` in <unistd.h>; that header and function are
+ * not provided. The value is a 32-bit unsigned long on every target, and the
+ * linked runtime supplies the implementation (KR32 fileio.s, KR216 syscalls.s,
+ * KR232 libc.c/libc_full.c/libc_user.c plus the kernel's SYS 64 forwarding). */
+void sleep(unsigned long milliseconds);
+
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *pointer, size_t size);

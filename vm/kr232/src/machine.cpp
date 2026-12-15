@@ -10,8 +10,40 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <time.h>
+#include <unistd.h>
+#endif
+
 namespace kr232 {
 namespace {
+
+// SYS 64 (ADR 0081): release the host CPU for the guest's millisecond duration.
+// Zero returns immediately; POSIX retries a signal-interrupted sleep with the
+// time that was left so it never returns before the request elapsed.
+void sleep_milliseconds(std::uint32_t milliseconds) {
+    if (milliseconds == 0) {
+        return;
+    }
+#if defined(_WIN32)
+    ::Sleep(static_cast<DWORD>(milliseconds));
+#else
+    struct timespec remaining {};
+    remaining.tv_sec = static_cast<time_t>(milliseconds / 1000U);
+    remaining.tv_nsec = static_cast<long>((milliseconds % 1000U) * 1000000U);
+    while (::nanosleep(&remaining, &remaining) != 0 && errno == EINTR) {
+    }
+#endif
+}
 
 // The display service reads and writes guest memory through this view. It is
 // deliberately a plain RAM range: the canonical block and the two buffer
@@ -763,6 +795,15 @@ StepResult Machine::execute(const Decoded& d) {
                                 }
                             }
                             regs_[2] = count;
+                            return retired;
+                        }
+                        case 64: {  // sleep: R2 = milliseconds; R2 = 0
+                            // The host releases the CPU for the duration; the
+                            // guest retires no instructions while it waits, and
+                            // 0 returns immediately. User mode reaches this
+                            // through the kernel's SYS 64 forwarding.
+                            sleep_milliseconds(regs_[2]);
+                            regs_[2] = 0;
                             return retired;
                         }
                         case 35:  // open(path R2, flags R3)

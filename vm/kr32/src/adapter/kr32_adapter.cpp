@@ -23,6 +23,7 @@
 #include "kr32/isa/encoding.h"
 #include "kr32/os/bootinfo.h"
 #include "kr32/vm/display_bridge.h"
+#include "kr32/vm/host.h"
 #include "kr32/vm/memory_bridge.h"
 
 #include <krcm/display/text_display.h>
@@ -1149,6 +1150,15 @@ private:
                 }
                 if (vector == 32) {
                     current.halt(current.reg(0));
+                    return true;
+                }
+                // The family millisecond sleep (SYS 64, ADR 0081): the adapter
+                // installs its own handler, so a loaded or debugged guest's
+                // sleep must block the host here exactly as it does under
+                // `kr32 vm`; falling through would trap on the vector table.
+                if (vector == kr32::vm::syscall::Sleep) {
+                    kr32::vm::sleep_milliseconds(current.reg(0));
+                    current.set_reg(0, 0);
                     return true;
                 }
                 // The common display device (SYS 60): the adapter serves the

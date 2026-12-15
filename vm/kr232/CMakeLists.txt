@@ -430,6 +430,19 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DEXPECT_TRANSCRIPT=memory ok
                     -DMAX_STEPS=500000
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # SYS 64, the family millisecond sleep (ADR 0081), from user mode: the
+        # user runtime's sleep trampoline traps through SYSCALL 64, the kernel
+        # forwards the call unchanged, and the host releases the CPU. The guest
+        # checks that sleep(0) and sleep(20) return and that the delay did not
+        # spin (retired instructions), then prints "sleep ok".
+        add_test(NAME kr232_kernel_sleep
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-sleep.kr232
+                    -DEXPECT_EXIT=0
+                    -DEXPECT_TRANSCRIPT=sleep ok
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
         # The kernel-mode blitter: an image without the kernel programs page 11
         # directly, so this checks the graphics byte mover without the
         # user/kernel boundary.
@@ -672,6 +685,7 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-calls.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-blit.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-memory.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-sleep.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-blit.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kernel-memory.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/blank-flip.s"

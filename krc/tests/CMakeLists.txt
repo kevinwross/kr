@@ -10467,6 +10467,77 @@ if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 endif()
 
+# SYS 64, the family millisecond sleep (ADR 0081). The guest API is
+# `void sleep(unsigned long milliseconds)` from <stdlib.h>; the host releases the
+# CPU for the duration, so the guest retires only the call path. The fixture
+# checks sleep(0), sleep(20) and a retired-instruction budget that a guest-side
+# spin loop would exceed, and prints "sleep ok". KR32 and KR216 link their usual
+# runtime; KR232 is checked on both its full runtime and its minimal kernel
+# runtime (libc.c + crt0.s's weak krc_sys_sleep fallback).
+add_test(NAME krc_link_kr32_sleep
+    COMMAND ${CMAKE_COMMAND}
+            -DKRC=$<TARGET_FILE:krc>
+            -DKRLD=$<TARGET_FILE:krld>
+            -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/sleep_guest.c
+            -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+            -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+            -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/sleep_guest_linked.kr32
+            -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    add_test(NAME krc_run_kr32_sleep
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/sleep_guest_linked.kr32
+                -DEXPECT_EXIT=0
+                -DEXPECT_OUTPUT=sleep ok
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_kr32_sleep PROPERTIES
+        DEPENDS krc_link_kr32_sleep)
+endif()
+if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
+    add_test(NAME krc_run_kr216_sleep
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR216_VM}
+                -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/sleep_guest.c
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_sleep
+                -DEXPECT_EXIT=0
+                -DEXPECT_TRANSCRIPT=sleep ok
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+endif()
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
+    add_test(NAME krc_run_kr232_sleep
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/sleep_guest.c
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                -DFAR_CALLS=1
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_sleep
+                -DEXPECT_EXIT=0
+                -DEXPECT_TRANSCRIPT=sleep ok
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+    add_test(NAME krc_run_kr232_sleep_kernel
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/sleep_kernel.c
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc.c
+                -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_sleep_kernel
+                -DEXPECT_EXIT=0
+                -DEXPECT_TRANSCRIPT=sleep ok
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+
 # The common display device on kr32 (docs/display-abi.md, SYS 60): the guest API
 # links against the staged runtime (LinkRuntime adds display.kro and
 # display_call.s), runs every command wrapper, and the executed row reads its

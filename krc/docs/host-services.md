@@ -1,6 +1,6 @@
 # Host services
 
-**Status:** KR32 wrappers are implemented. KR16's wrappers and stream layer are implemented too: `targets/kr16/runtime/host.s` holds the `SYS` wrappers and `fileio.c` the stream layer, both staged as runtime objects.
+**Status:** KR32, KR216 and KR232 host services are implemented. The KR16 section records the removed target's surface: `targets/kr16/runtime/host.s` held the `SYS` wrappers and `fileio.c` the stream layer.
 
 ## KR32
 
@@ -38,6 +38,17 @@ results are host error codes.
 | `dup` | 58 | descriptor | descriptor or `-1` |
 | `dup2` | 59 | source, target | target or `-1` |
 | `__krc_display` | 60 | command, block address, block length | status or result |
+| `sleep` | 64 | milliseconds (`R0`) | `0` after the host releases the CPU |
+
+`sleep` (vector 64, ADR 0081) is a krc extension: the value is `unsigned long`
+milliseconds, not POSIX seconds. `void sleep(unsigned long milliseconds)` is
+declared in `<stdlib.h>`; `<unistd.h>` has no `sleep`. The host blocks on the
+operating system's sleep (`Sleep` on Windows, `nanosleep` on Unix, retrying
+`EINTR` with the remaining time), so the guest retires no instructions while it
+waits; `0` returns immediately. `machine.SYSCALL` handlers in the `kr32 dbg`
+Session and adapter also route vector 64, so a loaded or debugged guest blocks
+the same way as under `kr32 vm`. `targets/kr32/runtime/fileio.s` holds the
+stub and `libc.c` the C wrapper.
 
 `putchar` (vector 33) and `exit` (vector 32) remain in `crt0.s`.
 
@@ -101,7 +112,8 @@ whose initialiser needs a relocation is not emitted on this profile, which is wh
 The KR216 runtime reaches the host through the `SYS` instruction (`targets/kr216/runtime/syscalls.s`):
 R7 carries the call number, the arguments are in R2-R5, and the result comes back in R2. The
 staged header `<krc/display.h>` and `targets/kr216/runtime/display.c` wrap the display family;
-there is no file-service runtime for this target.
+`targets/kr216/runtime/libc.c` wraps the file calls (`open`, `close`, `read`, `write`, `seek`)
+over the `__krc_file_*` trampolines in `syscalls.s`. There is no stdio file layer.
 
 | Call | Runtime wrapper | Arguments | Result |
 |---:|---|---|---|
@@ -111,6 +123,16 @@ there is no file-service runtime for this target.
 | 3 | — | — | seconds in R2:R3 |
 | 4 | — | address, length | debug bytes appended to the diagnostics |
 | 5 | `__krc_display` | command, block address, block length | status or result |
+| 6 | — (the family memory hypercall; `memory.inc` calls `__krc_memory_request`) | request block, block length | byte count or negative status |
+| 35-39 | `open`, `close`, `read`, `write`, `seek` | per `kr216-isa.md` §13.1 | result or negative error |
+| 64 | `sleep` | `R2:R3` = 32-bit milliseconds (low word R2) | `0` in R2:R3 after the host releases the CPU |
+
+Call 64 (ADR 0081) is the krc extension `void sleep(unsigned long milliseconds)`
+declared in `<stdlib.h>`: milliseconds, not POSIX seconds. The host blocks on
+the operating system's sleep, so the guest retires no instructions while it
+waits; `0` returns immediately. The trampoline is `__krc_sleep` in
+`targets/kr216/runtime/syscalls.s`; the C ABI already passes the 32-bit long in
+the R2:R3 pair the machine reads.
 
 **The console (calls 1 and 2, and the `0xFF00`/`0xFF02`/`0xFF04` registers) is the debug
 serial port.** Standard input and output are the text display: `putchar`, `puts` and `printf`
@@ -119,6 +141,26 @@ line editor through `READ_LINE`. `__krc_debug_write(buffer, count)` is the expli
 path; nothing in stdio uses calls 1 or 2. The display ABI, its statuses (including
 `DISPLAY_END_OF_INPUT`) and the close rule are in `display-abi.md`; the kr216 binding is
 `../kr216/kr216-display.md`.
+
+## KR232
+
+The KR232 runtime reaches the host through `SYS` (`kr232-isa.md` §13): R7 is the
+call number, R2-R5 carry the arguments and R2 returns the result. A kernel-mode
+image, which runs without the guest kernel, issues `SYS` directly; a user-mode
+program traps with `SYSCALL` and the guest kernel
+(`targets/kr232/kernel/kernel.s`) forwards the host numbers unchanged. The
+host-service numbers are kr32's: SYS 6 (family memory hypercall), 35-39 and
+52-57 (host filesystem) and 64 (millisecond sleep); `kr232-devices.md` §15.3
+lists the SYS surface and §13 of the ISA covers the original 0-4 host calls.
+
+SYS 64 (ADR 0081) is the krc extension `void sleep(unsigned long milliseconds)`
+declared in `<stdlib.h>`: R2 is milliseconds and R2 returns 0 after the host
+releases the CPU; 0 returns immediately. The full kernel-mode runtime
+(`libc_full.c`) calls `krc_sys_sleep` in `fileio_full.s`; the minimal kernel
+runtime (`libc.c`) calls the weak `krc_sys_sleep` fallback in `crt0.s`; the
+user runtime (`libc_user.c`) calls `__krc_sleep` in `syscall.s`, which traps to
+the kernel and is forwarded. No pointer crosses the boundary for this call, so
+the kernel forwards it like the file calls.
 
 ## Linking
 

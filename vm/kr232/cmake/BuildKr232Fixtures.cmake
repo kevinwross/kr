@@ -120,6 +120,14 @@ link("user-memory.kr232" --base=0x08000000 --entry=_start
      "${OUT}/user-memory.o" "${OUT}/crt0_user.o" "${OUT}/syscall.o"
      "${OUT}/libc_user.o")
 
+# SYS 64, the family millisecond sleep (ADR 0081), from user mode: libc_user.c's
+# sleep traps through syscall.s to the kernel, which forwards the call unchanged
+# to the host. The program returns its failed-check count.
+compile("${OUT}/user-sleep.o" "${fixtures}/user-sleep.c")
+link("user-sleep.kr232" --base=0x08000000 --entry=_start
+     "${OUT}/user-sleep.o" "${OUT}/crt0_user.o" "${OUT}/syscall.o"
+     "${OUT}/libc_user.o")
+
 # A kernel-mode image has no kernel to SYSCALL. The blitter row programs page 11
 # directly (a graphics device test); the memory row reaches SYS 6 through the
 # kernel-mode runtime's trampoline, with the machine validating the request.

@@ -76,6 +76,17 @@ krc_sys_time:
   sys                        ; integer, so the low word is the answer
   ret
 
+; SYS 64, the family millisecond sleep (krc/docs/decisions/0081-millisecond-sleep-host-service.md):
+; R2 is the duration in milliseconds and the host answers 0 in R2 after releasing
+; the CPU for that long. A kernel-mode image runs without the kr232 kernel, so the
+; call reaches the emulator directly; the user-mode path reaches the same SYS
+; through the kernel's forwarding.
+.globl krc_sys_sleep
+krc_sys_sleep:
+  ld r7, #64
+  sys
+  ret
+
 ; No kr232 device is a file. Each of these answers -1, which the C library turns
 ; into a failed call rather than a missing symbol.
 .globl krc_sys_open

@@ -2,7 +2,8 @@
 ;
 ; The table is the one kr232-devices.md ?14 records: 0 exit, 1 write, 2 read,
 ; 6 memory, 16 fill_rect, 17 flip, 18 copy_rect, 19 draw_line, 20 draw_text,
-; 21 upload, 25 blit_copy, 26 blit_fill. Calls that need more than four arguments
+; 21 upload, 25 blit_copy, 26 blit_fill, 35-39 and 52-57 file calls, and 64
+; sleep (milliseconds, host SYS 64). Calls that need more than four arguments
 ; take a pointer to a word block in user memory -- one command block through
 ; SYSCALL, as ?11.1 says; blit_copy and blit_fill take their arguments directly
 ; because they are three and four words, and SYS 6 passes a six-word request
@@ -112,6 +113,12 @@ syscall_handler:
   cmp r7, r8
   beq forward_call
   ld r8, #57
+  cmp r7, r8
+  beq forward_call
+  ; SYS 64, the family millisecond sleep (ADR 0081): R2 is the duration and the
+  ; host sleeps with the CPU released. No pointer crosses the boundary, so the
+  ; kernel forwards it unchanged like the file calls.
+  ld r8, #64
   cmp r7, r8
   beq forward_call
   jmp bad_call

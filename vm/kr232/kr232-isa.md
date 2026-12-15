@@ -906,7 +906,7 @@ addresses it may use.
 `SYS` (0x73) enters the emulator directly. It is a virtual-machine hypercall: it does not use the
 vector table, does not push an exception frame, and does not change flags. It is kernel mode only;
 with K = 0 it raises a protection fault. This is the kernel's door to the host — `exit`, `write`,
-`read`, `time` — not the user program's; user code calls `SYSCALL` and the kernel decides.
+`read`, `time`, `sleep` — not the user program's; user code calls `SYSCALL` and the kernel decides.
 
 | Register | Use |
 |---|---|
@@ -923,13 +923,16 @@ with K = 0 it raises a protection fault. This is the kernel's door to the host �
 | `read` | 2 | R2 = fd, R3 = address, R4 = length | R2 = bytes read, or a negative error; 0 is end of input |
 | `time` | 3 | — | R2:R3 = 64-bit seconds since the epoch (low 32 bits, high 32 bits) |
 | `debug_write` | 4 | R2 = address, R3 = length | R2 = 0 |
+| `sleep` | 64 | R2 = milliseconds | R2 = 0 after the host releases the CPU |
 
 Descriptors name streams: **1** is the console output stream and **0** its input; any other descriptor answers -1. `write` copies guest bytes to the stream and reports the count, `read` fills guest memory from the input queue and reports 0 at end of input, `time` answers a 64-bit count of seconds split across R2:R3, and `debug_write` sends guest bytes to the host's debug stream without touching memory. A range that is not mapped, or a descriptor that is not named, is refused with -1 in R2 rather than trapping.
 
-A status is not truncated by the machine: a program that exits with 300 exits with 300, and only the host operating system may narrow it when it reports a process status. Call numbers 5 and above are reserved and raise an illegal-operand trap (vector 3). A failed call
+A status is not truncated by the machine: a program that exits with 300 exits with 300, and only the host operating system may narrow it when it reports a process status. Call numbers 5 and above that are not listed here or in `kr232-devices.md` §15.3 are reserved and raise an illegal-operand trap (vector 3); the emulator's host-service extensions are the family memory hypercall (SYS 6), the host filesystem calls (SYS 35-39 and 52-57) and millisecond sleep (SYS 64). A failed call
 returns a negative value in R2; the individual codes are the emulator's host-service contract.
 Addresses and lengths are 32-bit; a length is unsigned and the host MAY reject a range that would
 wrap past `0xFFFFFFFF`.
+
+SYS 64 is the family millisecond sleep (ADR 0081): R2 carries the duration in milliseconds and the host answers 0 in R2 after releasing the CPU; 0 returns immediately and the guest retires no instructions while it waits. The guest API is `void sleep(unsigned long milliseconds)` in `<stdlib.h>`, a krc extension: milliseconds, not the POSIX seconds of `<unistd.h>`'s `sleep`, which is not provided. A kernel-mode image issues SYS 64 directly; a user program reaches it through SYSCALL 64, which the guest kernel forwards unchanged (`targets/kr232/kernel/kernel.s`).
 
 ## 14. Devices
 

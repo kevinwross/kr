@@ -1233,8 +1233,8 @@ KRDBG_TEST(kr232_adapter_reports_memory_spans_from_the_loaded_image) {
     if (code != nullptr) {
         CHECK(code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(code->base, 0x0000'0100U);
-        CHECK_EQ(code->reserved, 0x011AU);
-        CHECK_EQ(code->used, 0x001CU);
+        CHECK_EQ(code->reserved, 0x011EU);
+        CHECK_EQ(code->used, 0x0021U);
         CHECK(code->used_known);
     }
 
@@ -1345,14 +1345,14 @@ KRDBG_TEST(kr232_adapter_kernel_pair_memory_spans_name_both_images) {
     if (kernel_code != nullptr) {
         CHECK(kernel_code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(kernel_code->base, 0x0000'0100U);
-        CHECK_EQ(kernel_code->reserved, 0x055EU);
-        CHECK_EQ(kernel_code->used, 0x0462U);
+        CHECK_EQ(kernel_code->reserved, 0x0565U);
+        CHECK_EQ(kernel_code->used, 0x0469U);
         CHECK(kernel_code->used_known);
     }
     const krdbg::MemorySpan* kernel_data = find_span(spans, "kernel data");
     CHECK(kernel_data != nullptr);
     if (kernel_data != nullptr) {
-        CHECK_EQ(kernel_data->base, 0x0000'0660U);
+        CHECK_EQ(kernel_data->base, 0x0000'0668U);
         CHECK_EQ(kernel_data->reserved, 0x1CU);
         CHECK_EQ(kernel_data->used, 0x1CU);
         CHECK(kernel_data->used_known);

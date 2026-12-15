@@ -35,3 +35,20 @@ __krc_memory_request:
   pop r9
   pop r8
   ret
+
+; SYS 64, the family millisecond sleep (krc/docs/decisions/0081-millisecond-sleep-host-service.md):
+; R2 is the duration in milliseconds and the kernel forwards the call to the host,
+; which answers 0 in R2 after releasing the CPU. The kernel clobbers R8-R10 and the
+; trap frame does not save them, so this stub preserves them itself; the same reason
+; __kr232_syscall and __krc_memory_request save them.
+.globl __krc_sleep
+__krc_sleep:
+  push r8
+  push r9
+  push r10
+  ld r7, #64
+  syscall
+  pop r10
+  pop r9
+  pop r8
+  ret

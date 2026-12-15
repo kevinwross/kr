@@ -3,10 +3,22 @@
 // Each fixture loads a short program at 0x0200, sets registers and steps. Where a case tests
 // a trap, the vector table entry is seeded first so the handler address is observable.
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <initializer_list>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include "kr216/machine.h"
 
@@ -27,6 +39,35 @@ constexpr std::uint16_t kC = 0x0004;
 constexpr std::uint16_t kV = 0x0008;
 constexpr std::uint16_t kI = 0x0010;
 
+// Process CPU time in milliseconds, so the sleep case can tell a host sleep
+// (little CPU used) from a host spin (CPU time close to wall time).
+double process_cpu_milliseconds() {
+#if defined(_WIN32)
+    FILETIME created {};
+    FILETIME exited {};
+    FILETIME kernel {};
+    FILETIME user {};
+    if (::GetProcessTimes(::GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) {
+        return 0.0;
+    }
+    ULARGE_INTEGER kernel_ticks {};
+    ULARGE_INTEGER user_ticks {};
+    kernel_ticks.LowPart = kernel.dwLowDateTime;
+    kernel_ticks.HighPart = kernel.dwHighDateTime;
+    user_ticks.LowPart = user.dwLowDateTime;
+    user_ticks.HighPart = user.dwHighDateTime;
+    // FILETIME counts 100 ns units: 10,000 ticks per millisecond.
+    return static_cast<double>(kernel_ticks.QuadPart + user_ticks.QuadPart) / 10000.0;
+#else
+    return static_cast<double>(std::clock()) * 1000.0 /
+           static_cast<double>(CLOCKS_PER_SEC);
+#endif
+}
+
+double wall_milliseconds(std::chrono::steady_clock::time_point start,
+                         std::chrono::steady_clock::time_point end) {
+    return std::chrono::duration<double, std::milli>(end - start).count();
+}
 
 struct Fixture {
     kr216::Machine machine;
@@ -343,6 +384,46 @@ void test_sys_and_system() {
     check(!h.flag(kI), "DI clears I after EI");
 }
 
+void test_sleep() {
+    // SYS 64 (ADR 0081): R2:R3 carries the 32-bit millisecond long, low word in
+    // R2; the call retires after the host sleeps with the CPU released and
+    // answers 0 in R2:R3. 80 must take ~80 ms, not 80 seconds.
+    Fixture sleep({0x52, 0x50, 0x00,  // ld r2, #80
+                   0x53, 0x00, 0x00,  // ld r3, #0
+                   0x57, 0x40, 0x00,  // ld r7, #64
+                   0x73});            // sys
+    const double cpu_before = process_cpu_milliseconds();
+    const auto wall_before = std::chrono::steady_clock::now();
+    sleep.run(4);
+    const auto wall_after = std::chrono::steady_clock::now();
+    const double cpu_after = process_cpu_milliseconds();
+    const double wall_ms = wall_milliseconds(wall_before, wall_after);
+    const double cpu_ms = cpu_after - cpu_before;
+    std::printf("kr216 sleep: requested 80 ms, wall %.2f ms, process CPU %.2f ms\n",
+                wall_ms, cpu_ms);
+    check(sleep.machine.reason() == kr216::StopReason::Running,
+          "SYS 64 retires and the machine keeps running");
+    check(sleep.get(2) == 0, "SYS 64 answers 0 in R2");
+    check(sleep.get(3) == 0, "SYS 64 answers 0 in R3");
+    check(wall_ms >= 50.0, "SYS 64 releases the CPU for the requested milliseconds");
+    check(wall_ms < 2000.0, "SYS 64 takes milliseconds, not seconds");
+    check(cpu_ms >= 0.0, "the process CPU meter is readable");
+    check(cpu_ms < wall_ms / 2.0, "SYS 64 does not busy-wait on the host");
+
+    // sleep(0) returns immediately with zero in the result pair.
+    Fixture zero({0x52, 0x00, 0x00,  // ld r2, #0
+                  0x53, 0x00, 0x00,  // ld r3, #0
+                  0x57, 0x40, 0x00,  // ld r7, #64
+                  0x73});            // sys
+    const auto zero_before = std::chrono::steady_clock::now();
+    zero.run(4);
+    const auto zero_after = std::chrono::steady_clock::now();
+    const double zero_ms = wall_milliseconds(zero_before, zero_after);
+    std::printf("kr216 sleep(0): wall %.2f ms\n", zero_ms);
+    check(zero.get(2) == 0 && zero.get(3) == 0, "SYS 64 with zero answers 0 in R2:R3");
+    check(zero_ms < 100.0, "SYS 64 with zero returns immediately");
+}
+
 void test_fpu() {
     const std::uint64_t one_point_five = 0x3FF8000000000000ULL;
     const std::uint64_t two_point_two_five = 0x4002000000000000ULL;
@@ -413,6 +494,7 @@ int main() {
     test_calls_and_branches();
     test_traps_and_iret();
     test_sys_and_system();
+    test_sleep();
     test_fpu();
 
     if (failures != 0) {

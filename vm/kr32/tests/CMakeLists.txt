@@ -21,6 +21,7 @@ set(KR32_TEST_SOURCES
     unit/test_guest_headers.cpp
     unit/test_text_display.cpp
     unit/test_adapter_display.cpp
+    unit/test_host_sleep.cpp
     unit/test_fault_report.cpp)
 
 add_executable(kr32_tests ${KR32_TEST_SOURCES})

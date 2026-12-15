@@ -721,6 +721,7 @@ use the vector table, does not push an exception frame, and does not change flag
 | `time` | 3 | — | R2:R3 = 32-bit seconds since the epoch (low word, high word) |
 | `debug_write` | 4 | R2 = address, R3 = length | R2 = 0 |
 | `memory` | 6 | R2 = request block, R3 = block byte length | R2 = byte count, or a negative status |
+| `sleep` | 64 | R2:R3 = 32-bit milliseconds (low word R2) | R2:R3 = 0 after the host releases the CPU |
 
 Call numbers 5 and above that are not listed below are reserved and raise an
 illegal-operand trap (vector 3). A failed call returns a negative value in R2; the
@@ -793,6 +794,20 @@ includes exactly once. `vm/kr216/src216/memory.c` (`kr216_guest_memory`) exercis
 wrappers over small, large, zero-length and overlapping ranges and the malformed-request
 statuses.
 
+### 13.3 Millisecond sleep (SYS 64)
+
+`void sleep(unsigned long milliseconds)` is a krc extension (ADR 0081) declared in
+`<stdlib.h>`: the value is milliseconds, not the POSIX seconds of `<unistd.h>`'s
+`sleep`, which is not provided. kr216's `unsigned long` is 32 bits in the C ABI's
+R2:R3 register pair, low word in R2, so the call carries the duration there and
+answers `0` in R2:R3. The emulator releases the host CPU for the requested time
+(`Sleep` on Windows, `nanosleep` on Unix, retrying `EINTR` with the remaining
+time) instead of spinning; `0` returns immediately and the guest retires no
+instructions while it waits. The runtime's `libc.c` wrapper calls the
+`__krc_sleep` trampoline in `syscalls.s`, which selects SYS 64. SYS 64 claims a
+number §15.13 leaves reserved, on the same implemented-extension terms as SYS 5
+and SYS 6.
+
 ## 14. Memory-mapped I/O
 
 Registers are 16 bits wide unless stated. An access in `0xFF00`–`0xFF7F` to an address not
@@ -847,8 +862,9 @@ revision; changing one is an ISA change and takes the plan's change policy.
     undefined.
 12. **`DIV`/`DIVS` produce the quotient only.** No remainder is produced; the backend
     synthesizes `a − (a ÷ b) × b` for `%`, which is why no `MOD` claims an opcode.
-13. **`SYS` numbering** 0–4 and the reserved-5+ trap, extended by section 13.1: file
-    host services 35-39 (kr32's numbers) leave 6-34 reserved.
+13. **`SYS` numbering** 0–4 and the reserved-5+ trap, extended by sections 13.1–13.3:
+    the display binding 5, the family memory hypercall 6, the file host services 35-39
+    and millisecond sleep 64 (kr32's numbers) leave 7-34 and 40-63 reserved.
 14. **MMIO register offsets** in section 14.
 15. **Undefined I/O addresses trap** rather than reading zero.
 16. **`BRK`'s resumability rule:** the handler advances the saved PC by hand.

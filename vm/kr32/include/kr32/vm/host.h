@@ -25,6 +25,7 @@ namespace kr32::vm {
 //   42 argc()                      43 arg(index, buffer, size)
 //   60 display(command, block, length) -> status or result
 //   51 file_dialog(mode, flags, path, capacity) -> length or error
+//   64 sleep(milliseconds) -> 0       (host releases the CPU for that long)
 //   79 memory(block, length) -> count or -errno
 //   77 mem_copy(destination, source, count) -> count or -errno   (deprecated)
 //   78 mem_fill(destination, pattern, count, element_size) -> count or -errno
@@ -53,6 +54,12 @@ inline constexpr std::uint32_t Time = 40;
 inline constexpr std::uint32_t Random = 41;
 inline constexpr std::uint32_t Argc = 42;
 inline constexpr std::uint32_t Arg = 43;
+// The family millisecond sleep service (ADR 0081): R0 = milliseconds, R0 = 0.
+// The host blocks on the operating system's sleep, so the guest does not spin;
+// an argument of 0 returns immediately. KR32 has no kernel involvement: the
+// host handler answers vector 64 before the guest vector table is consulted,
+// so `kr32 vm`, the debugger Session and the adapter all serve it the same way.
+inline constexpr std::uint32_t Sleep = 64;
 inline constexpr std::uint32_t Display = 60;
 inline constexpr std::uint32_t FileDialog = file_dialog::Vector;
 // The family memory hypercall (krcm/docs/memory-abi.md): R0 = the six-word
@@ -86,6 +93,12 @@ inline constexpr std::uint32_t Directory = 0x4000;
 
 using FileDialogCallback =
     std::function<FileDialogResult(const FileDialogOptions&)>;
+
+// Releases the calling host thread for `milliseconds` (0 returns immediately).
+// Windows uses `Sleep`; Unix uses `nanosleep`, looping on EINTR with the
+// remaining time. The kr32 host, the debugger Session and the adapter share
+// this so SYS 64 blocks identically under every runner.
+void sleep_milliseconds(std::uint32_t milliseconds);
 
 struct HostOptions {
     std::string fs_root = ".";

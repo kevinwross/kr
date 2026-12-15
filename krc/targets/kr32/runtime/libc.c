@@ -195,6 +195,7 @@ extern int krc_sys_read(int descriptor, void *buffer, int count);
 extern int krc_sys_write(int descriptor, const void *buffer, int count);
 extern int krc_sys_seek(int descriptor, int offset, int whence);
 extern int krc_sys_time(void);
+extern int krc_sys_sleep(unsigned long milliseconds);
 extern int krc_sys_argc(void);
 extern int krc_sys_arg(int index, char *buffer, int size);
 extern int krc_sys_unlink(const char *path);
@@ -1632,6 +1633,12 @@ int dup2(int source, int target) {
 
 int sys_time(void) {
     return krc_sys_time();
+}
+
+/* krc extension (ADR 0081): milliseconds, not the POSIX seconds of <unistd.h>'s
+   sleep; the host releases the CPU and answers 0 in R0. */
+void sleep(unsigned long milliseconds) {
+    (void)krc_sys_sleep(milliseconds);
 }
 
 int sys_argc(void) {

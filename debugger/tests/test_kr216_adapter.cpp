@@ -1003,7 +1003,7 @@ const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
 // spans carrying the bytes the loader placed, and the machine's stack and I/O
 // windows follow them. The values are session.kr216's own section table: code
 // runs from the reset vector at 0x0100 to the end of the last .text section at
-// 0x0469, with 0x0268 bytes of sections inside that 0x0369-byte range.
+// 0x0471, with 0x0270 bytes of sections inside that 0x0371-byte range.
 KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     Loaded loaded = load("session.kr216");
     CHECK(loaded.ok);
@@ -1019,8 +1019,8 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     if (code != nullptr) {
         CHECK(code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(code->base, 0x0100U);
-        CHECK_EQ(code->reserved, 0x0369U);
-        CHECK_EQ(code->used, 0x0268U);
+        CHECK_EQ(code->reserved, 0x0371U);
+        CHECK_EQ(code->used, 0x0270U);
         CHECK(code->used_known);
     }
 
@@ -1028,7 +1028,7 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(rodata != nullptr);
     if (rodata != nullptr) {
         CHECK(rodata->role == krdbg::MemoryRole::Data);
-        CHECK_EQ(rodata->base, 0x046AU);
+        CHECK_EQ(rodata->base, 0x0472U);
         CHECK_EQ(rodata->reserved, 4U);
         CHECK_EQ(rodata->used, 4U);
         CHECK(rodata->used_known);
@@ -1038,7 +1038,7 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(data != nullptr);
     if (data != nullptr) {
         CHECK_EQ(data->role, krdbg::MemoryRole::Data);
-        CHECK_EQ(data->base, 0x046EU);
+        CHECK_EQ(data->base, 0x0476U);
         CHECK_EQ(data->reserved, 2U);
         CHECK_EQ(data->used, 2U);
         CHECK(data->used_known);
@@ -1048,7 +1048,7 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(bss != nullptr);
     if (bss != nullptr) {
         CHECK_EQ(bss->role, krdbg::MemoryRole::Data);
-        CHECK_EQ(bss->base, 0x0470U);
+        CHECK_EQ(bss->base, 0x0478U);
         CHECK_EQ(bss->reserved, 4U);
         CHECK_EQ(bss->used, 4U);
         CHECK(bss->used_known);

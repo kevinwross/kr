@@ -203,7 +203,7 @@ if((DEFINED CHECK_SYMBOLS AND CHECK_SYMBOLS) OR
         if(NOT symbols MATCHES "function main")
             message(FATAL_ERROR "KDBG function main missing:\n${symbols}")
         endif()
-        if(NOT symbols MATCHES "source 0")
+        if(NOT symbols MATCHES "source [0-9]")
             message(FATAL_ERROR "KDBG source record missing:\n${symbols}")
         endif()
     endif()

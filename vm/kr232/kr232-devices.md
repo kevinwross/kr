@@ -735,10 +735,23 @@ directly. The numbers match kr32's host call table:
 | 55 | `truncate` | path, length |
 | 56 | `getcwd` | buffer, capacity -> length |
 | 57 | `chdir` | path |
+| 64 | `sleep` | milliseconds (R2) -> 0 after the host releases the CPU |
 
 Descriptors 0 and 1 keep their display meanings (`SYS 2`/`SYS 1`); the file
 descriptors start at 3. `dup`, `dup2`, `isatty`, `pipe` and `fcntl` keep
 answering -1 (deferred: the C library does not need them for the rows).
+
+SYS 64 is the family millisecond sleep (ADR 0081): R2 is the duration in
+milliseconds, 0 returns immediately, and the host answers 0 in R2 after
+releasing the CPU for that long, so the guest retires no instructions while it
+waits. The guest API is `void sleep(unsigned long milliseconds)` in
+`<stdlib.h>`; it is milliseconds, not the POSIX seconds of `<unistd.h>`'s
+`sleep`, which is not provided. A kernel-mode image calls it directly through
+`libc_full.c` + `fileio_full.s`, or the minimal `libc.c` + `crt0.s`, whose
+`krc_sys_sleep` issues SYS 64. A user program links `libc_user.c` + `syscall.s`;
+its `sleep` issues `SYSCALL 64`, and the kernel forwards the number unchanged
+(`forward_call` in `targets/kr232/kernel/kernel.s`), so both modes reach the
+same host sleep.
 
 ### 15.4 Sandbox semantics (identical to kr32)
 
