@@ -117,6 +117,33 @@ int main() {
     if (display_set_grid(40, 100, 0) != DISPLAY_OK) {
         return 6;
     }
+    struct display_cursor_info cursorInfo;
+    int display_cursor(const struct display_cursor_info *cursor);
+    (void)display_get_cursor(&cursorInfo);
+    cursorInfo.row = 10;
+    cursorInfo.col = 10;
+    cursorInfo.visible = 1;
+    (void)display_cursor(&cursorInfo);
+    display_puts("40 x 100");
+
+    while(display_get_key() != 0x0D) { }
+
+    if (display_set_grid(50, 132, 0) != DISPLAY_OK) {
+        return 6;
+    }
+    display_puts("50 x 132");
+
+    while(display_get_key() != 0x0D) { }
+
+     if (display_set_grid(30, 80, 0) != DISPLAY_OK) {
+        return 6;
+    }
+    display_puts("30 x 80");
+    
+    while(display_get_key() != 0x0D) { }
+
+
+    display_clear();
 
     struct display_grid grid;
     if (display_get_grid(&grid) != DISPLAY_OK) {
