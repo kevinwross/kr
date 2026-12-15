@@ -191,12 +191,11 @@ kr232 and is what the fixtures' tests do.
   whose PC is the return into `_start`. The chain itself is correct; kr216's
   assembler simply produces no KDBG function record for hand-written startup.
 - A C/C++ image records the user `main` and the compiler's wrapper `main` with
-  the same display name (KRCompiler's `K` record carries the symbol; `F`/`V`/`W`
-  carry the display name — the delta noted in
-  `docs/backend-debug-symbols-guide.md` §8.2). The call stack therefore shows
-  two `main` rows; the wrapper has no variable records of its own, and a locals
-  read on it resolves the user `main`'s variables against the wrapper's frame
-  base, so read locals from the user `main` frame.
+  the same display name, but distinct resolution identities: the user main's
+  `V`/`W`/`K` identity is its symbol `__krc_user_main`, the wrapper's is `main`.
+  The call stack still shows two `main` rows; the wrapper has no variable records
+  of its own, and a locals read on it is empty rather than borrowing the user
+  `main`'s variables. Read locals from the user `main` frame.
 - Source paths are resolved when the image loads. Changing `dbg.source_roots`
   affects the next load, not an already-loaded image.
 
@@ -212,12 +211,14 @@ These are tracked as task-20 and are not implemented yet:
   accept explicit `.debug_function`/`.debug_line`/`.debug_var`/
   `.debug_varinfo`/`.debug_scope`/`.debug_global`/`.debug_type` directives for
   richer records. An assembly fixture will assert the emitted records.
-- **Same-named static identity.** Fixed for source-level clones: when two
-  lowered functions share both a display name and a definition location, the
-  kr216 producer now uses its existing per-object debug id as the `V`/`W`/`K`
-  identity. Unique functions keep the display-name identity, so the wrapper
-  `main` and user `main` retain their deliberate behavior. The krdbg consumer
-  needs no change; the compiler-side clone regression test pins the shape.
-- **Wrapper `main` display name.** A C/C++ image's compiler wrapper and the
-  user `main` currently share a display name, so the call stack shows two `main`
-  rows; a distinct debug name for the wrapper is part of the same identity pass.
+- **Same-named static identity.** External functions resolve by their symbol
+  (unique across a link), while internal-linkage and weak definitions use the
+  per-object debug id, because their symbol can repeat in another object. This
+  covers non-clone display-name collisions (overloaded C++ members,
+  wrapper/user `main`, `static` helpers and weak clones) as well as the clone
+  case. The compiler regression tests and the `Calc::step` GC/no-GC rows pin the
+  shape.
+- **Wrapper `main` display name.** The wrapper and user `main` still display as
+  two `main` rows; their identities are distinct (`main` vs `__krc_user_main`),
+  so resolution and locals are correct. A distinct display name for the wrapper
+  would be presentation-only and is not required for the identity contract.

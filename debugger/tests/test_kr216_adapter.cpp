@@ -9,6 +9,7 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -108,8 +109,8 @@ const krdbg::FunctionInfo* find_function_named_from(const krdbg::DebugInfo& info
 // The offset the adapter publishes for a named frame variable, or 0 when the
 // record is absent. The loader has already negated the producer's distance.
 bool variable_frame_offset(const krdbg::DebugInfo& info,
-                           const std::string& function_name,
-                           const std::string& variable_name,
+                           std::string_view function_name,
+                           std::string_view variable_name,
                            std::int64_t& offset) {
     for (const krdbg::VariableInfo& variable : info.variables) {
         if (variable.function == function_name && variable.name == variable_name &&
@@ -773,13 +774,15 @@ KRDBG_TEST(kr216_adapter_labels_optimized_frame_slots) {
     CHECK_EQ(krdbg::instruction_comment(info, view), std::string("sum"));
 }
 
-// Two functions can share one identity: the compiler's wrapper main and the user
-// main both display as `main`, and KDBG variable records name only that display
-// name. A slot the wrapper addresses must not borrow the user main's record, so an
-// identity whose variable set no single frame can hold is left unlabelled. An
-// address outside every debug function is stripped: it has no frame size to map,
-// so its frame operands stay unlabelled too.
-KRDBG_TEST(kr216_adapter_labels_ambiguous_and_stripped_slots) {
+// The compiler's wrapper main and user main share the display name `main`, but
+// the producer now gives each a distinct resolution identity: the wrapper keeps
+// the external symbol `main`, and the user main uses its symbol
+// `__krc_user_main` because its display name differs from the symbol. A slot the
+// wrapper addresses must not borrow the user main's record, so the wrapper's
+// frame operands stay unlabelled while the user main labels its own. An address
+// outside every debug function is stripped: it has no frame size to map, so its
+// frame operands stay unlabelled too.
+KRDBG_TEST(kr216_adapter_distinguishes_wrapper_and_user_main) {
     Loaded loaded = load("session_o1.kr216");
     CHECK(loaded.ok);
     if (!loaded.ok || loaded.program.target == nullptr ||
@@ -809,10 +812,16 @@ KRDBG_TEST(kr216_adapter_labels_ambiguous_and_stripped_slots) {
     if (user_main == nullptr || wrapper == nullptr) {
         return;
     }
+    // The two display rows are distinguishable by identity, which is what the
+    // linker filters and session variable joins use.
+    CHECK(user_main->identity() != wrapper->identity());
+    CHECK_EQ(user_main->identity(), std::string("__krc_user_main"));
+    CHECK_EQ(wrapper->identity(), std::string("main"));
 
     // The wrapper stores its result in the slot the user main's `second` record
-    // names (-2); borrowing that record would label the wrong function's variable,
-    // so the raw frame operand must exist and carry no label.
+    // names (-2); borrowing that record would label the wrong function's variable.
+    // The wrapper's identity is now unique, so its frame operands get a frame
+    // offset, but no variable record names identity `main`: the label stays empty.
     bool saw_wrapper_slot = false;
     for (std::uint64_t address = wrapper->begin; address < wrapper->end;) {
         krdbg::InstructionView view;
@@ -821,7 +830,7 @@ KRDBG_TEST(kr216_adapter_labels_ambiguous_and_stripped_slots) {
         }
         if (view.operands.find("[sp+") != std::string::npos) {
             saw_wrapper_slot = true;
-            CHECK(!view.has_frame_offset);
+            CHECK(view.has_frame_offset);
             CHECK(krdbg::instruction_comment(info, view).empty());
         }
         address += view.length;
@@ -831,7 +840,7 @@ KRDBG_TEST(kr216_adapter_labels_ambiguous_and_stripped_slots) {
     // The owner still labels its own slot: the user main's `second` operand names
     // the variable instead of losing it to the shared identity.
     std::int64_t second = 0;
-    CHECK(variable_frame_offset(info, "main", "second", second));
+    CHECK(variable_frame_offset(info, user_main->identity(), "second", second));
     bool saw_owner_slot = false;
     for (std::uint64_t address = user_main->begin; address < user_main->end;) {
         krdbg::InstructionView view;

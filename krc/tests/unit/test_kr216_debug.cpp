@@ -150,6 +150,23 @@ const krc::debug::KdbgVariable* find_variable(const krc::debug::KdbgImage& image
     return nullptr;
 }
 
+// The identity V/W/I records use for a function: the K scope's function field at
+// the F start, or the display name when no K record exists. External definitions
+// resolve by symbol; internal/weak definitions use the per-object debug id.
+std::string function_identity(const krc::debug::KdbgImage& image,
+                              const krc::debug::KdbgFunction* function) {
+    if (function == nullptr) {
+        return {};
+    }
+    for (const auto& record : image.scopes) {
+        if (record.parent.empty() && record.start == function->start &&
+            !record.function.empty()) {
+            return record.function;
+        }
+    }
+    return function->name;
+}
+
 const krc::debug::KdbgVarInfo* find_varinfo(const krc::debug::KdbgImage& image,
                                             const std::string& function,
                                             const std::string& name) {
@@ -315,6 +332,7 @@ TEST_CASE("kr216 C++ symbols name real lines, params and locals") {
     CHECK(has_line(image, sum->start, line_of(text, "int sum_vec(Vec v) {")));
     const krc::debug::KdbgFunction* main = find_function(image, "main");
     REQUIRE(main != nullptr);
+    const std::string main_identity = function_identity(image, main);
     CHECK(has_line(image, main->start, line_of(text, "int main(void) {")));
 
     // F ranges are well formed and every L record lands inside one.
@@ -326,19 +344,27 @@ TEST_CASE("kr216 C++ symbols name real lines, params and locals") {
     CHECK_EQ(bump->type, std::string("i16"));
     CHECK_EQ(hidden->type, std::string("i16"));
 
-    // Kinds: the parameter is a param and the declared locals are locals.
-    const krc::debug::KdbgVarInfo* n = find_varinfo(image, "hidden_add", "n");
+    // Kinds: the parameter is a param and the declared locals are locals. The
+    // identity is the symbol for an external definition and the per-object debug
+    // id for an internal or weak one; F keeps the display name.
+    const std::string hidden_identity = function_identity(image, hidden);
+    CHECK(hidden_identity != "hidden_add");
+    const std::string bump_identity = function_identity(image, bump);
+    CHECK(bump_identity != "Counter::bump");
+    CHECK(bump_identity != "Counter_bump");
+    CHECK(find_varinfo(image, "Counter::bump", "this") == nullptr);
+    const krc::debug::KdbgVarInfo* n = find_varinfo(image, hidden_identity, "n");
     REQUIRE(n != nullptr);
     CHECK(n->kind == krc::debug::KdbgVariableKind::Parameter);
-    const krc::debug::KdbgVarInfo* this_info = find_varinfo(image, "Counter::bump", "this");
+    const krc::debug::KdbgVarInfo* this_info = find_varinfo(image, bump_identity, "this");
     REQUIRE(this_info != nullptr);
     CHECK(this_info->kind == krc::debug::KdbgVariableKind::Parameter);
     const krc::debug::KdbgVarInfo* delta =
-        find_varinfo(image, "Counter::bump", "delta");
+        find_varinfo(image, bump_identity, "delta");
     REQUIRE(delta != nullptr);
     CHECK(delta->kind == krc::debug::KdbgVariableKind::Parameter);
     const krc::debug::KdbgVarInfo* before =
-        find_varinfo(image, "Counter::bump", "before");
+        find_varinfo(image, bump_identity, "before");
     REQUIRE(before != nullptr);
     CHECK(before->kind == krc::debug::KdbgVariableKind::Local);
 
@@ -347,7 +373,7 @@ TEST_CASE("kr216 C++ symbols name real lines, params and locals") {
     // renamed onto the outer declaration.
     std::vector<const krc::debug::KdbgVarInfo*> shadows;
     for (const auto& info : image.variable_info) {
-        if (info.function == "main" &&
+        if (info.function == main_identity &&
             (info.name == "shadow" || info.name.rfind("shadow.", 0) == 0)) {
             shadows.push_back(&info);
         }
@@ -359,7 +385,7 @@ TEST_CASE("kr216 C++ symbols name real lines, params and locals") {
     for (const auto* shadow : shadows) {
         if (shadow->name != "shadow") {
             distinct_shadow = true;
-            CHECK(find_variable(image, "main", shadow->name) != nullptr);
+            CHECK(find_variable(image, main_identity, shadow->name) != nullptr);
         }
     }
     CHECK(distinct_shadow);
@@ -531,7 +557,7 @@ TEST_CASE("kr216 F and G records are unique for internal-linkage symbols in two 
                                  {"unit_b.c", line_count(unit_b)}});
 }
 
-TEST_CASE("kr216 F shows a member function's display name while V/W keep it") {
+TEST_CASE("kr216 F shows a member function's display name while V/W use a unique identity") {
     const std::string_view text =
         "struct Widget {\n"
         "    int value;\n"
@@ -553,30 +579,35 @@ TEST_CASE("kr216 F shows a member function's display name while V/W keep it") {
     REQUIRE_MESSAGE(built.ok, built.error);
     const krc::debug::KdbgImage image = decode(built.image);
 
-    // The debugger shows `Widget::get`; the symbol is `Widget_get` and is not an
-    // F name. This is the kr216 shape: V/W name the display name, so krdbg's
-    // function identity falls back to the F name and member-function locals stay
-    // visible without a K bridge.
+    // The debugger shows `Widget::get`; the mangled method is weak, so its
+    // resolution identity is the per-object debug id (a weak symbol can repeat
+    // in another object). F keeps the display name; K's name field carries it
+    // too, while V/W/K.function name the unique identity.
     const krc::debug::KdbgFunction* get = find_function(image, "Widget::get");
     REQUIRE(get != nullptr);
     CHECK(find_function(image, "Widget_get") == nullptr);
-    const krc::debug::KdbgVarInfo* this_info = find_varinfo(image, "Widget::get", "this");
+    const std::string get_identity = function_identity(image, get);
+    CHECK(get_identity != "Widget::get");
+    CHECK(get_identity != "Widget_get");
+    const krc::debug::KdbgVarInfo* this_info =
+        find_varinfo(image, get_identity, "this");
     REQUIRE(this_info != nullptr);
     CHECK(this_info->kind == krc::debug::KdbgVariableKind::Parameter);
+    CHECK(find_varinfo(image, "Widget::get", "this") == nullptr);
     CHECK(find_varinfo(image, "Widget_get", "this") == nullptr);
-    CHECK(find_varinfo(image, "Widget::get", "k") != nullptr);
+    CHECK(find_varinfo(image, get_identity, "k") != nullptr);
 
-    // The function-scope K record keeps the symbol, and it starts at the same
-    // address as F. krdbg only adopts it as the identity when the V/W rows name
-    // it, which they do not here; the record is what a future consumer would use.
+    // The function-scope K record starts at the same address as F; krdbg adopts
+    // its function field as the identity because V/W name it, while K.name
+    // stays the display name.
     const krc::debug::KdbgScope* scope = nullptr;
     for (const auto& record : image.scopes) {
-        if (record.function == "Widget_get" && record.start == get->start) {
+        if (record.function == get_identity && record.start == get->start) {
             scope = &record;
         }
     }
     REQUIRE(scope != nullptr);
-    CHECK_EQ(scope->name, std::string("Widget_get"));
+    CHECK_EQ(scope->name, std::string("Widget::get"));
     CHECK(scope->end >= get->end);
 }
 
@@ -793,6 +824,109 @@ TEST_CASE("kr216 include-defined code names its own source file") {
     check_lines_are_real(image, {{"debug_include.cpp", line_count(text)}});
 }
 
+TEST_CASE("kr216 non-clone display-name collision keeps only retained overload records") {
+    // Two member-function overloads share the display name `Calc::step` but are
+    // different definitions with different mangled symbols. GC keeps the called
+    // int overload and drops the long one; V/W identities must separate them so
+    // the dropped overload's `dropped_local` is not addressable under the shared
+    // display name.
+    const std::string_view text =
+        "class Calc {\n"
+        "public:\n"
+        "    int step(int value) {\n"
+        "        int called_local = value + 1;\n"
+        "        return called_local;\n"
+        "    }\n"
+        "    int step(long value) {\n"
+        "        int dropped_local = 2;\n"
+        "        return dropped_local + (value < 0 ? 1 : 0);\n"
+        "    }\n"
+        "};\n"
+        "int main(void) {\n"
+        "    Calc calc;\n"
+        "    return calc.step(40) == 41 ? 42 : 1;\n"
+        "}\n";
+    auto options = kr216_options(true, 0);
+    options.gc_sections = true;
+    const auto built =
+        krc::toolchain::build(std::vector<Source>{source("collision.cpp", text)}, options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    const krc::debug::KdbgImage image = decode(built.image);
+
+    std::vector<const krc::debug::KdbgFunction*> retained;
+    for (const auto& function : image.functions) {
+        if (function.name == "Calc::step") {
+            retained.push_back(&function);
+        }
+    }
+    REQUIRE_EQ(retained.size(), static_cast<std::size_t>(1));
+    const std::string identity = function_identity(image, retained.front());
+    CHECK(identity != "Calc::step");
+    CHECK(identity != "Calc_step");
+    CHECK(find_variable(image, identity, "called_local") != nullptr);
+    CHECK(find_varinfo(image, identity, "called_local") != nullptr);
+    CHECK(find_variable(image, "Calc::step", "dropped_local") == nullptr);
+    CHECK(find_varinfo(image, "Calc::step", "dropped_local") == nullptr);
+    for (const auto& variable : image.variables) {
+        CHECK(variable.name != "dropped_local");
+    }
+
+    // The no-GC control keeps both definitions; their identities are still
+    // distinct, so each overload's locals resolve only in its own function.
+    auto no_gc = kr216_options(true, 0);
+    no_gc.gc_sections = false;
+    const auto kept =
+        krc::toolchain::build(std::vector<Source>{source("collision.cpp", text)}, no_gc);
+    REQUIRE_MESSAGE(kept.ok, kept.error);
+    const krc::debug::KdbgImage full = decode(kept.image);
+    std::vector<const krc::debug::KdbgFunction*> overloads;
+    for (const auto& function : full.functions) {
+        if (function.name == "Calc::step") {
+            overloads.push_back(&function);
+        }
+    }
+    REQUIRE_EQ(overloads.size(), static_cast<std::size_t>(2));
+    const std::string first = function_identity(full, overloads[0]);
+    const std::string second = function_identity(full, overloads[1]);
+    CHECK(first != second);
+    CHECK(find_variable(full, first, "called_local") != nullptr);
+    CHECK(find_variable(full, second, "dropped_local") != nullptr);
+    CHECK(find_variable(full, "Calc::step", "called_local") == nullptr);
+    CHECK(find_variable(full, "Calc::step", "dropped_local") == nullptr);
+}
+
+TEST_CASE("kr216 wrapper main and user main have distinct identities") {
+    const std::string_view text =
+        "int seed(void) { return 1; }\n"
+        "int global_value = seed();\n"
+        "int main(void) {\n"
+        "    int local = global_value;\n"
+        "    return local;\n"
+        "}\n";
+    const auto options = kr216_options(false, 0);
+    const auto built =
+        krc::toolchain::build(std::vector<Source>{source("wrapper.c", text)}, options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    const krc::debug::KdbgImage image = decode(built.image);
+
+    std::vector<const krc::debug::KdbgFunction*> mains;
+    for (const auto& function : image.functions) {
+        if (function.name == "main") {
+            mains.push_back(&function);
+        }
+    }
+    REQUIRE_EQ(mains.size(), static_cast<std::size_t>(2));
+    const std::string first = function_identity(image, mains[0]);
+    const std::string second = function_identity(image, mains[1]);
+    CHECK(first != second);
+    const std::string user_identity =
+        mains[0]->frame >= mains[1]->frame ? first : second;
+    CHECK_EQ(user_identity, std::string("__krc_user_main"));
+    CHECK(find_variable(image, user_identity, "local") != nullptr);
+    CHECK(find_varinfo(image, user_identity, "local") != nullptr);
+    CHECK(find_variable(image, "main", "local") == nullptr);
+}
+
 TEST_CASE("kr216 gives cloned C++ functions distinct debug identities") {
     // The compiler can emit one clone of a virtual member per derived type. All
     // clones keep the source display name, so V/W must use a unique identity or
@@ -851,6 +985,7 @@ TEST_CASE("kr216 gives cloned C++ functions distinct debug identities") {
         CHECK(identities.insert(scope->function).second);
         for (const char* name : {"this", "node", "data"}) {
             CHECK(find_variable(image, scope->function, name) != nullptr);
+            CHECK(find_varinfo(image, scope->function, name) != nullptr);
         }
     }
     CHECK_EQ(identities.size(), clones.size());

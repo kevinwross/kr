@@ -82,7 +82,7 @@ minimum that makes each feature correct:
 | Source list | `S` for every file an `L` names (or at least the TU file) | `find_source` matches path → basename → suffix (`KD/src/core/debug_info.cpp:230-255`); line breakpoints look the file up first and give up if absent (`KD/src/core/session.cpp:125-141`) |
 | Line stepping and breakpoints | `L` for every instruction that has a source location, plus one at the function entry label | `line_at` takes the last record at or before the pc, clamped to the enclosing function (`KD/src/core/debug_info.cpp:175-228`); line-over compares `LineInfo::function` (`KD/src/core/session.cpp:484-519`) |
 | Function bounds | `F` covering every `L` address; `F.start` == the definition-line `L` address | the linker drops lines outside every function (`KC/src/linker/linker.cpp:973-985`); `function_at` drives stepping, locals and frame names (`KD/src/core/debug_info.cpp:154-173`) |
-| Parameters and locals | `V` (function, name, frame offset, type, size) + `W` (kind) + `T` (type), with `V.function` equal to the function's identity (the `F` display name, or a symbol bridged by a function-scope `K`) | `locals()` requires the pc's function and a matching identity and not global (`KD/src/core/session.cpp:645-669`; working tree uses `FunctionInfo::identity()`); `W` decides param/local (`KD/src/kdbg/kdbg.cpp:170-185`); a missing `T` shows `?` and formats as a signed integer (`KD/src/core/variables.cpp:93-150`) |
+| Parameters and locals | `V` (function, name, frame offset, type, size) + `W` (kind) + `T` (type), with `V.function` equal to the function's identity (the `F` display name when unique, or the resolution identity bridged by a function-scope `K`: a symbol or per-object debug id) | `locals()` requires the pc's function and a matching identity and not global (`KD/src/core/session.cpp:645-669`; working tree uses `FunctionInfo::identity()`); `W` decides param/local (`KD/src/kdbg/kdbg.cpp:170-185`); a missing `T` shows `?` and formats as a signed integer (`KD/src/core/variables.cpp:93-150`) |
 | Globals | `G` with a resolvable label, non-zero size, and a `T` for the type; include internal linkage; unique labels per object | `G` becomes an absolute `VariableInfo` (`KD/src/kdbg/kdbg.cpp:189-217`); `globals()` lists it (`KD/src/core/session.cpp:671-685`); `size == 0` is ignored (`:192-194`) |
 | Aggregates | `T` sizes for every member/element/pointee type, `M` offsets, `A` element+count, `R` pointer target, `C` base | member expansion slices bytes by member offset and member type size (`KD/src/core/variables.cpp:152-190`); arrays need `element`+`count` (`KD/src/core/session.cpp:720-753`) |
 | Call stack | `F` ranges that cover every return address, with the name each frame should show | the adapter walks frames; the session labels each with `function_at(pc)` (`KD/src/core/session.cpp:626-643`); the KR32 walker stops when `find_function` fails (`KD/adapters/kr32/kr32_adapter.cpp:76-98`) |
@@ -101,11 +101,11 @@ resolve; missing `W` lists every variable as a local; a `V` with no matching
   `F` per function; `V`+`W` per parameter and named local; `T/C/M/A/R` for every
   referenced type; `G` per defined global (internal linkage included).
 - **C++ at `-O0`:** the C set, plus: `F` carries the display name
-  (`Class::method`); `V`/`W` name that display name when it is unique. When the
-  backend emits several source-level clones with one display name, `V`/`W`/`K`
-  use the producer's per-object function identity instead, so the resolver can
-  attribute each clone's slots. `C` carries the base name; `M` the class's own
-  fields; a `V`/`W` for `this`.
+  (`Class::method`); `V`/`W`/`I` name the resolution identity — the symbol for an
+  external definition, the producer's per-object debug id for an internal or
+  weak one (a `static` helper or weak method/clone) — and `K` carries it beside
+  `F`'s display name. `C` carries the base name; `M` the class's own fields; a
+  `V`/`W` for `this`.
 - **Hand-written `.s`:** `S` for the `.s` file; `L` per physical source line;
   `F` per function with real bounds; `G` per named data object; `V`/`W` only if
   the assembly carries directives that define them. Physical line numbers are
@@ -779,8 +779,10 @@ KR216 are the same shape with their own offset convention
 `KC/src/backend/kr216_backend.cpp:1833-1878`).
 
 ```cpp
-// identity: the same string as F.name; display name for C++ member functions.
-const std::string& identity = function_display_name(function);
+// identity: the symbol for an external definition, the per-object debug id for
+// an internal/weak one; F.name carries the display name (K.name carries it for
+// internal/weak definitions and the symbol for external ones).
+const std::string& identity = function_resolution_identity(function);
 
 for (const auto& parameter : function.parameters) {
     const auto slot = layout.slots.find(parameter.get());
@@ -990,12 +992,12 @@ consequences:
 - Do not use the display name as a label to resolve; `F`'s second field is the
   symbol and the linker resolves that.
 - Do not mix the two spellings without a bridging record: `locals()` matches the
-  variable's function string against the function's identity. Use the display
-  name in `V`/`W` (kr216's shape, which needs no `K`), or keep the symbol in
-  `V`/`W` and emit the function-scope `K` that names it so the working-tree
-  reader can derive `FunctionInfo::symbol` (`KC/src/backend/kr216_backend.cpp:1845-1876`,
-  `:1830-1832`); a payload that names the symbol with no `K` was why
-  KR32's C++ member-function locals disappeared at HEAD
+  variable's function string against the function's identity. Keep the symbol
+  (or, for internal/weak definitions, the per-object debug id) in `V`/`W`/`I`
+  and emit the function-scope `K` that names it, so the working-tree reader can
+  derive `FunctionInfo::symbol`/`identity()` (`KC/src/backend/kr216_backend.cpp`,
+  `:1830-1832`); a payload that names the symbol with no `K` was why KR32's C++
+  member-function locals disappeared at HEAD
   (`KC/src/backend/kr32_backend.cpp:1535-1539`; [debug-symbols-reference.md](debug-symbols-reference.md) §6.1).
 
 ### 5.6 Unwind pseudocode (adapter side)
@@ -1070,24 +1072,31 @@ translation (`KD/src/kdbg/kdbg.cpp:150-187`).
 The failure this prevents is real: KR32 writes the mangled symbol in `V`/`W`
 and the display name in `F`, so `Counter::add` had no locals in krdbg even
 though they existed in the image
-([debug-symbols-reference.md](debug-symbols-reference.md) §6.1). KR216 writes
-the display name in `V`/`W`, which is the variant that works without `K`
-(`KC/src/backend/kr216_backend.cpp:1845-1876`); note its `K` still uses the
-symbol (`:1830-1832`), which is exactly what the working-tree reader needs if a
-future consumer relies on identity. The old `members(VariableView)` lookup by
-function name is replaced in the working tree by the resolved location carried
-on the view.
+([debug-symbols-reference.md](debug-symbols-reference.md) §6.1). KR216 uses
+the same resolution rule: external functions name their symbol in `V`/`W`/`I`
+and `K.function`, while internal and weak definitions use the per-object debug
+id; `F` keeps the display name, and `K.name` is the display name for
+internal/weak definitions and the symbol for external ones. The old
+`members(VariableView)` lookup by function name is replaced in the working tree
+by the resolved location carried on the view.
 
 Two producer rules are acceptable; pick one and be consistent:
 
 1. **One name.** Use the display name in `F.name`, `V.function`, `W.function`,
    `K.function`, `P.function`. The symbol appears only in `F`'s second field and
-   in labels. This is kr216/kr232's shape and needs no `K`.
-2. **Display name plus symbol.** `F.name` is the display name, `V`/`W`/`P` name
-   the function by its symbol, and a function-scope `K` record names the symbol
-   with `start` equal to the function's `F.start`. The working-tree reader then
+   in labels. This needs no `K` but is safe only when the display name is
+   unique; it cannot represent overloads, wrapper/user `main`, or duplicated
+   static/weak definitions.
+2. **Display name plus identity.** `F.name` is the display name, `V`/`W`/`I`/`P`
+   name the function by a resolution identity (its symbol for external
+   definitions, a unique per-object id for internal/weak ones), and a
+   function-scope `K` record names that identity with `start` equal to the
+   function's `F.start`. `K.name` is the display name for internal/weak
+   definitions and the symbol for external ones. The working-tree reader then
    sets `FunctionInfo::symbol` and compares against it. Do not mix the two
-   spellings without that `K`; a mismatch is silent absence, not an error.
+   spellings without that `K`; a mismatch is silent absence, not an error. This
+   is kr216's shape (and kr232's symbol-in-V/W shape with the same identity in
+   K).
 
 ### 6.2 Internal linkage and bare-name collisions
 
@@ -1235,25 +1244,26 @@ The kr216 backend is style A and already closer to the contract than kr232:
   `add_debug_line` emits `S`/`L` from the IR location (`:491-501`); the entry
   label and definition-line record exist (`:670-677`); per-instruction labels
   exist at `:748-756`; `F`/`K` are at `:1824-1832`; `V`/`W` for parameters and
-  `.addr` locals at `:1833-1878`, using the **display name** (the krdbg-compatible
-  variant); local frame offsets use the `frame_size - slot` form and the krdbg
-  kr216 adapter negates them at load (`KD/adapters/kr216/kr216_adapter.cpp:371-376`);
-  `G` includes internal linkage (`KC/src/backend/kr216_backend.cpp:2019-2026`).
+  `.addr` locals at `:1833-1878`; local frame offsets use the `frame_size - slot`
+  form and the krdbg kr216 adapter negates them at load
+  (`KD/adapters/kr216/kr216_adapter.cpp:371-376`); `G` includes internal linkage
+  (`KC/src/backend/kr216_backend.cpp:2019-2026`).
+- **Resolution identity.** External definitions name their symbol in
+  `V`/`W`/`I` and `K.function` (so an overloaded member or wrapper/user `main`
+  cannot collide under a display name); internal-linkage and weak definitions
+  use the per-object debug id because their symbol can repeat. `F` carries the
+  display name; `K.name` is the display name for internal/weak definitions and
+  the symbol for external ones. The `Calc::step` overload GC/no-GC rows and the
+  `session_o1` wrapper fixtures pin the shape.
 - `-O1`/`-O2` use the same target-independent promotion policy; recorded allocas
   are refused below `-O2`, so the home-slot promise holds at the default level.
 - No `P` exists and none is needed while the promise holds.
-- **Cloned C++ display names (2026-12-13).** The kr216 producer now gives
-  source-level clones distinct `K`/`V`/`W` identities when they share a display
-  name and definition location. Unique names keep the display-name identity, so
-  the wrapper-`main` behavior is unchanged.
 
 So "apply the kr232 work to kr216" means: verify each row of §6 against a
 regenerated kr216 image, and fix the deltas the verification finds. The
-display-name identity delta is now fixed for source-level clones: `V`/`W` and
-`K` use a unique per-function identity when a display name is shared, while
-unique functions retain the display name. The remaining delta is `F` ending at
-`.ret`, so the epilogue is outside the function (§5.2) — decide whether that is
-the intended policy.
+display-name identity delta is fixed by the symbol/per-object-id rule. The
+remaining delta is `F` ending at `.ret`, so the epilogue is outside the function
+(§5.2) — decide whether that is the intended policy.
 Add the fixture matrix in §9.3 for kr216 (there is no kr216 symbol-verification
 plan yet) and run its gate with the kr216 adapter option on.
 

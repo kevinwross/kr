@@ -31,6 +31,17 @@ the kr216 assembler emits no KDBG records for `.s` text (the kr216 producer is a
 C/C++ backend), so a `.s`-only image has physical disassembly but no line table.
 That limit is stated in `docs/debugging-kr216.md` as well.
 
+`session.kr216`, `session_o1.kr216` and `symbols_cpp.kr216` carry the resolution
+identity rule: external functions name their symbol in `V`/`W`/`K`, while weak
+C++ members and internal statics use the per-object debug id; `F` keeps the
+display name, and `K.name` is the display name for internal/weak definitions and
+the symbol for external ones. In particular the wrapper `main` and user `main` display
+as two `main` rows with identities `main` and `__krc_user_main`; the krdbg
+adapter test `kr216_adapter_distinguishes_wrapper_and_user_main` pins that.
+The other fixtures have no wrapper, weak method or internal static with
+variables, so their bytes did not change. Fixture links omit `--gc-sections`, so
+the GC debug trim does not touch them.
+
 Fixture links are the no-GC baseline: `regenerate.ps1` and `CheckFixtureDrift.cmake`
 invoke `krld` without `--gc-sections` (the raw default), so the GC opt-out
 contract does not change their bytes. Each compile names an explicit `-O0`/`-O1`

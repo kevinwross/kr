@@ -1061,33 +1061,17 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         debug_label_prefix_ + ".fn" + std::to_string(debug_function_index);
     const std::string begin_label = ".L" + debug_function_id + ".begin";
     const std::string ret_label = ".L" + debug_function_id + ".ret";
-    // A display name is normally the variable identity, preserving the v1
-    // payload. The backend can, however, emit several clones of a C++ member
-    // (for example BalancedTree::insert for each derived type) that share the
-    // display name. Those clones need the per-object debug id as their identity,
-    // or the resolver must treat every one of their slots as ambiguous. The F
-    // record keeps the source name either way.
-    const std::string debug_display_name =
-        function.debug_name.empty() ? function.name : function.debug_name;
-    std::size_t same_display_name = 0;
-    for (const auto& candidate : module_.functions()) {
-        if (candidate->declaration) continue;
-        const std::string& candidate_name =
-            candidate->debug_name.empty() ? candidate->name : candidate->debug_name;
-        // Only true clones need a synthetic identity. A wrapper `main` and the
-        // user `main` share a display name but different definitions; their
-        // existing display-name identity is deliberate and tested. Clones of one
-        // source function share display name and definition location.
-        if (candidate_name == debug_display_name &&
-            function.definition.valid() &&
-            candidate->definition.file == function.definition.file &&
-            candidate->definition.line == function.definition.line) {
-            ++same_display_name;
-        }
-    }
-    const bool cloned_display_name = same_display_name > 1;
+    // The variable identity must be unique for the whole image: the linker
+    // filters V/W/I records by it and the debugger joins variables to functions
+    // by it. An external symbol is unique across a link, so an external function
+    // resolves by its symbol (the ADR 0030 rule: display names are for display,
+    // anything that resolves uses the symbol). Internal and weak definitions can
+    // repeat in another object -- a static helper or an inline clone -- so they
+    // use this object's per-function id instead. The F record keeps the display
+    // name for the UI either way.
+    const bool per_object_identity = function.linkage != ir::Linkage::External;
     const std::string debug_identity =
-        cloned_display_name ? debug_function_id : debug_display_name;
+        per_object_identity ? debug_function_id : function.name;
     const auto slot = [&](const ir::Value* value) -> std::uint32_t {
         const auto found = layout.slots.find(value);
         if (found == layout.slots.end()) {
@@ -2594,10 +2578,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                    std::to_string(layout.frame_size) + " " +
                    debug_type_name(function.type ? function.type->return_type : nullptr) +
                    std::string(1, '\0');
-    debug_info_ += "K " +
-                   (cloned_display_name ? debug_identity : function.name) + " " +
-                   (cloned_display_name ? display_name : function.name) + " - " +
-                   begin_label + " " + ret_label + std::string(1, '\0');
+    debug_info_ += "K " + debug_identity + " " +
+                   (debug_identity == function.name ? function.name : display_name) +
+                   " - " + begin_label + " " + ret_label + std::string(1, '\0');
     const auto frame_offset = [&](std::uint32_t slot_offset) {
         return layout.frame_size >= slot_offset ? layout.frame_size - slot_offset : 0u;
     };
@@ -2646,7 +2629,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                        debug_type_name(parameter->type) + " " +
                        std::to_string(type_size(parameter->type)) +
                        std::string(1, '\0');
-        debug_info_ += "W " + display_name + " " + parameter->name + " param " +
+        debug_info_ += "W " + debug_identity + " " + parameter->name + " param " +
                        display_name + " 0x0" + std::string(1, '\0');
     }
     for (const auto& block : function.blocks) {

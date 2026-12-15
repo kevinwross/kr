@@ -490,6 +490,119 @@ TEST_CASE("kr232 .debug_function describes a hand-written internal function") {
     CHECK_EQ(image.scopes.front().start, function.start);
 }
 
+TEST_CASE("kr232 GC trims unreachable types, local statics and redundant line records") {
+    const std::string_view text =
+        "struct UnusedType { int first; int second; };\n"
+        "struct UsedType { int value; };\n"
+        "static struct UsedType used_data = {7};\n"
+        "static struct UnusedType unused_data;\n"
+        "static int unused_helper(struct UnusedType *value) {\n"
+        "    int unused_local = value->first;\n"
+        "    return unused_local + value->second;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    int total = used_data.value;\n"
+        "    total = total + 1;\n"
+        "    total = total + 2;\n"
+        "    total = total + 3;\n"
+        "    return total;\n"
+        "}\n";
+    const auto build = [&](bool gc_sections) {
+        krc::toolchain::Options options;
+        options.target = krc::toolchain::Target::Kr232;
+        options.gc_sections = gc_sections;
+        const auto built =
+            krc::toolchain::build(one_unit("trim.c", text), options);
+        REQUIRE_MESSAGE(built.ok, built.error);
+        return decode(built.image);
+    };
+    const krc::debug::KdbgImage gc = build(true);
+    const krc::debug::KdbgImage full = build(false);
+
+    // The collected helper, its local static data, its private type and its
+    // pointer type are gone from GC; the retained records keep their types.
+    const auto has_type = [](const krc::debug::KdbgImage& image,
+                             const std::string& name) {
+        return find_type(image, name) != nullptr;
+    };
+    const auto has_symbol = [](const krc::debug::KdbgImage& image,
+                               const std::string& name) {
+        for (const auto& symbol : image.symbols) {
+            if (symbol.name == name) {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(find_function(gc, "unused_helper") == nullptr);
+    CHECK(find_function(full, "unused_helper") != nullptr);
+    CHECK_FALSE(has_type(gc, "UnusedType"));
+    CHECK_FALSE(has_type(gc, "ptr<UnusedType>"));
+    CHECK(has_type(gc, "UsedType"));
+    CHECK(has_type(gc, "i32"));
+    CHECK(has_type(full, "UnusedType"));
+    CHECK_FALSE(has_symbol(gc, "unused_data"));
+    CHECK(has_symbol(gc, "used_data"));
+    CHECK(has_symbol(full, "unused_data"));
+    for (const auto& variable : gc.variables) {
+        CHECK(variable.name != "unused_local");
+    }
+    for (const auto& info : gc.variable_info) {
+        CHECK(info.name != "unused_local");
+    }
+    const krc::debug::KdbgVarInfo* total =
+        find_varinfo(gc, "__krc_user_main", "total");
+    REQUIRE(total != nullptr);
+    CHECK(total->kind == krc::debug::KdbgVariableKind::Local);
+
+    // Coalescing keeps the first address of each contiguous same-line run, so
+    // GC has fewer line records than no-GC, every GC line key survives in the
+    // full table, and no two adjacent GC records repeat a key.
+    const auto line_keys = [](const krc::debug::KdbgImage& image) {
+        std::map<std::uint32_t, std::string> paths;
+        for (const auto& file : image.sources) {
+            paths[file.id] = file.path;
+        }
+        std::vector<std::string> keys;
+        for (const auto& line : image.lines) {
+            keys.push_back(paths[line.source] + ":" + std::to_string(line.line));
+        }
+        return keys;
+    };
+    const std::vector<std::string> gc_keys = line_keys(gc);
+    const std::vector<std::string> full_keys = line_keys(full);
+    REQUIRE(!gc_keys.empty());
+    CHECK(gc.lines.size() < full.lines.size());
+    const std::map<std::string, int> full_counts = [&]() {
+        std::map<std::string, int> counts;
+        for (const std::string& key : full_keys) {
+            ++counts[key];
+        }
+        return counts;
+    }();
+    for (const std::string& key : gc_keys) {
+        CHECK(full_counts.count(key) == 1);
+    }
+    const auto function_at = [&](std::uint64_t address) {
+        const krc::debug::KdbgFunction* best = nullptr;
+        for (const auto& function : gc.functions) {
+            if (address >= function.start && address < function.end &&
+                (best == nullptr || function.start >= best->start)) {
+                best = &function;
+            }
+        }
+        return best;
+    };
+    for (std::size_t index = 1; index < gc_keys.size(); ++index) {
+        if (gc_keys[index] == gc_keys[index - 1]) {
+            // Coalescing resets at a function boundary, so two adjacent
+            // functions may start on the same source line.
+            CHECK(function_at(gc.lines[index].address) !=
+                  function_at(gc.lines[index - 1].address));
+        }
+    }
+}
+
 TEST_CASE("kr232 keeps named locals at -O2 (ADR 0052 policy)") {
     const std::string_view text =
         "int value(int seed) {\n"

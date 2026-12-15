@@ -850,14 +850,33 @@ attached, and V/W/I variable records are dropped with the function whose text
 section was collected; records for retained functions stay. With GC off every
 debug record is merged unchanged.
 
+A GC link also trims `KDBG` detail no retained function can use: redundant
+per-instruction line records inside one contiguous `(source, line)` run of a
+function coalesce to the run's first address; sources with no retained line,
+types unreachable from retained functions/variables/globals, and local static
+`G` records no retained relocation references are dropped. Exported globals and
+the records of retained functions stay, and line lookup, stepping and the
+once-per-function line-breakpoint contract are unchanged. With GC off the
+`.kdbg` payload is the producer's, byte for byte.
+
+KR216 names a function's variables and scope by a resolution identity, not its
+display name: external definitions use their symbol, and internal or weak
+definitions use the per-object debug id because their symbol can repeat. `F`
+carries the display name; `K`'s name field is the display name for internal or
+weak definitions and the symbol for external ones. Two `main` rows (wrapper and
+user) or overloaded members therefore remain distinguishable without hiding
+their source names.
+
 KR216's guest link recipes (`BuildAndRunKr216`, the VM's `BuildGuestProgram`,
 `RunGuestFileIo`, and `LinkRuntime` when given a kr216 runtime),
 `LinkKr216Display`, KR232's recipes (`BuildAndRunKr232`,
 `BuildAndRunStartrekng` for kr232) and the debugger's KR216 and KR232 builds pass
 `--gc-sections` by default. Pass `GC_SECTIONS=OFF` to a CMake helper or set
 `ld.gc_sections` false in the debugger to keep the full runtime; KR32 links
-remain opt-in. The KR232 fileio-first and full-runtime retries inherit the
-debugger's GC choice: the opt-out omits `--gc-sections` on every retry link too.
+remain opt-in, and `LinkRuntime` takes `GC_SECTIONS=ON` for a KR32 link to run
+the same section GC over the per-function text sections. The KR232 fileio-first
+and full-runtime retries inherit the debugger's GC choice: the opt-out omits
+`--gc-sections` on every retry link too.
 
 `LinkRuntime` serves KR32 and KR216 only. KR232's normal link owns a package
 directory plus a runtime-dependent fallback (packages, then `fileio_full`, then

@@ -136,13 +136,19 @@ labels after layout. Its rules:
 - `F` is emitted for every lowered function, internal linkage included:
   `<display> <begin-label> <end-label> <frame> <return-type>`. The begin/end
   labels are per object; the range ends at the pre-epilogue label, so a pc in the
-  epilogue names no function (the KR32/KR16 convention). `K` names the symbol and
-  shares that range.
-- `V`/`W` name the function by its **display name**, which is the shape a reader
-  without a `K` bridge resolves. For a member function the F display name is
-  `Widget::get` while the symbol is `Widget_get`; a consumer that derives a
-  function's identity from `K` keeps the display name here because the variable
-  records do not name the symbol.
+  epilogue names no function (the KR32/KR16 convention). `K` carries the
+  function's resolution identity in `function` over the same range; its `name` is
+  the display name for internal/weak definitions and the symbol for external
+  ones.
+- `V`/`W`/`I` name the function by its **resolution identity**, not by the
+  display name. An external definition uses its symbol: `Widget_get`,
+  `__krc_user_main`, or the C function's name. Internal-linkage and weak
+  definitions use the per-object debug id (`.L<prefix>.fnN`), because their
+  symbol can repeat in another object — a `static` helper or a weak C++ method.
+  `K` bridges the identity; `F` keeps the display name for the UI. The wrapper
+  `main` (symbol/identity `main`) and the user `main`
+  (symbol/identity `__krc_user_main`) therefore stay distinct even though both
+  display as `main`.
 - A parameter and every `<variable>.addr` local get a `V` and a `W`; a shadowed
   declaration's alloca is `<variable>.addr.<n>` and is recorded as
   `<variable>.<n>`, so it is a second row rather than a dropped one. Compiler
@@ -260,8 +266,9 @@ convention. `type` and `size` describe the **object**, never the pointer.
 The bridge letter is `I`, with the same field order as `V`:
 `I <function> <name> <frame-offset> <type> <size>`; the KR232 assembler spells it
 `.debug_var_indirect` and the other backends append the record directly. The
-`function` field follows the target's existing `V`/`W` convention (symbol on
-KR32, KR16 and KR232; display name on KR216). `W` gives the variable kind
+`function` field follows the target's `V`/`W` convention: the symbol on KR32,
+KR16 and KR232, and on KR216 the symbol for external functions or the per-object
+debug id for internal/weak ones. `W` gives the variable kind
 (`param`) and the function scope; the variable's source location is its
 function's, from the `F`/`L` records — the format has no per-variable line.
 
@@ -314,6 +321,18 @@ whose instructions a pass removed has no record: the format does not map it onto
 neighbouring line, because a breakpoint that cannot be placed is better than one
 that stops in the wrong place. A debugger showing a stopped frame therefore reports
 the next line that still has code.
+
+On a `--gc-sections` link, redundant per-instruction line records inside one
+contiguous run of the same `(source, line)` in one function are coalesced to the
+run's first address. Line lookup uses the nearest record at or before the pc,
+stepping compares `(source, line)` keys, and a line breakpoint arms once per
+function, so the observable line table is unchanged; a line that reappears in a
+later run keeps that run's first address. No-GC links keep every producer line
+record. The same GC link drops source records with no retained line, type records
+not reachable from retained functions, variables or globals, and local static
+`G` records whose data no retained relocation references; exported globals and
+all records of retained functions stay. With GC off the `.kdbg` payload is the
+producer's, byte for byte.
 
 `-O1` shrinks the set of placeable lines by the code it removes. The case worth
 naming is E5 (`empty_block_elimination`, `src/ir/passes.cpp`): a statement whose

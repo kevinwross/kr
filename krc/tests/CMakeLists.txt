@@ -451,6 +451,69 @@ if(TARGET krc)
             DEPENDS krc_run_kr232_nogc_function_drop
             PASS_REGULAR_EXPRESSION "variable unused_library_function.hidden")
 
+        # Retained type/line/static debug weight: the unused helper, its local
+        # static data and its private type are collected; main's records stay and
+        # the per-instruction line records on one source line coalesce. The
+        # checker measures file/KDBG/loaded bytes and the KDBG counts.
+        add_test(NAME krc_run_kr232_gc_debug_trim
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_gc_debug_trim.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_CALLS=ON
+                    -DREJECT_MAP=unused_helper
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_debug_trim
+                    -DEXPECT_CONSOLE=trim ok 13
+                    -DEXPECT_STATUS=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_kr232_nogc_debug_trim
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr232_gc_debug_trim.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DPACKAGES=${KRC_STAGE_RUNTIME_KR232}
+                    -DFAR_CALLS=ON
+                    -DGC_SECTIONS=OFF
+                    -DEXPECT_MAP=unused_helper
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_debug_trim
+                    -DEXPECT_CONSOLE=trim ok 13
+                    -DEXPECT_STATUS=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_dump_kr232_gc_debug_trim
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_debug_trim/kr232_program.kr232)
+        set_tests_properties(krc_dump_kr232_gc_debug_trim PROPERTIES
+            DEPENDS krc_run_kr232_gc_debug_trim
+            PASS_REGULAR_EXPRESSION "used_data"
+            FAIL_REGULAR_EXPRESSION "unused_helper")
+        add_test(NAME krc_dump_kr232_nogc_debug_trim
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_debug_trim/kr232_program.kr232)
+        set_tests_properties(krc_dump_kr232_nogc_debug_trim PROPERTIES
+            DEPENDS krc_run_kr232_nogc_debug_trim
+            PASS_REGULAR_EXPRESSION "unused_helper")
+        add_test(NAME krc_check_kr232_gc_debug_trim
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DVM=${KRC_KR232_VM}
+                    -DGC_IMAGE=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_gc_debug_trim/kr232_program.kr232
+                    -DNOGC_IMAGE=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_nogc_debug_trim/kr232_program.kr232
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckKr232GcDebugTrim.cmake)
+        set_tests_properties(krc_check_kr232_gc_debug_trim PROPERTIES
+            DEPENDS "krc_run_kr232_gc_debug_trim;krc_run_kr232_nogc_debug_trim"
+            PASS_REGULAR_EXPRESSION "KR232 debug trim:")
+
         # A program built against the installed packages: the header declares
         # cons_puts and the staged object defines it. Without the package objects
         # this links to an undefined symbol, which is how the package runtime went
@@ -1827,6 +1890,44 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
         set_tests_properties(krc_dump_kr216_nogc_function_drop PROPERTIES
             DEPENDS krc_run_kr216_nogc_function_drop
             PASS_REGULAR_EXPRESSION "variable unused_library_function.hidden")
+
+        # Two non-clone definitions share the display name Calc::step. The
+        # called int overload is retained; GC drops the long overload, whose
+        # V/W records must disappear with it. The no-GC control keeps both.
+        add_test(NAME krc_run_kr216_gc_display_collision
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_gc_display_collision.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_display_collision
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_dump_kr216_gc_display_collision
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_gc_display_collision/program.kr216)
+        set_tests_properties(krc_dump_kr216_gc_display_collision PROPERTIES
+            DEPENDS krc_run_kr216_gc_display_collision
+            PASS_REGULAR_EXPRESSION "called_local"
+            FAIL_REGULAR_EXPRESSION "dropped_local")
+        add_test(NAME krc_run_kr216_nogc_display_collision
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_gc_display_collision.cpp
+                    -DGC_SECTIONS=OFF
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_nogc_display_collision
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_dump_kr216_nogc_display_collision
+            COMMAND $<TARGET_FILE:krc> --dump-symbols
+                    ${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_nogc_display_collision/program.kr216)
+        set_tests_properties(krc_dump_kr216_nogc_display_collision PROPERTIES
+            DEPENDS krc_run_kr216_nogc_display_collision
+            PASS_REGULAR_EXPRESSION "dropped_local")
 
         # exception_cleanup.cpp returns 42 only when every cleanup pad and
         # destructor ran. Before the GC fixes this link failed with

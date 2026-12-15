@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -162,6 +163,10 @@ std::uint16_t kr32_section_type(KroSectionType type) {
 struct GcPlan {
     std::vector<bool> reachable;
     std::vector<std::vector<bool>> section_reachable;
+    // Local data symbols reached by a relocation from a reachable section. A
+    // local static the retained code never touches still sits in the monolithic
+    // `.data`, but its debug record describes nothing the program can use.
+    std::vector<std::unordered_set<std::string>> referenced_local_data;
 };
 
 struct GcDefinition {
@@ -181,6 +186,8 @@ bool compute_gc_plan(std::span<const KroObject> objects, const LinkOptions& opti
                      GcPlan& plan, std::string& error) {
     plan.reachable.assign(objects.size(), false);
     plan.section_reachable.resize(objects.size());
+    plan.referenced_local_data.clear();
+    plan.referenced_local_data.resize(objects.size());
     for (std::size_t object_index = 0; object_index < objects.size(); ++object_index) {
         plan.section_reachable[object_index].assign(
             objects[object_index].sections.size(), false);
@@ -277,6 +284,15 @@ bool compute_gc_plan(std::span<const KroObject> objects, const LinkOptions& opti
                 }
                 target_object = found->second.object;
                 target_section = found->second.section;
+            }
+            if (symbol.binding == KroSymbolBinding::Local &&
+                target_section < objects[target_object].sections.size()) {
+                const auto type =
+                    objects[target_object].sections[target_section].type;
+                if (type != KroSectionType::Text &&
+                    type != KroSectionType::Debug) {
+                    plan.referenced_local_data[target_object].insert(symbol.name);
+                }
             }
             mark(target_object, target_section);
         }
@@ -567,7 +583,8 @@ bool prune_exception_descriptors(std::span<const KroObject> objects, const GcPla
 
 std::string merge_debug_records(
     std::span<const KroObject> objects, const std::vector<bool>& reachable,
-    const std::vector<std::vector<bool>>& section_reachable, bool gc_active) {
+    const std::vector<std::vector<bool>>& section_reachable, bool gc_active,
+    const std::vector<std::unordered_set<std::string>>& referenced_local_data) {
     std::string merged;
     std::unordered_map<std::string, std::uint32_t> sources;
     std::vector<std::unordered_map<std::uint32_t, std::uint32_t>> remaps(objects.size());
@@ -703,6 +720,48 @@ std::string merge_debug_records(
                     merged.push_back('\0');
                     continue;
                 }
+                // A local static the retained code never references stays in
+                // the monolithic data section, but its G record names data the
+                // program cannot reach. Exported globals stay: a debugger may
+                // inspect them by name even when the program never reads them.
+                if (gc_active && record.rfind("G ", 0) == 0) {
+                    std::istringstream stream(record);
+                    std::string tag;
+                    std::string name;
+                    std::string label;
+                    std::string type;
+                    std::string size;
+                    stream >> tag >> name >> label >> type >> size;
+                    const auto find_symbol = [&](const std::string& symbol_name)
+                        -> const KroSymbol* {
+                        for (const KroSymbol& symbol : object.symbols) {
+                            if (symbol.name == symbol_name) {
+                                return &symbol;
+                            }
+                        }
+                        return nullptr;
+                    };
+                    const KroSymbol* symbol = find_symbol(label);
+                    if (symbol == nullptr) {
+                        symbol = find_symbol(name);
+                    }
+                    if (symbol != nullptr &&
+                        symbol->binding == KroSymbolBinding::Local &&
+                        symbol->section < object.sections.size()) {
+                        const auto type_kind = object.sections[symbol->section].type;
+                        if ((type_kind == KroSectionType::Data ||
+                             type_kind == KroSectionType::Bss ||
+                             type_kind == KroSectionType::Rodata) &&
+                            object_index < referenced_local_data.size()) {
+                            const auto& references =
+                                referenced_local_data[object_index];
+                            if (references.find(name) == references.end() &&
+                                references.find(label) == references.end()) {
+                                continue;
+                            }
+                        }
+                    }
+                }
                 // V/W/I records name the function whose frame slots they
                 // describe. When GC removed that function's text section, its
                 // variable records would describe a frame that never exists:
@@ -798,6 +857,7 @@ namespace {
 bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& options,
                        const GcPlan* gc_plan, LinkedImage& image, std::string& error) {
     const auto& first = objects.front();
+    image.gc_sections = gc_plan != nullptr;
 
     struct OutputSection {
         std::string name;
@@ -877,9 +937,13 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
 
     const auto debug_section = section_index.find(".debug_info");
     if (debug_section != section_index.end()) {
+        static const std::vector<std::unordered_set<std::string>> no_local_data_refs;
+        const auto& local_data_refs =
+            gc_plan != nullptr ? gc_plan->referenced_local_data : no_local_data_refs;
         const auto merged = merge_debug_records(objects, reachable,
                                                 section_reachable,
-                                                gc_plan != nullptr);
+                                                gc_plan != nullptr,
+                                                local_data_refs);
         auto& output = sections[debug_section->second];
         output.data.assign(merged.begin(), merged.end());
         output.size = output.data.size();
@@ -1629,6 +1693,127 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
     // stays v1.1 so a consumer that requires only v1.1 records is not told
     // "newer KDBG" for an image that has none of the new records.
     kdbg.minor_version = kdbg.indirect_variables.empty() ? 1 : 2;
+
+    // GC leaves some retained debug detail that names only collected behavior:
+    // repeated line records for the same statement in one function, sources
+    // whose only lines were collected, and types no retained function, variable
+    // or global names. All three are trimmed only on a GC link; with GC off the
+    // KDBG bytes stay what the producer emitted.
+    if (image.gc_sections) {
+        // Keep one line record per contiguous same-source/same-line run inside
+        // each function. `find_line` already maps a pc to the nearest record at
+        // or before it, line stepping compares (source, line) keys, and the
+        // debugger arms a line breakpoint once per function; the later records
+        // of one run are therefore redundant. A line that reappears in a later
+        // run keeps that run's first address.
+        std::stable_sort(kdbg.lines.begin(), kdbg.lines.end(),
+                         [](const debug::KdbgLine& left,
+                            const debug::KdbgLine& right) {
+                             return left.address < right.address;
+                         });
+        std::vector<debug::KdbgLine> coalesced;
+        coalesced.reserve(kdbg.lines.size());
+        std::size_t current_function = static_cast<std::size_t>(-1);
+        bool have_line = false;
+        std::uint32_t last_source = 0;
+        std::uint32_t last_line = 0;
+        for (const debug::KdbgLine& line : kdbg.lines) {
+            std::size_t containing = static_cast<std::size_t>(-1);
+            std::uint64_t best_begin = 0;
+            for (std::size_t index = 0; index < kdbg.functions.size(); ++index) {
+                const debug::KdbgFunction& function = kdbg.functions[index];
+                if (line.address >= function.start &&
+                    line.address < function.end &&
+                    (containing == static_cast<std::size_t>(-1) ||
+                     function.start >= best_begin)) {
+                    containing = index;
+                    best_begin = function.start;
+                }
+            }
+            if (containing == static_cast<std::size_t>(-1)) {
+                continue;
+            }
+            if (containing != current_function) {
+                current_function = containing;
+                have_line = false;
+            }
+            if (have_line && line.source == last_source &&
+                line.line == last_line) {
+                continue;
+            }
+            coalesced.push_back(line);
+            last_source = line.source;
+            last_line = line.line;
+            have_line = true;
+        }
+        kdbg.lines = std::move(coalesced);
+
+        // A source with no surviving line record cannot resolve a line
+        // breakpoint or label a stopped frame; keeping its path only bloats the
+        // payload. Source ids stay sparse; KDBG ids are opaque keys.
+        std::unordered_set<std::uint32_t> used_sources;
+        for (const debug::KdbgLine& line : kdbg.lines) {
+            used_sources.insert(line.source);
+        }
+        std::erase_if(kdbg.sources, [&](const debug::KdbgSource& source) {
+            return used_sources.find(source.id) == used_sources.end();
+        });
+
+        // A type is retained when a retained function's return type, a retained
+        // variable's type, or a retained global's type reaches it directly or
+        // through an aggregate member, array element, pointer target or base.
+        // Type names are the references, so the closure is name-based.
+        std::unordered_set<std::string> needed_types;
+        const auto add_type = [&](const std::string& name) {
+            if (!name.empty() && name != "0") {
+                needed_types.insert(name);
+            }
+        };
+        for (const debug::KdbgFunction& function : kdbg.functions) {
+            add_type(function.type);
+        }
+        for (const debug::KdbgVariable& variable : kdbg.variables) {
+            add_type(variable.type);
+        }
+        for (const debug::KdbgVariable& variable : kdbg.indirect_variables) {
+            add_type(variable.type);
+        }
+        for (const debug::KdbgSymbol& symbol : kdbg.symbols) {
+            add_type(symbol.type);
+        }
+        std::unordered_map<std::string, const debug::KdbgType*> types_by_name;
+        for (const debug::KdbgType& type : kdbg.types) {
+            types_by_name.emplace(type.name, &type);
+        }
+        bool type_added = true;
+        while (type_added) {
+            type_added = false;
+            std::vector<std::string> pending(needed_types.begin(),
+                                             needed_types.end());
+            for (const std::string& name : pending) {
+                const auto found = types_by_name.find(name);
+                if (found == types_by_name.end()) {
+                    continue;
+                }
+                const debug::KdbgType& type = *found->second;
+                const auto include = [&](const std::string& referenced) {
+                    if (!referenced.empty() &&
+                        needed_types.insert(referenced).second) {
+                        type_added = true;
+                    }
+                };
+                include(type.base);
+                include(type.element);
+                include(type.target);
+                for (const debug::KdbgMember& member : type.members) {
+                    include(member.type);
+                }
+            }
+        }
+        std::erase_if(kdbg.types, [&](const debug::KdbgType& type) {
+            return needed_types.find(type.name) == needed_types.end();
+        });
+    }
 
     const auto bytes = debug::encode_kdbg(kdbg);
     LinkedSection section;

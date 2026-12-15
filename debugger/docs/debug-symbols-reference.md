@@ -291,11 +291,11 @@ it in `.kdbg_var` as `Variable` (`KC/src/debug/kdbg.cpp:324-332`). krdbg sets
 
 The variable is listed by `locals(frame)` only when `VariableInfo::function`
 equals the enclosing `FunctionInfo::identity()` and the variable is not global
-(`KD/src/core/session.cpp`). `identity()` is the mangled symbol when the payload
-distinguishes one (§2.7) and the F name otherwise, so `V.function` must match
-`FunctionInfo::symbol` — not the display name. KR32's `V` records use the
-mangled symbol and the function-scope `K` record carries it, which is how krdbg
-now lists C++ member-function parameters and locals (§6.1). Values are read from
+(`KD/src/core/session.cpp`). `identity()` is the symbol or per-object debug id
+when the payload distinguishes one (§2.7) and the F name otherwise, so
+`V.function` must match `FunctionInfo::symbol` — not the display name. KR32 and
+KR216 name that identity in `V` and carry it in the function-scope `K` record,
+which is how krdbg lists member-function parameters and locals (§6.1). Values are read from
 `frame_base + frame_offset`, or from the live-range register inside a `P` range
 (§5.3).
 
@@ -360,9 +360,12 @@ krdbg reads the function-scope `K` record to recover the function identity that
 address and the string is dropped, but the K record keeps it in its `function`
 field. `translate` sets `FunctionInfo::symbol` from a K record whose start equals
 the function's start AND whose `function` the payload's `V`/`W` records actually
-use; otherwise the F name is the identity. That distinction keeps kr216 working,
-where V/W use the display name while K lists the mangled symbol. `DebugInfo` has
-no scope table, so nested scopes are still ignored
+use; otherwise the F name is the identity. KR216 uses this identity bridge:
+external functions name their symbol in V/W and K.function, internal/weak
+functions name the per-object debug id; F keeps the display name, and K.name is
+the display name for internal/weak definitions and the symbol for external ones.
+A display-name-in-V/W payload resolves through the F-name fallback.
+`DebugInfo` has no scope table, so nested scopes are still ignored
 (`KD/src/kdbg/kdbg.cpp`). A backend must emit the `.L<symbol>.end` symbol if it
 emits `K`, or the linker silently drops the record; a backend that omits `K`
 still works when its V/W records use the F name.
@@ -741,12 +744,13 @@ symbol from the function-scope `K` record whose start equals `F`'s start and
 which the `V`/`W` records name, and keeps the F name as the display name for the
 call stack and variable rows (§2.7). `members(VariableView)` reads through the
 resolved location and frame base carried by the view, so expansion follows the
-same identity. kr216 writes the display name in `V`/`W`
-(`KC/src/backend/kr216_backend.cpp:1846-1852,1870-1876`) and its K record keeps
-the mangled symbol, so there the F name remains the identity; kr16 follows KR32
-(`KC/src/backend/kr16_backend.cpp:1215-1221`). A kr232 rewrite can either emit
-the same string in `F.name` and `V.function` or emit the symbol in `K`/`V`/`W`
-with a display name in `F`; krdbg handles both.
+same identity. KR216 names external functions by symbol and internal/weak ones by
+the per-object debug id in `V`/`W`/`K.function`; F carries the display name, and
+K.name is the display name for internal/weak definitions and the symbol for
+external ones. kr16 follows KR32 (`KC/src/backend/kr16_backend.cpp:1215-1221`). A kr232
+rewrite can either emit the same string in `F.name` and `V.function` or emit the
+symbol in `K`/`V`/`W` with a display name in `F`; krdbg handles both, and K is
+what lets the two shapes coexist.
 
 ### 6.2 Internal-linkage symbols with the same name collide
 
@@ -819,9 +823,13 @@ globals and call stacks:
 
 Everything in 7.1, plus:
 
-- `F`'s display name and `V.function`/`W.function` must be the **same string**;
-  use the display name (the kr216 variant) or krdbg shows no member-function
-  locals (§6.1).
+- `V.function`/`W.function` must be the function's **resolution identity** and
+  `K` must name that identity at the function's start; `F.name` carries the
+  display name (K.name carries it for internal/weak definitions, the symbol for
+  external ones). Do not use the display name as the identity when it can be
+  shared (overloads, wrapper/user `main`, internal/weak definitions), or krdbg
+  shows no member-function locals or borrows another definition's records
+  (§6.1).
 - `C` must write the base class name, and base types must be emitted (`T`) before
   the derived `C` if a reader is to follow them; krdbg resolves the name but
   ignores inheritance when expanding, so inherited fields will not be displayed

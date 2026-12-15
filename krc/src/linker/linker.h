@@ -55,6 +55,10 @@ struct LinkedImage {
     // the object was collected or has no `.text`. A listing uses it to turn a
     // section-relative statement offset into an address.
     std::vector<std::uint64_t> object_text_addresses;
+    // True when the link ran section GC. `attach_kdbg` uses it to coalesce
+    // redundant line records and drop types/sources no retained record names;
+    // with GC off every KDBG byte stays what the producer emitted.
+    bool gc_sections = false;
 };
 
 // The message for a relocation whose value does not fit its width. Named rather
