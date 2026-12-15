@@ -3112,7 +3112,21 @@ std::string project_root() {
     if (directory.empty()) {
         return {};
     }
+    // A released prefix has bin/ beside share/krc/sysroot and keeps its
+    // source trees under that same root (examples/, runtime/, kros/). Prefer
+    // the prefix that owns the running executable so `kr32 dbg` resolves
+    // release-relative debug paths without requiring the caller's cwd.
     std::error_code error;
+    std::filesystem::path prefix = directory;
+    for (int depth = 0; depth < 8; ++depth) {
+        if (is_toolchain(prefix)) {
+            return prefix.lexically_normal().string();
+        }
+        if (!prefix.has_parent_path() || prefix.parent_path() == prefix) {
+            break;
+        }
+        prefix = prefix.parent_path();
+    }
     std::filesystem::path candidate = directory;
     for (int depth = 0; depth < 8; ++depth) {
         if (std::filesystem::exists(candidate / "CMakePresets.json", error) ||

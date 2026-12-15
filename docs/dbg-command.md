@@ -43,6 +43,11 @@ tracked in the session that created it.
 Debugger options (new command row, existing model machinery): `--break-line <n>`,
 `--no-stop-at-main`, `--run <n>`, `--frames <n>`, `--screenshot <path>`,
 `--source-root <dir>`, `--toolchain <prefix>`, `--load <path>`. Execution options
+
+When the debugger runs from an installed prefix (`bin/` beside `share/krc/sysroot`),
+its default source root is that prefix root; development builds keep the repository
+root. Release-relative debug paths therefore resolve without `--source-root` even
+when the VM is launched from another working directory.
 (`--display`, `--serial-input`, `--fs-root`, `--max-steps`, …) keep their current
 cells; the debugger page shows the ones it honours. Commands `dis`, `size`, `help`,
 `--version`, `--dump-schema` reject `dbg` with the one-line 125 diagnostic.
