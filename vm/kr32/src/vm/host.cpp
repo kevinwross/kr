@@ -358,6 +358,11 @@ bool Host::handle(core::Machine& machine, std::uint32_t vector) {
     case syscall::PutChar: {
         const char character = static_cast<char>(machine.reg(0) & 0xFFU);
         console_.push_back(character);
+        // The family's stdio is the DISPLAY terminal page: kr216 and kr232's
+        // putchar writes their text display, and kr32's common display (SYS 60)
+        // is the same page. Keep the console/echo behavior for the CLI runner
+        // while putting the character on the screen a front end renders.
+        display_.put(static_cast<std::uint16_t>(machine.reg(0) & 0xFFU));
         if (options_.echo_console) {
             std::putchar(character);
             std::fflush(stdout);

@@ -122,6 +122,32 @@ std::string image_path(const char* name) {
     return std::string(KR32_TEST_IMAGE_DIR) + "/" + name + ".kr32";
 }
 
+std::string display_text(krdbg::IDebugTarget& target) {
+    krdbg::ITextDisplay* display = target.text_display();
+    if (display == nullptr) {
+        return {};
+    }
+    krdbg::TextDisplayView view;
+    if (!display->frame(view)) {
+        return {};
+    }
+    std::string text;
+    for (int row = 0; row < view.rows; ++row) {
+        for (int col = 0; col < view.cols; ++col) {
+            const std::uint16_t code =
+                view.cells[static_cast<std::size_t>(row) *
+                               static_cast<std::size_t>(view.cols) +
+                           static_cast<std::size_t>(col)]
+                    .code;
+            text.push_back(code >= 32 && code < 127
+                               ? static_cast<char>(code)
+                               : ' ');
+        }
+        text.push_back('\n');
+    }
+    return text;
+}
+
 std::string console_text(krdbg::IDebugTarget& target) {
     std::string text;
     krdbg::IComPort* port = target.com_port();
@@ -536,7 +562,8 @@ TEST_CASE("kr32 dbg: the adapter serves the family memory hypercall for a loaded
     const krdbg::StopResult stop = program.target->run(5'000'000);
     CHECK(program.target->halted());
     CHECK(stop.kind != krdbg::StopKind::Fault);
-    const std::string text = console_text(*program.target);
-    CHECK_MESSAGE(text.find("memory: ok") != std::string::npos,
-                  "adapter console:\n" << text);
+    const std::string screen = display_text(*program.target);
+    CHECK_MESSAGE(screen.find("memory: ok") != std::string::npos,
+                  "adapter display:\n" << screen);
+    CHECK_EQ(console_text(*program.target), std::string());
 }

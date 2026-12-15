@@ -87,6 +87,33 @@ constexpr const char* kSleepGuest =
 
 constexpr const char* kSleepGuestName = "kr32-sleep-guest.c";
 
+// The DISPLAY grid as text, one line per row, with non-printable cells as spaces.
+std::string display_text(krdbg::IDebugTarget& target) {
+    krdbg::ITextDisplay* display = target.text_display();
+    if (display == nullptr) {
+        return {};
+    }
+    krdbg::TextDisplayView view;
+    if (!display->frame(view)) {
+        return {};
+    }
+    std::string text;
+    for (int row = 0; row < view.rows; ++row) {
+        for (int col = 0; col < view.cols; ++col) {
+            const std::uint16_t code =
+                view.cells[static_cast<std::size_t>(row) *
+                               static_cast<std::size_t>(view.cols) +
+                           static_cast<std::size_t>(col)]
+                    .code;
+            text.push_back(code >= 32 && code < 127
+                               ? static_cast<char>(code)
+                               : ' ');
+        }
+        text.push_back('\n');
+    }
+    return text;
+}
+
 } // namespace
 
 TEST_CASE("host sleep releases the CPU for the requested milliseconds") {
@@ -185,6 +212,9 @@ TEST_CASE("the kr32 dbg adapter serves a loaded guest's SYS 64") {
 
     CHECK(stop.kind != krdbg::StopKind::Fault);
     CHECK(program.target->halted());
-    CHECK_MESSAGE(output.find("sleep ok") != std::string::npos,
-                  "adapter output: " << output);
+    // Family stdio is DISPLAY, not the debug serial COM page.
+    const std::string screen = display_text(*program.target);
+    CHECK_MESSAGE(screen.find("sleep ok") != std::string::npos,
+                  "adapter display:\n" << screen);
+    CHECK_EQ(output, std::string());
 }

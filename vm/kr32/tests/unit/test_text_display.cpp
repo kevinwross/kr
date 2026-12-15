@@ -488,3 +488,15 @@ TEST_CASE("display parity: the kr32 binding") {
                                               << failures);
     }
 }
+
+TEST_CASE("putchar writes the common display as well as the host console") {
+    Harness harness;
+    harness.machine.set_reg(0, 'A');
+    CHECK(harness.host.handle(harness.machine, kr32::vm::syscall::PutChar));
+    harness.machine.set_reg(0, '\n');
+    CHECK(harness.host.handle(harness.machine, kr32::vm::syscall::PutChar));
+    CHECK_EQ(harness.host.console(), std::string("A\n"));
+    CHECK_EQ(harness.host.display().cell(0, 0).code, static_cast<std::uint16_t>('A'));
+    CHECK_EQ(harness.host.display().cursor_row(), 1U);
+    CHECK_EQ(harness.host.display().cursor_col(), 0U);
+}

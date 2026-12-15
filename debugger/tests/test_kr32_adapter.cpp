@@ -90,6 +90,32 @@ bool contains_comment(const std::vector<std::string>& comments,
            comments.end();
 }
 
+// The DISPLAY grid as text, one line per row, with non-printable cells as spaces.
+std::string display_text(krdbg::ITextDisplay* display) {
+    if (display == nullptr) {
+        return {};
+    }
+    krdbg::TextDisplayView view;
+    if (!display->frame(view)) {
+        return {};
+    }
+    std::string text;
+    for (int row = 0; row < view.rows; ++row) {
+        for (int col = 0; col < view.cols; ++col) {
+            const std::uint16_t code =
+                view.cells[static_cast<std::size_t>(row) *
+                               static_cast<std::size_t>(view.cols) +
+                           static_cast<std::size_t>(col)]
+                    .code;
+            text.push_back(code >= 32 && code < 127
+                               ? static_cast<char>(code)
+                               : ' ');
+        }
+        text.push_back('\n');
+    }
+    return text;
+}
+
 } // namespace
 
 KRDBG_TEST(kr32_adapter_loads_the_kdbg_fixture) {
@@ -346,6 +372,14 @@ KRDBG_TEST(kr32_adapter_breakpoint_step_locals_stack_and_globals) {
     CHECK(at_input.kind == krdbg::StopKind::Retired);
     CHECK_EQ(raw->com_port()->status().rx_ready, false);
     CHECK(raw->com_port()->write_input('A'));
+    // Family stdio is the DISPLAY terminal page; the debug serial COM page does
+    // not carry putchar/printf output.
+    krdbg::ITextDisplay* display = raw->text_display();
+    CHECK(display != nullptr);
+    if (display != nullptr) {
+        const std::string screen = display_text(display);
+        CHECK(screen.find("KR32") != std::string::npos);
+    }
     const std::string output = [&raw] {
         std::string text;
         std::uint8_t byte = 0;
@@ -354,7 +388,7 @@ KRDBG_TEST(kr32_adapter_breakpoint_step_locals_stack_and_globals) {
         }
         return text;
     }();
-    CHECK_EQ(output, std::string("KR32\n"));
+    CHECK_EQ(output, std::string());
     const krdbg::StopResult at_return = session.run_to_line(source, 32);
     CHECK(at_return.kind == krdbg::StopKind::Retired);
     const krdbg::LineInfo* input_line = session.line_at(session.pc());
@@ -746,4 +780,38 @@ KRDBG_TEST(kr32_adapter_decorates_members_source_when_toolchain_is_configured) {
     CHECK(contains_comment(comments, "created->next"));
     CHECK(contains_comment(comments, "this->node_"));
     CHECK(contains_comment(comments, "this->node_->value"));
+}
+
+// The user-facing shape: a real printf program under the KR32 adapter writes its
+// output to the DISPLAY terminal page, exactly as the kr216 and kr232 adapters do,
+// while the debug serial COM page stays empty.
+KRDBG_TEST(kr32_adapter_display_stdio_matches_the_family) {
+    krdbg::kr32adapter::LoadedProgram program;
+    std::string error;
+    CHECK(krdbg::kr32adapter::load_standalone(KRDBG_KR32_FIXTURE,
+                                              fixture_options(), program, error));
+    CHECK(program.target != nullptr);
+    if (program.target == nullptr) {
+        return;
+    }
+    krdbg::ITextDisplay* display = program.target->text_display();
+    CHECK(display != nullptr);
+    if (display != nullptr) {
+        krdbg::TextDisplayView before;
+        CHECK(display->frame(before));
+        CHECK_EQ(display_text(display).find("KR32"), std::string::npos);
+    }
+    const krdbg::StopResult stop = program.target->run(1'000'000);
+    CHECK(stop.kind != krdbg::StopKind::Fault);
+    if (display != nullptr) {
+        const std::string screen = display_text(display);
+        CHECK(screen.find("KR32") != std::string::npos);
+    }
+    std::uint8_t byte = 0;
+    std::string serial;
+    while (program.target->com_port() != nullptr &&
+           program.target->com_port()->read_output(byte)) {
+        serial.push_back(static_cast<char>(byte));
+    }
+    CHECK_EQ(serial, std::string());
 }

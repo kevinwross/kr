@@ -17,7 +17,7 @@
 namespace kr32::vm {
 
 // Guest-visible SYSCALL ABI. All calls use R0..R3 and return in R0.
-//   32 exit(code)                 33 putchar(char)
+//   32 exit(code)                 33 putchar(char; also writes the DISPLAY)
 //   34 getchar() -> int           35 open(path, flags) -> fd
 //   36 close(fd)                  37 read(fd, buffer, count)
 //   38 write(fd, buffer, count)   39 seek(fd, offset, whence)

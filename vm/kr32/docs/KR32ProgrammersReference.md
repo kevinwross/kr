@@ -720,7 +720,7 @@ values.
 | Vector | Name | Arguments | Result |
 | --- | --- | --- | --- |
 | 32 | exit | code | halts the machine |
-| 33 | putchar | character | 0 |
+| 33 | putchar | character | 0 (writes the DISPLAY terminal page) |
 | 34 | getchar | — | character or `-1` |
 | 35 | open | path, flags | fd or error |
 | 36 | close | fd | 0 or error |

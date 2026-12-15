@@ -1885,8 +1885,10 @@ private:
         machine_.set_syscall_handler(
             [this](kr32::core::Machine& current, std::uint32_t vector) {
                 if (vector == 33) {
-                    com_output_.push_back(
-                        static_cast<std::uint8_t>(current.reg(0) & 0xFFU));
+                    // Family stdio is the DISPLAY terminal page: kr216 and kr232
+                    // runtime putchar writes their text display. The debug serial
+                    // COM page is separate and does not carry printf output.
+                    display_.put(static_cast<std::uint16_t>(current.reg(0) & 0xFFU));
                     return true;
                 }
                 if (vector == 34) {

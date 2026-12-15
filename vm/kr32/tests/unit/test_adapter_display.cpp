@@ -136,3 +136,51 @@ TEST_CASE("kr32 dbg: DISPLAY clicks are forwarded into the guest's click queue")
     CHECK(!display->send_click(-1, 0, static_cast<std::uint16_t>(1)));
     CHECK(!display->send_key(-1));
 }
+
+TEST_CASE("kr32 dbg: printf/putchar reaches DISPLAY, not the debug serial") {
+    krdbg::kr32adapter::LoadedProgram program;
+    REQUIRE_MESSAGE(load("balanced_tree_cxx", program),
+                    "the balanced_tree_cxx image must load in the debugger");
+    REQUIRE(program.target != nullptr);
+    krdbg::ITextDisplay* display = program.target->text_display();
+    REQUIRE(display != nullptr);
+    const krdbg::StopResult stop = program.target->run(5'000'000);
+    CHECK(stop.kind != krdbg::StopKind::Fault);
+    CHECK(program.target->halted());
+    const std::string screen = display_text(display);
+    // The 30-name list scrolls the 25-row grid; the tail of the output remains.
+    CHECK_MESSAGE(screen.find("Random integers in sorted order (20)") !=
+                      std::string::npos,
+                  "adapter display screen:\n" << screen);
+    CHECK_MESSAGE(screen.find("Wozniak") != std::string::npos,
+                  "adapter display screen:\n" << screen);
+    std::uint8_t byte = 0;
+    std::string serial;
+    while (program.target->com_port() != nullptr &&
+           program.target->com_port()->read_output(byte)) {
+        serial.push_back(static_cast<char>(byte));
+    }
+    CHECK_EQ(serial, std::string());
+}
+
+TEST_CASE("kr32 dbg: krc's helloworld prints to DISPLAY, not the debug serial") {
+    krdbg::kr32adapter::LoadedProgram program;
+    REQUIRE_MESSAGE(load("helloworld_krc_cxx", program),
+                    "the helloworld image must load in the debugger");
+    REQUIRE(program.target != nullptr);
+    krdbg::ITextDisplay* display = program.target->text_display();
+    REQUIRE(display != nullptr);
+    const krdbg::StopResult stop = program.target->run(1'000'000);
+    CHECK(stop.kind != krdbg::StopKind::Fault);
+    CHECK(program.target->halted());
+    const std::string screen = display_text(display);
+    CHECK_MESSAGE(screen.find("Hello, world!") != std::string::npos,
+                  "adapter display screen:\n" << screen);
+    std::uint8_t byte = 0;
+    std::string serial;
+    while (program.target->com_port() != nullptr &&
+           program.target->com_port()->read_output(byte)) {
+        serial.push_back(static_cast<char>(byte));
+    }
+    CHECK_EQ(serial, std::string());
+}

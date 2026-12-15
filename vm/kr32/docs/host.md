@@ -54,6 +54,12 @@ host hypercall and keeps the ISA rule unchanged.
 | 77 | mem_copy | destination, source, count | count or `-errno` |
 | 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 
+`putchar`/`printf` (SYS 33) write the character to the common DISPLAY terminal
+page, the same `TextDisplay` SYS 60 serves, and the CLI host additionally
+echoes it to stdout. The debug serial COM page does not carry stdio output;
+it is a separate stream. This is the kr216/kr232 family behaviour: their
+runtime `putchar` writes their machine text display too.
+
 ## Common display and the kernel's display entry
 
 Vector 60 is the common display family (`docs/display-abi.md`): the host owns the

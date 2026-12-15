@@ -69,6 +69,12 @@ Each binding is a few lines:
 `key_observed()` is the only VM-specific display hook. It is called once per
 accepted key, after the terminal queue received it.
 
+For all three targets, guest stdio written through `putchar`/`printf` reaches
+this DISPLAY terminal page. kr216 and kr232's runtime `putchar` writes their
+machine text display; kr32's SYS 33 host and adapter paths write the same
+`TextDisplay` that `text_display()` exposes. The COM/serial port is a
+separate stream and carries no stdio output.
+
 ## What deliberately stays VM-specific
 
 These are machine facts, not copies of the display family:
