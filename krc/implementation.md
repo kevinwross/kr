@@ -495,6 +495,32 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T11:57:00-08:00 — Windows Debug/Release gate for the KR32 DISPLAY and debugger sleep fixes
+Revision: c8c8324
+
+windows-msvc-debug    PASS 1405/1405
+windows-msvc-release  PASS 1405/1405
+canonical Windows     PASS (bin, bin/debug at c8c8324)
+
+not run (deferred by policy for this stretch): Linux gcc-debug, Linux clang-debug,
+Linux sanitize, Linux gcc-release, and the Linux canonical refresh. Restore with
+`pwsh -File scripts/gate-x64.ps1 -IncludeLinux -StopRunning`; the full six-row
+matrix last passed at 3a82dd0.
+not verified: ARM64 (builds are suspended; last ARM64-verified tip is 037fc2f).
+
+Gate method: scripts/gate-x64.ps1 -StopRunning (default Windows-only gate) on the
+clean committed tip c8c8324; logs under build/gate-x64/20261215T195754Z/. The
+batch covers f4be4f4 (KR32 putchar/printf writes the DISPLAY terminal page and
+the committed helloworld sample), 23f0971 (sleep-print example), and c8c8324
+(guest sleep yields to the debugger in 20 ms frames). The new krdbg_kr232_sleep
+row builds the real sleep-print sample and asserts line-before-pause ordering.
+Targeted Linux debugger rows for the KR32 display fix were run on the mirror and
+passed; they are not a substitute for the four deferred Linux rows.
+
+Default rows are 1405 (krc_ 1153, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 40,
+kr32_ 59, krdbg_ 42, other 3); sanitize expectations are 1403 (kr232_ 38) and
+remain in scripts/row-counts.tsv. No failures.
+
 2026-12-15T10:36:00-08:00 — Windows Debug/Release gate for the members.cpp review batch
 Revision: 31b12b8
 
