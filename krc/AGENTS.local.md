@@ -207,8 +207,9 @@ the deferral.
   four rows) were verified on Windows only. Linux x64 and ARM64 were not rerun;
   their row-count tables now expect 1490 default / 1488 sanitize, with the ARM64
   tables at 1488 / 1486. Batch 1 (bitfield `++`/`--`, unary-on-bitfield, floating
-  compound RHS, target-dependent unary promotion and `argument_type`) is verified
-  on Windows; its clean gate is recorded in `krc/implementation.md`. ARM64 is
+  compound RHS, target-dependent unary promotion and `argument_type`) passed
+  the clean Windows gate at `9000d54` (1490/1490 Debug and Release; canonical
+  Windows refreshed). ARM64 is
   temporarily unavailable while Bitsmack/Bitscratch work on another project; the
   last ARM64 evidence is 93ecebf/fae2874. Linux x64 host builds remain deferred.
   Do not schedule host builds to close the Linux/ARM64 gap until the owner lifts

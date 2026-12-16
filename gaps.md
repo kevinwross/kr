@@ -208,8 +208,8 @@ Still open or explicitly not closed:
 - **G-228 through G-232** are the Batch 1 residual findings recorded above; none
   blocks the Batch 1 Windows gate.
 
-Evidence of closure: the Batch 1 Windows Debug suite is 1490/1490 at the verified
-tip; the last ARM64 evidence is 1472 default / 1470 sanitize rows at `93ecebf`, with
-Bitscratch's Clang 14 sanitize build at `fae2874`; Linux x64 host builds remain
-deferred. `cli-contract.md` §4/§9 records the current surface and the intended
+Evidence of closure: Batch 1 passed the clean Windows gate at `9000d54`
+(1490/1490 Debug and Release, canonical Windows refreshed); the last ARM64
+evidence is 1472 default / 1470 sanitize rows at `93ecebf`, with Bitscratch's
+Clang 14 sanitize build at `fae2874`; Linux x64 host builds remain deferred. `cli-contract.md` §4/§9 records the current surface and the intended
 machine differences.

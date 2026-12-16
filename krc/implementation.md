@@ -495,6 +495,47 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-16T11:05:00-08:00 — Windows gate for Batch 1 (bitfield increment/unary, floating compound RHS, promotion completeness)
+Revision: 9000d54
+
+windows-msvc-debug    PASS 1490/1490
+windows-msvc-release  PASS 1490/1490
+canonical Windows     PASS (bin, bin/debug at 9000d54)
+canonical Linux       not run (Linux x64 host builds remain deferred)
+ARM64                 not run for Batch 1 (Bitsmack and Bitscratch are working on
+                      another project; owner deferred ARM64 for a while). Last
+                      ARM64 evidence remains 93ecebf/fae2874: Bitsmack four rows
+                      1472/1472, 1472/1472, 1470/1470, 1472/1472; Bitscratch
+                      debug/release 1472/1472 and Clang 14 sanitize build at
+                      fae2874. ARM64 row tables now read 1488 default / 1486
+                      sanitize but are not host-gated at this tip.
+
+Rows: krc_ 1238; 1490 default / 1488 sanitize; ARM64 tables 1488 / 1486.
+What Batch 1 adds:
+- IRGen: shared `emit_increment()` for prefix/postfix ++/-- on bit-fields, C
+  `_Bool` and plain integer lvalues; `Expression::bit_field_value` carries
+  width metadata into unary +,-,~ and binary integer promotions; `_Bool`
+  bit-field storage uses an i8 unit with truthiness preserved; general
+  floating-RHS compound assignments (+=, -=, *=, /=) do the floating operation
+  and convert back; bit-field float RHS remains. New fixtures
+  `bitfield_unary_inc_semantics.c`, `float_compound_semantics.c`; 8 rows.
+- Sema: target-dependent `promote` (unsigned short -> unsigned int on KR216,
+  int on KR32/KR232; signed char/short/bool -> int), typed integer constant
+  evaluator with exact promotions/usual arithmetic conversions/width masking,
+  and width-aware `argument_type()`/unary bit-field typing. New fixtures
+  `unary_promotion_constants.c`, `unary_promotion_arguments.cpp`; 4 unit cases;
+  8 rows.
+- krc_tests 737/737; full Windows Debug 1490/1490 before the gate; debugger
+  fixture drift clean (no committed fixture uses these constructs).
+- Gaps: G-208 closed (ARM64 evidence at 9f1830a/93ecebf/fae2874; Batch 1 ARM64
+  deferred by owner), G-021 remains deferred, G-228..G-232 record Batch 1
+  residuals (conditional-expression bit-field width, non-atomic floating ++/--,
+  Sema mixed signed/unsigned binary typing, argument_type gaps, huge unsuffixed
+  literals).
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at 9000d54;
+logs `build/gate-x64/20261216T185205Z/`.
+## Gate verification
+
 2026-12-15T21:50:00-08:00 — Windows gate for the Clang 14 test fix; final ARM64 confirmations
 Revision: fae2874 (93ecebf code + test_irgen.cpp label copy + docs)
 
