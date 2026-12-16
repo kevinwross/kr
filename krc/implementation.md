@@ -495,6 +495,61 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T17:10:00-08:00 — Cross-host verification: KR32 DISPLAY input parity, SleepGate Linux fix, GCC 12 restrict fix, release docs
+Revision: 41bf64f (code 15dec44, docs 41bf64f; ARM64 debug/sanitize at b879bed and Bitscratch release at 15dec44 as noted)
+
+windows-msvc-debug    PASS 1405/1405
+windows-msvc-release  PASS 1405/1405
+canonical Windows     PASS (bin, bin/debug at 41bf64f)
+linux-gcc-debug       PASS 1405/1405
+linux-clang-debug     PASS 1405/1405
+linux-sanitize        PASS 1403/1403
+linux-gcc-release     PASS 1405/1405
+canonical Linux       PASS (mirror bin, bin/debug at 41bf64f)
+ARM64 Bitsmack        PASS at b879bed: linux-gcc-debug 1403/1403, linux-clang-debug 1403/1403,
+                      linux-sanitize 1401/1401, linux-gcc-release 1403/1403; linux-gcc-release
+                      PASS 1403/1403 at 15dec44
+ARM64 Bitscratch      PASS at b879bed: linux-gcc-debug 1403/1403, linux-sanitize build PASS
+                      (--skip-tests); PASS at 15dec44: linux-gcc-release 1403/1403
+
+History inside this batch:
+- `ed51793` (KR32 DISPLAY input parity): Windows 1405/1405 PASS. The first Linux x64 gate since
+  `c8c8324` was RED: krdbg_unit's sleep_gate_yields_in_slices_and_completes failed deterministically
+  on Linux because SleepGate::wait_slice floored a sub-ms remainder to a zero wait; fixed in
+  `b879bed` (sleep the remaining duration in the clock's native duration). ARM64 ed51793 debug was
+  also red on the same test.
+- `b879bed`: Windows 1405/1405 PASS; Linux x64 all four rows PASS (1405/1405/1403/1405); ARM64
+  Bitsmack all four PASS, Bitscratch debug PASS and sanitize build clean. Bitscratch release was
+  RED at GCC 12 `-O3 -Werror=restrict` in three new `kr232_backend.cpp` string-construction sites;
+  fixed in `15dec44` with append/push_back construction (identical emitted text), rechecked by
+  compiling the TU with Bitscratch's GCC 12 at `-O3 -Werror`.
+- `15dec44`: ARM64 release PASS on Bitsmack and Bitscratch; `41bf64f` adds the release documentation
+  set and CMake install entries (no code change), and carries the final Windows and Linux x64 runs.
+
+Gate method: `scripts/gate-x64.ps1 -StopRunning` for Windows (logs `build/gate-x64/20261216T000553Z/`);
+Linux x64 via `scripts/gate-x64.sh` from a clean clone at 41bf64f, with the main checkout's tracked
+CRLF bytes replicated (logs `build/gate-linux-x64/41bf64f/`; history under `ed51793/` and `b879bed/`).
+ARM64 via `scripts/gate-linux.sh --preset ...` on clean trees, one suite at a time (Bitsmack:
+`build/gate-arm64/bitsmack/SUMMARY.md`; Bitscratch: `build/gate-arm64/bitscratch/summary.md`).
+Row counts: 1405 default / 1403 sanitize on x64; 1403 default / 1401 sanitize on ARM64; no row
+counts changed.
+
+Known findings / follow-ups:
+- CRLF/LF hygiene: main carries legacy CRLF bytes for ~1154 tracked files while a fresh LF clone
+  does not; two KR232 source-rendering goldens (breakpoint/variables) are EOL-sensitive and fail
+  from a fresh LF clone. The Linux gates used a clean clone with the main-checkout tracked bytes;
+  evidence and exact hashes are in `build/gate-linux-x64/b879bed/hygiene-crlf-lf-goldens.md`.
+  Deciding the EOL policy and re-recording both platforms' goldens is follow-up work.
+- KR32 DISPLAY input parity: `getchar` now reads the COMMON display line editor; the three game rows
+  and startrekng rows pass. Bitscratch sanitize tests were skipped per the two-machine split (full
+  sanitize ran on Bitsmack). Linux x64 and ARM64 future builds are deferred by owner for now
+  (2026-12-15) while smaller target projects are underway; Windows x64 remains the inner loop.
+- Release docs: the five docs plus `docs/dbg-command.md` install to `share/doc/kr`; `C:\kr\docs`
+  holds the five with flat-release link normalization. Install-step link normalization and the
+  stale `krld --help` KR216 base / `--source-root default: cwd` labels remain follow-ups.
+
+## Gate verification
+
 2026-12-15T11:57:00-08:00 — Windows Debug/Release gate for the KR32 DISPLAY and debugger sleep fixes
 Revision: c8c8324
 

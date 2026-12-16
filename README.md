@@ -8,7 +8,9 @@ with their compiler (`krc`, `krld`), the shared host layer (`krcm`) and the debu
 themselves: `<vm> dbg <image>` opens it in process. Windows Debug/Release and Linux gcc
 Debug/Release, clang and sanitize are green at measured row counts; the two packages
 install and separate consumers build; compiler parity is byte-identical; the release
-archives are reproducible.
+archives are reproducible. ARM64 was verified at `b879bed`/`15dec44`; Linux x64 and
+ARM64 host builds are deferred for now (2026-12-15) while smaller target projects are
+underway.
 
 **kr16 is out of scope.** It keeps its own repository and is not imported, built or released
 from this tree. The compiler's kr16 target support is removed with it.
@@ -92,4 +94,5 @@ resolve by file name.
   tree neither builds nor reads them.
 - Linux builds run from the ext4 mirror (`~/mirrors/<repo>`), never from `/mnt/c`.
 - Inner loop: Windows x64 Debug. Batch gate: Windows Debug + WSL. Milestone: Release,
-  sanitize, and ARM64 when it is unsuspended.
+  sanitize, and the Linux/ARM64 host rows when scheduled; Linux x64 and ARM64 host
+  builds are deferred for now (2026-12-15) after the latest verification.

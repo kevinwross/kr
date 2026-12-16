@@ -850,7 +850,7 @@ then the one harness failure fixed) and re-run at `9d43ed2`/`05cb983`:
 `linux-gcc-debug` **1266/1266**, `linux-clang-debug` **1266/1266**,
 `linux-sanitize` **1264/1264**. The ARM64 table omits only the two x64-only
 path/font goldens; `krdbg_unit` still runs the functional checks. G-208 is
-closed; routine ARM64 runs remain subject to the owner's suspension policy.
+closed; routine ARM64 runs and Linux x64 host builds are deferred by owner for now (2026-12-15) after the `b879bed`/`15dec44`/`41bf64f` verification (see `krc/AGENTS.local.md`).
 
 **P6 progress (2026-12-02):** the Release install carries all five executables
 (`kr32`, `kr216`, `kr232`, `krc`, `krld`), the `krcm`/`krc` CMake packages, headers,

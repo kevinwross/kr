@@ -1,11 +1,23 @@
-# ARM64 testing (suspended)
+# ARM64 testing (deferred for now)
 
-ARM64 (Raspberry Pi) testing is suspended; see `krc/AGENTS.local.md` for the policy
-and `debugger/docs/arm64-test-log.md` in the pre-merge repository for the last
-verified revision.
+ARM64 (Raspberry Pi) testing is deferred by the owner (2026-12-15) for now while
+we work on smaller target-based projects. Bitsmack and Bitscratch are available
+again, but do not schedule new ARM64 builds until the deferral is lifted. See
+`krc/AGENTS.local.md` for the policy and the `## Gate verification` block of
+`krc/implementation.md` for the evidence.
 
-The old instructions in this file described copying `krc_kr32`/`krc_kr16` binaries
-into `vm/` for the compiler's executed rows. That no longer applies: the merged tree
-builds all three VMs itself and the root wires the executed rows to the in-tree
-`kr32`, `kr216` and `kr232` targets. An ARM64 run configures the same presets on
-that host; there is no binary-copy or `build/vm/` fallback any more.
+Last verification before the deferral:
+
+- Bitsmack (Pi 5, GCC 14.2.0 / Clang 19.1.7): all four rows at `b879bed`
+  (linux-gcc-debug 1403/1403, linux-clang-debug 1403/1403, linux-sanitize
+  1401/1401, linux-gcc-release 1403/1403) and linux-gcc-release 1403/1403 at
+  `15dec44`.
+- Bitscratch (Pi 4, GCC 12.2.0 / Clang 14.0.6): linux-gcc-debug 1403/1403 and a
+  clean sanitize build at `b879bed`; linux-gcc-release 1403/1403 at `15dec44`
+  after the GCC 12 `-Werror=restrict` fix.
+
+The old instructions in this file described copying the compiler's VM test
+binaries into `vm/`; that no longer applies: the merged tree builds all three VMs
+itself and the root wires the executed rows to the in-tree `kr32`, `kr216` and
+`kr232` targets. An ARM64 run configures the same presets on that host; there is
+no binary-copy or `build/vm/` fallback any more.
