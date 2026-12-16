@@ -16,6 +16,12 @@ Last verification before the deferral:
   clean sanitize build at `b879bed`; linux-gcc-release 1403/1403 at `15dec44`
   after the GCC 12 `-Werror=restrict` fix.
 
+Post-deferral target work (KR216 free-list heap `6ce40df`; sub-word cast fix and
+fixture refresh `963aacb`/`8e35a97`) was verified on Windows only; Linux x64 and
+ARM64 were not rerun and their row-count tables now expect 1414 default / 1412
+sanitize (ARM64 1412 / 1410). Do not schedule host builds to close that gap until
+the deferral is lifted.
+
 The old instructions in this file described copying the compiler's VM test
 binaries into `vm/`; that no longer applies: the merged tree builds all three VMs
 itself and the root wires the executed rows to the in-tree `kr32`, `kr216` and

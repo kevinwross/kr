@@ -202,6 +202,12 @@ the deferral.
   `b879bed`; `b879bed` was red on Bitscratch's GCC 12 release for three
   `-Werror=restrict` sites, fixed in `15dec44`. The evidence is in the
   `## Gate verification` block of `krc/implementation.md`.
+- **Post-deferral target work:** the KR216 free-list heap (`6ce40df`, five rows)
+  and the sub-word cast fix plus fixture/golden refresh (`963aacb`/`8e35a97`,
+  four rows) were verified on Windows only. Linux x64 and ARM64 were not rerun;
+  their row-count tables now expect 1414 default / 1412 sanitize, with the ARM64
+  tables at 1412 / 1410. Do not schedule host builds to close that gap until the
+  owner lifts the deferral.
 - The two-machine milestone split remains the model when the deferral lifts:
   Bitsmack runs the full four-gate row, Bitscratch runs debug and release and
   builds sanitize (full sanitize stays on Bitsmack because it takes ~85 minutes on
