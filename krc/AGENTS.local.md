@@ -208,8 +208,10 @@ the deferral.
   their row-count tables now expect 1474 default / 1472 sanitize, with the ARM64
   tables at 1472 / 1470. The five-findings batch (unary promotions, bitfield
   compound, float constant folding, C++ functional casts, one-byte i1 storage)
-  is verified on Windows; its clean gate is recorded in `krc/implementation.md`.
-  At 9f1830a the ARM64 Bitsmack four-row check passed; Linux x64 remains deferred.
+  passed the clean Windows gate at `93ecebf` (1474/1474 Debug and Release;
+  canonical Windows refreshed). At 9f1830a the ARM64 Bitsmack four-row check and
+  Bitscratch debug/release + sanitize build passed; the 93ecebf ARM64
+  confirmations were scheduled. Linux x64 remains deferred.
   Do not schedule host builds to close the Linux/ARM64 gap until the owner lifts
   the deferral.
 - The two-machine milestone split remains the model when the deferral lifts:

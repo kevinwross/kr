@@ -495,6 +495,52 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T20:42:00-08:00 — Windows gate for the five residual compiler findings
+Revision: 93ecebf
+
+windows-msvc-debug    PASS 1474/1474
+windows-msvc-release  PASS 1474/1474
+canonical Windows     PASS (bin, bin/debug at 93ecebf)
+canonical Linux       not run (Linux x64 host builds remain deferred)
+ARM64                 Bitsmack four-row check at 9f1830a PASS (1442/1442, 1442/1442,
+                      1440/1440, 1442/1442); Bitscratch at 9f1830a debug/release
+                      PASS (1442/1442) and sanitize build PASS. The final 93ecebf
+                      ARM64 confirmations were scheduled and in flight at gate time;
+                      their results are recorded below when they land.
+
+Rows: krc_ 1222; 1474 default / 1472 sanitize; ARM64 tables 1472 / 1470.
+What this batch adds (all five findings from the prior residual list, task-171/172/173):
+- Unary sub-word promotions and bitfield compound assignments; refactored
+  read_bitfield/write_bitfield and signed narrow-field sign extension.
+  Rows: 8 unary/bitfield executed rows + 6 cross_block_cse compile rows (O1/O2 on
+  all three targets), plus 16 prior cast rows re-run.
+- copy_propagation CSE rewrites all instruction uses and phi incoming values
+  before erasing duplicate pure instructions; fixes the cross-block dangling use
+  exposed at -O1/-O2 (previously verifier error/access violation). cross_block_cse
+  is compile-only; unary rows cover executed values.
+- Typed Sema constant evaluator: float literals/arithmetic/comparisons/casts/
+  conditional/truth, target-width float, static_assert and if-constexpr; `_Static_assert((_Bool)0.0 == 0)`.
+- C++ scalar functional casts bool(x), int(x), double(x), scalar typedef/using
+  aliases and T(); pointer/array/function/enum typedef forms remain unsupported.
+- IR storage_bytes sizes i1 as one byte; bool arrays/records/unions/mixed
+  aggregates use the constant data-image path; the type_holds_bool workaround is
+  removed; fold_scalar_to_integer truth-converts constant floats (NaN true, ±0
+  false); records with bit-fields/constructors and pointer-containing types stay
+  off the byte-image path. Decision 0082, docs/ir.md, cxx gaps/user manual updated.
+- Rows +30: 14 unary/bitfield/CSE, 12 float/functional-cast, 4 bool_data_image.
+  krc_tests 733/733; full Windows Debug 1474/1474 before the gate; debugger
+  fixture drift audit (kr232/kr216/kr32) byte-clean; no committed fixture uses
+  bool/float/union.
+- Residuals recorded in the 20:35 implementation entry (bitfield ++/--, unary on
+  bitfields, non-bitfield float compound RHS, Sema argument_type, bitfield IR
+  layout, non-foldable float constants, narrow scalar constants, C constant
+  leniency, constexpr float params/returns, functional-cast typedef coverage,
+  address constants, 1e400 literal hang).
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at 93ecebf;
+logs `build/gate-x64/20261216T042539Z/`. Full Debug 1474/1474 was run directly
+before the gate.
+## Gate verification
+
 2026-12-15T19:05:00-08:00 — Windows gate for the shared coalescing heap, heapwalk, memset calloc, bool/sub-word fixes
 Revision: 34e7c2e
 
