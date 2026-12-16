@@ -2599,6 +2599,119 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 }
                 break;
             }
+            case ir::Opcode::ZExt:
+            case ir::Opcode::SExt:
+            case ir::Opcode::Trunc: {
+                // A sub-word value of width W lives in the low W bits of its
+                // first word. Every conversion normalizes those bits: a
+                // truncation keeps the low target bits, a zero extension clears
+                // the bits above the source width, and a sign extension copies
+                // the source sign bit through every bit above it. The source's
+                // higher bits are ignored, so a value from a load, a register or
+                // a constant behaves the same. The 16-bit word has no immediate
+                // AND wider than a byte, so a mask is two shifts.
+                const auto source_bits = static_cast<unsigned>(
+                    instruction->operands[0] && instruction->operands[0]->type
+                        ? instruction->operands[0]->type->bits
+                        : 0u);
+                const auto target_bits = static_cast<unsigned>(
+                    instruction->type ? instruction->type->bits : 0u);
+                const auto source_words = word_count(instruction->operands[0]->type);
+                const auto target_words = word_count(instruction->type);
+                const auto low_mask = [](unsigned bits) -> std::uint64_t {
+                    if (bits == 0) return 0;
+                    return bits >= 64 ? ~std::uint64_t{0}
+                                      : ((std::uint64_t{1} << bits) - 1u);
+                };
+                const auto shift_to_width = [&](std::string_view reg,
+                                                unsigned width,
+                                                bool arithmetic) {
+                    if (width == 0 || width >= 16) return;
+                    const auto amount = 16u - width;
+                    out += "    SHL " + std::string(reg) + ", #" +
+                           std::to_string(amount) + "\n";
+                    out += std::string(arithmetic ? "    SAR " : "    SHR ") +
+                           std::string(reg) + ", #" + std::to_string(amount) + "\n";
+                };
+                std::uint64_t source_constant = 0;
+                if (constant_value(instruction->operands[0], source_constant)) {
+                    std::uint64_t result = 0;
+                    if (instruction->opcode == ir::Opcode::ZExt) {
+                        result = source_constant & low_mask(source_bits);
+                    } else if (instruction->opcode == ir::Opcode::SExt) {
+                        result = source_constant & low_mask(source_bits);
+                        if (source_bits != 0 && source_bits < 64 &&
+                            (result & (std::uint64_t{1} << (source_bits - 1u))) !=
+                                0) {
+                            result |= ~low_mask(source_bits);
+                        }
+                    } else {
+                        result = source_constant & low_mask(target_bits);
+                    }
+                    for (std::uint32_t word = 0; word < target_words; ++word) {
+                        store_constant_word_at(
+                            *instruction,
+                            static_cast<std::uint16_t>(
+                                (result >> (word * 16u)) & 0xFFFFu),
+                            word);
+                    }
+                    break;
+                }
+                if (instruction->opcode == ir::Opcode::SExt) {
+                    if (source_bits == 0) break;
+                    // The sign lives in the word holding bit source_bits - 1,
+                    // at a word-local bit that may be below bit 15.
+                    const auto sign_word_index = (source_bits - 1u) / 16u;
+                    const auto sign_shift = 15u - ((source_bits - 1u) % 16u);
+                    if (target_words > source_words) {
+                        // Fill words above the source repeat the sign.
+                        load_word_at(instruction->operands[0], "R3",
+                                     sign_word_index);
+                        shift_to_width("R3", source_bits, true);
+                        out += "    SAR R3, #15\n";
+                    }
+                    for (std::uint32_t word = 0; word < target_words; ++word) {
+                        if (word < source_words) {
+                            load_word_at(instruction->operands[0], "R2", word);
+                            if (word == sign_word_index && sign_shift != 0) {
+                                shift_to_width("R2", source_bits, true);
+                            }
+                            store_word_at(*instruction, "R2", word);
+                        } else {
+                            out += "    MOV R2, R3\n";
+                            store_word_at(*instruction, "R2", word);
+                        }
+                    }
+                    break;
+                }
+                if (instruction->opcode == ir::Opcode::ZExt) {
+                    for (std::uint32_t word = 0; word < target_words; ++word) {
+                        if (word < source_words) {
+                            load_word_at(instruction->operands[0], "R2", word);
+                            if (word == 0) {
+                                shift_to_width("R2", source_bits, false);
+                            }
+                            store_word_at(*instruction, "R2", word);
+                        } else {
+                            store_constant_word_at(*instruction, 0, word);
+                        }
+                    }
+                    break;
+                }
+                // Truncation keeps the low target bits and clears the rest.
+                for (std::uint32_t word = 0; word < target_words; ++word) {
+                    if (word < source_words) {
+                        load_word_at(instruction->operands[0], "R2", word);
+                        if (word == 0) {
+                            shift_to_width("R2", target_bits, false);
+                        }
+                        store_word_at(*instruction, "R2", word);
+                    } else {
+                        store_constant_word_at(*instruction, 0, word);
+                    }
+                }
+                break;
+            }
             case ir::Opcode::BitCast:
                 if (folded_geps.elided_casts.count(instruction.get()) != 0 ||
                     folded_casts.renames.count(instruction.get()) != 0 ||
@@ -2607,57 +2720,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 }
                 [[fallthrough]];
             case ir::Opcode::PtrToInt:
-            case ir::Opcode::IntToPtr:
-            case ir::Opcode::ZExt:
-            case ir::Opcode::SExt:
-            case ir::Opcode::Trunc: {
-                if (instruction->opcode == ir::Opcode::SExt ||
-                    instruction->opcode == ir::Opcode::ZExt) {
-                    const auto source_words = word_count(instruction->operands[0]->type);
-                    const auto target_words = word_count(instruction->type);
-                    std::uint16_t sign_word = 0;
-                    bool sign_constant = false;
-                    if (instruction->opcode == ir::Opcode::SExt) {
-                        std::uint16_t source_high = 0;
-                        if (constant_word(instruction->operands[0],
-                                          source_words - 1, source_high)) {
-                            sign_word =
-                                (source_high & 0x8000u) != 0 ? 0xFFFFu : 0;
-                            sign_constant = true;
-                        } else {
-                            load_word_at(instruction->operands[0], "R3",
-                                         source_words - 1);
-                            out += "    SAR R3, #15\n";
-                        }
-                    }
-                    for (std::uint32_t word = 0; word < target_words; ++word) {
-                        if (word < source_words) {
-                            std::uint16_t bits = 0;
-                            if (constant_word(instruction->operands[0], word,
-                                              bits)) {
-                                store_constant_word_at(*instruction, bits, word);
-                            } else {
-                                load_word_at(instruction->operands[0], "R2", word);
-                                store_word_at(*instruction, "R2", word);
-                            }
-                        } else if (instruction->opcode == ir::Opcode::ZExt ||
-                                   sign_constant) {
-                            // A zero extension has zero high words, which R0
-                            // already reads as; a constant sign extension's
-                            // high word is a constant too.
-                            store_constant_word_at(
-                                *instruction,
-                                instruction->opcode == ir::Opcode::ZExt
-                                    ? 0
-                                    : sign_word,
-                                word);
-                        } else {
-                            out += "    MOV R2, R3\n";
-                            store_word_at(*instruction, "R2", word);
-                        }
-                    }
-                    break;
-                }
+            case ir::Opcode::IntToPtr: {
                 if (instruction->opcode == ir::Opcode::BitCast &&
                     (instruction->operands[0]->kind == ir::ValueKind::Function ||
                      instruction->operands[0]->kind == ir::ValueKind::Global)) {

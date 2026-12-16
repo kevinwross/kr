@@ -5290,7 +5290,47 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         break;
                     case ir::Opcode::Trunc:
                     case ir::Opcode::ZExt:
-                    case ir::Opcode::SExt:
+                    case ir::Opcode::SExt: {
+                        if (folded_casts.count(instruction.get()) != 0 ||
+                            instruction->operands.empty() ||
+                            instruction->operands[0] == nullptr ||
+                            instruction->operands[0]->type == nullptr ||
+                            instruction->type == nullptr) {
+                            break;
+                        }
+                        // A sub-word value occupies the low bits of the 32-bit
+                        // word. A conversion normalizes the bits above its
+                        // width: truncation clears them, zero extension clears
+                        // them above the source width, and sign extension copies
+                        // the source sign bit through them. Shifts avoid an
+                        // immediate AND wider than the inline eight-bit form and
+                        // ignore whatever the source's higher bits held.
+                        const auto source_bits = static_cast<unsigned>(
+                            instruction->operands[0]->type->bits);
+                        const auto target_bits =
+                            static_cast<unsigned>(instruction->type->bits);
+                        const unsigned destination =
+                            allocated_home(instruction.get()).value_or(kValueReg);
+                        materialize(instruction->operands[0], destination);
+                        const auto shift_to_width = [&](unsigned width,
+                                                        bool arithmetic) {
+                            if (width == 0 || width >= 32u) return;
+                            const auto amount = 32u - width;
+                            out << "  shl r" << destination << ", #" << amount
+                                << "\n";
+                            out << (arithmetic ? "  sar r" : "  shr r") << destination
+                                << ", #" << amount << "\n";
+                        };
+                        if (instruction->opcode == ir::Opcode::Trunc) {
+                            shift_to_width(target_bits, false);
+                        } else if (instruction->opcode == ir::Opcode::ZExt) {
+                            shift_to_width(source_bits, false);
+                        } else {
+                            shift_to_width(source_bits, true);
+                        }
+                        store_result(instruction.get(), destination);
+                        break;
+                    }
                     case ir::Opcode::BitCast:
                         if (folded_casts.count(instruction.get()) != 0) {
                             break;

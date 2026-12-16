@@ -370,6 +370,26 @@ if(TARGET krc)
                     -DEXPECT_STATUS=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # Sub-word casts: one shared fixture runs on KR216 and KR232, with KR32
+        # as the control. It prints the reproducer line and one varargs
+        # promotion line; any failed semantic check exits nonzero. The full
+        # runtime supplies printf, and the wide call form reaches it.
+        add_test(NAME krc_run_kr232_narrow_cast_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/narrow_cast_semantics.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_narrow_cast_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=a=255 b=0 c=1.*promote sc=-1 uc=255 ss=-1 us=65535 bool=1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The same full-runtime image with the installed far-call packages, the
         # package set the debugger/project full-runtime fallback links. GC is the
         # default and drops the unreferenced package objects; the explicit
@@ -1832,6 +1852,21 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/display_errata.c
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_display_errata_kr216
                     -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # The shared sub-word cast fixture: the same checks as the KR232 row,
+        # with the 64-bit cases compiled because this target has long long. The
+        # transcript list asserts the reproducer line and the varargs line.
+        add_test(NAME krc_run_kr216_narrow_cast_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/narrow_cast_semantics.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_narrow_cast_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=a=255 b=0 c=1;promote sc=-1 uc=255 ss=-1 us=65535 bool=1"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
@@ -3436,6 +3471,18 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/longlong_arith_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # The KR32 control for the shared sub-word cast fixture: the same source
+    # runs on all three machines, and this target's cast lowering is the model.
+    add_test(NAME krc_link_narrow_cast_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/narrow_cast_semantics.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/narrow_cast_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # P1-0: the rebuilt kr32os kernel walked a table index past its bound at -O1
     # and faulted. This is the smallest program with that shape -- a static array of
     # records, a bound, and a field test that never ends the loop -- run at both
@@ -3514,6 +3561,19 @@ add_test(NAME krc_link_catch_copy_terminate
             set_tests_properties(krc_run_${run_fixture} PROPERTIES
                 DEPENDS krc_link_${run_fixture})
         endforeach()
+
+        # The KR32 control for the shared sub-word cast fixture. Its output is
+        # stdout, so the two printed lines are matched against the flattened
+        # run log.
+        add_test(NAME krc_run_narrow_cast_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/narrow_cast_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=a=255 b=0 c=1.*promote sc=-1 uc=255 ss=-1 us=65535 bool=1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_narrow_cast_semantics PROPERTIES
+            DEPENDS krc_link_narrow_cast_semantics)
 
         # The weak crt0 default and libc's strong `__krc_run_atexit` under GC:
         # the handler runs and calls exit(7). A wrong choice exits 0.

@@ -920,9 +920,9 @@ place.
 
 The row-count table in `scripts/row-counts.tsv` is asserted by every gate; the
 sanitizer row's two-row difference is the two release path-hygiene rows. The
-current table is 1410 rows for `[default]` and 1408 for `[sanitize]`
-(2026-12-15; the five KR216 heap rows); the ARM64 tables omit the two x64-only
-goldens (1408 default / 1406 sanitize). The tables above record the counts at
+current table is 1414 rows for `[default]` and 1412 for `[sanitize]`
+(2026-12-15; the five KR216 heap rows and four sub-word cast rows); the ARM64
+tables omit the two x64-only goldens (1412 default / 1410 sanitize). The tables above record the counts at
 their stated certification dates.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
