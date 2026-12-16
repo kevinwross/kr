@@ -495,6 +495,51 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T19:05:00-08:00 — Windows gate for the shared coalescing heap, heapwalk, memset calloc, bool/sub-word fixes
+Revision: 34e7c2e
+
+windows-msvc-debug    PASS 1444/1444
+windows-msvc-release  PASS 1444/1444
+canonical Windows     PASS (bin, bin/debug at 34e7c2e)
+
+not run (deferred by owner for now while smaller target-based projects proceed): the four Linux x64 rows
+and the ARM64 rows. Their last verification remains 2026-12-15 at 41bf64f (x64) and b879bed/15dec44
+(ARM64); the row-count tables now expect 1444 default / 1442 sanitize (ARM64 1442 / 1440), not
+host-gated at this tip.
+
+The batch:
+- Shared coalescing heap: `targets/common/runtime/heap.inc` included by all three runtimes over
+  `__heap_start`/`__heap_end`; 4/8-byte `{size,next}` headers; address-ordered single free list;
+  first-fit with split; physical predecessor/successor coalescing and top absorption; O(n) free; no
+  prev/footer/compaction. KR32/KR232 fixed heap bases are gone: KR32 uses image-end..0x08000000;
+  KR232 full-runtime heap is image-end..0x08000000 (kernel RAM; 4-byte linker start alignment, first
+  block 8-aligned; no guard band; user images have no allocator), as documented.
+- `struct heap_info` + `_heapwalk(struct heap_info*)` (all targets): heap_start/heap_limit/total_bytes/
+  top_bytes/free_blocks/free_bytes/smallest_free/largest_free/average_free; 0/-1 return; free stats
+  are free-list-only and `top_bytes` covers the headerless bump region; KR32/KR232 stubs removed and
+  vm/kr32/examples/libc-test.c updated. `calloc` uses memset when total > 32, otherwise the loop.
+- Heap/GC: hello retains no allocator code; tests cover empty/after-free-all top stats, coalescing
+  left/right/both, splitting, top absorption, stress, C++ churn, exhaustion and GC pruning; heap rows
+  +18 (10 KR32 link/run, 3 KR216, 5 KR232). Bounds: KR216 largest no-GC archive 0x6D3E below 0xE000;
+  KR32/KR232 `__heap_start` are image ends (KR32 family 0x22CD8, KR232 family 0x46A4).
+- Bool/sub-word fixes: `_Bool` is a truth test (integer/pointer `icmp ne`, float `fcmp one`, NaN true)
+  with constant folding and one-byte bool storage; ordinary integer promotions now cover integer
+  binary operators, shifts and compound assignments on all three targets; KR232 zero-initialised
+  1-3-byte globals emit all bytes. 12 rows added (C bool, C sub-word compound, C++ bool on KR32 with
+  link+run, KR216 and KR232); the obsolete IRGen bool-fold unit case was rewritten. krc_tests 721/721.
+  Residual findings not fixed: unary sub-word promotions (`~`/unary `-`), bitfield compound
+  assignments, Sema float constant-expression folding, C++ functional-cast `bool(x)`, and the IR
+  verifier's zero-byte i1 storage convention.
+- Staging: `heap.inc` is copied to `sysroot/common/runtime` and `sysroot/kr232/common/runtime`, so
+  debugger build chains and the sysroot-remap row resolve it (fixes the three failures the first
+  combined Debug run exposed).
+- Row counts 1444 (krc_ 1192, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 40, kr32_ 59, krdbg_ 42, other 3);
+  sanitize 1442. No fixture/golden drift was introduced (the cast changes left the committed debugger
+  fixtures unchanged; krdbg fixture-drift and golden rows pass).
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at 34e7c2e; logs under
+`build/gate-x64/20261216T025131Z/`. Full Debug 1444/1444 was also run directly before the gate.
+## Gate verification
+
 2026-12-15T17:52:00-08:00 — Windows gate for the KR216 free-list heap, sub-word cast fix and debugger fixture refresh
 Revision: c8610be (code 8e35a97; docs/policy c8610be)
 
