@@ -495,6 +495,48 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T17:52:00-08:00 — Windows gate for the KR216 free-list heap, sub-word cast fix and debugger fixture refresh
+Revision: c8610be (code 8e35a97; docs/policy c8610be)
+
+windows-msvc-debug    PASS 1414/1414
+windows-msvc-release  PASS 1414/1414
+canonical Windows     PASS (bin, bin/debug at c8610be)
+
+not run (deferred by owner for now while smaller target-based projects proceed): the four Linux x64 rows
+and the ARM64 rows. Their last verification remains the 2026-12-15 batch at 41bf64f (x64) and
+b879bed/15dec44 (ARM64); the row-count tables now expect 1414 default / 1412 sanitize (ARM64
+1412 / 1410) but those tables are not host-gated at this tip.
+The row counts are 1414 (krc_ 1162, krld_ 1, krcm_ 11, kr216_ 96, kr232_ 40, kr32_ 59, krdbg_ 42,
+other 3); sanitize is 1412.
+
+What this batch adds and how it was found:
+- KR216 free-list heap (`6ce40df`): replaces the bump cursor/no-op free with the KR32/KR232
+  first-fit free list, 2-byte alignment, `calloc`, `realloc`, overflow guards, and GC-pruned
+  sections. Five new rows (`krc_run_kr216_heap_free_list`, `..._calloc_realloc`, `..._exhaustion`,
+  `..._cpp`, `..._gc_pruned`). Image evidence: alloc-using images grow ~394-398 bytes; hello's
+  loaded end is unchanged and the largest KR216 image in the test build is below 0xE000.
+  At `6ce40df` both Windows rows passed 1410/1410 but the gate was voided because the cast
+  agent edited two backend files during the run; canonical was not refreshed. The heap rows
+  were then covered by the combined Windows gate below.
+- Sub-word cast fix (`963aacb`): KR216 and KR232 now normalize `Trunc`/`ZExt`/`SExt` for i8/i16/i1
+  and cross-word i64 (KR216); the reproducer prints `a=255 b=0 c=1` and exits 0 on both, with
+  KR32 as control. Four new rows (`krc_run_kr216_narrow_cast_semantics`,
+  `krc_run_kr232_narrow_cast_semantics`, `krc_link_narrow_cast_semantics`,
+  `krc_run_narrow_cast_semantics`). In the agent build `krc_tests` 721/721, 4/4 new rows and 90
+  targeted KR216/KR232 rows passed. At `963aacb` the Windows gate's fixture-drift rows failed as
+  expected (the cast fix changes generated fixture code); `8e35a97` regenerated the KR216/KR232
+  debugger fixtures and refreshed the Windows `kr232-breakpoint` hash (`A9644C29C84E0E15`) and
+  `memory-kr232` (`code 456/573`). At `8e35a97` both Windows rows passed 1414/1414 but that gate
+  was voided by concurrent docs edits; `c8610be` is the clean rerun.
+- Residual findings (not fixed): C `_Bool` conversion lowers to `trunc i1` (bit 0) on all targets;
+  compound sub-word shifts/divisions are not promoted (`signed char b=-1; b>>=1` yields 127 on
+  all three); the Linux `kr232-breakpoint-linux.hash` is stale after the fixture refresh; the
+  CRLF/LF golden hygiene finding from the previous batch remains.
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at `c8610be`; logs under
+`build/gate-x64/20261216T013744Z/` (voided runs: `20261216T004710Z` at 6ce40df and `20261216T012337Z`
+at 8e35a97).
+## Gate verification
+
 2026-12-15T17:10:00-08:00 — Cross-host verification: KR32 DISPLAY input parity, SleepGate Linux fix, GCC 12 restrict fix, release docs
 Revision: 41bf64f (code 15dec44, docs 41bf64f; ARM64 debug/sanitize at b879bed and Bitscratch release at 15dec44 as noted)
 

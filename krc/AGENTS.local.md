@@ -206,8 +206,9 @@ the deferral.
   and the sub-word cast fix plus fixture/golden refresh (`963aacb`/`8e35a97`,
   four rows) were verified on Windows only. Linux x64 and ARM64 were not rerun;
   their row-count tables now expect 1414 default / 1412 sanitize, with the ARM64
-  tables at 1412 / 1410. Do not schedule host builds to close that gap until the
-  owner lifts the deferral.
+  tables at 1412 / 1410. The clean Windows gate at `c8610be` passed 1414/1414 in
+  Debug and Release and refreshed canonical Windows. Do not schedule host builds
+  to close the Linux/ARM64 gap until the owner lifts the deferral.
 - The two-machine milestone split remains the model when the deferral lifts:
   Bitsmack runs the full four-gate row, Bitscratch runs debug and release and
   builds sanitize (full sanitize stays on Bitsmack because it takes ~85 minutes on

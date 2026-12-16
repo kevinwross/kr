@@ -19,8 +19,9 @@ Last verification before the deferral:
 Post-deferral target work (KR216 free-list heap `6ce40df`; sub-word cast fix and
 fixture refresh `963aacb`/`8e35a97`) was verified on Windows only; Linux x64 and
 ARM64 were not rerun and their row-count tables now expect 1414 default / 1412
-sanitize (ARM64 1412 / 1410). Do not schedule host builds to close that gap until
-the deferral is lifted.
+sanitize (ARM64 1412 / 1410). The clean Windows gate at `c8610be` passed
+1414/1414 in Debug and Release. Do not schedule host builds to close that gap
+until the deferral is lifted.
 
 The old instructions in this file described copying the compiler's VM test
 binaries into `vm/`; that no longer applies: the merged tree builds all three VMs
