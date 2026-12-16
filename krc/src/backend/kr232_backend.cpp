@@ -2568,7 +2568,8 @@ std::string coalesce_argument_moves_impl(std::string_view assembly) {
     std::vector<bool> dead(lines.size(), false);
     std::vector<std::string> replacements(lines.size());
     const auto mentions_register = [](std::string_view text, unsigned reg) {
-        const std::string needle = "r" + std::to_string(reg);
+        std::string needle = "r";
+        needle += std::to_string(reg);
         for (auto at = text.find(needle); at != std::string_view::npos;
              at = text.find(needle, at + 1)) {
             const bool before_ok =
@@ -4405,6 +4406,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             }
             return nullptr;
         };
+        // The constant names are exactly "r0" and "r1". Build the string from
+        // its two characters; assigning a const char* to std::string at -O3
+        // trips GCC 12's spurious -Wrestrict in the inlined assign path.
+        const auto constant_source = [](const char* constant) {
+            std::string text;
+            text.reserve(2);
+            text.push_back(constant[0]);
+            text.push_back(constant[1]);
+            return text;
+        };
         // The register home the allocator gave a value, if any. Only R2/R4/R5
         // and R8/R9/R10/R12 are allocation colours, so a home is never one of
         // the fixed scratches R6/R7 or a constant register.
@@ -4512,11 +4523,19 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             return kValueReg;
         };
         const auto displacement_suffix = [](std::int64_t value) -> std::string {
+            // Build the sign+digits text without operator+ on a temporary:
+            // GCC 12 at -O3 reports a spurious -Wrestrict in the inlined
+            // std::string code for the literal + std::to_string form.
+            std::string suffix;
             if (value > 0) {
-                return "+" + std::to_string(value);
+                suffix = "+";
+                suffix += std::to_string(value);
+                return suffix;
             }
             if (value < 0) {
-                return "-" + std::to_string(-value);
+                suffix = "-";
+                suffix += std::to_string(-value);
+                return suffix;
             }
             return {};
         };
@@ -5605,7 +5624,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             const auto materialize_source = [&]() {
                                 if (const char* constant =
                                         constant_register(value)) {
-                                    source = constant;
+                                    source = constant_source(constant);
                                 } else if (const auto home =
                                                allocated_home(value)) {
                                     source = "r" + std::to_string(*home);
@@ -5661,7 +5680,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 case DirectStoreMode::Scratch: {
                                     if (const char* constant =
                                             constant_register(value)) {
-                                        source = constant;
+                                        source = constant_source(constant);
                                     } else if (value == base) {
                                         source = "r" +
                                                  std::to_string(kValueReg);
@@ -5724,7 +5743,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 const ir::Value* value = instruction->operands[0];
                                 std::string source;
                                 if (const char* constant = constant_register(value)) {
-                                    source = constant;
+                                    source = constant_source(constant);
                                 } else if (const auto home = allocated_home(value)) {
                                     source = "r" + std::to_string(*home);
                                 } else {
@@ -5758,7 +5777,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             std::string source;
                             if (const char* constant =
                                     constant_register(instruction->operands[0])) {
-                                source = constant;
+                                source = constant_source(constant);
                             } else if (const auto home =
                                            allocated_home(instruction->operands[0])) {
                                 source = "r" + std::to_string(*home);
@@ -5779,7 +5798,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         std::string source;
                         if (const char* constant =
                                 constant_register(instruction->operands[0])) {
-                            source = constant;
+                            source = constant_source(constant);
                         } else if (const auto home =
                                        allocated_home(instruction->operands[0])) {
                             source = "r" + std::to_string(*home);
