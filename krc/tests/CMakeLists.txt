@@ -1981,6 +1981,77 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
+        # The KR216 heap is the family free-list allocator: a freed block serves
+        # the next request that fits, free(NULL) is harmless, blocks are 2-byte
+        # aligned, calloc clears reused storage and guards the 16-bit product,
+        # realloc preserves/grows/shrinks and leaves the original intact on
+        # failure, exhaustion returns null, and C++ new/delete/vector/string
+        # churn reuses the heap instead of consuming 64 KiB. The map checks also
+        # prove malloc/free are retained while unused calloc/realloc are pruned.
+        add_test(NAME krc_run_kr216_heap_free_list
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_heap_free_list.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_heap_free_list
+                    -DEXPECT_EXIT=42
+                    -DEXPECT_MAP=malloc;free
+                    -DREJECT_MAP=calloc;realloc
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_heap_calloc_realloc
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_heap_calloc_realloc.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_heap_calloc_realloc
+                    -DEXPECT_EXIT=42
+                    "-DEXPECT_MAP=malloc;free;calloc;realloc"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_heap_exhaustion
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_heap_exhaustion.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_heap_exhaustion
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_heap_cpp
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_heap_cpp.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_heap_cpp
+                    -DEXPECT_EXIT=42
+                    -DEXPECT_MAP=malloc;free
+                    -DREJECT_MAP=calloc;realloc
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # A program that never allocates keeps no allocator code or data: the
+        # map must not name malloc, calloc, realloc, free, heap_next or
+        # free_head. This is the GC/pruning half of the heap change; GC stays on
+        # through the helper's default.
+        add_test(NAME krc_run_kr216_heap_gc_pruned
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_heap_gc_pruned
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=hello from puts"
+                    -DEXPECT_MAP=puts
+                    "-DREJECT_MAP=malloc;free;calloc;realloc;heap_next;free_head"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
         # A non-throwing destructor program whose cleanup pads reference
         # __krc_eh_terminate too; the same collision failed this image.
         add_test(NAME krc_run_kr216_gc_destructor_scopes
