@@ -43,6 +43,11 @@ static_assert((bool)-1, "bool cast constant -1");
 static_assert((bool)(1 + 1), "bool cast folded expression");
 static_assert(!(bool)(0 * 5), "bool cast folded zero");
 static_assert(static_cast<bool>(256), "static_cast bool constant");
+static_assert((bool)0.0 == false, "bool cast of a zero float constant");
+static_assert((bool)1.5, "bool cast of a nonzero float constant");
+static_assert(bool(256), "functional bool cast of 256");
+static_assert(!bool(0), "functional bool cast of 0");
+static_assert(bool(0.0) == false, "functional bool cast of 0.0");
 
 static bool global_cast = (bool)256;
 static bool global_implicit = 256;
@@ -195,6 +200,21 @@ int main() {
     compound = true;
     compound -= 2;
     CHECK(compound, 66);
+
+    /* The functional-cast spelling `bool(x)` takes the same truth-test path. */
+    bool fcast_true = bool(256);
+    bool fcast_false = bool(0);
+    bool fcast_zero = bool(0.0);
+    bool fcast_fraction = bool(0.5);
+    bool fcast_runtime = bool(rt_int(256));
+    bool fcast_pointer = bool(pointer);
+    CHECK(fcast_true, 82);
+    CHECK(!fcast_false, 83);
+    CHECK(!fcast_zero, 84);
+    CHECK(fcast_fraction, 85);
+    CHECK(fcast_runtime, 86);
+    CHECK(fcast_pointer, 87);
+    CHECK(bool(rt_int(0)) == false, 88);
 
     printf("cppbool %d %d %d %d %d\n", (int)c0, (int)c1, (int)r0,
            (int)p0, (int)fd3);

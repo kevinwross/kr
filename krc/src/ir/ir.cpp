@@ -41,9 +41,11 @@ std::string signed_constant(const ConstantInt& constant) {
 // The byte layout a ConstantDataArray's type has in the data section. A data
 // array is the object image of its type (ADR 0072), so the verifier needs the
 // same size and alignment rules the backends lay data out with: a scalar takes
-// its width, a pointer the module's pointer width, an array its element size
-// times its count, and a record its fields with each one rounded to its own
-// alignment and the whole object rounded to the strictest field alignment.
+// its storage width, a pointer the module's pointer width, an array its element
+// size times its count, and a record its fields with each one rounded to its own
+// alignment and the whole object rounded to the strictest field alignment. A
+// bool (`i1`) is a one-byte object like every other scalar, not a zero-byte
+// type: arrays, record fields and unions need a byte for it (ADR 0082).
 std::uint64_t storage_alignment(TypePtr type, std::uint32_t pointer_bits) {
     if (!type) {
         return 1;
@@ -78,7 +80,8 @@ std::uint64_t storage_bytes(TypePtr type, std::uint32_t pointer_bits) {
     switch (type->kind) {
     case TypeKind::Integer:
     case TypeKind::Float:
-        return type->bits == 0 ? 0 : type->bits / 8;
+        // Round up: i1 is the one-bit bool and still occupies one storage byte.
+        return type->bits == 0 ? 0 : (type->bits + 7) / 8;
     case TypeKind::Pointer:
         return pointer_bits / 8;
     case TypeKind::Array:

@@ -497,3 +497,169 @@ struct Handler {
         CHECK(method.type->is_noexcept == (method.name == "quiet"));
     }
 }
+
+TEST_CASE("Sema folds floating constants in C integer constant expressions") {
+    const auto result = analyze(R"SRC(
+_Static_assert((_Bool)0.0 == 0, "bool of +0.0");
+_Static_assert((_Bool)-0.0 == 0, "bool of -0.0");
+_Static_assert((_Bool)1.5 == 1, "bool of a nonzero");
+_Static_assert((int)1.5 == 1, "truncate toward zero");
+_Static_assert((int)-1.5 == -1, "truncate a negative value");
+_Static_assert((int)(1.5 + 2.25) == 3, "int of a float sum");
+_Static_assert(1.5 < 2.5 && 0.0 == -0.0, "float comparisons");
+_Static_assert(0.1 + 0.2 != 0.3, "binary64 arithmetic");
+_Static_assert((double)1 / 2 == 0.5, "a cast to double makes division floating");
+_Static_assert((_Bool)1e400, "an out-of-range literal is an infinity");
+_Static_assert(!(_Bool)(0.0 / 0.25), "a zero float quotient");
+enum FloatConstants { FloatFalse = (_Bool)0.0, FloatTruncated = (int)2.5 };
+_Static_assert(FloatFalse == 0 && FloatTruncated == 2, "enum constants");
+char float_bound[(_Bool)0.0 == 0 ? 1 : 2];
+_Static_assert(sizeof(float_bound) == 1, "array bound");
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Sema keeps non-integer and non-constant floating C assertions rejected") {
+    CHECK(analyze("_Static_assert(0.5, \"not an integer\");\n").had_errors);
+    CHECK(analyze("double runtime = 1.0;\n"
+                  "_Static_assert((_Bool)runtime, \"not constant\");\n")
+              .had_errors);
+    CHECK(analyze("double runtime_call(void);\n"
+                  "_Static_assert((_Bool)runtime_call(), \"not constant\");\n")
+              .had_errors);
+    CHECK(analyze("_Static_assert((_Bool)(1.0 / 0.0), \"division by zero\");\n")
+              .had_errors);
+    CHECK(analyze("_Static_assert((_Bool)(0.0 / 0.0), \"zero over zero\");\n")
+              .had_errors);
+    CHECK(analyze("_Static_assert((_Bool)(1e400 - 1e400), \"NaN arithmetic\");\n")
+              .had_errors);
+    CHECK(analyze("_Static_assert((int)1e400 == 0, \"out-of-range conversion\");\n")
+              .had_errors);
+    CHECK(analyze("_Static_assert((_Bool)1.5 == 0, \"failed assertion\");\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema folds floating constants in C++ constant expressions") {
+    const auto result = analyze_cpp(R"SRC(
+static_assert((bool)0.0 == false, "bool of +0.0");
+static_assert((bool)1.5, "bool of a nonzero");
+static_assert(0.5, "a nonzero floating condition is valid in C++");
+static_assert(1.5 + 2.5 == 4.0, "float arithmetic");
+static_assert(1e400 > 0, "an out-of-range literal is an infinity");
+static_assert((bool)(1.0 / 0.25), "float division");
+static_assert(!(bool)(0.0 / 0.25), "zero float quotient");
+int choose() {
+    if constexpr (0.5) { return 1; }
+    if constexpr (0.0) { return 2; }
+    return 3;
+}
+int discard_float_branch() {
+    if constexpr (0.0) {
+        static_assert(false, "a discarded float branch is not analysed");
+    }
+    return 1;
+}
+constexpr int constexpr_float_condition() {
+    if (0.5) { return 7; }
+    return 0;
+}
+static_assert(constexpr_float_condition() == 7, "constexpr body float condition");
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Sema keeps non-constant floating C++ assertions rejected") {
+    CHECK(analyze_cpp("static_assert((bool)(1.0 / 0.0), \"division by zero\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static_assert((bool)(0.0 / 0.0), \"zero over zero\");\n")
+              .had_errors);
+    CHECK(analyze_cpp(
+              "static_assert((bool)(1e400 - 1e400), \"NaN arithmetic\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("double runtime = 1.0;\n"
+                      "static_assert((bool)runtime, \"not constant\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("double runtime_call();\n"
+                      "static_assert((bool)runtime_call(), \"not constant\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static_assert((bool)1.5 == false, \"failed assertion\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static_assert((int)1e400 == 0, \"out-of-range conversion\");\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema accepts C++ functional casts of scalar type names") {
+    const auto result = analyze_cpp(R"SRC(
+typedef unsigned long word_t;
+typedef double real_t;
+typedef bool truth_t;
+using alias_word = unsigned long;
+static_assert(word_t(3) == 3ul, "word typedef functional cast");
+static_assert(real_t(2) == 2.0, "real typedef functional cast");
+static_assert(truth_t(256), "bool typedef functional cast");
+static_assert(alias_word(5) == 5ul, "using-alias functional cast");
+static_assert(bool(256), "bool 256");
+static_assert(!bool(0), "bool 0");
+static_assert(bool(0.0) == false, "bool 0.0");
+static_assert(bool(0.5), "bool fraction");
+static_assert(bool((int *)0) == false, "bool null pointer");
+static_assert(int(2.9) == 2, "int truncation");
+static_assert(int(-2.9) == -2, "negative int truncation");
+static_assert(double(1) == 1.0, "double");
+static_assert(float(1.5f) == 1.5f, "float");
+static_assert(char(65) == 'A', "char");
+static_assert(short(3) == 3, "short");
+static_assert(long(4) == 4, "long");
+static_assert(signed(-1) == -1, "signed");
+static_assert(unsigned(0) == 0u, "unsigned");
+static_assert(bool() == false, "value-initialised bool");
+static_assert(int() == 0, "value-initialised int");
+static_assert(double() == 0.0, "value-initialised double");
+static_assert(sizeof(bool(256)) == 1, "sizeof of a functional cast");
+static_assert(sizeof(int(2.5)) == sizeof(int), "sizeof of an int functional cast");
+int convert(int value) {
+    int truncated = int(value);
+    bool flag = bool(value);
+    double real = double(value);
+    return truncated + (flag ? 1 : 0) + int(real);
+}
+int main() {
+    int value = 256;
+    bool converted = bool(value);
+    int truncated = int(3.9);
+    double real = double(2);
+    if (converted) { return truncated + int(real); }
+    return 0;
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Sema parses a parenthesised functional cast in an expression") {
+    const auto result = analyze_cpp(R"SRC(
+static_assert(sizeof(char(*((int *)0))) == 1,
+              "a dereference is a functional-cast operand, not a declarator");
+static_assert(sizeof(int (*)(int)) == sizeof(void (*)(int)),
+              "a function-pointer declarator is still a C-style cast");
+int pick(int value) {
+    return (bool(value) ? 5 : 6) + (int(value) == 0 ? 1 : 0);
+}
+int dereference_bool(int *value) {
+    return (bool(*value) ? 1 : 0);
+}
+)SRC");
+    CHECK_FALSE(result.had_errors);
+}
+
+TEST_CASE("Sema keeps invalid functional-cast syntax rejected") {
+    // A scalar functional cast takes one expression, not a comma list.
+    CHECK(analyze_cpp("int f(int a, int b) { return bool(a, b); }\n").had_errors);
+    // Multi-word type spellings are not functional-cast syntax.
+    CHECK(analyze_cpp("int f(int x) { return unsigned long(x); }\n").had_errors);
+    CHECK(analyze_cpp("int f(int x) { return signed char(x); }\n").had_errors);
+    // A cv-qualified type name does not head a simple-type-specifier.
+    CHECK(analyze_cpp("int f(int x) { return const bool(x); }\n").had_errors);
+    // C has no functional casts.
+    CHECK(analyze("int f(int x) { return _Bool(x); }\n").had_errors);
+    CHECK(analyze("int f(int x) { return int(x); }\n").had_errors);
+}

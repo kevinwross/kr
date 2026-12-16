@@ -18,9 +18,11 @@ Last verification before the deferral:
 
 Post-deferral target work (KR216 free-list heap `6ce40df`; sub-word cast fix and
 fixture refresh `963aacb`/`8e35a97`) was verified on Windows only; Linux x64 and
-ARM64 were not rerun and their row-count tables now expect 1414 default / 1412
-sanitize (ARM64 1442 / 1440). The shared-heap/heapwalk and bool/sub-word batch
-is verified on Windows (clean gate at `34e7c2e`: 1444/1444 Debug and Release).
+their row-count tables now expect 1474 default / 1472 sanitize (ARM64 1472 /
+1470). The five-findings batch is verified on Windows; its clean gate is
+recorded in `krc/implementation.md`. At 9f1830a the ARM64 Bitsmack four-row
+check passed (Bitscratch confirmation recorded separately); Linux x64 host
+builds remain deferred.
 Do not schedule host builds to close that gap until the deferral is lifted.
 
 The old instructions in this file described copying the compiler's VM test

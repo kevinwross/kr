@@ -1,9 +1,11 @@
 #include "krc/frontend/sema.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -25,6 +27,16 @@ constexpr std::string_view kExceptionsDisabled =
 // `-fno-rtti` is in force. One message for both, as GCC uses one flag name for
 // both rejections.
 constexpr std::string_view kRttiDisabled = "RTTI is disabled by -fno-rtti";
+
+// Rounds a constant to the precision of its source floating type. Every KR
+// profile represents a floating width of at most 64 bits; the only narrower
+// width is binary32, which rounds through the host `float`.
+double round_to_float_width(double value, std::uint32_t bits) {
+    if (bits != 0 && bits < 64) {
+        return static_cast<double>(static_cast<float>(value));
+    }
+    return value;
+}
 
 bool is_declarator_kind(AstKind kind) {
     return kind == AstKind::Declarator || kind == AstKind::PointerDeclarator ||
@@ -3997,11 +4009,14 @@ void Sema::analyze_statement(const AstNode& statement) {
         }
         if (std::find(statement.labels.begin(), statement.labels.end(), "constexpr") !=
             statement.labels.end()) {
-            long long condition = 1;
-            if (!evaluate_constant(*statement.children[0], condition)) {
-                condition = 1;
+            // C++17 [stmt.if]: the condition is a converted constant expression
+            // of type bool, so a floating constant is tested for nonzero the
+            // same way IRGen does below.
+            bool condition = true;
+            if (!evaluate_constant_condition(*statement.children[0], condition)) {
+                condition = true;
             }
-            const auto branch = condition != 0 ? 1u : 2u;
+            const auto branch = condition ? 1u : 2u;
             if (branch < statement.children.size() && statement.children[branch]) {
                 analyze_statement(*statement.children[branch]);
             }
@@ -4199,6 +4214,20 @@ void Sema::analyze_static_assert(const AstNode& assertion) {
         return;
     }
     analyze_expression(*assertion.children.front());
+    if (cxx_mode_) {
+        // C++17 [dcl.dcl]: a static_assert condition is a converted constant
+        // expression of type bool, so a floating constant is valid and is
+        // tested for nonzero; a C _Static_assert requires an integer constant
+        // expression and keeps the integer evaluator.
+        bool truth = false;
+        if (!evaluate_constant_condition(*assertion.children.front(), truth)) {
+            error(assertion.location,
+                  "static assertion is not an integer constant expression");
+        } else if (!truth) {
+            error(assertion.location, "static assertion failed");
+        }
+        return;
+    }
     long long value = 0;
     if (!evaluate_constant(*assertion.children.front(), value)) {
         error(assertion.location, "static assertion is not an integer constant expression");
@@ -6514,11 +6543,11 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
         if (statement.children.empty() || !statement.children.front()) {
             return false;
         }
-        long long condition = 0;
-        if (!evaluate_constant(*statement.children.front(), condition)) {
+        bool condition = false;
+        if (!evaluate_constant_condition(*statement.children.front(), condition)) {
             return false;
         }
-        const auto branch = condition != 0 ? 1u : 2u;
+        const auto branch = condition ? 1u : 2u;
         if (branch < statement.children.size() && statement.children[branch]) {
             return evaluate_constexpr_body(*statement.children[branch], value);
         }
@@ -6530,9 +6559,9 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
             return false;
         }
         for (int iteration = 0; iteration < 128; ++iteration) {
-            long long condition = 0;
-            if (!evaluate_constant(*statement.children[0], condition) ||
-                condition == 0) {
+            bool condition = false;
+            if (!evaluate_constant_condition(*statement.children[0], condition) ||
+                !condition) {
                 break;
             }
             long long result = 0;
@@ -6554,9 +6583,9 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
                 value = result;
                 return true;
             }
-            long long condition = 0;
-            if (!evaluate_constant(*statement.children[1], condition) ||
-                condition == 0) {
+            bool condition = false;
+            if (!evaluate_constant_condition(*statement.children[1], condition) ||
+                !condition) {
                 break;
             }
         }
@@ -6570,9 +6599,9 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
         }
         for (int iteration = 0; iteration < 128; ++iteration) {
             if (statement.children.size() > 1 && statement.children[1]) {
-                long long condition = 0;
-                if (!evaluate_constant(*statement.children[1], condition) ||
-                    condition == 0) {
+                bool condition = false;
+                if (!evaluate_constant_condition(*statement.children[1], condition) ||
+                    !condition) {
                     break;
                 }
             }
@@ -6753,14 +6782,57 @@ std::optional<long long> Sema::parse_character_literal(std::string_view text) co
     return value;
 }
 
+bool Sema::evaluate_constant_condition(const AstNode& expression, bool& truth) {
+    ConstantValue constant;
+    if (!evaluate_constant_value(expression, constant)) {
+        return false;
+    }
+    truth = constant.truthy();
+    return true;
+}
+
 bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
+    ConstantValue constant;
+    if (!evaluate_constant_value(expression, constant) || constant.is_floating) {
+        return false;
+    }
+    value = constant.integer;
+    return true;
+}
+
+std::optional<double> Sema::parse_float_literal(std::string_view text) const {
+    while (!text.empty()) {
+        const char last = text.back();
+        if (last == 'f' || last == 'F' || last == 'l' || last == 'L') {
+            text.remove_suffix(1);
+        } else {
+            break;
+        }
+    }
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    const std::string spelling(text);
+    char* end = nullptr;
+    const double parsed = std::strtod(spelling.c_str(), &end);
+    if (end != spelling.c_str() + spelling.size()) {
+        return std::nullopt;
+    }
+    // A value outside the host double's range is kept as its IEEE infinity:
+    // GCC and Clang accept an out-of-range floating constant in a constant
+    // expression (with a warning), and `_Bool` conversion of it is defined.
+    return parsed;
+}
+
+bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& value) {
     switch (expression.kind) {
     case AstKind::IntegerLiteral: {
         const auto parsed = parse_integer_literal(expression.text);
         if (!parsed) {
             return false;
         }
-        value = *parsed;
+        value = ConstantValue{};
+        value.integer = *parsed;
         return true;
     }
     case AstKind::CharLiteral: {
@@ -6768,25 +6840,51 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
         if (!parsed) {
             return false;
         }
-        value = *parsed;
+        value = ConstantValue{};
+        value.integer = *parsed;
+        return true;
+    }
+    case AstKind::FloatLiteral: {
+        const auto parsed = parse_float_literal(expression.text);
+        if (!parsed) {
+            return false;
+        }
+        value = ConstantValue{};
+        value.is_floating = true;
+        value.float_bits = profile_.double_bits == 0 ? 64 : profile_.double_bits;
+        if (!expression.text.empty()) {
+            const char last = expression.text.back();
+            if (last == 'f' || last == 'F') {
+                // The target's `float` is binary32 where it is narrower than
+                // `double`, and binary64 on KR232 where the two are one format.
+                value.float_bits = profile_.float_bits == 0 ? 32 : profile_.float_bits;
+            } else if (last == 'l' || last == 'L') {
+                value.float_bits =
+                    profile_.long_double_bits == 0 ? 64 : profile_.long_double_bits;
+            }
+        }
+        value.real = round_to_float_width(*parsed, value.float_bits);
         return true;
     }
     case AstKind::Identifier:
         if (const auto bound = template_value_bindings_.find(expression.text);
             bound != template_value_bindings_.end()) {
-            value = bound->second;
-            constant_folds_[&expression] = value;
+            constant_folds_[&expression] = bound->second;
+            value = ConstantValue{};
+            value.integer = bound->second;
             return true;
         }
         if (const auto local = constant_locals_.find(expression.text);
             local != constant_locals_.end()) {
-            value = local->second;
+            value = ConstantValue{};
+            value.integer = local->second;
             return true;
         }
         if (auto* symbol = lookup_ordinary(expression.text);
             symbol && (symbol->kind == SymbolKind::EnumConstant ||
                        symbol->is_constant_value)) {
-            value = symbol->constant_value;
+            value = ConstantValue{};
+            value.integer = symbol->constant_value;
             return true;
         }
         return false;
@@ -6808,9 +6906,11 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
             expression.children[1]->children[0]) {
             long long size = 0;
             if (evaluate_constant(*expression.children[1]->children[0], size)) {
-                value = profile_.has_atomics && (size == 1 || size == 2 || size == 4)
-                            ? 1
-                            : 0;
+                value = ConstantValue{};
+                value.integer =
+                    profile_.has_atomics && (size == 1 || size == 2 || size == 4)
+                        ? 1
+                        : 0;
                 return true;
             }
             return false;
@@ -6849,11 +6949,16 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
         const auto saved = std::move(constant_locals_);
         constant_locals_ = std::move(values);
         ++constant_depth_;
-        const bool evaluated =
-            evaluate_constexpr_body(*definition->children[2], value);
+        long long result = 0;
+        const bool evaluated = evaluate_constexpr_body(*definition->children[2], result);
         --constant_depth_;
         constant_locals_ = saved;
-        return evaluated;
+        if (!evaluated) {
+            return false;
+        }
+        value = ConstantValue{};
+        value.integer = result;
+        return true;
     }
     case AstKind::UnaryExpression: {
         if (expression.children.empty() || !expression.children.front()) {
@@ -6866,25 +6971,42 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
                 return false;
             }
             local->second += expression.text == "++" ? 1 : -1;
-            value = local->second;
+            value = ConstantValue{};
+            value.integer = local->second;
             return true;
         }
-        long long operand = 0;
-        if (!evaluate_constant(*expression.children.front(), operand)) {
+        ConstantValue operand;
+        if (!evaluate_constant_value(*expression.children.front(), operand)) {
             return false;
         }
         if (expression.text == "+") {
             value = operand;
-        } else if (expression.text == "-") {
-            value = -operand;
-        } else if (expression.text == "!") {
-            value = operand == 0 ? 1 : 0;
-        } else if (expression.text == "~") {
-            value = ~operand;
-        } else {
-            return false;
+            return true;
         }
-        return true;
+        if (expression.text == "-") {
+            value = operand;
+            if (operand.is_floating) {
+                value.real = -operand.real;
+            } else {
+                value.integer = -operand.integer;
+            }
+            return true;
+        }
+        if (expression.text == "!") {
+            value = ConstantValue{};
+            value.integer = operand.truthy() ? 0 : 1;
+            return true;
+        }
+        if (expression.text == "~") {
+            // The bitwise complement is defined on integer operands only.
+            if (operand.is_floating) {
+                return false;
+            }
+            value = ConstantValue{};
+            value.integer = ~operand.integer;
+            return true;
+        }
+        return false;
     }
     case AstKind::AssignmentExpression: {
         if (expression.children.size() < 2 || !expression.children[0] ||
@@ -6898,7 +7020,8 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
             return false;
         }
         constant_locals_[expression.children[0]->text] = result;
-        value = result;
+        value = ConstantValue{};
+        value.integer = result;
         return true;
     }
     case AstKind::BinaryExpression: {
@@ -6906,55 +7029,152 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
             !expression.children[1]) {
             return false;
         }
-        long long left = 0;
-        long long right = 0;
-        if (!evaluate_constant(*expression.children[0], left) ||
-            !evaluate_constant(*expression.children[1], right)) {
+        ConstantValue left;
+        ConstantValue right;
+        if (!evaluate_constant_value(*expression.children[0], left) ||
+            !evaluate_constant_value(*expression.children[1], right)) {
             return false;
         }
         const auto& operation = expression.text;
-        if (operation == "+") {
-            value = left + right;
-        } else if (operation == "-") {
-            value = left - right;
-        } else if (operation == "*") {
-            value = left * right;
-        } else if (operation == "/") {
-            if (right == 0) {
+        const bool floating = left.is_floating || right.is_floating;
+        if (operation == "+" || operation == "-" || operation == "*" ||
+            operation == "/") {
+            if (floating) {
+                // C 6.5.5: the second operand of `/` may not be zero. GCC and
+                // Clang both reject a floating division by zero in a constant
+                // expression; the resulting infinity is not a constant.
+                const double divisor =
+                    right.is_floating ? right.real
+                                      : static_cast<double>(right.integer);
+                if (operation == "/" && divisor == 0.0) {
+                    return false;
+                }
+                const std::uint32_t width =
+                    std::max(left.is_floating ? left.float_bits : 0u,
+                             right.is_floating ? right.float_bits : 0u);
+                const auto as_floating = [&](const ConstantValue& operand) {
+                    if (operand.is_floating) {
+                        return operand.real;
+                    }
+                    if (width == 32) {
+                        return static_cast<double>(static_cast<float>(operand.integer));
+                    }
+                    return static_cast<double>(operand.integer);
+                };
+                const double left_value = as_floating(left);
+                const double right_value = as_floating(right);
+                double result = 0.0;
+                if (operation == "+") {
+                    result = left_value + right_value;
+                } else if (operation == "-") {
+                    result = left_value - right_value;
+                } else if (operation == "*") {
+                    result = left_value * right_value;
+                } else {
+                    result = left_value / right_value;
+                }
+                // A NaN arithmetic result is not a constant expression (GCC and
+                // Clang agree, e.g. `inf - inf` or `0.0 / 0.0`). Infinities are
+                // representable values and stay constants.
+                if (std::isnan(result)) {
+                    return false;
+                }
+                value = ConstantValue{};
+                value.is_floating = true;
+                value.float_bits = width;
+                value.real = round_to_float_width(result, width);
+                return !std::isnan(value.real);
+            }
+            value = ConstantValue{};
+            if (operation == "+") {
+                value.integer = left.integer + right.integer;
+            } else if (operation == "-") {
+                value.integer = left.integer - right.integer;
+            } else if (operation == "*") {
+                value.integer = left.integer * right.integer;
+            } else {
+                if (right.integer == 0) {
+                    return false;
+                }
+                value.integer = left.integer / right.integer;
+            }
+            return true;
+        }
+        if (operation == "==" || operation == "!=" || operation == "<" ||
+            operation == ">" || operation == "<=" || operation == ">=") {
+            value = ConstantValue{};
+            if (floating) {
+                const std::uint32_t width =
+                    std::max(left.is_floating ? left.float_bits : 0u,
+                             right.is_floating ? right.float_bits : 0u);
+                const auto as_floating = [&](const ConstantValue& operand) {
+                    if (operand.is_floating) {
+                        return operand.real;
+                    }
+                    if (width == 32) {
+                        return static_cast<double>(static_cast<float>(operand.integer));
+                    }
+                    return static_cast<double>(operand.integer);
+                };
+                const double left_value = as_floating(left);
+                const double right_value = as_floating(right);
+                if (operation == "==") {
+                    value.integer = left_value == right_value;
+                } else if (operation == "!=") {
+                    value.integer = left_value != right_value;
+                } else if (operation == "<") {
+                    value.integer = left_value < right_value;
+                } else if (operation == ">") {
+                    value.integer = left_value > right_value;
+                } else if (operation == "<=") {
+                    value.integer = left_value <= right_value;
+                } else {
+                    value.integer = left_value >= right_value;
+                }
+                return true;
+            }
+            if (operation == "==") {
+                value.integer = left.integer == right.integer;
+            } else if (operation == "!=") {
+                value.integer = left.integer != right.integer;
+            } else if (operation == "<") {
+                value.integer = left.integer < right.integer;
+            } else if (operation == ">") {
+                value.integer = left.integer > right.integer;
+            } else if (operation == "<=") {
+                value.integer = left.integer <= right.integer;
+            } else {
+                value.integer = left.integer >= right.integer;
+            }
+            return true;
+        }
+        if (operation == "&&" || operation == "||") {
+            value = ConstantValue{};
+            value.integer = operation == "&&"
+                                ? (left.truthy() && right.truthy())
+                                : (left.truthy() || right.truthy());
+            return true;
+        }
+        // `%`, shifts and bitwise operators require integer operands.
+        if (floating) {
+            return false;
+        }
+        value = ConstantValue{};
+        if (operation == "%") {
+            if (right.integer == 0) {
                 return false;
             }
-            value = left / right;
-        } else if (operation == "%") {
-            if (right == 0) {
-                return false;
-            }
-            value = left % right;
+            value.integer = left.integer % right.integer;
         } else if (operation == "<<") {
-            value = left << right;
+            value.integer = left.integer << right.integer;
         } else if (operation == ">>") {
-            value = left >> right;
+            value.integer = left.integer >> right.integer;
         } else if (operation == "&") {
-            value = left & right;
+            value.integer = left.integer & right.integer;
         } else if (operation == "|") {
-            value = left | right;
+            value.integer = left.integer | right.integer;
         } else if (operation == "^") {
-            value = left ^ right;
-        } else if (operation == "==") {
-            value = left == right;
-        } else if (operation == "!=") {
-            value = left != right;
-        } else if (operation == "<") {
-            value = left < right;
-        } else if (operation == ">") {
-            value = left > right;
-        } else if (operation == "<=") {
-            value = left <= right;
-        } else if (operation == ">=") {
-            value = left >= right;
-        } else if (operation == "&&") {
-            value = left != 0 && right != 0;
-        } else if (operation == "||") {
-            value = left != 0 || right != 0;
+            value.integer = left.integer ^ right.integer;
         } else {
             return false;
         }
@@ -6965,36 +7185,97 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
             !expression.children[1] || !expression.children[2]) {
             return false;
         }
-        long long condition = 0;
-        if (!evaluate_constant(*expression.children[0], condition)) {
+        ConstantValue condition;
+        if (!evaluate_constant_value(*expression.children[0], condition)) {
             return false;
         }
-        return evaluate_constant(*expression.children[condition != 0 ? 1 : 2], value);
+        return evaluate_constant_value(
+            *expression.children[condition.truthy() ? 1 : 2], value);
     }
-    case AstKind::CastExpression:
-        if (expression.children.size() >= 2 && expression.children[0] &&
-            expression.children[1] &&
-            evaluate_constant(*expression.children[1], value)) {
-            const auto cast_type = analyze_type_name(*expression.children[0]);
-            if (cast_type && cast_type->kind == TypeKind::Bool) {
-                // C 6.3.1.2: converting to _Bool yields 0 for zero and 1 for
-                // every other value; it is not an 8-bit narrowing of the source.
-                value = value != 0 ? 1 : 0;
-            } else if (cast_type && is_integer(*cast_type)) {
-                const auto bits = static_cast<unsigned>(size_of(*cast_type) * 8);
-                if (bits > 0 && bits < 64) {
-                    const auto mask = (1ull << bits) - 1;
-                    auto narrowed = static_cast<unsigned long long>(value) & mask;
-                    if (!cast_type->is_unsigned &&
-                        (narrowed & (1ull << (bits - 1))) != 0) {
-                        narrowed |= ~mask;
-                    }
-                    value = static_cast<long long>(narrowed);
+    case AstKind::CastExpression: {
+        if (expression.children.size() < 2 || !expression.children[0] ||
+            !expression.children[1]) {
+            return false;
+        }
+        const auto cast_type = analyze_type_name(*expression.children[0]);
+        if (!cast_type) {
+            return false;
+        }
+        ConstantValue operand;
+        if (!evaluate_constant_value(*expression.children[1], operand)) {
+            return false;
+        }
+        if (cast_type->kind == TypeKind::Bool) {
+            // C 6.3.1.2: converting to _Bool yields 0 for zero and 1 for every
+            // other value; NaN is nonzero, and it is not an 8-bit narrowing.
+            value = ConstantValue{};
+            value.integer = operand.truthy() ? 1 : 0;
+            return true;
+        }
+        if (is_integer(*cast_type)) {
+            if (operand.is_floating) {
+                // C 6.3.1.4: a non-finite value or one whose integral part
+                // cannot be represented has undefined behaviour, so it is not a
+                // constant expression. The in-range value truncates toward zero;
+                // the integer narrowing below then applies to the target width.
+                if (!std::isfinite(operand.real)) {
+                    return false;
                 }
+                const double truncated = std::trunc(operand.real);
+                if (truncated < -9223372036854775808.0 ||
+                    truncated >= 9223372036854775808.0) {
+                    return false;
+                }
+                operand = ConstantValue{};
+                operand.integer = static_cast<long long>(truncated);
+            }
+            const auto bits = static_cast<unsigned>(size_of(*cast_type) * 8);
+            if (bits > 0 && bits < 64) {
+                const auto mask = (1ull << bits) - 1;
+                auto narrowed =
+                    static_cast<unsigned long long>(operand.integer) & mask;
+                if (!cast_type->is_unsigned &&
+                    (narrowed & (1ull << (bits - 1))) != 0) {
+                    narrowed |= ~mask;
+                }
+                operand.integer = static_cast<long long>(narrowed);
+            }
+            value = ConstantValue{};
+            value.integer = operand.integer;
+            return true;
+        }
+        if (cast_type->kind == TypeKind::Float ||
+            cast_type->kind == TypeKind::Double ||
+            cast_type->kind == TypeKind::LongDouble) {
+            std::uint32_t width = 64;
+            if (cast_type->kind == TypeKind::Float) {
+                width = profile_.float_bits == 0 ? 32 : profile_.float_bits;
+            } else if (cast_type->kind == TypeKind::Double) {
+                width = profile_.double_bits == 0 ? 64 : profile_.double_bits;
+            } else {
+                width =
+                    profile_.long_double_bits == 0 ? 64 : profile_.long_double_bits;
+            }
+            value = ConstantValue{};
+            value.is_floating = true;
+            value.float_bits = width;
+            if (operand.is_floating) {
+                value.real = round_to_float_width(operand.real, width);
+            } else if (width == 32) {
+                value.real = static_cast<double>(static_cast<float>(operand.integer));
+            } else {
+                value.real = static_cast<double>(operand.integer);
             }
             return true;
         }
-        return false;
+        // A pointer or non-arithmetic target keeps the operand's integer value
+        // for the null-pointer tests and the historical non-arithmetic casts.
+        if (operand.is_floating) {
+            return false;
+        }
+        value = operand;
+        return true;
+    }
     case AstKind::SizeofExpression:
     case AstKind::AlignofExpression: {
         if (expression.children.empty() || !expression.children.front()) {
@@ -7011,9 +7292,10 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
             return false;
         }
         expression_types_[operand] = type;
-        value = expression.kind == AstKind::SizeofExpression
-                    ? static_cast<long long>(size_of(*type))
-                    : static_cast<long long>(align_of(*type));
+        value = ConstantValue{};
+        value.integer = expression.kind == AstKind::SizeofExpression
+                            ? static_cast<long long>(size_of(*type))
+                            : static_cast<long long>(align_of(*type));
         return true;
     }
     case AstKind::OffsetofExpression: {
@@ -7037,12 +7319,13 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
         if (!offset) {
             return false;
         }
-        value = static_cast<long long>(*offset);
+        value = ConstantValue{};
+        value.integer = static_cast<long long>(*offset);
         return true;
     }
     case AstKind::CommaExpression:
         return expression.children.size() >= 2 && expression.children[1] &&
-               evaluate_constant(*expression.children[1], value);
+               evaluate_constant_value(*expression.children[1], value);
     default:
         return false;
     }

@@ -438,6 +438,114 @@ if(TARGET krc)
                     "-DEXPECT_TRANSCRIPT=cppbool 1 0 1 1 1.*cppboolpromote 1 1 1 1"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # Sema float constant assertions and C++ scalar functional casts. These
+        # fixtures print nothing; exit 0 proves the compile-time/runtime checks.
+        add_test(NAME krc_run_kr232_float_constant_assertions
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_constant_assertions.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_float_constant_assertions
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_kr232_float_constant_assertions_cpp
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_constant_assertions.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_float_constant_assertions_cpp
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_kr232_functional_cast_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/functional_cast.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_functional_cast_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # One-byte i1 storage: compile-time bool aggregates in a data image.
+        add_test(NAME krc_run_kr232_bool_data_image
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_data_image.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    "-DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_data_image_data.c;${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s"
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_bool_data_image
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=boolimage ok"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # Unary sub-word promotions; the run row checks the promoted results.
+        add_test(NAME krc_run_kr232_unary_subword_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_subword_semantics.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_unary_subword_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=unary -1 -129 -128 128 127 -1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # The cross-block CSE shape: both optimiser levels must compile without
+        # leaving a use of the erased duplicate behind.
+        add_test(NAME krc_compile_kr232_cross_block_cse_o1
+            COMMAND $<TARGET_FILE:krc> -c --target=kr232 -O1
+                    --sysroot ${KRC_STAGE_SYSROOT}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cross_block_cse.c"
+                    -o "${KRC_TEST_OUTPUT_DIR}/krc_compile_kr232_cross_block_cse_o1.kro")
+        add_test(NAME krc_compile_kr232_cross_block_cse_o2
+            COMMAND $<TARGET_FILE:krc> -c --target=kr232 -O2
+                    --sysroot ${KRC_STAGE_SYSROOT}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cross_block_cse.c"
+                    -o "${KRC_TEST_OUTPUT_DIR}/krc_compile_kr232_cross_block_cse_o2.kro")
+
+        add_test(NAME krc_run_kr232_bitfield_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfield_compound_semantics.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_bitfield_compound_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=bitfield 5 -1 12 3 -2"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The same full-runtime image with the installed far-call packages, the
         # package set the debugger/project full-runtime fallback links. GC is the
         # default and drops the unreferenced package objects; the explicit
@@ -1951,6 +2059,90 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_bool_conversion_semantics_cpp
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=cppbool 1 0 1 1 1;cppboolpromote 1 1 1 1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # Sema float constant assertions and C++ scalar functional casts on KR216.
+        add_test(NAME krc_run_kr216_float_constant_assertions
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_constant_assertions.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_float_constant_assertions
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_float_constant_assertions_cpp
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_constant_assertions.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_float_constant_assertions_cpp
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_functional_cast_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/functional_cast.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_functional_cast_semantics
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # One-byte i1 storage: compile-time bool aggregates in a data image.
+        add_test(NAME krc_run_kr216_bool_data_image
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_data_image.c
+                    -DEXTRA=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_data_image_data.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_bool_data_image
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=boolimage ok"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # Unary sub-word promotions; the run row checks the promoted values. On
+        # KR216 unsigned short promotes to unsigned int.
+        add_test(NAME krc_run_kr216_unary_subword_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_subword_semantics.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_unary_subword_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=unary -1 -129 -128 128 127 -1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # The cross-block CSE shape at both optimiser levels.
+        add_test(NAME krc_compile_kr216_cross_block_cse_o1
+            COMMAND $<TARGET_FILE:krc> -c --target=kr216 -O1
+                    --sysroot ${KRC_STAGE_SYSROOT}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cross_block_cse.c"
+                    -o "${KRC_TEST_OUTPUT_DIR}/krc_compile_kr216_cross_block_cse_o1.kro")
+        add_test(NAME krc_compile_kr216_cross_block_cse_o2
+            COMMAND $<TARGET_FILE:krc> -c --target=kr216 -O2
+                    --sysroot ${KRC_STAGE_SYSROOT}
+                    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cross_block_cse.c"
+                    -o "${KRC_TEST_OUTPUT_DIR}/krc_compile_kr216_cross_block_cse_o2.kro")
+
+        add_test(NAME krc_run_kr216_bitfield_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfield_compound_semantics.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_bitfield_compound_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=bitfield 5 -1 12 3 -2"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
@@ -3599,6 +3791,77 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bool_conversion_semantics_cpp_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    add_test(NAME krc_link_float_constant_assertions
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_constant_assertions.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/float_constant_assertions_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_float_constant_assertions_cpp
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_constant_assertions.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/float_constant_assertions_cpp_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_functional_cast_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/functional_cast.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/functional_cast_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_bool_data_image
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_data_image.c
+                -DEXTRA_SOURCES=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_data_image_data.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bool_data_image_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_unary_subword_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_subword_semantics.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/unary_subword_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_bitfield_compound_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfield_compound_semantics.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bitfield_compound_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # The cross-block CSE shape at both optimiser levels.
+    add_test(NAME krc_compile_kr32_cross_block_cse_o1
+        COMMAND $<TARGET_FILE:krc> -c --target=kr32 -O1
+                --sysroot ${KRC_STAGE_SYSROOT}
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cross_block_cse.c"
+                -o "${KRC_TEST_OUTPUT_DIR}/krc_compile_kr32_cross_block_cse_o1.kro")
+    add_test(NAME krc_compile_kr32_cross_block_cse_o2
+        COMMAND $<TARGET_FILE:krc> -c --target=kr32 -O2
+                --sysroot ${KRC_STAGE_SYSROOT}
+                "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/cross_block_cse.c"
+                -o "${KRC_TEST_OUTPUT_DIR}/krc_compile_kr32_cross_block_cse_o2.kro")
+
     # P1-0: the rebuilt kr32os kernel walked a table index past its bound at -O1
     # and faulted. This is the smallest program with that shape -- a static array of
     # records, a bound, and a field test that never ends the loop -- run at both
@@ -3720,6 +3983,61 @@ add_test(NAME krc_link_catch_copy_terminate
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_bool_conversion_semantics_cpp PROPERTIES
             DEPENDS krc_link_bool_conversion_semantics_cpp)
+
+        add_test(NAME krc_run_float_constant_assertions
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/float_constant_assertions_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_float_constant_assertions PROPERTIES
+            DEPENDS krc_link_float_constant_assertions)
+        add_test(NAME krc_run_float_constant_assertions_cpp
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/float_constant_assertions_cpp_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_float_constant_assertions_cpp PROPERTIES
+            DEPENDS krc_link_float_constant_assertions_cpp)
+        add_test(NAME krc_run_functional_cast_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/functional_cast_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_functional_cast_semantics PROPERTIES
+            DEPENDS krc_link_functional_cast_semantics)
+
+        add_test(NAME krc_run_bool_data_image
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/bool_data_image_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=boolimage ok"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_bool_data_image PROPERTIES
+            DEPENDS krc_link_bool_data_image)
+
+        add_test(NAME krc_run_unary_subword_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/unary_subword_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=unary -1 -129 -128 128 127 -1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_unary_subword_semantics PROPERTIES
+            DEPENDS krc_link_unary_subword_semantics)
+
+        add_test(NAME krc_run_bitfield_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/bitfield_compound_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=bitfield 5 -1 12 3 -2"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_bitfield_compound_semantics PROPERTIES
+            DEPENDS krc_link_bitfield_compound_semantics)
 
         # The weak crt0 default and libc's strong `__krc_run_atexit` under GC:
         # the handler runs and calls exit(7). A wrong choice exits 0.

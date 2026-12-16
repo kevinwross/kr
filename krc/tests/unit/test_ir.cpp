@@ -284,6 +284,91 @@ TEST_CASE("IR accepts a typed byte image and rejects a malformed one") {
     }
 }
 
+TEST_CASE("i1 occupies one storage byte in a data image") {
+    // A bool is a one-byte object (ADR 0082): a data image may be an i1 scalar,
+    // an i1 array, a record with a bool field or a union containing a bool, and
+    // the verifier counts one byte for each i1. Before this rule the data-section
+    // size of i1 was zero, so every bool-containing image was rejected.
+    {
+        Module module(krc::target::TargetId::Kr32);
+        auto& types = module.types();
+        const auto bool_type = types.bool_type();
+        const auto i32 = types.int_type(32);
+        const auto i64 = types.int_type(64);
+        const auto u8 = types.int_type(8, false);
+        const auto bool_array = types.array_type(bool_type, 3);
+        const auto pair = types.struct_type("BoolPair", {bool_type, i32});
+        const auto triple =
+            types.struct_type("BoolTriple", {bool_type, bool_type, u8});
+        const auto wide_union =
+            types.union_type("BoolWord", {bool_type, i64});
+
+        auto* scalar = module.add_global("scalar", bool_type, false, 1);
+        scalar->initializer =
+            module.constant_data_array(bool_type, {1});
+        auto* array = module.add_global("array", bool_array, false, 1);
+        array->initializer =
+            module.constant_data_array(bool_array, {1, 0, 1});
+        auto* record = module.add_global("record", pair, false, 4);
+        record->initializer = module.constant_data_array(
+            pair, {1, 0, 0, 0, 2, 0, 0, 0});
+        auto* triple_global = module.add_global("triple", triple, false, 1);
+        triple_global->initializer =
+            module.constant_data_array(triple, {1, 0, 0x5A});
+        auto* union_global = module.add_global("word", wide_union, false, 8);
+        union_global->initializer = module.constant_data_array(
+            wide_union, {1, 0, 0, 0, 0, 0, 0, 0});
+
+        Verifier verifier;
+        std::string error;
+        CHECK(verifier.verify(module, error));
+        CHECK(error.empty());
+    }
+    {
+        // A zero-byte bool, or a bool array one byte short, cannot fill its
+        // type's storage.
+        Module module(krc::target::TargetId::Kr32);
+        auto& types = module.types();
+        const auto bool_type = types.bool_type();
+        auto* scalar = module.add_global("scalar", bool_type, false, 1);
+        scalar->initializer =
+            module.constant_data_array(bool_type, {});
+        Verifier verifier;
+        std::string error;
+        CHECK_FALSE(verifier.verify(module, error));
+        CHECK(error.find("data-array constant") != std::string::npos);
+    }
+    {
+        Module module(krc::target::TargetId::Kr32);
+        auto& types = module.types();
+        const auto bool_type = types.bool_type();
+        const auto bool_array = types.array_type(bool_type, 3);
+        auto* global = module.add_global("array", bool_array, false, 1);
+        global->initializer =
+            module.constant_data_array(bool_array, {1, 0});
+        Verifier verifier;
+        std::string error;
+        CHECK_FALSE(verifier.verify(module, error));
+        CHECK(error.find("data-array constant") != std::string::npos);
+    }
+    {
+        // `struct { i1, i32 }` lays the i32 at offset four: the eight-byte image
+        // needs the bool byte and its three padding bytes.
+        Module module(krc::target::TargetId::Kr32);
+        auto& types = module.types();
+        const auto bool_type = types.bool_type();
+        const auto i32 = types.int_type(32);
+        const auto pair = types.struct_type("BoolPair", {bool_type, i32});
+        auto* global = module.add_global("record", pair, false, 4);
+        global->initializer = module.constant_data_array(
+            pair, {1, 0, 0, 0, 2, 0, 0});
+        Verifier verifier;
+        std::string error;
+        CHECK_FALSE(verifier.verify(module, error));
+        CHECK(error.find("data-array constant") != std::string::npos);
+    }
+}
+
 TEST_CASE("an unsigned integer type is canonical by width") {
     Module module(krc::target::TargetId::Kr32);
     auto& types = module.types();

@@ -205,10 +205,11 @@ the deferral.
 - **Post-deferral target work:** the KR216 free-list heap (`6ce40df`, five rows)
   and the sub-word cast fix plus fixture/golden refresh (`963aacb`/`8e35a97`,
   four rows) were verified on Windows only. Linux x64 and ARM64 were not rerun;
-  their row-count tables now expect 1444 default / 1442 sanitize, with the ARM64
-  tables at 1442 / 1440. The shared-heap/heapwalk and bool/sub-word batch is
-  verified on Windows (clean gate at `34e7c2e`: 1444/1444 Debug and Release;
-  canonical Windows refreshed).
+  their row-count tables now expect 1474 default / 1472 sanitize, with the ARM64
+  tables at 1472 / 1470. The five-findings batch (unary promotions, bitfield
+  compound, float constant folding, C++ functional casts, one-byte i1 storage)
+  is verified on Windows; its clean gate is recorded in `krc/implementation.md`.
+  At 9f1830a the ARM64 Bitsmack four-row check passed; Linux x64 remains deferred.
   Do not schedule host builds to close the Linux/ARM64 gap until the owner lifts
   the deferral.
 - The two-machine milestone split remains the model when the deferral lifts:

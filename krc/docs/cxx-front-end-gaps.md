@@ -1,6 +1,6 @@
 # C++ front-end gaps found by examples/KRlibcpp.cpp
 
-**Status:** current state, 2026-11-18. This is a list of constructs the compiler
+**Status:** current state, 2026-12-15. This is a list of constructs the compiler
 rejects or mishandles today, each with a reproducer and the diagnostic it
 produces, so they can be fixed deliberately rather than rediscovered. It is not
 a plan and it claims nothing about when each will be closed.
@@ -8,8 +8,9 @@ a plan and it claims nothing about when each will be closed.
 **Why this file exists.** `examples/KRlibcpp.cpp` is a 3,500-line C++ body of
 code intended as a code-generation benchmark, and the compiler could not compile
 it. Working through the rejections produced four distinct gaps. **Gap 4 is now
-fixed** (it was the only one that produced invalid IR); the other three are open,
-and one of those is a deliberate design decision rather than a defect.
+fixed** (it was the only one that produced invalid IR), and gap 3's scalar
+type-name forms now parse; the remaining class/dependent `T()` cases and gap 1
+are open, and gap 2 is a deliberate design decision rather than a defect.
 
 **How each entry was verified.** Every entry was reproduced with a **full
 compile** (`krc -S <file> -o <file>.s`, or `krc -c`), not with `-fsyntax-only`,
@@ -22,7 +23,7 @@ called out.
 |---|---|---|---|
 | 1 | `new T[n]` with a runtime `n` | `variable length arrays are not supported` | gap |
 | 2 | `throw <scalar>` | `throw requires a class type` | **deliberate**, tested |
-| 3 | Zero-argument functional cast `T()` | `expected expression` / `parenthesized initializer takes exactly one value` | gap |
+| 3 | Zero-argument functional cast `T()` | `parenthesized initializer takes exactly one value` for a dependent type; `constructor-initialized class has no constructor` for a concrete struct | scalar type names **fixed**, class/dependent gap |
 | 4 | Initialising or assigning a record from an overloaded-operator result | `expression is not an lvalue`, then `IR verifier: ... getelementptr has an invalid base or result` | **fixed**, see below |
 
 ---
@@ -92,18 +93,18 @@ synthesised type), not a local patch.
 
 ## 3. A zero-argument functional cast, `T()`
 
-Three different failures for what C++ treats as value-initialisation.
+Three different failures for what C++ treats as value-initialisation. The
+concrete scalar forms are now fixed: `int()`, `bool()`, `double()`, a scalar
+typedef name such as `size_t()`, and the one-argument `T(x)` form parse as
+functional casts and apply the normal conversion rules. Multi-word spellings
+such as `unsigned long(x)` are not functional-cast syntax in C++ and are still
+rejected. The two failures below are the remaining class and dependent cases.
 
-**Concrete type name — rejected by the parser:**
+**Concrete scalar type name — fixed** (was `expected expression`):
 
 ```cpp
 int scalar_value_init() { int total = int(); return total; }
-```
-
-```text
-gap3c.cpp:1:39: error: expected expression
-  int scalar_value_init() { int total = int(); return total; }
-                                        ^
+bool scalar_bool_init() { return bool(); }
 ```
 
 **Dependent type in a template — rejected in IR generation:**
@@ -144,8 +145,9 @@ reach it. At global scope the initializer is rejected differently —
 
 **Boundary:** the split is not concrete versus dependent. A concrete struct's
 empty parenthesised initialiser is rejected exactly as a dependent type's is, and
-both are IR-generation failures that `-fsyntax-only` does not see. The supported
-form is a parenthesised initialiser with one value, as in `int x(7)`. An earlier
+both are IR-generation failures that `-fsyntax-only` does not see. For a concrete
+scalar type the parser accepts both `T()` and `T(x)`; the parenthesised
+initialiser with one value, as in `int x(7)`, is still supported. An earlier
 revision of this section called the concrete struct a compiling control; it had
 been checked only with `-fsyntax-only`.
 

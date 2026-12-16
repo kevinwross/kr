@@ -34,6 +34,19 @@ bool is_type_specifier(std::string_view text) {
            text == "_Imaginary" || text == "struct" || text == "union" || text == "enum";
 }
 
+// The single-token simple-type-specifiers that can head a C++ functional cast
+// with a parenthesised operand: `bool(x)`, `int(x)`, `double(x)` and their
+// value-initialising `T()` form. Multi-word spellings such as
+// `unsigned long(x)` are not functional casts in the C++ grammar. Scalar
+// typedef names are recognized separately from the typedef table; class and
+// pointer/aggregate typedef names keep the call-expression path that
+// constructs record temporaries.
+bool is_scalar_functional_cast_type(std::string_view text) {
+    return text == "bool" || text == "_Bool" || text == "char" || text == "short" ||
+           text == "int" || text == "long" || text == "signed" || text == "unsigned" ||
+           text == "float" || text == "double";
+}
+
 bool is_decl_specifier_keyword(std::string_view text) {
     return is_storage_specifier(text) || is_function_specifier(text) ||
            is_qualifier(text) || is_type_specifier(text) || text == "_Alignas";
@@ -704,7 +717,10 @@ std::unique_ptr<AstNode> Parser::parse_decl_specifiers() {
             auto alignment_specifier =
                 make_ast(AstKind::AlignasSpecifier, token.location);
             expect("(", "after '_Alignas'");
-            if (is_type_name_start()) {
+            const bool parenthesised_functional_cast =
+                cxx_mode_ && is_scalar_type_name_at(0) && peek(1).is("(") &&
+                !starts_pointer_declarator(1);
+            if (!parenthesised_functional_cast && is_type_name_start()) {
                 alignment_specifier->children.push_back(parse_type_name());
             } else {
                 alignment_specifier->children.push_back(parse_assignment_expression());
@@ -749,7 +765,10 @@ std::unique_ptr<AstNode> Parser::parse_decl_specifiers() {
             ++position_;
             auto alignment_specifier = make_ast(AstKind::AlignasSpecifier, token.location);
             expect("(", "after 'alignas'");
-            if (is_type_name_start()) {
+            const bool parenthesised_functional_cast =
+                cxx_mode_ && is_scalar_type_name_at(0) && peek(1).is("(") &&
+                !starts_pointer_declarator(1);
+            if (!parenthesised_functional_cast && is_type_name_start()) {
                 alignment_specifier->children.push_back(parse_type_name());
             } else {
                 alignment_specifier->children.push_back(parse_assignment_expression());
@@ -821,6 +840,85 @@ std::unique_ptr<AstNode> Parser::parse_decl_specifiers() {
 
 bool Parser::is_typedef_name(std::string_view name) const {
     return typedef_names_.find(std::string(name)) != typedef_names_.end();
+}
+
+bool Parser::is_scalar_type_name_at(std::size_t offset) const {
+    const Token& token = peek(offset);
+    if (token.kind == TokenKind::Keyword) {
+        return is_scalar_functional_cast_type(token.text);
+    }
+    return token.kind == TokenKind::Identifier &&
+           scalar_typedef_names_.contains(token.text);
+}
+
+bool Parser::starts_pointer_declarator(std::size_t offset) const {
+    std::size_t index = offset + 1;
+    if (!peek(index).is("*") && !peek(index).is("&")) {
+        return false;
+    }
+    while (peek(index).is("*") || peek(index).is("&") ||
+           peek(index).is("const") || peek(index).is("volatile")) {
+        ++index;
+    }
+    if (!peek(index).is(")")) {
+        return false;
+    }
+    ++index;
+    return peek(index).is("(") || peek(index).is("[");
+}
+
+bool Parser::specifiers_are_scalar_type(const AstNode& specifiers) const {
+    bool saw_scalar = false;
+    for (const auto& label : specifiers.labels) {
+        if (label == "typedef" || label == "const" || label == "volatile" ||
+            label == "restrict" || label == "__restrict" || label == "static" ||
+            label == "extern" || label == "register" || label == "auto" ||
+            label == "inline" || label == "__inline" || label == "constexpr" ||
+            label == "thread_local" || label == "_Thread_local" ||
+            label == "_Noreturn" || label == "_Atomic") {
+            continue;
+        }
+        if (label == "char" || label == "short" || label == "int" ||
+            label == "long" || label == "float" || label == "double" ||
+            label == "signed" || label == "unsigned" || label == "bool" ||
+            label == "_Bool") {
+            saw_scalar = true;
+            continue;
+        }
+        if (scalar_typedef_names_.contains(label)) {
+            saw_scalar = true;
+            continue;
+        }
+        // A struct/union/enum body, a template-id or an unknown type name is
+        // not a scalar type this classification can vouch for.
+        return false;
+    }
+    for (const auto& child : specifiers.children) {
+        if (!child || child->kind == AstKind::AlignasSpecifier) {
+            continue;
+        }
+        // `using Name = type;` carries the parsed type as a TypeName child.
+        // parse_type_name always records an abstract declarator too; only the
+        // empty one (`TypeName[DeclSpecifiers, Declarator{}]`) denotes a plain
+        // scalar type, while a pointer/array/function declarator is not one.
+        const bool plain_type_name =
+            child->kind == AstKind::TypeName && !child->children.empty() &&
+            child->children.front() &&
+            (child->children.size() == 1 ||
+             (child->children.size() == 2 && child->children[1] &&
+              child->children[1]->kind == AstKind::Declarator &&
+              child->children[1]->children.empty() &&
+              child->children[1]->text.empty()));
+        if (plain_type_name) {
+            if (!specifiers_are_scalar_type(*child->children.front())) {
+                return false;
+            }
+            saw_scalar = true;
+            continue;
+        }
+        return false;
+    }
+    return saw_scalar;
 }
 
 bool Parser::parse_parameter_list(AstNode& function) {
@@ -2237,8 +2335,13 @@ std::unique_ptr<AstNode> Parser::parse_unary_expression() {
         expect("(", "after 'typeid'");
         auto node = make_ast(AstKind::TypeIdExpression, location);
         // A type name rather than an expression names the static type; the
-        // parser distinguishes them the same way a declaration does.
-        if (is_type_name_start()) {
+        // parser distinguishes them the same way a declaration does. A scalar
+        // functional cast is an expression (`typeid(bool(x))`), not a type name
+        // followed by a parenthesized declarator.
+        const bool parenthesised_functional_cast =
+            is_scalar_type_name_at(0) && peek(1).is("(") &&
+            !starts_pointer_declarator(1);
+        if (!parenthesised_functional_cast && is_type_name_start()) {
             node->children.push_back(parse_type_name());
         } else {
             node->children.push_back(parse_expression());
@@ -2402,7 +2505,14 @@ std::unique_ptr<AstNode> Parser::parse_unary_expression() {
         }
         auto node = make_ast(is_sizeof ? AstKind::SizeofExpression : AstKind::AlignofExpression,
                              location);
+        // `sizeof(bool(x))` measures the functional-cast operand's type, not a
+        // type name with a parenthesized declarator; `sizeof(int (*)(int))`
+        // still names a type because its declarator starts with `*` or `&`.
+        const bool parenthesised_functional_cast =
+            cxx_mode_ && is_scalar_type_name_at(1) && peek(2).is("(") &&
+            !starts_pointer_declarator(2);
         if (check("(") && peek(1).kind != TokenKind::Eof &&
+            !parenthesised_functional_cast &&
             (is_type_name_start() || peek(1).kind == TokenKind::Keyword ||
              peek(1).kind == TokenKind::Identifier)) {
             const auto saved = position_;
@@ -2421,10 +2531,49 @@ std::unique_ptr<AstNode> Parser::parse_unary_expression() {
         return node;
     }
 
+    // C++ functional cast of a scalar type name: `bool(x)`, `int(x)`,
+    // `double(x)`, a scalar typedef name, and the value-initialising `T()`
+    // form. The operand of a scalar functional cast is one expression, so
+    // `T(a, b)` is left as a syntax error while `T((a, b))` still supplies a
+    // parenthesised comma expression. Class and pointer/aggregate typedef names
+    // keep the call-expression path that constructs record temporaries.
+    if (cxx_mode_ && is_scalar_type_name_at(0) && peek(1).is("(")) {
+        const auto type_location = peek().location;
+        auto specifiers = make_ast(AstKind::DeclSpecifiers, type_location);
+        specifiers->labels.push_back(peek().text);
+        ++position_;
+        auto type = make_ast(AstKind::TypeName, type_location);
+        type->children.push_back(std::move(specifiers));
+        expect("(", "after functional-cast type");
+        std::unique_ptr<AstNode> operand;
+        if (check(")")) {
+            // Value-initialising a scalar yields zero; `bool()` is false.
+            operand = make_ast(AstKind::IntegerLiteral, peek().location, "0");
+        } else {
+            operand = parse_assignment_expression();
+        }
+        expect(")", "after functional-cast operand");
+        auto node = make_ast(AstKind::CastExpression, type_location);
+        node->children.push_back(std::move(type));
+        if (operand) {
+            node->children.push_back(std::move(operand));
+        }
+        return node;
+    }
+
     if (check("(")) {
         const auto saved = position_;
+        // A parenthesised expression can itself begin with a scalar functional
+        // cast, `(bool(x) ? ...)`. That is not a C-style cast, and parsing the
+        // type name would read the functional-cast operand as a parenthesised
+        // declarator (or report it as one when the operand is a literal). A
+        // pointer/function-pointer declarator starts with `*` or `&`, so
+        // `(int (*)(int))fn` still takes the C-style cast path.
+        const bool parenthesised_functional_cast =
+            cxx_mode_ && is_scalar_type_name_at(1) && peek(2).is("(") &&
+            !starts_pointer_declarator(2);
         ++position_;
-        if (is_type_name_start()) {
+        if (!parenthesised_functional_cast && is_type_name_start()) {
             auto type = parse_type_name();
             if (type && match(")")) {
                 if (check("{")) {
@@ -2973,13 +3122,23 @@ void Parser::register_typedefs(const AstNode& specifiers, const AstNode& declara
     if (!is_typedef) {
         return;
     }
+    // Remember which names are scalar typedefs so a later C++ functional cast
+    // `size_t(x)` can be told apart from a call through a variable. A plain
+    // declarator over a scalar base is the whole conservative predicate: a
+    // pointer, array or function typedef keeps the call-expression path.
+    const bool scalar = specifiers_are_scalar_type(specifiers);
     for (const auto& child : declaration.children) {
         if (!child || child->kind != AstKind::InitDeclarator || child->children.empty()) {
             continue;
         }
         const auto name = declarator_name(*child->children.front());
-        if (!name.empty()) {
-            typedef_names_.insert(name);
+        if (name.empty()) {
+            continue;
+        }
+        typedef_names_.insert(name);
+        if (scalar && child->children.front() &&
+            child->children.front()->kind == AstKind::Declarator) {
+            scalar_typedef_names_.insert(name);
         }
     }
 }

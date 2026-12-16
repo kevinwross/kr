@@ -101,6 +101,12 @@ public:
     [[nodiscard]] std::uint64_t align_of_type(TypePtr type) const;
     [[nodiscard]] bool evaluate_constant_expression(const AstNode& expression,
                                                     long long& value);
+    // Evaluates an expression whose value the language contextually converts to
+    // bool: `static_assert` in C++ and `if constexpr`. Integer and floating
+    // constants are both accepted and tested for nonzero (NaN is true); false
+    // means the expression is not a constant expression.
+    [[nodiscard]] bool evaluate_constant_condition(const AstNode& expression,
+                                                   bool& truth);
 
     [[nodiscard]] TypePtr expression_type(const AstNode& expression) {
         const auto cached = expression_types_.find(&expression);
@@ -350,6 +356,21 @@ private:
     [[nodiscard]] TypePtr analyze_type_name(const AstNode& type_name);
     [[nodiscard]] TypePtr analyze_type_name_uncached(const AstNode& type_name);
 
+    // A constant expression's value as the evaluator computes it. Floating
+    // values carry the precision of their source type so an operation on a
+    // `float` rounds the way the target's floating type does; integer values
+    // keep the evaluator's long-standing `long long` representation.
+    struct ConstantValue {
+        bool is_floating = false;
+        long long integer = 0;
+        double real = 0.0;
+        std::uint32_t float_bits = 64;
+        [[nodiscard]] bool truthy() const {
+            return is_floating ? real != 0.0 : integer != 0;
+        }
+    };
+    [[nodiscard]] bool evaluate_constant_value(const AstNode& expression,
+                                               ConstantValue& value);
     [[nodiscard]] bool evaluate_constant(const AstNode& expression, long long& value);
     [[nodiscard]] bool evaluate_constexpr_body(const AstNode& statement, long long& value);
     std::unordered_map<std::string, const AstNode*> constexpr_functions_;
@@ -463,6 +484,7 @@ private:
     int handler_depth_ = 0;
     void check_dynamic_cast(const AstNode& expression, TypePtr target, TypePtr source);
     [[nodiscard]] std::optional<long long> parse_integer_literal(std::string_view text) const;
+    [[nodiscard]] std::optional<double> parse_float_literal(std::string_view text) const;
     [[nodiscard]] std::optional<long long> parse_character_literal(
         std::string_view text) const;
     [[nodiscard]] std::uint64_t size_of(const Type& type) const;

@@ -686,12 +686,17 @@ Known limits:
   before the label — or into a `catch` handler is rejected with a diagnostic
   naming the label, because the transfer would skip the object's construction or
   the catch's start.
-- Zero-argument functional casts such as `T()` are rejected; use `T x = 0;` for
-  arithmetic types. In a class template, `new (slot) T()` is accepted but does
-  not value-initialise a scalar `T` (it emits no store), and `T()`, `T value{}`
-  and `T value = {}` are rejected when instantiated for a scalar. `<vector>`'s
-  value-initialising members (`resize(n)`, `emplace_back()`) zero the slot before
-  default-constructing the element for this reason.
+- A scalar functional cast — `bool(x)`, `int(x)`, `double(x)`, a scalar typedef
+  name, and their value-initialising `T()` form — is accepted and applies the
+  normal conversion rules, including the `_Bool`/`bool` truth-test conversion.
+  Multi-word type spellings such as `unsigned long(x)` are not functional-cast
+  syntax; write `static_cast<unsigned long>(x)` or `(unsigned long)x`.
+  Zero-argument functional casts for class and dependent types remain rejected:
+  `T()` for a class or a template parameter, and `T value{}` / `T value = {}`
+  when instantiated for a scalar. In a class template, `new (slot) T()` is
+  accepted but does not value-initialise a scalar `T` (it emits no store).
+  `<vector>`'s value-initialising members (`resize(n)`, `emplace_back()`) zero
+  the slot before default-constructing the element for this reason.
 - A bare `return;` in a void function does not run the destructors of the
   function's local objects or by-value parameters; `return expression;` and a
   trailing exit do. Keep an owning function to one exit until that is fixed.

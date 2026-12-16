@@ -6,6 +6,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "asm/kr232_assembler.h"
@@ -5133,6 +5134,175 @@ TEST_CASE("A non-constant floating global keeps the run-time store") {
     const auto end = text.find("\n}", begin);
     REQUIRE(end != std::string::npos);
     CHECK(text.substr(begin, end - begin).find("store f64") != std::string::npos);
+}
+
+TEST_CASE("A bool array and record are one-byte data images with truth values") {
+    // i1 is one storage byte (ADR 0082), so a constant bool array, record or
+    // mixed float/bool aggregate is an ordinary byte image: the bool bytes are
+    // 0 or 1 from C's truth conversion, never the low bit of 256 or -1, and a
+    // record's padding stays zero.
+    const std::string source =
+        "struct Pair { _Bool first; _Bool second; unsigned char tail; };\n"
+        "struct Mix { double value; _Bool flag; unsigned char tail; };\n"
+        "static _Bool flags[6] = { 256, 0, -1, 0.5, 0.0, -0.0 };\n"
+        "static struct Pair pair = { 256, 0, 0xA5 };\n"
+        "static struct Mix mixed = { 1.5, 256, 0x5A };\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        const auto* flags = global_named(*generated.module, "flags");
+        REQUIRE(flags != nullptr);
+        CHECK(global_image(*flags) ==
+              std::vector<std::uint8_t>{1, 0, 1, 1, 0, 0});
+
+        const auto* pair = global_named(*generated.module, "pair");
+        REQUIRE(pair != nullptr);
+        CHECK(global_image(*pair) == std::vector<std::uint8_t>{1, 0, 0xA5});
+
+        const auto* mixed = global_named(*generated.module, "mixed");
+        REQUIRE(mixed != nullptr);
+        CHECK(global_image(*mixed) ==
+              std::vector<std::uint8_t>{0, 0, 0, 0, 0, 0, 0xF8, 0x3F,
+                                        1, 0x5A, 0, 0, 0, 0, 0, 0});
+    }
+}
+
+TEST_CASE("A bool union and designated aggregates are data images") {
+    // A C union's IR type is one byte-coverage field, so the bool member is
+    // only visible through the record mapping; the initializer still folds to
+    // its one-byte truth value. Designated initialisers select the named field
+    // or element at its own offset, and the rest of the image stays zero.
+    const std::string source =
+        "union U { _Bool b; unsigned char bytes[4]; };\n"
+        "struct Pair { _Bool first; _Bool second; unsigned char tail; };\n"
+        "struct Mix { _Bool flag; double value; unsigned char tail; };\n"
+        "union U u_bool = { .b = 256 };\n"
+        "_Bool designated[5] = { [3] = 1, [0] = -1 };\n"
+        "struct Pair pair = { .second = 1, .tail = 0x3C };\n"
+        "struct Mix mixed = { .tail = 0x3C, .value = 4.5, .flag = 0.5 };\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        const auto* u_bool = global_named(*generated.module, "u_bool");
+        REQUIRE(u_bool != nullptr);
+        CHECK(global_image(*u_bool) ==
+              std::vector<std::uint8_t>{1, 0, 0, 0});
+
+        const auto* designated =
+            global_named(*generated.module, "designated");
+        REQUIRE(designated != nullptr);
+        CHECK(global_image(*designated) ==
+              std::vector<std::uint8_t>{1, 0, 0, 1, 0});
+
+        const auto* pair = global_named(*generated.module, "pair");
+        REQUIRE(pair != nullptr);
+        CHECK(global_image(*pair) == std::vector<std::uint8_t>{0, 1, 0x3C});
+
+        const auto* mixed = global_named(*generated.module, "mixed");
+        REQUIRE(mixed != nullptr);
+        CHECK(global_image(*mixed) ==
+              std::vector<std::uint8_t>{1, 0, 0, 0, 0, 0, 0, 0,
+                                        0, 0, 0, 0, 0, 0, 0x12, 0x40,
+                                        0x3C, 0, 0, 0, 0, 0, 0, 0});
+    }
+}
+
+TEST_CASE("A bool scalar from a constant conversion folds to its truth value") {
+    // C11 6.3.1.2: a scalar converted to _Bool is 0 when it equals zero and 1
+    // otherwise. A fractional float is true, not truncated to an integer first;
+    // either sign of zero is false; and a narrowing integer cast happens before
+    // the bool conversion (so (unsigned char)256 is 0).
+    const std::string source =
+        "_Bool g_int = 256;\n"
+        "_Bool g_frac = 0.5;\n"
+        "_Bool g_negative_frac = -0.5;\n"
+        "_Bool g_float_zero = 0.0;\n"
+        "_Bool g_negative_zero = -0.0;\n"
+        "_Bool g_cast = (_Bool)0.5;\n"
+        "_Bool g_from_int_cast = (int)256;\n"
+        "_Bool g_from_narrow = (unsigned char)256;\n";
+    const std::pair<const char*, std::int64_t> expected[] = {
+        {"g_int", 1},          {"g_frac", 1},
+        {"g_negative_frac", 1}, {"g_float_zero", 0},
+        {"g_negative_zero", 0}, {"g_cast", 1},
+        {"g_from_int_cast", 1}, {"g_from_narrow", 0},
+    };
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        for (const auto& [name, value] : expected) {
+            const auto* global = global_named(*generated.module, name);
+            REQUIRE(global != nullptr);
+            const auto* constant =
+                dynamic_cast<const krc::ir::ConstantInt*>(global->initializer);
+            REQUIRE_MESSAGE(constant != nullptr, name);
+            CHECK(constant->type != nullptr);
+            CHECK(constant->type->bits == 1);
+            CHECK(constant->value == value);
+        }
+
+        // Every scalar is data; no run-time initializer is generated.
+        std::ostringstream out;
+        krc::ir::print_module(*generated.module, out);
+        CHECK(out.str().find("define internal void @__krc_init_globals") ==
+              std::string::npos);
+    }
+}
+
+TEST_CASE("A block-scope static bool aggregate is a data image") {
+    // The block-scope form takes the same byte-image path as the file-scope
+    // one, so no __static_guard_ and no guarded run-time store are emitted for
+    // a constant bool array, record, or scalar from a fractional float.
+    const std::string source =
+        "struct Pair { _Bool first; _Bool second; unsigned char tail; };\n"
+        "int f(void) {\n"
+        "    static _Bool flags[3] = { 256, 0, -1 };\n"
+        "    static struct Pair pair = { 1, 0, 0xA5 };\n"
+        "    static _Bool frac = 0.5;\n"
+        "    return (int)flags[0] + (int)pair.first + (int)frac;\n"
+        "}\n"
+        "int main(void) { return f(); }\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        const auto* flags = global_named(*generated.module, "__static_0_flags");
+        REQUIRE(flags != nullptr);
+        CHECK(global_image(*flags) == std::vector<std::uint8_t>{1, 0, 1});
+
+        const auto* pair = global_named(*generated.module, "__static_1_pair");
+        REQUIRE(pair != nullptr);
+        CHECK(global_image(*pair) ==
+              std::vector<std::uint8_t>{1, 0, 0xA5});
+
+        const auto* frac = global_named(*generated.module, "__static_2_frac");
+        REQUIRE(frac != nullptr);
+        const auto* constant =
+            dynamic_cast<const krc::ir::ConstantInt*>(frac->initializer);
+        REQUIRE(constant != nullptr);
+        CHECK(constant->type != nullptr);
+        CHECK(constant->type->bits == 1);
+        CHECK(constant->value == 1);
+
+        for (const auto& global : generated.module->globals()) {
+            CHECK(global->name.find("__static_guard_") == std::string::npos);
+        }
+    }
 }
 
 TEST_CASE("A file-scope direct-initialisation calls the matching constructor") {

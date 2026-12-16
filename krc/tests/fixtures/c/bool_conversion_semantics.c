@@ -58,6 +58,12 @@ enum { BoolTrue = (_Bool)256, BoolFalse = (_Bool)0 };
 _Static_assert(BoolTrue == 1 && BoolFalse == 0, "bool casts in enum constants");
 char sized[(_Bool)256];
 _Static_assert(sizeof(sized) == 1, "bool cast as array bound");
+/* Floating constants cast to _Bool fold in an integer constant expression,
+ * not only in executable code and global initialisers. */
+_Static_assert((_Bool)0.0 == 0, "bool cast of a zero float constant");
+_Static_assert((_Bool)-0.0 == 0, "bool cast of a negative-zero constant");
+_Static_assert((_Bool)1.5 == 1, "bool cast of a nonzero float constant");
+_Static_assert((_Bool)(0.0 + 1.0) == 1, "bool cast of a float expression");
 
 static _Bool global_cast = (_Bool)256;
 static _Bool global_implicit = 256;

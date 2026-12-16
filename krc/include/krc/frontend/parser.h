@@ -79,6 +79,19 @@ private:
     [[nodiscard]] bool paren_is_initializer(const AstNode& specifiers,
                                             std::size_t offset) const;
     [[nodiscard]] bool is_typedef_name(std::string_view name) const;
+    // Whether the token at `offset` starts a scalar type name that can head a
+    // C++ functional cast: a single-token simple-type-specifier keyword, or a
+    // typedef name whose declaration was syntactically a scalar typedef.
+    [[nodiscard]] bool is_scalar_type_name_at(std::size_t offset) const;
+    // Whether the `(` at `offset` opens a pointer/pointer-to-function/array
+    // declarator (`(*)(int)`, `(*)[4]`) rather than a functional-cast operand
+    // (`int(*p)`). Used to tell a C-style cast from a parenthesised functional
+    // cast.
+    [[nodiscard]] bool starts_pointer_declarator(std::size_t offset) const;
+    // Whether a declaration's specifiers name a scalar type by syntax (builtin
+    // arithmetic keywords or a previously recorded scalar typedef), with no
+    // struct/union/enum specifier and no pointer/array/function declarator.
+    [[nodiscard]] bool specifiers_are_scalar_type(const AstNode& specifiers) const;
     [[nodiscard]] bool is_assignment_operator(std::string_view spelling) const;
     [[nodiscard]] int precedence(std::string_view spelling) const;
 
@@ -97,6 +110,7 @@ private:
     const SourceManager& sources_;
     std::size_t position_ = 0;
     std::unordered_set<std::string> typedef_names_;
+    std::unordered_set<std::string> scalar_typedef_names_;
     std::unordered_set<std::string> class_names_;
     std::string current_class_name_;
     bool specifiers_have_typedef_ = false;

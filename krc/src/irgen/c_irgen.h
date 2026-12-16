@@ -151,8 +151,14 @@ private:
     // Whether a value of `type` has a floating-point scalar anywhere in it: the
     // scalar itself, an array element, or a record member. Such a constant
     // initializer is emitted as a target-width byte image rather than being
-    // zero-filled and written by a run-time store (ADR 0072).
+    // zero-filled and written by a run-time store (ADR 0072). A union's IR type
+    // is a byte-coverage field, so its members are read from the record mapping
+    // rather than from the IR fields.
     [[nodiscard]] bool type_holds_float(ir::TypePtr type) const;
+    // The same question for a _Bool scalar, including a union member. i1 is a
+    // one-byte storage type, so a constant bool aggregate is an ordinary byte
+    // image (ADR 0082).
+    [[nodiscard]] bool type_holds_bool(ir::TypePtr type) const;
     // Evaluates a compile-time floating-point expression: a floating literal
     // (with its `f`/`l` suffix), an integer or character constant converted to
     // the floating type, a unary `+`/`-`, or a cast of one of those. Null when
@@ -161,18 +167,24 @@ private:
     [[nodiscard]] std::optional<double> evaluate_float_constant(
         const frontend::AstNode& expression);
     // Folds a scalar constant initialiser into an integer-typed object with C's
-    // conversion rules: a floating value truncates toward zero (C11 6.3.1.4) and
-    // an integer value is reduced to the target width in the target's signedness
-    // (C11 6.3.1.3). Answers false when the initializer is not an arithmetic
-    // constant, which leaves the existing run-time store in place.
+    // conversion rules: a value converted to _Bool is its truth (zero and either
+    // sign of zero are false, every other value including NaN is true; C11
+    // 6.3.1.2), a floating value for any other integer type truncates toward
+    // zero (C11 6.3.1.4), and an integer value is reduced to the target width in
+    // the target's signedness (C11 6.3.1.3). Answers false when the initializer
+    // is not an arithmetic constant, which leaves the existing run-time store in
+    // place.
     [[nodiscard]] bool fold_scalar_to_integer(const frontend::AstNode& expression,
                                               ir::TypePtr type,
                                               std::int64_t& value);
     // Writes `initializer` into `bytes` as the data-section image of `type` at
-    // `offset`. Answers false when any part of the initializer is not a
-    // compile-time constant, or when the shape is one the image builder does not
-    // cover (a record with a base subobject or a member default initializer), so
-    // the caller keeps the existing run-time store.
+    // `offset`; a _Bool field or element takes one byte and its truth value
+    // (ADR 0082), and an integer field or element follows C's conversion rules
+    // as in fold_scalar_to_integer. Answers false when any part of the
+    // initializer is not a compile-time constant, or when the shape is one the
+    // image builder does not cover (a record with a base subobject or a member
+    // default initializer, or a type that names a pointer), so the caller keeps
+    // the existing run-time store.
     [[nodiscard]] bool fold_constant_initializer(
         const frontend::AstNode& initializer, ir::TypePtr type,
         std::uint64_t offset, std::vector<std::uint8_t>& bytes);
@@ -671,6 +683,25 @@ private:
     // zero, the null pointer and either sign of zero are false; every other
     // value, including NaN, is true. Constant operands fold to an i1 literal.
     [[nodiscard]] ir::Value* convert_to_bool(ir::Value* value, ir::TypePtr from);
+    // C 6.3.1.1 and C++ [conv.prom]: a bit-field promotes by its width as well
+    // as its declared type. A signed field up to int width and an unsigned field
+    // narrower than int promote to int; an unsigned field exactly int-wide
+    // promotes to unsigned int; a wider field keeps its declared type.
+    [[nodiscard]] ir::TypePtr bitfield_promoted_type(ir::TypePtr type,
+                                                     std::uint32_t width) const;
+    // Reads a bit-field from its storage unit and sign-extends a signed field
+    // to the declared type.
+    [[nodiscard]] ir::Value* read_bitfield(const Expression& address);
+    // Writes a value already converted to the field's declared type into its
+    // storage unit and returns the value the field actually holds afterwards.
+    [[nodiscard]] ir::Value* write_bitfield(const Expression& address,
+                                            ir::Value* value);
+    // Sign-extends a `width`-bit value of `type` to the full declared type.
+    // Narrow declared types sign-extend through int so the arithmetic shift
+    // does not depend on sub-word shift lowering.
+    [[nodiscard]] ir::Value* sign_extend_bitfield_value(ir::Value* value,
+                                                        ir::TypePtr type,
+                                                        std::uint32_t width);
     [[nodiscard]] ir::Value* constant_int(ir::TypePtr type, std::int64_t value);
     [[nodiscard]] ir::TypePtr type_for_integer_literal(std::string_view text,
                                                        std::int64_t value);

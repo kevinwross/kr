@@ -290,23 +290,38 @@ PassChange copy_propagation(Module& module) {
         if (!function || function->declaration) {
             continue;
         }
+        // Replacements are collected across the whole function. CSE itself is
+        // still local to a block, but a duplicate may be used by another block
+        // (after a load was forwarded to it), so every use must be rewritten
+        // before the duplicate is erased; removing it with only the defining
+        // block's operands updated left a dangling operand elsewhere.
+        std::map<const Value*, const Value*> replaced;
+        const auto resolve = [&replaced](const Value* value) {
+            for (std::size_t guard = 0;
+                 value != nullptr && guard <= replaced.size(); ++guard) {
+                const auto found = replaced.find(value);
+                if (found == replaced.end()) {
+                    break;
+                }
+                value = found->second;
+            }
+            return value;
+        };
         for (const auto& block : function->blocks) {
             if (!block) {
                 continue;
             }
-            // One table per block: this is local CSE, so a value is available
-            // only below its definition in the same block and no dominance
-            // reasoning across edges is needed.
+            // One table per block: a value is available only below its
+            // definition in the same block, so no dominance reasoning across
+            // edges is needed for the choice of duplicate.
             std::map<ExpressionKey, const Value*> available;
-            std::map<const Value*, const Value*> replaced;
             for (const auto& instruction : block->instructions) {
                 if (!instruction) {
                     continue;
                 }
                 for (auto*& operand : instruction->operands) {
-                    const auto found = replaced.find(operand);
-                    if (found != replaced.end()) {
-                        operand = const_cast<Value*>(found->second);
+                    if (operand != nullptr) {
+                        operand = const_cast<Value*>(resolve(operand));
                     }
                 }
                 if (!is_shareable(*instruction)) {
@@ -327,10 +342,38 @@ PassChange copy_propagation(Module& module) {
                 }
                 replaced[instruction.get()] = existing->second;
             }
-            if (replaced.empty()) {
+        }
+        if (replaced.empty()) {
+            continue;
+        }
+        change.instructions_removed += replaced.size();
+        // Rewrite every use in the function before anything is erased. This is
+        // a second pass because blocks need not be visited in dominance order,
+        // and it covers phi incoming values as well as ordinary operands.
+        for (const auto& block : function->blocks) {
+            if (!block) {
                 continue;
             }
-            change.instructions_removed += replaced.size();
+            for (const auto& instruction : block->instructions) {
+                if (!instruction) {
+                    continue;
+                }
+                for (auto*& operand : instruction->operands) {
+                    if (operand != nullptr) {
+                        operand = const_cast<Value*>(resolve(operand));
+                    }
+                }
+                for (auto& incoming : instruction->incoming) {
+                    if (incoming.first != nullptr) {
+                        incoming.first = const_cast<Value*>(resolve(incoming.first));
+                    }
+                }
+            }
+        }
+        for (const auto& block : function->blocks) {
+            if (!block) {
+                continue;
+            }
             const auto dead = std::remove_if(
                 block->instructions.begin(), block->instructions.end(),
                 [&](const std::unique_ptr<Instruction>& instruction) {

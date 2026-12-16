@@ -62,29 +62,83 @@ bool is_integer_type_kind(frontend::TypeKind kind) {
     return false;
 }
 
-// True when an object of this type stores a _Bool somewhere. The IR's byte
-// image convention still sizes i1 as zero bytes (the backends size a bool as
-// one), so a constant data-array image for an object containing a bool would
-// not pass the verifier. Such objects keep the run-time initialisation path,
-// where the conversion to _Bool runs through the comparison lowering.
-bool type_holds_bool(const ir::TypePtr& type) {
+// A union's IR type is one byte-coverage field, so its member types are only in
+// the frontend record. These ask the source type whether an object can hold a
+// bool or floating scalar anywhere inside it; a pointer member does not recurse
+// into the pointee, so a recursive record terminates.
+bool frontend_type_holds_bool(const frontend::TypePtr& type) {
     if (!type) {
         return false;
     }
     switch (type->kind) {
-    case ir::TypeKind::Integer:
-        return type->bits == 1;
-    case ir::TypeKind::Array:
-        return type_holds_bool(type->element);
-    case ir::TypeKind::Struct:
-    case ir::TypeKind::Union: {
-        for (const auto& field : type->fields) {
-            if (type_holds_bool(field)) {
+    case frontend::TypeKind::Bool:
+        return true;
+    case frontend::TypeKind::Array:
+        return frontend_type_holds_bool(type->element);
+    case frontend::TypeKind::Record: {
+        if (!type->record) {
+            return false;
+        }
+        for (const auto& member : type->record->members) {
+            if (frontend_type_holds_bool(member.type)) {
                 return true;
             }
         }
         return false;
     }
+    default:
+        return false;
+    }
+}
+
+bool frontend_type_holds_float(const frontend::TypePtr& type) {
+    if (!type) {
+        return false;
+    }
+    switch (type->kind) {
+    case frontend::TypeKind::Float:
+    case frontend::TypeKind::Double:
+    case frontend::TypeKind::LongDouble:
+        return true;
+    case frontend::TypeKind::Array:
+        return frontend_type_holds_float(type->element);
+    case frontend::TypeKind::Record: {
+        if (!type->record) {
+            return false;
+        }
+        for (const auto& member : type->record->members) {
+            if (frontend_type_holds_float(member.type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
+// True when an object of this type names a pointer anywhere in it. A byte
+// image carries no relocation, so the verifier rejects a data-array image whose
+// type holds a pointer; such an object keeps the run-time initialisation path
+// (or the address-array form, where the caller emits relocated words).
+bool type_contains_pointer(const ir::TypePtr& type) {
+    if (!type) {
+        return false;
+    }
+    switch (type->kind) {
+    case ir::TypeKind::Pointer:
+        return true;
+    case ir::TypeKind::Array:
+        return type_contains_pointer(type->element);
+    case ir::TypeKind::Struct:
+    case ir::TypeKind::Union:
+        for (const auto& field : type->fields) {
+            if (type_contains_pointer(field)) {
+                return true;
+            }
+        }
+        return false;
     default:
         return false;
     }
@@ -868,9 +922,9 @@ void CIRGen::emit_statement(const frontend::AstNode& statement) {
         }
         if (std::find(statement.labels.begin(), statement.labels.end(), "constexpr") !=
             statement.labels.end()) {
-            long long condition = 0;
-            if (sema_.evaluate_constant_expression(*statement.children[0], condition)) {
-                const auto branch = condition != 0 ? 1u : 2u;
+            bool condition = false;
+            if (sema_.evaluate_constant_condition(*statement.children[0], condition)) {
+                const auto branch = condition ? 1u : 2u;
                 auto* end_block = current_function_->add_block("if.constexpr.end");
                 if (branch < statement.children.size() && statement.children[branch]) {
                     emit_statement(*statement.children[branch]);
@@ -2440,15 +2494,21 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             auto* global = module_->add_global(
                 "__static_" + std::to_string(id) + "_" + name, type, false, 0);
             bool initialized_at_runtime = false;
-            // A block-scope static whose type holds a floating-point scalar takes
-            // the same byte-image path as a file-scope one (ADR 0072): the object
-            // carries the target-width IEEE bit pattern and no guard or run-time
-            // store is needed. An initializer with a non-constant part falls
-            // through to the guarded store below, which also covers a floating
-            // static whose initializer is not a constant at all.
+            // A block-scope static whose type holds a floating-point scalar or a
+            // _Bool aggregate takes the same byte-image path as a file-scope one
+            // (ADR 0072, ADR 0082): the object carries the target-width IEEE bit
+            // pattern and its one-byte bool values with no guard or run-time
+            // store. A scalar bool keeps the scalar constant form the file-scope
+            // path uses. A type that names a pointer is excluded because a byte
+            // image carries no relocation. An initializer with a non-constant
+            // part falls through to the guarded store below, which also covers a
+            // floating or bool static whose initializer is not a constant at all.
+            const bool bool_aggregate =
+                type_holds_bool(type) && type->kind != ir::TypeKind::Integer;
             bool initialized_by_data = false;
             if (init->children.size() > 1 && init->children[1] &&
-                type_holds_float(type) && !type_holds_bool(type)) {
+                (type_holds_float(type) || bool_aggregate) &&
+                !type_contains_pointer(type)) {
                 std::vector<std::uint8_t> image(ir_size_of(type), 0);
                 if (fold_constant_initializer(*init->children[1], type, 0,
                                               image)) {
@@ -2498,17 +2558,31 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             }
             if (!initialized_by_data && init->children.size() > 1 &&
                 init->children[1]) {
-                long long constant = 0;
-                if ((ir::is_integer(type) || ir::is_pointer(type)) &&
-                    sema_.evaluate_constant_expression(*init->children[1],
-                                                       constant)) {
-                    if (type->bits == 1) {
-                        constant = constant != 0 ? 1 : 0;
+                bool scalar_initialized = false;
+                if (ir::is_integer(type)) {
+                    // An integer-typed static scalar takes its data value from the
+                    // same C conversion the file-scope path uses, so a _Bool from
+                    // a constant float or cast needs no guard and no run-time
+                    // store either.
+                    std::int64_t value = 0;
+                    if (fold_scalar_to_integer(*init->children[1], type,
+                                               value)) {
+                        global->initializer =
+                            module_->constant_int(type, value);
+                        scalar_initialized = true;
                     }
-                    global->initializer =
-                        module_->constant_int(type, constant);
-                } else if (ir::is_integer(type) || ir::is_pointer(type) ||
-                           ir::is_float(type)) {
+                } else if (ir::is_pointer(type)) {
+                    long long constant = 0;
+                    if (sema_.evaluate_constant_expression(*init->children[1],
+                                                           constant)) {
+                        global->initializer =
+                            module_->constant_int(type, constant);
+                        scalar_initialized = true;
+                    }
+                }
+                if (!scalar_initialized &&
+                    (ir::is_integer(type) || ir::is_pointer(type) ||
+                     ir::is_float(type))) {
                     initialized_at_runtime = true;
                     auto* guard = module_->add_global(
                         "__static_guard_" + std::to_string(id), module_->types().int_type(8),
@@ -3486,11 +3560,23 @@ bool CIRGen::type_holds_float(ir::TypePtr type) const {
     case ir::TypeKind::Array:
         return type_holds_float(type->element);
     case ir::TypeKind::Struct:
-    case ir::TypeKind::Union:
-        return std::any_of(type->fields.begin(), type->fields.end(),
-                           [this](const ir::TypePtr& field) {
-                               return type_holds_float(field);
+    case ir::TypeKind::Union: {
+        for (const auto& field : type->fields) {
+            if (type_holds_float(field)) {
+                return true;
+            }
+        }
+        // A C union's members are not IR fields; ask the record mapping.
+        const auto record = ir_records_.find(type);
+        if (record == ir_records_.end() || !record->second) {
+            return false;
+        }
+        return std::any_of(record->second->members.begin(),
+                           record->second->members.end(),
+                           [](const frontend::RecordMember& member) {
+                               return frontend_type_holds_float(member.type);
                            });
+    }
     case ir::TypeKind::Integer:
     case ir::TypeKind::Pointer:
     case ir::TypeKind::Void:
@@ -3498,6 +3584,38 @@ bool CIRGen::type_holds_float(ir::TypePtr type) const {
         return false;
     }
     return false;
+}
+
+bool CIRGen::type_holds_bool(ir::TypePtr type) const {
+    if (!type) {
+        return false;
+    }
+    switch (type->kind) {
+    case ir::TypeKind::Integer:
+        return type->bits == 1;
+    case ir::TypeKind::Array:
+        return type_holds_bool(type->element);
+    case ir::TypeKind::Struct:
+    case ir::TypeKind::Union: {
+        for (const auto& field : type->fields) {
+            if (type_holds_bool(field)) {
+                return true;
+            }
+        }
+        // A C union's members are not IR fields; ask the record mapping.
+        const auto record = ir_records_.find(type);
+        if (record == ir_records_.end() || !record->second) {
+            return false;
+        }
+        return std::any_of(record->second->members.begin(),
+                           record->second->members.end(),
+                           [](const frontend::RecordMember& member) {
+                               return frontend_type_holds_bool(member.type);
+                           });
+    }
+    default:
+        return false;
+    }
 }
 
 std::optional<double> CIRGen::evaluate_float_constant(
@@ -3596,6 +3714,14 @@ bool CIRGen::fold_scalar_to_integer(const frontend::AstNode& expression,
         folded = static_cast<std::int64_t>(sema_folded);
         constant = true;
     } else if (const auto floating = evaluate_float_constant(expression)) {
+        // C11 6.3.1.2: every scalar converted to _Bool compares against zero,
+        // so a fractional value in (-1, 1) is true, not a truncation to zero,
+        // and NaN is true. This must run before the truncation below, which is
+        // the rule for the other integer types.
+        if (type->bits == 1) {
+            value = *floating != 0.0 ? 1 : 0;
+            return true;
+        }
         // C11 6.3.1.4: a finite value in the integer type's range converts by
         // truncating toward zero; a value outside it has undefined behaviour, so
         // the fold declines rather than inventing a number.
@@ -3644,12 +3770,23 @@ void write_image_bytes(std::vector<std::uint8_t>& bytes, std::uint64_t offset,
     }
 }
 
+// A bit-field shares its storage unit with its neighbours and is addressed
+// through Sema's bit offsets, not through the IR field layout. The byte image
+// writes whole fields, so a record with a bit-field keeps the run-time
+// initializer that packs the bits.
+bool record_has_bit_field(const frontend::RecordInfo& record) {
+    return std::any_of(record.members.begin(), record.members.end(),
+                       [](const frontend::RecordMember& member) {
+                           return member.bit_field;
+                       });
+}
+
 }  // namespace
 
 bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
                                        ir::TypePtr type, std::uint64_t offset,
                                        std::vector<std::uint8_t>& bytes) {
-    if (!type || type_holds_bool(type)) {
+    if (!type) {
         return false;
     }
     const frontend::AstNode* node = &initializer;
@@ -3659,6 +3796,16 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
     }
     const bool little_endian =
         profile_.endianness == target::Endianness::Little;
+    // A class with a user-declared constructor is not a plain aggregate: the
+    // initializer may select the constructor, whose side effects or member
+    // initialization a byte image cannot reproduce. Such a record keeps the
+    // constructor/initializer path; only a plain aggregate is folded to data.
+    const auto record_has_constructor =
+        [this](const frontend::RecordInfo& record) {
+            const auto found = class_constructors_.find(record.tag);
+            return found != class_constructors_.end() &&
+                   !found->second.empty();
+        };
     switch (type->kind) {
     case ir::TypeKind::Float: {
         const auto value = evaluate_float_constant(*node);
@@ -3682,15 +3829,17 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
         return false;
     }
     case ir::TypeKind::Integer: {
-        long long value = 0;
-        if (!sema_.evaluate_constant_expression(*node, value)) {
-            return false;
-        }
-        if (type->bits == 0 || type->bits % 8 != 0) {
+        // The same conversion rules as a scalar initializer: a _Bool takes the
+        // truth of its initializer, and the other integer widths take the
+        // initializer's low bits (or truncate a floating constant toward zero).
+        std::int64_t value = 0;
+        if (type->bits == 0 ||
+            !fold_scalar_to_integer(*node, type, value)) {
             return false;
         }
         write_image_bytes(bytes, offset, static_cast<std::uint64_t>(value),
-                         type->bits / 8, little_endian);
+                         static_cast<std::uint32_t>(ir_size_of(type)),
+                         little_endian);
         return true;
     }
     case ir::TypeKind::Pointer: {
@@ -3757,7 +3906,8 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             return false;
         }
         const frontend::RecordInfo& record = *found->second;
-        if (record.members.size() != type->fields.size()) {
+        if (record.members.size() != type->fields.size() ||
+            record_has_bit_field(record) || record_has_constructor(record)) {
             return false;
         }
         // A union initialises one member, and every member starts at the union's
@@ -3803,6 +3953,9 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             return false;
         }
         const frontend::RecordInfo& record = *found->second;
+        if (record_has_bit_field(record) || record_has_constructor(record)) {
+            return false;
+        }
         if (record.is_union) {
             // A union image initialises one member at offset 0; the rest of
             // the image stays zero. The IR type carries the bytes in one
@@ -3917,16 +4070,15 @@ bool CIRGen::emit_constant_global_initializer(const frontend::AstNode& initializ
     if (!global || !global->element_type) {
         return false;
     }
-    // An object containing _Bool takes the run-time initialisation path; the
-    // IR byte image cannot size i1 storage yet (see type_holds_bool).
-    if (type_holds_bool(global->element_type)) {
-        return false;
-    }
-    // A global whose type holds a floating-point scalar is emitted as the byte
-    // image of that type, so the object carries the target-width IEEE bit
-    // pattern instead of a zero fill and a run-time store (ADR 0072). An
-    // initializer with a non-constant part answers false and keeps the store.
-    if (type_holds_float(global->element_type)) {
+    // A global whose type holds a floating-point scalar or a _Bool is emitted as
+    // the byte image of that type: a bool occupies one byte in IR (ADR 0082), so
+    // a bool aggregate is an ordinary byte image and its elements are written
+    // with C's truth conversion. A type that names a pointer keeps the run-time
+    // path, because a byte image carries no relocation. An initializer with a
+    // non-constant part answers false and keeps the store.
+    if ((type_holds_float(global->element_type) ||
+         type_holds_bool(global->element_type)) &&
+        !type_contains_pointer(global->element_type)) {
         std::vector<std::uint8_t> image(ir_size_of(global->element_type), 0);
         if (!fold_constant_initializer(initializer, global->element_type, 0,
                                        image)) {
