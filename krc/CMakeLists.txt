@@ -252,11 +252,17 @@ if(KRC_BUILD_TOOLS)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/runtime/memory.inc"
                 "${KRC_STAGE_SYSROOT}/common/runtime/memory.inc"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/runtime/heap.inc"
+                "${KRC_STAGE_SYSROOT}/common/runtime/heap.inc"
         COMMAND ${CMAKE_COMMAND} -E make_directory
                 "${KRC_STAGE_SYSROOT}/kr232/common/runtime"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/runtime/memory.inc"
                 "${KRC_STAGE_SYSROOT}/kr232/common/runtime/memory.inc"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/targets/common/runtime/heap.inc"
+                "${KRC_STAGE_SYSROOT}/kr232/common/runtime/heap.inc"
         COMMAND $<TARGET_FILE:krc_gen_sysroot_bits> --out "${KRC_STAGE_SYSROOT}"
         COMMENT "Staging target sysroot headers and generated bits"
         VERBATIM)

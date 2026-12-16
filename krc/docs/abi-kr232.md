@@ -375,6 +375,18 @@ caller-saved like R2–R7.
   ABI helpers, so a program that allocates, registers an `atexit` function, or
   calls `dynamic_cast` links against it. The minimal `libc.c` provides none of
   these; a program that needs them links the full runtime.
+- `libc_full.c`'s `malloc`/`calloc`/`realloc`/`free` are the shared family heap
+  (`targets/common/runtime/heap.inc`) over `__heap_start`..`__heap_end`: for a
+  kernel image, the loaded image end (aligned to 4 bytes by the linker; the
+  allocator aligns its first block to 8) up to `0x08000000`, the top of kernel RAM
+  from which the kernel stack grows down. Blocks carry an eight-byte
+  `{size, next}` header with 8-byte-aligned requests; the free list is
+  address-ordered and single-linked, `malloc` is first-fit with splitting,
+  `free` coalesces both sides and returns a top-reaching block to the bump
+  cursor, and `free` is O(n). The heap is not compacted and has no guard band
+  against the stack. `<stdlib.h>` declares `struct heap_info` and
+  `int _heapwalk(struct heap_info *)`, whose free-list fields count list blocks
+  only and whose `top_bytes` is the unallocated top region.
 - `SYS` is a one-byte hypercall, not an architectural trap: the call number is in
   R7, arguments in R2–R5, the result in R2, and R7 is not preserved. The calls
   are `exit`, `write`, `read`, `time` and `debug_write` (SYS 0–4, ISA §13), the

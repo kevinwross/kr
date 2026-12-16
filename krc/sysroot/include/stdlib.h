@@ -90,8 +90,32 @@ void srand(unsigned int seed);
 int rand(void);
 int sys_random(void);
 
-#ifdef __kr32__
-int _heapwalk(void);
-#endif
+/* krc extension: a snapshot of the runtime heap for diagnostics. `heap_start` and
+ * `heap_limit` are the linker's `__heap_start`/`__heap_end` bounds; `total_bytes`
+ * is their difference (0 when an overfull image put the limit below the start).
+ * `top_bytes` is the unallocated region from the bump cursor to `heap_limit` (the
+ * bytes a future fresh block carves from; it has no header and is not on the free
+ * list, so it is counted separately). The first block is aligned up to the
+ * target's request alignment (2 on KR216, 8 on KR32/KR232); KR232's linker aligns
+ * `__heap_start` to 4, so up to four bytes after `heap_start` are padding and the
+ * empty-heap `top_bytes` can be up to four less than `total_bytes`.
+ * `free_blocks`, `free_bytes`, `smallest_free`, `largest_free` and
+ * `average_free` describe the address-ordered
+ * free list only: the sum of free payload sizes, the payload-size extremes and
+ * their integer mean, all 0 when the list is empty. `_heapwalk` walks the free
+ * list without validating it and returns 0, or -1 for a null pointer. */
+struct heap_info {
+    unsigned int heap_start;
+    unsigned int heap_limit;
+    unsigned int total_bytes;
+    unsigned int top_bytes;
+    unsigned int free_blocks;
+    unsigned int free_bytes;
+    unsigned int smallest_free;
+    unsigned int largest_free;
+    unsigned int average_free;
+};
+
+int _heapwalk(struct heap_info *info);
 
 #endif

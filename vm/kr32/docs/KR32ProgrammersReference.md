@@ -604,6 +604,51 @@ seconds-sleep are not provided. See [host.md](host.md) and
 [display-abi.md](display-abi.md); [KrcKrldUserGuide.md](../../../krc/docs/KrcKrldUserGuide.md)
 covers the sysroot and runtime layout.
 
+### 4.3 The C heap and `_heapwalk`
+
+`malloc`, `calloc`, `realloc` and `free` are the shared family heap
+(`krc/targets/common/runtime/heap.inc`, also used by KR216 and KR232). The heap
+is the region from `__heap_start` (the end of the loaded image, 8-byte aligned by
+the linker) to `__heap_end` (`0x0800_0000`, the stack limit); see §8.2 for the
+layout. Every block, allocated or free, starts with an eight-byte
+`{size, next}` header (a 32-bit payload size and a 32-bit next pointer); requests
+round up to 8 bytes, so returned pointers are 8-byte aligned. The free list is a
+single linked list kept in address order. `malloc` is first-fit: it splits a free
+block when the remainder can hold another header plus one aligned payload, with
+the remainder becoming a free block at the split address, and otherwise uses the
+whole block; when no free block fits it carves a fresh block from the bump
+cursor. `free(NULL)` is a no-op; `free` inserts the block in address order,
+merges it with a physically adjacent free predecessor and successor, and returns
+a merged block that reaches the bump cursor to the top of the heap. There is no
+previous pointer, footer or boundary tag: `free` is O(n) in the number of free
+blocks, and the heap is not compacted, so external fragmentation can still refuse
+a request that would fit after moving live blocks. The base is not a fixed
+address: an image whose `.text` grows above `0x0010_0000` moves `__heap_start`
+with it and allocations cannot land on the program.
+
+Overflow guards stay in the target's word: on KR32 `malloc` refuses a request
+above `0xFFFF_FFF8` whose rounding would wrap, and any request that does not fit
+before `__heap_end` returns null; `calloc` refuses a `count * size` product that
+does not fit 32 bits. `calloc` clears blocks above 32 bytes through the family
+`memset` hypercall (`SYS 61`) and uses the byte loop at or below it. `realloc`
+allocates a replacement, copies the smaller of the old recorded size and the new
+request, frees the old block, and returns null without freeing the original when
+the replacement cannot be obtained; `realloc(pointer, 0)` allocates a zero-size
+block, copies nothing, frees the old block and returns the new non-null pointer.
+
+`<stdlib.h>` declares `struct heap_info` and `int _heapwalk(struct heap_info *)`
+on all three targets. `_heapwalk` returns 0, or -1 for a null pointer, and fills:
+`heap_start` and `heap_limit` from `__heap_start`/`__heap_end`; `total_bytes`,
+their difference (0 if an overfull image put the limit below the start);
+`top_bytes`, the unallocated region from the bump cursor (or the start before the
+first allocation) to `heap_limit`; and the free-list fields `free_blocks`,
+`free_bytes` (the sum of free payload sizes), `smallest_free`, `largest_free` and
+`average_free` (the integer mean). The free-list fields describe the list only:
+a block that coalesces into the bump cursor leaves the list and appears in
+`top_bytes` instead, so freeing every allocation reports an empty list and the
+whole top region unallocated. All free fields are 0 when the list is empty.
+`_heapwalk` walks the list without validating it.
+
 ## 5. Architecture
 
 ### 5.1 Machine state
@@ -895,15 +940,18 @@ With the default link base and a C or C++ program:
 | `__stack_limit` | `0x0800_0000`; `crt0.s` installs it in `TSP` |
 
 `__heap_end` is `__stack_top - 64 KiB`, so the 64 KiB from `__stack_limit` to
-`__stack_top` is the stack reservation. The C runtime allocates between
-`__heap_start` and `__heap_end`. The linker computes `__heap_start` from the
-loaded image end and does not clamp or diagnose it against `__heap_end`: an
-image that grows into the reservation leaves a heap that cannot allocate, so
-keep the image well below the stack. The machine's initial `SP` is the top of
-RAM; `--ram` moves that, while the synthetic symbols stay as above.
+`__stack_top` is the stack reservation. The C runtime's shared family heap
+(§4.3) allocates between `__heap_start` and `__heap_end`; `__heap_start` is
+already 8-byte aligned, and the heap grows up toward the stack while the stack
+grows down from `__stack_top`, with no guard band. The linker computes
+`__heap_start` from the loaded image end and does not clamp or diagnose it
+against `__heap_end`: an image that grows into the reservation leaves a heap
+that cannot allocate, so keep the image well below the stack. The machine's
+initial `SP` is the top of RAM; `--ram` moves that, while the synthetic symbols
+stay as above.
 
 For `examples/hello.c` linked as in §1.4, the map reports
-`__heap_start = 0x0002_0848`, `__heap_end = 0x0800_0000`,
+`__heap_start = 0x0002_0F28`, `__heap_end = 0x0800_0000`,
 `__stack_top = 0x0801_0000`, `__stack_limit = 0x0800_0000`. The value depends on
 the runtime and image contents.
 

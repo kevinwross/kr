@@ -390,6 +390,54 @@ if(TARGET krc)
                     "-DEXPECT_TRANSCRIPT=a=255 b=0 c=1.*promote sc=-1 uc=255 ss=-1 us=65535 bool=1"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        add_test(NAME krc_run_kr232_bool_conversion_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_conversion_semantics.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_bool_conversion_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=boolvals 1 0 1 1 1.*boolpromote 1 1 1 1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_subword_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/subword_compound_semantics.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_subword_compound_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=compound ok"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_bool_conversion_semantics_cpp
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_conversion_semantics.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_bool_conversion_semantics_cpp
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=cppbool 1 0 1 1 1.*cppboolpromote 1 1 1 1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The same full-runtime image with the installed far-call packages, the
         # package set the debugger/project full-runtime fallback links. GC is the
         # default and drops the unreferenced package objects; the explicit
@@ -1868,6 +1916,42 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=a=255 b=0 c=1;promote sc=-1 uc=255 ss=-1 us=65535 bool=1"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_bool_conversion_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_conversion_semantics.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_bool_conversion_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=boolvals 1 0 1 1 1;boolpromote 1 1 1 1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_subword_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/subword_compound_semantics.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_subword_compound_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=compound ok"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_bool_conversion_semantics_cpp
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_conversion_semantics.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_bool_conversion_semantics_cpp
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=cppbool 1 0 1 1 1;cppboolpromote 1 1 1 1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
     # --gc-sections on the KR216 runtime. BuildAndRunKr216 now defaults GC ON;
@@ -2016,13 +2100,15 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
-        # The KR216 heap is the family free-list allocator: a freed block serves
-        # the next request that fits, free(NULL) is harmless, blocks are 2-byte
-        # aligned, calloc clears reused storage and guards the 16-bit product,
+        # The KR216 heap is the shared family heap: a freed block serves the
+        # next request that fits, free(NULL) is harmless, blocks are 2-byte
+        # aligned, calloc zeroes reused storage and guards the 16-bit product,
         # realloc preserves/grows/shrinks and leaves the original intact on
         # failure, exhaustion returns null, and C++ new/delete/vector/string
-        # churn reuses the heap instead of consuming 64 KiB. The map checks also
-        # prove malloc/free are retained while unused calloc/realloc are pruned.
+        # churn reuses the heap instead of consuming 64 KiB. The coalescing,
+        # splitting and `_heapwalk` checks are added by the shared heap rows at
+        # the end of this file. The map checks also prove malloc/free are
+        # retained while unused calloc/realloc are pruned.
         add_test(NAME krc_run_kr216_heap_free_list
             COMMAND ${CMAKE_COMMAND}
                     -DKRC=$<TARGET_FILE:krc>
@@ -3483,6 +3569,36 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/narrow_cast_semantics_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    add_test(NAME krc_link_bool_conversion_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_conversion_semantics.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bool_conversion_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_subword_compound_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/subword_compound_semantics.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/subword_compound_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_bool_conversion_semantics_cpp
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bool_conversion_semantics.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bool_conversion_semantics_cpp_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # P1-0: the rebuilt kr32os kernel walked a table index past its bound at -O1
     # and faulted. This is the smallest program with that shape -- a static array of
     # records, a bound, and a field test that never ends the loop -- run at both
@@ -3574,6 +3690,36 @@ add_test(NAME krc_link_catch_copy_terminate
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_narrow_cast_semantics PROPERTIES
             DEPENDS krc_link_narrow_cast_semantics)
+
+        add_test(NAME krc_run_bool_conversion_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/bool_conversion_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=boolvals 1 0 1 1 1.*boolpromote 1 1 1 1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_bool_conversion_semantics PROPERTIES
+            DEPENDS krc_link_bool_conversion_semantics)
+
+        add_test(NAME krc_run_subword_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/subword_compound_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=compound ok"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_subword_compound_semantics PROPERTIES
+            DEPENDS krc_link_subword_compound_semantics)
+
+        add_test(NAME krc_run_bool_conversion_semantics_cpp
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/bool_conversion_semantics_cpp_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=cppbool 1 0 1 1 1.*cppboolpromote 1 1 1 1"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_bool_conversion_semantics_cpp PROPERTIES
+            DEPENDS krc_link_bool_conversion_semantics_cpp)
 
         # The weak crt0 default and libc's strong `__krc_run_atexit` under GC:
         # the handler runs and calls exit(7). A wrong choice exits 0.
@@ -11185,5 +11331,159 @@ if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
                 -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_members
                 -DEXPECT_EXIT=0
                 -DEXPECT_TRANSCRIPT=List contents: 10 20 30
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+endif()
+
+# ---------------------------------------------------------------------------
+# Shared family heap: KR32, KR216 and KR232 run the same
+# targets/common/runtime/heap.inc over the linker's __heap_start..__heap_end.
+# The fixtures pin the byte-level contracts the three targets share: an 8-byte
+# header (4 on KR216) with 8-byte requests (2 on KR216), split remainders,
+# left/right/both coalescing, top absorption, and `_heapwalk` accounting for
+# the free list and the separate top region. The KR216 rows already in the
+# KR216 block (free list, calloc/realloc, exhaustion, C++, GC pruning) stay as
+# the target's original evidence; these rows add the shared-source coverage on
+# all three machines.
+# ---------------------------------------------------------------------------
+if(KRC_KR32_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR32_VM}"))
+    # family, calloc and exhaustion are the same C fixture on each target.
+    foreach(heap_fixture IN ITEMS family calloc exhaustion)
+        add_test(NAME krc_link_kr32_shared_heap_${heap_fixture}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/heap_${heap_fixture}.c
+                    -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                    -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                    -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_heap_${heap_fixture}_linked.kr32
+                    -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+        add_test(NAME krc_run_kr32_shared_heap_${heap_fixture}
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_heap_${heap_fixture}_linked.kr32
+                    -DEXPECT_EXIT=42
+                    -DMAX_STEPS=40000000
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_kr32_shared_heap_${heap_fixture} PROPERTIES
+            DEPENDS krc_link_kr32_shared_heap_${heap_fixture})
+    endforeach()
+
+    # C++ new/delete, vector and string churn on the shared heap.
+    add_test(NAME krc_link_kr32_shared_heap_cpp
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/heap_cpp.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_heap_cpp_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_run_kr32_shared_heap_cpp
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_heap_cpp_linked.kr32
+                -DEXPECT_EXIT=42
+                -DMAX_STEPS=60000000
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_kr32_shared_heap_cpp PROPERTIES
+        DEPENDS krc_link_kr32_shared_heap_cpp)
+
+    # GC pruning: a program that never allocates keeps no allocator text. The
+    # KR32 backend puts all of libc's data (including the two allocator statics)
+    # in one `.data` section, so this row checks the allocator entry points; the
+    # KR216 and KR232 rows additionally check that heap_next/free_head disappear.
+    add_test(NAME krc_link_kr32_shared_heap_gc_pruned
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DGC_SECTIONS=ON
+                "-DEXPECT_MAP=.text.puts"
+                "-DREJECT_MAP=.text.malloc;.text.free;.text.calloc;.text.realloc"
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/kr32_heap_gc_pruned.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_run_kr32_shared_heap_gc_pruned
+        COMMAND ${CMAKE_COMMAND}
+                -DVM=${KRC_KR32_VM}
+                -DIMAGE=${KRC_TEST_OUTPUT_DIR}/kr32_heap_gc_pruned.kr32
+                -DEXPECT_EXIT=0
+                -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+    set_tests_properties(krc_run_kr32_shared_heap_gc_pruned PROPERTIES
+        DEPENDS krc_link_kr32_shared_heap_gc_pruned)
+endif()
+
+if(KRC_KR216_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR216_VM}"))
+    foreach(heap_fixture IN ITEMS family calloc exhaustion)
+        add_test(NAME krc_run_kr216_shared_heap_${heap_fixture}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/heap_${heap_fixture}.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_shared_heap_${heap_fixture}
+                    -DEXPECT_EXIT=42
+                    -DMAX_STEPS=20000000
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+    endforeach()
+endif()
+
+if(KRC_KR232_VM AND (KRC_VMS_ARE_TARGETS OR EXISTS "${KRC_KR232_VM}"))
+    foreach(heap_fixture IN ITEMS family calloc exhaustion)
+        add_test(NAME krc_run_kr232_shared_heap_${heap_fixture}
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/heap_${heap_fixture}.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_shared_heap_${heap_fixture}
+                    -DEXPECT_EXIT=42
+                    -DMAX_STEPS=40000000
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+    endforeach()
+
+    # C++ churn through libc_full's malloc/free.
+    add_test(NAME krc_run_kr232_shared_heap_cpp
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/heap_cpp.cpp
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                -DFAR_CALLS=ON
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_shared_heap_cpp
+                -DEXPECT_EXIT=42
+                -DMAX_STEPS=80000000
+                -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+    # GC pruning: an image that only prints drops every allocator entry point
+    # and both data symbols; the map proves which side of the switch ran.
+    add_test(NAME krc_run_kr232_shared_heap_gc_pruned
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DVM=${KRC_KR232_VM}
+                -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/puts.c
+                -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                -DFAR_CALLS=ON
+                -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_shared_heap_gc_pruned
+                -DEXPECT_EXIT=0
+                "-DEXPECT_TRANSCRIPT=hello from puts"
+                "-DEXPECT_MAP=.text.puts"
+                "-DREJECT_MAP=malloc;free;calloc;realloc;heap_next;free_head"
+                -DMAX_STEPS=5000000
                 -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 endif()

@@ -3474,24 +3474,41 @@ TEST_CASE("Dead code elimination keeps a volatile access") {
     CHECK(printed.str().find("volatile") != std::string::npos);
 }
 
-TEST_CASE("Constant folding folds truncated true and false constants") {
+TEST_CASE("Bool conversion tests truthiness and keeps constant folding") {
     const auto generated = generate(R"SRC(
 _Bool take(_Bool);
 _Bool yes(void) { return take(1); }
 _Bool no(void) { return take(0); }
+_Bool even(void) { return take(256); }
+_Bool truth(int value) { return value; }
+_Bool folded(void) { return (2 + 3) * 4; }
  )SRC");
     CHECK_FALSE(generated.had_errors);
     REQUIRE(generated.module);
     CHECK(generated.verifier_error.empty());
 
+    std::ostringstream before;
+    krc::ir::print_module(*generated.module, before);
+    const auto text = before.str();
+    // A literal converted to bool is already a boolean constant; the low bit
+    // of the source is not used, so 256 is true and 0 is false.
+    CHECK(text.find("trunc") == std::string::npos);
+    CHECK(text.find("call i1 @take(i1 1)") != std::string::npos);
+    CHECK(text.find("call i1 @take(i1 0)") != std::string::npos);
+    // A runtime integer converts through a comparison against zero.
+    CHECK(text.find("icmp ne i32 %value.load, 0") != std::string::npos);
+
+    // Constant folding still folds the arithmetic that reaches a bool test;
+    // the conversion itself is a comparison, not a truncation.
     const auto change = krc::ir::constant_folding(*generated.module);
     CHECK(change.instructions_folded >= 2);
 
-    std::ostringstream out;
-    krc::ir::print_module(*generated.module, out);
-    const auto text = out.str();
-    CHECK(text.find("trunc i32 1 to i1") == std::string::npos);
-    CHECK(text.find("trunc i32 0 to i1") == std::string::npos);
+    std::ostringstream after;
+    krc::ir::print_module(*generated.module, after);
+    const auto folded = after.str();
+    CHECK(folded.find("trunc") == std::string::npos);
+    CHECK(folded.find("call i1 @take(i1 1)") != std::string::npos);
+    CHECK(folded.find("call i1 @take(i1 0)") != std::string::npos);
 }
 
 TEST_CASE("Constant folding replaces a folded operation with its value") {

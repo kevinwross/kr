@@ -1,8 +1,9 @@
-// The KR216 heap is the family first-fit free list, not a bump cursor:
-// free(NULL) is harmless, fresh blocks are 2-byte aligned, a freed block serves
-// the next request that fits it, a too-small freed block is skipped, and
-// allocate/free churn reuses the same space instead of consuming the 64 KiB
-// address space. Returns 42 when every check holds.
+// The KR216 heap is the shared family heap, not a bump cursor: free(NULL) is
+// harmless, fresh blocks are 2-byte aligned, a freed block serves the next
+// request that fits it, a too-small freed block is skipped, and allocate/free
+// churn reuses the same space instead of consuming the 64 KiB address space.
+// The shared coalescing/splitting checks live in heap_family.c; this row keeps
+// the original reuse and alignment contract. Returns 42 when every check holds.
 #include <stdlib.h>
 
 static int aligned(void *pointer) {
@@ -32,7 +33,7 @@ int main(void) {
         }
     }
 
-    // An exact-size request reuses the freed block (LIFO free list).
+    // An exact-size request reuses the freed block.
     unsigned char *small = (unsigned char *)malloc(8);
     unsigned char *large = (unsigned char *)malloc(24);
     if (small == 0 || large == 0 || small == large) {
@@ -51,7 +52,7 @@ int main(void) {
 
     // First-fit skips a freed block too small for the request; it stays on the
     // list for a later request that does fit, and the larger block is carved
-    // fresh rather than split.
+    // fresh from the cursor.
     free(small_again);
     unsigned char *bigger = (unsigned char *)malloc(16);
     if (bigger == 0 || bigger == small_again) {

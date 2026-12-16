@@ -143,7 +143,10 @@ the loaded image rather than after debug data. That matters on KR16, whose whole
 address space is 64 KiB and whose merged `.debug_info` exceeds it.
 A `.bss` section is NOBITS: the section table carries its size, it has no file
 payload, and the loader zero-fills the range. `__heap_start` is aligned to 8 on
-KR32 and to the 2-byte word on KR16, matching `kr16`'s linker.
+KR32, to 4 on KR232 and to the 2-byte word on KR216. The allocator rounds its
+first block up to its own request alignment (8 on KR32 and KR232, 2 on KR216), so
+on KR232 the up-to-four padding bytes after a 4-byte-aligned `__heap_start` are
+not part of the managed heap.
 
 KR16, KR216, KR232 and KR32 objects can carry named executable sections
 (`.text.<name>`), from the assembler's `.section` directive or the backend's

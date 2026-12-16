@@ -1394,6 +1394,14 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         return {builder_.create_xor(operand.value, minus_one, "not"), operand.type};
     }
     if (expression.text == "!") {
+        if (ir::is_float(operand.type)) {
+            // Logical not is equality with zero; ordered equality is false for
+            // NaN, so `!NaN` is false as C requires.
+            auto* zero = module_->constant_float(operand.type, 0.0);
+            auto* value = builder_.create_fcmp(ir::FCmpPredicate::Oeq, operand.value,
+                                               zero, "not");
+            return {value, value->type};
+        }
         // `!` applies to pointers as well as integers. An integer constant
         // cannot carry a pointer type and the comparison wants matching
         // operands, so a pointer is reduced to an integer first; an integer
@@ -2005,22 +2013,40 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
             }
         }
     }
-    auto* value = promote(right.value, right.type, address.type);
-    if (expression.text != "=") {
-        auto* left = builder_.create_load(address.type, address.value, false, 0, "assign.old");
+    ir::Value* value = nullptr;
+    if (expression.text != "=" && address.type && ir::is_integer(address.type) &&
+        right.value && right.type && ir::is_integer(right.type)) {
+        // C 6.5.16.2: a compound assignment applies the operator to the left
+        // and right operands as if written `E1 = E1 op E2`; integer promotions
+        // and the usual arithmetic conversions therefore happen before the
+        // operation, and the result is converted back to E1's type. Shifts
+        // promote the left operand and use its type for the operation. Without
+        // this a sub-word operation ran in its storage width, so a signed
+        // character shifted or divided as the unsigned word representation.
+        const bool shift = expression.text == "<<=" || expression.text == ">>=";
+        const auto operation_type =
+            shift ? integer_promoted_type(address.type)
+                  : common_integer_type(address.type, right.type);
+        ir::Value* left = builder_.create_load(address.type, address.value, false, 0,
+                                               "assign.old");
+        left = promote(left, address.type, operation_type);
+        auto* operand = promote(right.value, right.type, operation_type);
         ir::Opcode opcode = ir::Opcode::Add;
         if (expression.text == "-=") {
             opcode = ir::Opcode::Sub;
         } else if (expression.text == "*=") {
             opcode = ir::Opcode::Mul;
         } else if (expression.text == "/=") {
-            opcode = ir::Opcode::SDiv;
+            opcode = operation_type->is_signed ? ir::Opcode::SDiv
+                                               : ir::Opcode::UDiv;
         } else if (expression.text == "%=") {
-            opcode = ir::Opcode::SRem;
+            opcode = operation_type->is_signed ? ir::Opcode::SRem
+                                               : ir::Opcode::URem;
         } else if (expression.text == "<<=") {
             opcode = ir::Opcode::Shl;
         } else if (expression.text == ">>=") {
-            opcode = ir::Opcode::AShr;
+            opcode = operation_type->is_signed ? ir::Opcode::AShr
+                                               : ir::Opcode::LShr;
         } else if (expression.text == "&=") {
             opcode = ir::Opcode::And;
         } else if (expression.text == "|=") {
@@ -2028,18 +2054,47 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
         } else if (expression.text == "^=") {
             opcode = ir::Opcode::Xor;
         }
-        if (ir::is_float(address.type)) {
-            if (expression.text == "+=") {
-                opcode = ir::Opcode::FAdd;
-            } else if (expression.text == "-=") {
-                opcode = ir::Opcode::FSub;
+        auto* operation = builder_.create(opcode, operation_type, {left, operand},
+                                          "assign.op");
+        value = promote(operation, operation_type, address.type);
+    } else {
+        value = promote(right.value, right.type, address.type);
+        if (expression.text != "=") {
+            auto* left = builder_.create_load(address.type, address.value, false, 0,
+                                              "assign.old");
+            ir::Opcode opcode = ir::Opcode::Add;
+            if (expression.text == "-=") {
+                opcode = ir::Opcode::Sub;
             } else if (expression.text == "*=") {
-                opcode = ir::Opcode::FMul;
+                opcode = ir::Opcode::Mul;
             } else if (expression.text == "/=") {
-                opcode = ir::Opcode::FDiv;
+                opcode = ir::Opcode::SDiv;
+            } else if (expression.text == "%=") {
+                opcode = ir::Opcode::SRem;
+            } else if (expression.text == "<<=") {
+                opcode = ir::Opcode::Shl;
+            } else if (expression.text == ">>=") {
+                opcode = ir::Opcode::AShr;
+            } else if (expression.text == "&=") {
+                opcode = ir::Opcode::And;
+            } else if (expression.text == "|=") {
+                opcode = ir::Opcode::Or;
+            } else if (expression.text == "^=") {
+                opcode = ir::Opcode::Xor;
             }
+            if (ir::is_float(address.type)) {
+                if (expression.text == "+=") {
+                    opcode = ir::Opcode::FAdd;
+                } else if (expression.text == "-=") {
+                    opcode = ir::Opcode::FSub;
+                } else if (expression.text == "*=") {
+                    opcode = ir::Opcode::FMul;
+                } else if (expression.text == "/=") {
+                    opcode = ir::Opcode::FDiv;
+                }
+            }
+            value = builder_.create(opcode, address.type, {left, value}, "assign.op");
         }
-        value = builder_.create(opcode, address.type, {left, value}, "assign.op");
     }
     builder_.create_store(value, address.value, address.is_volatile);
     return {value, address.type};
@@ -6613,6 +6668,19 @@ CIRGen::Expression CIRGen::emit_cast(const frontend::AstNode& expression) {    i
             }
         }
     }
+    // C and C++ conversion to bool is a truth test, not a truncation: any
+    // nonzero integer, non-null pointer or non-zero float (including NaN) is
+    // true. Constant operands fold to a boolean constant; other scalars compare
+    // against zero so the backends see the C meaning rather than the low bit of
+    // the source word.
+    if (ir::is_integer(target) && target->bits == 1 &&
+        (ir::is_integer(operand.type) || ir::is_pointer(operand.type) ||
+         ir::is_float(operand.type))) {
+        auto* converted = convert_to_bool(operand.value, operand.type);
+        if (converted != nullptr) {
+            return {converted, target};
+        }
+    }
     // A constant same-width integer cast is the same bits under another
     // signedness, so it needs no `cast` bitcast instruction or frame word.
     if (ir::is_integer(operand.type) && ir::is_integer(target) &&
@@ -6723,7 +6791,9 @@ std::uint64_t CIRGen::ir_size_of(ir::TypePtr type) const {
         return 1;
     case ir::TypeKind::Integer:
     case ir::TypeKind::Float:
-        return type->bits == 0 ? 1 : type->bits / 8;
+        // i1 (bool) occupies one storage byte, not zero: an array of bools
+        // needs a nonzero stride and a struct field a byte of space.
+        return type->bits == 0 ? 1 : (type->bits + 7) / 8;
     case ir::TypeKind::Pointer:
         return profile_.pointer_bits / 8;
     case ir::TypeKind::Array:
@@ -6784,9 +6854,78 @@ std::uint64_t CIRGen::ir_align_of(ir::TypePtr type) const {
     return 1;
 }
 
+ir::TypePtr CIRGen::integer_promoted_type(ir::TypePtr type) const {
+    if (!type || !ir::is_integer(type)) {
+        return type;
+    }
+    const auto int_bits = static_cast<unsigned>(profile_.int_bits);
+    if (type->bits >= int_bits) {
+        return type;
+    }
+    // Every type narrower than int has fewer bits than int, so int represents
+    // all of its signed and unsigned values and the promotion is always to int.
+    return module_->types().int_type(int_bits, true);
+}
+
+ir::TypePtr CIRGen::common_integer_type(ir::TypePtr left,
+                                        ir::TypePtr right) const {
+    if (!ir::is_integer(left) || !ir::is_integer(right)) {
+        return left ? left : right;
+    }
+    left = integer_promoted_type(left);
+    right = integer_promoted_type(right);
+    if (left->bits == right->bits) {
+        if (left->is_signed == right->is_signed) {
+            return left;
+        }
+        // Equal rank with mixed signedness converts both to the unsigned type.
+        return module_->types().int_type(left->bits, false);
+    }
+    // A wider signed type represents every value of a narrower unsigned type,
+    // so the wider type wins whether it is signed or unsigned.
+    return left->bits > right->bits ? left : right;
+}
+
+ir::Value* CIRGen::convert_to_bool(ir::Value* value, ir::TypePtr from) {
+    if (!value || !from ||
+        !(ir::is_integer(from) || ir::is_pointer(from) || ir::is_float(from))) {
+        return nullptr;
+    }
+    const auto bool_type = module_->types().bool_type();
+    if (const auto* integer = dynamic_cast<const ir::ConstantInt*>(value)) {
+        return module_->constant_int(bool_type, integer->value != 0 ? 1 : 0);
+    }
+    if (value->kind == ir::ValueKind::ConstantNull ||
+        value->kind == ir::ValueKind::ConstantUndef) {
+        return module_->constant_int(bool_type, 0);
+    }
+    if (const auto* floating = dynamic_cast<const ir::ConstantFloat*>(value)) {
+        return module_->constant_int(bool_type,
+                                     floating->value != 0.0 ? 1 : 0);
+    }
+    if (ir::is_pointer(from)) {
+        return builder_.create_icmp(ir::ICmpPredicate::Ne, value,
+                                    module_->constant_null(from), "tobool");
+    }
+    if (ir::is_integer(from)) {
+        return builder_.create_icmp(ir::ICmpPredicate::Ne, value,
+                                    module_->constant_int(from, 0), "tobool");
+    }
+    // `one` is true for an unordered comparison, so NaN converts to true as
+    // C requires (NaN != 0), while either sign of zero converts to false.
+    return builder_.create_fcmp(ir::FCmpPredicate::One, value,
+                                module_->constant_float(from, 0.0), "tobool");
+}
+
 ir::Value* CIRGen::promote(ir::Value* value, ir::TypePtr from, ir::TypePtr to) {
     if (!value || !from || !to || ir::same_type(from, to)) {
         return value;
+    }
+    if (ir::is_integer(to) && to->bits == 1) {
+        auto* converted = convert_to_bool(value, from);
+        if (converted != nullptr) {
+            return converted;
+        }
     }
     if (ir::is_integer(from) && ir::is_integer(to)) {
         if (from->bits == to->bits) {

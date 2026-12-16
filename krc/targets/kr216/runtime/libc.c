@@ -7,6 +7,7 @@
  */
 
 #include <stdarg.h>
+#include <stdlib.h>
 
 #include <krc/display.h>
 
@@ -41,9 +42,6 @@ unsigned long __krc_negate32(unsigned long value);
 void __krc_negate64(unsigned int *value);
 unsigned long __krc_f64_to_u32(double value);
 unsigned long long __krc_f64_to_u64(double value);
-
-extern char __heap_start[];
-extern char __heap_end[];
 
 /*
  * Single-inheritance RTTI: the object's vptr at offset 0 points at the first
@@ -168,110 +166,16 @@ char *strcpy(char *destination, const char *source) {
     return destination;
 }
 
-/*
- * The family allocator (krc32/runtime/libc.c and krc232/runtime/libc_full.c):
- * a block carries a header, freed blocks are pushed on a LIFO free list,
- * malloc scans that list first-fit and otherwise carves from the cursor, and
- * blocks are neither split nor coalesced. KR216's pointers and unsigned int
- * are 16 bits, so the header is four bytes, requests round up to a multiple of
- * 2, and the bounds arithmetic stays inside 16 bits: the cursor is never
- * advanced past __heap_end and a request too large for the 16-bit size field
- * returns null instead of wrapping.
- */
-struct heap_header {
-    unsigned int size;
-    struct heap_header *next;
-};
-
-static unsigned char *heap_next;
-static struct heap_header *free_head;
-
-void *malloc(unsigned int size) {
-    if (size == 0xFFFFu) {
-        return 0;
-    }
-    size = (size + 1) & 0xFFFEu;
-    struct heap_header *previous = 0;
-    struct heap_header *header = free_head;
-    while (header != 0) {
-        if (header->size >= size) {
-            if (previous != 0) {
-                previous->next = header->next;
-            } else {
-                free_head = header->next;
-            }
-            return (void *)(header + 1);
-        }
-        previous = header;
-        header = header->next;
-    }
-
-    if (heap_next == 0) {
-        heap_next = __heap_start;
-    }
-    const unsigned int limit = (unsigned int)__heap_end;
-    const unsigned int next = (unsigned int)heap_next;
-    if (next == 0 || next >= limit ||
-        limit - next < sizeof(struct heap_header)) {
-        return 0;
-    }
-    const unsigned int available = limit - next - sizeof(struct heap_header);
-    if (size > available) {
-        return 0;
-    }
-    header = (struct heap_header *)heap_next;
-    header->size = size;
-    header->next = 0;
-    heap_next = (unsigned char *)(next + sizeof(struct heap_header) + size);
-    return (void *)(header + 1);
-}
-
-void free(void *pointer) {
-    if (pointer == 0) {
-        return;
-    }
-    struct heap_header *header = (struct heap_header *)pointer - 1;
-    header->next = free_head;
-    free_head = header;
-}
-
-void *calloc(unsigned int count, unsigned int size) {
-    /* unsigned int is 16 bits here, so the product can wrap. A request whose
-       byte count does not fit the 16-bit size is refused, not silently
-       shortened to the wrapped count. */
-    if (count != 0 && size > 0xFFFFu / count) {
-        return 0;
-    }
-    const unsigned int total = count * size;
-    unsigned char *result = (unsigned char *)malloc(total);
-    if (result == 0) {
-        return 0;
-    }
-    for (unsigned int index = 0; index < total; index++) {
-        result[index] = 0;
-    }
-    return result;
-}
-
-void *realloc(void *pointer, unsigned int size) {
-    if (pointer == 0) {
-        return malloc(size);
-    }
-    struct heap_header *header = (struct heap_header *)pointer - 1;
-    unsigned char *replacement = (unsigned char *)malloc(size);
-    if (replacement == 0) {
-        return 0;
-    }
-    unsigned int copy = header->size;
-    if (copy > size) {
-        copy = size;
-    }
-    for (unsigned int index = 0; index < copy; index++) {
-        replacement[index] = ((unsigned char *)pointer)[index];
-    }
-    free(pointer);
-    return replacement;
-}
+/* The family heap (krc/targets/common/runtime/heap.inc). KR216's pointers and
+   unsigned int are 16 bits, so the block header is four bytes, requests round
+   up to a multiple of 2, and the bounds arithmetic stays inside 16 bits: the
+   cursor never advances past __heap_end and a request too large for the 16-bit
+   size word is refused instead of wrapping. */
+#define KRC_HEAP_ALIGNMENT 2u
+#define KRC_HEAP_SIZE_TYPE unsigned int
+#define KRC_HEAP_START_SYMBOL __heap_start
+#define KRC_HEAP_END_SYMBOL __heap_end
+#include "../../common/runtime/heap.inc"
 
 unsigned long __krc_udiv32(unsigned long numerator, unsigned long denominator) {
     unsigned int *n = (unsigned int *)&numerator;

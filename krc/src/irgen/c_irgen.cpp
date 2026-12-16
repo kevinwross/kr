@@ -62,6 +62,34 @@ bool is_integer_type_kind(frontend::TypeKind kind) {
     return false;
 }
 
+// True when an object of this type stores a _Bool somewhere. The IR's byte
+// image convention still sizes i1 as zero bytes (the backends size a bool as
+// one), so a constant data-array image for an object containing a bool would
+// not pass the verifier. Such objects keep the run-time initialisation path,
+// where the conversion to _Bool runs through the comparison lowering.
+bool type_holds_bool(const ir::TypePtr& type) {
+    if (!type) {
+        return false;
+    }
+    switch (type->kind) {
+    case ir::TypeKind::Integer:
+        return type->bits == 1;
+    case ir::TypeKind::Array:
+        return type_holds_bool(type->element);
+    case ir::TypeKind::Struct:
+    case ir::TypeKind::Union: {
+        for (const auto& field : type->fields) {
+            if (type_holds_bool(field)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
 }  // namespace
 
 void CIRGen::generate_function(const frontend::AstNode& definition,
@@ -2420,7 +2448,7 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             // static whose initializer is not a constant at all.
             bool initialized_by_data = false;
             if (init->children.size() > 1 && init->children[1] &&
-                type_holds_float(type)) {
+                type_holds_float(type) && !type_holds_bool(type)) {
                 std::vector<std::uint8_t> image(ir_size_of(type), 0);
                 if (fold_constant_initializer(*init->children[1], type, 0,
                                               image)) {
@@ -2474,6 +2502,9 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 if ((ir::is_integer(type) || ir::is_pointer(type)) &&
                     sema_.evaluate_constant_expression(*init->children[1],
                                                        constant)) {
+                    if (type->bits == 1) {
+                        constant = constant != 0 ? 1 : 0;
+                    }
                     global->initializer =
                         module_->constant_int(type, constant);
                 } else if (ir::is_integer(type) || ir::is_pointer(type) ||
@@ -3577,6 +3608,12 @@ bool CIRGen::fold_scalar_to_integer(const frontend::AstNode& expression,
     if (!constant) {
         return false;
     }
+    // C11 6.3.1.2: a scalar converted to _Bool is 0 when its value is zero
+    // and 1 otherwise; it is not a narrowing of the source's low bit.
+    if (type->bits == 1) {
+        value = folded != 0 ? 1 : 0;
+        return true;
+    }
     // C11 6.3.1.3: an integer-to-integer conversion keeps the low bits of the
     // target width and reads them back in the target's signedness, so
     // `char c = 300;` is 44 and `unsigned char c = -1;` is 255.
@@ -3612,7 +3649,7 @@ void write_image_bytes(std::vector<std::uint8_t>& bytes, std::uint64_t offset,
 bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
                                        ir::TypePtr type, std::uint64_t offset,
                                        std::vector<std::uint8_t>& bytes) {
-    if (!type) {
+    if (!type || type_holds_bool(type)) {
         return false;
     }
     const frontend::AstNode* node = &initializer;
@@ -3880,6 +3917,11 @@ bool CIRGen::emit_constant_global_initializer(const frontend::AstNode& initializ
     if (!global || !global->element_type) {
         return false;
     }
+    // An object containing _Bool takes the run-time initialisation path; the
+    // IR byte image cannot size i1 storage yet (see type_holds_bool).
+    if (type_holds_bool(global->element_type)) {
+        return false;
+    }
     // A global whose type holds a floating-point scalar is emitted as the byte
     // image of that type, so the object carries the target-width IEEE bit
     // pattern instead of a zero fill and a run-time store (ADR 0072). An
@@ -3944,7 +3986,9 @@ bool CIRGen::emit_constant_global_initializer(const frontend::AstNode& initializ
         if (item && !sema_.evaluate_constant_expression(*item, value)) {
             return false;
         }
-        for (std::uint32_t byte = 0; byte < element_type->bits / 8; ++byte) {
+        const auto element_bytes =
+            static_cast<std::uint32_t>(ir_size_of(element_type));
+        for (std::uint32_t byte = 0; byte < element_bytes; ++byte) {
             bytes.push_back(static_cast<std::uint8_t>(
                 (static_cast<unsigned long long>(value) >> (byte * 8)) & 0xFF));
         }
@@ -5938,23 +5982,19 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
         right.value = promote(right.value, right.type, common);
         right.type = common;
     }
-    if (ir::is_integer(left.type) && ir::is_integer(right.type)) {
-        ir::TypePtr common = left.type;
-        if (left.type->bits < static_cast<unsigned>(profile_.int_bits) ||
-            right.type->bits < static_cast<unsigned>(profile_.int_bits)) {
-            common = int_type();
-        } else if (right.type->bits > left.type->bits) {
-            common = right.type;
-        } else if (right.type->bits == left.type->bits &&
-                   (left.type->is_signed != right.type->is_signed)) {
-            common = module_->types().int_type(left.type->bits, false);
-        }
-        left.value = promote(left.value, left.type, common);
-        left.type = common;
-        right.value = promote(right.value, right.type, common);
-        right.type = common;
-    }
     const auto& operation = expression.text;
+    if (ir::is_integer(left.type) && ir::is_integer(right.type)) {
+        // Shifts take the promoted type of the left operand (C 6.5.7); every
+        // other integer operator applies the usual arithmetic conversions.
+        const bool shift = operation == "<<" || operation == ">>";
+        const auto target = shift
+                                ? integer_promoted_type(left.type)
+                                : common_integer_type(left.type, right.type);
+        left.value = promote(left.value, left.type, target);
+        left.type = target;
+        right.value = promote(right.value, right.type, target);
+        right.type = target;
+    }
     if ((operation == "==" || operation == "!=") && ir::is_pointer(left.type) &&
         ir::is_integer(right.type)) {
         right.value = promote(right.value, right.type, left.type);

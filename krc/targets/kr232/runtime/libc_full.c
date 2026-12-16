@@ -787,77 +787,15 @@ int vsnprintf(char *destination, unsigned int size, const char *format,
     return result;
 }
 
-struct heap_header {
-    unsigned int size;
-    struct heap_header *next;
-};
-
-static unsigned char *heap_next;
-static struct heap_header *free_head;
-/* The heap must start above the loaded image, inside a window both modes can write.
-   A kr232 user image loads at 0x08000000 and the runtime is about 150 KB, so
-   0x09000000 is clear of it, clear of the stack at the top of the window, and
-   reachable from kernel mode as well. The kr32 original chose 0x00100000, which
-   only a kernel-mode program can touch.
-   large program's .text alone can run past 0x40000, so a base of 0x00020000
-   handed out memory inside the code and allocations overwrote the
-   instructions that were about to run. */
-#define HEAP_BEGIN ((unsigned char *)0x09000000)
-/* The top of user RAM. The stack grows down from here, so the heap is bounded by
-   it rather than by the window base: leaving kr32's 0x08000000 made every
-   allocation fail its own size check and return 0. */
-#define HEAP_END ((unsigned char *)0x10000000)
-
-void *malloc(unsigned int size) {
-    size = (size + 7) & ~7u;
-    struct heap_header *previous = 0;
-    struct heap_header *header = free_head;
-    while (header) {
-        if (header->size >= size) {
-            if (previous) {
-                previous->next = header->next;
-            } else {
-                free_head = header->next;
-            }
-            return (void *)(header + 1);
-        }
-        previous = header;
-        header = header->next;
-    }
-
-    if (heap_next == 0) {
-        heap_next = HEAP_BEGIN;
-    }
-    if (heap_next + sizeof(struct heap_header) + size > HEAP_END) {
-        return 0;
-    }
-    header = (struct heap_header *)heap_next;
-    header->size = size;
-    header->next = 0;
-    heap_next = heap_next + sizeof(struct heap_header) + size;
-    return (void *)(header + 1);
-}
-
-void free(void *pointer) {
-    if (pointer == 0) {
-        return;
-    }
-    struct heap_header *header = (struct heap_header *)pointer - 1;
-    header->next = free_head;
-    free_head = header;
-}
-
-void *calloc(unsigned int count, unsigned int size) {
-    unsigned int total = count * size;
-    unsigned char *result = (unsigned char *)malloc(total);
-    if (result == 0) {
-        return 0;
-    }
-    for (unsigned int index = 0; index < total; index++) {
-        result[index] = 0;
-    }
-    return result;
-}
+/* The family heap (krc/targets/common/runtime/heap.inc): 8-byte-aligned request
+   blocks over the linker's __heap_start..__heap_end region. The base tracks the
+   end of the loaded image, so it is inside kernel RAM below the kernel stack at
+   0x08000000, not at a fixed address. */
+#define KRC_HEAP_ALIGNMENT 8u
+#define KRC_HEAP_SIZE_TYPE unsigned int
+#define KRC_HEAP_START_SYMBOL __heap_start
+#define KRC_HEAP_END_SYMBOL __heap_end
+#include "../../common/runtime/heap.inc"
 
 /*
  * Exception runtime, ADR 0026. The frame walk and the `.cpp_except` table scan
@@ -937,33 +875,9 @@ int __krc_eh_matches(void *thrown, void *candidate) {
     return 0;
 }
 
-void *realloc(void *pointer, unsigned int size) {
-    if (pointer == 0) {
-        return malloc(size);
-    }
-    struct heap_header *header = (struct heap_header *)pointer - 1;
-    unsigned char *replacement = (unsigned char *)malloc(size);
-    if (replacement == 0) {
-        return 0;
-    }
-    unsigned int copy = header->size;
-    if (copy > size) {
-        copy = size;
-    }
-    for (unsigned int index = 0; index < copy; index++) {
-        replacement[index] = ((unsigned char *)pointer)[index];
-    }
-    free(pointer);
-    return replacement;
-}
-
 static unsigned int random_state = 1;
 int sys_random(void) {    random_state = random_state * 1103515245u + 12345u;
     return (int)((random_state >> 16) & 0x7fff);
-}
-
-int _heapwalk(void) {
-    return 0;
 }
 
 

@@ -643,10 +643,23 @@ of input — the kr216/kr232 stdio contract. `SYSCALL #34` remains available as
 the host-console input service for callers that want the console/COM stream
 directly. `SYSCALL #32` exits with `R0`.
 `memcpy`, `memset`, `strlen`, `malloc`, `free`, `calloc`, `realloc`, and
-`printf` are supplied by the runtime. The allocator is a boundary-tag,
-address-ordered free-list allocator over `__heap_start..__heap_end`, with
-best-fit allocation and bidirectional coalescing; the libc and its allocator are
-krc's, documented in KRCompiler `docs/krc-user-manual.md`.
+`printf` are supplied by the runtime. The allocator is the shared family heap
+(`krc/targets/common/runtime/heap.inc`, also used by KR216 and KR232): an
+address-ordered single-linked free list over `__heap_start..__heap_end`, with
+first-fit allocation, an eight-byte `{size, next}` block header, splitting when
+the remainder holds a header plus one 8-byte-aligned payload, coalescing with a
+physically adjacent free predecessor and successor on `free`, and a merged block
+that reaches the bump cursor returned to the top. There is no previous pointer,
+footer or boundary tag, so `free` is O(n) in the free list, and the heap is not
+compacted, so external fragmentation can still refuse a request. `calloc` clears
+blocks above 32 bytes through the family `memset` hypercall and refuses a
+`count * size` overflow; `realloc` allocates, copies the smaller of the old
+recorded size and the new request, and frees the old block, leaving the original
+on failure. `<stdlib.h>` declares `struct heap_info` and
+`int _heapwalk(struct heap_info *)`: the free-list block count, payload bytes,
+extremes and mean, the unallocated top region (`top_bytes`) and the region
+bounds. The libc and its allocator are krc's, documented in KRCompiler
+`docs/krc-user-manual.md`.
 
 `memcpy`, `memmove` and `memset` are the family memory hypercall shape
 (`../../krcm/docs/memory-abi.md`): each builds the same six-word request block

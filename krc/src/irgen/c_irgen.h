@@ -659,6 +659,18 @@ private:
     void emit_return(const frontend::AstNode& statement);
 
     [[nodiscard]] ir::Value* promote(ir::Value* value, ir::TypePtr from, ir::TypePtr to);
+    // C integer promotions (6.3.1.1): a bool, char or short operand becomes int
+    // when int can represent all its values, and unsigned int otherwise. An
+    // already-int-or-wider integer keeps its type.
+    [[nodiscard]] ir::TypePtr integer_promoted_type(ir::TypePtr type) const;
+    // The usual arithmetic conversions of two integer operands after their
+    // integer promotions: equal rank with mixed signedness becomes unsigned;
+    // otherwise the wider (higher-rank) type wins.
+    [[nodiscard]] ir::TypePtr common_integer_type(ir::TypePtr left, ir::TypePtr right) const;
+    // C and C++ conversion of an integer, pointer or floating scalar to bool:
+    // zero, the null pointer and either sign of zero are false; every other
+    // value, including NaN, is true. Constant operands fold to an i1 literal.
+    [[nodiscard]] ir::Value* convert_to_bool(ir::Value* value, ir::TypePtr from);
     [[nodiscard]] ir::Value* constant_int(ir::TypePtr type, std::int64_t value);
     [[nodiscard]] ir::TypePtr type_for_integer_literal(std::string_view text,
                                                        std::int64_t value);

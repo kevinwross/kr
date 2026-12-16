@@ -203,8 +203,17 @@ conversion, which C++ leaves undefined and the machine makes visible.
 - `crt0` is linked first at `0x0200`: it sets SP, zeroes `.bss`, walks
   `.init_array`, calls `main(argc, argv)` and then `exit(R2)`. `exit` runs the
   `__cxa_atexit` handlers and calls `SYS exit`.
-- The heap starts at the linker-defined `_end` and grows up over a first-fit
-  free list; `sbrk` fails when it would come within a 256-byte guard band of SP.
+- The heap starts at the linker-defined `__heap_start` and grows up to
+  `__heap_end` (`0xE000`). `malloc`/`calloc`/`realloc`/`free` are the shared
+  family heap (`targets/common/runtime/heap.inc`, also used by KR32 and KR232):
+  four-byte block headers (`size`, `next`), 2-byte-aligned requests, a
+  first-fit address-ordered single-linked free list with splitting, both-side
+  coalescing and top absorption. `free` is O(n) and there is no footer or
+  boundary tag; the heap is not compacted, so external fragmentation can still
+  refuse a request. There is no `sbrk` and no guard band between the heap and
+  the stack. `<stdlib.h>` declares `struct heap_info` and
+  `int _heapwalk(struct heap_info *)`; the free-list fields count list blocks
+  only and `top_bytes` is the unallocated top region.
 - `SYS` is a one-byte hypercall, not an architectural trap: the call number is
   in R7, arguments are in R2–R5, the result is in R2, and R7 is not preserved.
   The calls are `exit`, `write`, `read`, `time` and `debug_write` (SYS 0–4),

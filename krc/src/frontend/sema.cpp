@@ -6976,7 +6976,11 @@ bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
             expression.children[1] &&
             evaluate_constant(*expression.children[1], value)) {
             const auto cast_type = analyze_type_name(*expression.children[0]);
-            if (cast_type && is_integer(*cast_type)) {
+            if (cast_type && cast_type->kind == TypeKind::Bool) {
+                // C 6.3.1.2: converting to _Bool yields 0 for zero and 1 for
+                // every other value; it is not an 8-bit narrowing of the source.
+                value = value != 0 ? 1 : 0;
+            } else if (cast_type && is_integer(*cast_type)) {
                 const auto bits = static_cast<unsigned>(size_of(*cast_type) * 8);
                 if (bits > 0 && bits < 64) {
                     const auto mask = (1ull << bits) - 1;

@@ -4,6 +4,15 @@
 #include <locale.h>
 #include <krc/display.h>
 
+/*
+ * memcpy, memmove and memset: the family memory hypercall shape shared with
+ * kr216 and kr232 (krcm/docs/memory-abi.md). Each function builds the same
+ * six-word request and makes one SYS 61 host call, so the host does the move
+ * with its own optimized libc at every size. The trampoline that names the
+ * vector is in fileio.s. Included before the heap, because calloc calls memset.
+ */
+#include "../../common/runtime/memory.inc"
+
 int krc_errno = 0;
 
 int *__krc_errno_location(void) {
@@ -782,70 +791,15 @@ int vsnprintf(char *destination, unsigned int size, const char *format,
     return result;
 }
 
-struct heap_header {
-    unsigned int size;
-    struct heap_header *next;
-};
-
-static unsigned char *heap_next;
-static struct heap_header *free_head;
-/* The heap must start above the loaded image. Images load at 0x10000 and a
-   large program's .text alone can run past 0x40000, so a base of 0x00020000
-   handed out memory inside the code and allocations overwrote the
-   instructions that were about to run. */
-#define HEAP_BEGIN ((unsigned char *)0x00100000)
-#define HEAP_END ((unsigned char *)0x08000000)
-
-void *malloc(unsigned int size) {
-    size = (size + 7) & ~7u;
-    struct heap_header *previous = 0;
-    struct heap_header *header = free_head;
-    while (header) {
-        if (header->size >= size) {
-            if (previous) {
-                previous->next = header->next;
-            } else {
-                free_head = header->next;
-            }
-            return (void *)(header + 1);
-        }
-        previous = header;
-        header = header->next;
-    }
-
-    if (heap_next == 0) {
-        heap_next = HEAP_BEGIN;
-    }
-    if (heap_next + sizeof(struct heap_header) + size > HEAP_END) {
-        return 0;
-    }
-    header = (struct heap_header *)heap_next;
-    header->size = size;
-    header->next = 0;
-    heap_next = heap_next + sizeof(struct heap_header) + size;
-    return (void *)(header + 1);
-}
-
-void free(void *pointer) {
-    if (pointer == 0) {
-        return;
-    }
-    struct heap_header *header = (struct heap_header *)pointer - 1;
-    header->next = free_head;
-    free_head = header;
-}
-
-void *calloc(unsigned int count, unsigned int size) {
-    unsigned int total = count * size;
-    unsigned char *result = (unsigned char *)malloc(total);
-    if (result == 0) {
-        return 0;
-    }
-    for (unsigned int index = 0; index < total; index++) {
-        result[index] = 0;
-    }
-    return result;
-}
+/* The family heap (krc/targets/common/runtime/heap.inc): 8-byte-aligned request
+   blocks over the linker's __heap_start..__heap_end region. The base is not a
+   fixed 0x00100000: __heap_start is the byte after the loaded image, so a large
+   .text cannot be overwritten by an allocation. */
+#define KRC_HEAP_ALIGNMENT 8u
+#define KRC_HEAP_SIZE_TYPE unsigned int
+#define KRC_HEAP_START_SYMBOL __heap_start
+#define KRC_HEAP_END_SYMBOL __heap_end
+#include "../../common/runtime/heap.inc"
 
 /*
  * Exception runtime, ADR 0026. The frame walk and the `.cpp_except` table scan
@@ -925,33 +879,9 @@ int __krc_eh_matches(void *thrown, void *candidate) {
     return 0;
 }
 
-void *realloc(void *pointer, unsigned int size) {
-    if (pointer == 0) {
-        return malloc(size);
-    }
-    struct heap_header *header = (struct heap_header *)pointer - 1;
-    unsigned char *replacement = (unsigned char *)malloc(size);
-    if (replacement == 0) {
-        return 0;
-    }
-    unsigned int copy = header->size;
-    if (copy > size) {
-        copy = size;
-    }
-    for (unsigned int index = 0; index < copy; index++) {
-        replacement[index] = ((unsigned char *)pointer)[index];
-    }
-    free(pointer);
-    return replacement;
-}
-
 static unsigned int random_state = 1;
 int sys_random(void) {    random_state = random_state * 1103515245u + 12345u;
     return (int)((random_state >> 16) & 0x7fff);
-}
-
-int _heapwalk(void) {
-    return 0;
 }
 
 
@@ -1523,15 +1453,6 @@ void *memccpy(void *destination, const void *source, int character,
     }
     return 0;
 }
-
-/*
- * memcpy, memmove and memset: the family memory hypercall shape shared with
- * kr216 and kr232 (krcm/docs/memory-abi.md). Each function builds the same
- * six-word request and makes one SYS 61 host call, so the host does the move
- * with its own optimized libc at every size. The trampoline that names the
- * vector is in fileio.s.
- */
-#include "../../common/runtime/memory.inc"
 
 void *memchr(const void *memory, int character, unsigned int count) {
     const unsigned char *bytes = (const unsigned char *)memory;

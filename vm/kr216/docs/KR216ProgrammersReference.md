@@ -222,7 +222,7 @@ The KR216 guest runtime is five sources. They are in
 | --- | --- | --- |
 | startup | `crt0.s` | `_start`, `.init_array`/`.fini_array` walk, `main` call, `SYS 0` exit |
 | syscall stubs | `syscalls.s` | `__krc_exit`, `__krc_write`, `__krc_sleep`, `__krc_display`, `__krc_file_*`, `__krc_memory_request` |
-| C library | `libc.c` | `malloc`/`calloc`/`realloc`/`free` (first-fit free list), strings, `printf`/`getchar`, file wrappers, 32/64-bit arithmetic helpers, C++ exception support |
+| C library | `libc.c` | `malloc`/`calloc`/`realloc`/`free` (shared family heap, first-fit with splitting and coalescing; §8.2), `_heapwalk`, strings, `printf`/`getchar`, file wrappers, 32/64-bit arithmetic helpers, C++ exception support |
 | display wrappers | `display.c` | `display_*` over `SYS 5` (the C runtime's stdio routing) |
 | exception walker | `eh.s` | `__cxa_throw`, `_Unwind_Resume`, the `.cpp_except` walk and landing-pad entry |
 
@@ -685,12 +685,12 @@ between sibling types are deferred (§16).
 
 C++ runtime behaviour on KR216:
 
-- **`new`/`delete`** lower to `malloc`/`free`; the runtime's `malloc` is a
-  first-fit free-list heap over `__heap_start`..`__heap_end` (blocks carry a
-  four-byte header, requests are 2-byte aligned, and `free` returns a block to
-  the list for reuse; §8.2). Blocks are not split or coalesced, so fragmentation
-  can still exhaust the heap; `new` returns null when no block fits and the
-  program should check before using it.
+- **`new`/`delete`** lower to `malloc`/`free`; the runtime's `malloc` is the
+  shared family heap over `__heap_start`..`__heap_end` (four-byte block headers,
+  2-byte-aligned requests, first-fit reuse with splitting and coalescing, and a
+  free block that reaches the bump cursor returned to the top; §8.2). The heap
+  is not compacted, so external fragmentation can still exhaust it; `new`
+  returns null when no block fits and the program should check before using it.
 - **Global constructors** run from `.init_array` before `main` and global
   destructors from `.fini_array` after `main`; `crt0` walks both arrays. There is
   no `__cxa_atexit`/`atexit` implementation in the KR216 runtime, so code that
@@ -727,8 +727,9 @@ parts are:
   `<deque>`, `<list>`, `optional`/`variant`/`string_view`, filesystem or
   `initializer_list`.
 - Containers allocate through the target runtime's `malloc` and release through
-  `free`; the same first-fit free-list heap applies (§8.2), so cleared or
-  destroyed containers return their storage for reuse. An example that uses
+  `free`; the same shared family heap applies (§8.2), with splitting, coalescing
+  and top absorption, so cleared or destroyed containers return their storage
+  for reuse. An example that uses
   `std::string` and `std::vector<int>` is `vm/kr216/examples/containers.cpp` (§15).
 
 ### 4.5 C library and stdio
@@ -742,7 +743,7 @@ The KR216 runtime (`libc.c`) defines this subset (plus the helpers it needs):
 
 | Area | Implemented |
 | --- | --- |
-| Memory | `malloc`, `calloc`, `realloc`, `free` (first-fit free list, `free(NULL)` safe), `memcpy`, `memmove`, `memset` (family `SYS 6`), `strlen`, `strcpy`, `strcmp`, `strncmp` |
+| Memory | `malloc`, `calloc`, `realloc`, `free` (shared family heap, first-fit with splitting and coalescing, `free(NULL)` safe), `_heapwalk` (`struct heap_info`), `memcpy`, `memmove`, `memset` (family `SYS 6`), `strlen`, `strcpy`, `strcmp`, `strncmp` |
 | stdio on the display | `putchar`, `puts`, `printf`, `getchar`, `getc` (one 256-byte line buffer; `-1` at end of input) |
 | Random | `rand`, `srand`, `sys_random` (32-bit LCG) |
 | Host file API | `open`, `close`, `read`, `write`, `seek` over `SYS 35`–`39` |
@@ -1101,28 +1102,53 @@ The linker defines these synthetic symbols for a KR216 image:
 | `__fini_array_start` / `__fini_array_end` | bounds of `.fini_array` |
 | `__krc_eh_start` / `__krc_eh_end` | bounds of `.cpp_except` |
 
-The runtime's `malloc` is a first-fit free-list heap: the first carve starts at
-`__heap_start`, each block begins with a four-byte header (a 16-bit size and a
-16-bit next pointer), and requests round up to a multiple of 2 so returned
-pointers are 2-byte aligned. A request the free list cannot serve is refused
-(null) when its rounded size plus the header does not fit before `__heap_end`;
-the request `0xFFFF`, whose +1 rounding would wrap in 16 bits, is always
-refused. `free(NULL)` is a no-op;
-`free` pushes the block on a LIFO free list, and `malloc` reuses the first block
-whose recorded size is at least the request, without splitting or coalescing.
-`calloc` zeroes the block and refuses a 16-bit `count * size` overflow; `realloc`
-allocates a new block, copies the smaller of the old recorded size and the new
-requested size, frees the old block, and returns null without freeing the
-original when the new block cannot be obtained. The heap therefore stops at
-`0xE000`; the current `SP` starts at `0xFEF0`, above the linker's
-`__stack_top` of `0xF000`. This is a real mismatch between the ISA reset state
-(`SP = 0xFEF0`), the linker's synthetic stack symbols (`0xF000`/`0xE000`) and the
-ABI appendix's map (stack `0xE000`–`0xEFFF`); see §16. In practice the stack
-grows down from `0xFEF0` and the heap stops at `0xE000`, so a program must keep
-its image plus heap below `0xE000` and its stack above `0xE000`. A program that
-overfills the image can leave `__heap_start > __heap_end`; the first allocation
-then fails with null. The machine itself does not police the heap/stack
-boundary.
+The runtime's `malloc` is the shared family heap
+(`krc/targets/common/runtime/heap.inc`, also used by KR32 and KR232): the first
+block starts at `__heap_start`, each block begins with a four-byte header (a
+16-bit payload size and a 16-bit `next` pointer), and requests round up to a
+multiple of 2 so returned pointers are 2-byte aligned. The free list is a single
+linked list kept in address order. `malloc` is first-fit: a free block large
+enough is split when the remainder can hold another header plus one aligned
+payload, and the remainder becomes a free block at the split address; otherwise
+the whole block is used. When the list cannot serve the request, a fresh block is
+carved from the bump cursor. `free(NULL)` is a no-op; `free` finds the insertion
+point by address, merges the block with a physically adjacent free predecessor
+and successor, and returns a merged block that reaches the bump cursor to the top
+of the heap. There is no previous pointer, footer or boundary tag, so `free` is
+O(n) in the number of free blocks. `calloc` zeroes its block, using the family
+`memset` hypercall (`SYS 6`) above 32 bytes and the byte loop at or below it, and
+refuses a 16-bit `count * size` overflow. `realloc` allocates a new block, copies
+the smaller of the old recorded size and the new requested size, frees the old
+block, and returns null without freeing the original when the new block cannot
+be obtained; `realloc(pointer, 0)` allocates a zero-size block, frees the old
+block and returns the new non-null pointer. A request whose rounded size plus the
+header does not fit before `__heap_end` returns null; the request `0xFFFF`, whose
++1 rounding would wrap in 16 bits, is always refused. The heap is not compacted,
+so external fragmentation can still make a request fail even though enough free
+bytes exist across separate blocks.
+
+`<stdlib.h>` declares `struct heap_info` and `int _heapwalk(struct heap_info *)`
+on every target; the KR216 runtime provides it. It fills `heap_start` and
+`heap_limit` from `__heap_start`/`__heap_end`, `total_bytes` with their
+difference, `top_bytes` with the unallocated region from the bump cursor (or the
+start before the first allocation) to `heap_limit`, and the free-list fields
+`free_blocks`, `free_bytes` (the sum of free payload sizes), `smallest_free`,
+`largest_free` and `average_free` (the integer mean). The free-list fields count
+only blocks on the list; a block merged into the top cursor leaves the list and
+appears in `top_bytes` instead. All free fields are 0 when the list is empty.
+`_heapwalk` returns 0, or -1 for a null pointer; it walks the list without
+validating it.
+
+The heap therefore stops at `0xE000`; the current `SP` starts at `0xFEF0`, above
+the linker's `__stack_top` of `0xF000`. This is a real mismatch between the ISA
+reset state (`SP = 0xFEF0`), the linker's synthetic stack symbols
+(`0xF000`/`0xE000`) and the ABI appendix's map (stack `0xE000`–`0xEFFF`); see
+§16. In practice the stack grows down from `0xFEF0` and the heap stops at
+`0xE000`, so a program must keep its image plus heap below `0xE000` and its stack
+above `0xE000`. There is no guard band or `sbrk`; the machine does not police the
+heap/stack boundary. A program that overfills the image can leave
+`__heap_start > __heap_end`; the first allocation then fails with null and
+`_heapwalk` reports `total_bytes = 0`.
 
 `0x0120`–`0x01FF` is not reserved by the machine or the loader; it is simply
 unused by the default layout. The loader accepts allocated sections anywhere in
@@ -1471,8 +1497,10 @@ the program never reaches it.
   `SYS 0`. The loader has already zeroed `.bss`.
 - The heap starts at `__heap_start` (the end of the loaded image, 2-byte aligned)
   and stops at `__heap_end` (`0xE000`); `malloc`/`calloc`/`realloc`/`free` are
-  the family first-fit free-list allocator (§8.2), so freed blocks are reused.
-  `new` lowers to `malloc` and `delete` to `free`; there is no separate
+  the shared family first-fit free-list allocator with splitting, coalescing and
+  top absorption (§8.2), so freed blocks are reused and a block at the top
+  returns to the bump cursor. `_heapwalk` reports the free list and the top
+  region. `new` lowers to `malloc` and `delete` to `free`; there is no separate
   `operator new` in the KR216 runtime.
 - There is no `__cxa_atexit`/`atexit` implementation; global destructors run
   from `.fini_array`, which `crt0` walks. A runtime registration made through
@@ -1902,8 +1930,9 @@ A handler that uses `F0`–`F3` must save them itself; the hardware frame does n
 
 **Allocate memory.** `malloc` returns null when no free block or heap space can
 satisfy the request (the heap stops at `__heap_end`, `0xE000`, and a request
-larger than the 16-bit heap is refused); check it. `free` returns a block to the
-free list for reuse, so a loop that frees can allocate repeatedly:
+larger than the 16-bit heap is refused); check it. `free` merges the block with
+free neighbours and returns a block that reaches the top to the bump cursor, so a
+loop that frees can allocate repeatedly:
 
 ```asm
         ld r2, #64
@@ -2543,17 +2572,25 @@ runs it.
   data. The CMake recipes and the release example recipe pass GC; a hand link
   should too. GC is section-level and keeps `.init_array`/`.fini_array` roots;
   it drops unreferenced functions and their debug records.
-- **The heap reuses freed blocks but does not split or coalesce them.** The
-  runtime's `malloc` is the family first-fit free list: `free` returns a block
-  for a later request, but a freed block is handed out whole (its recorded size
-  is its original rounded request) and adjacent free blocks are not merged.
-  `free(NULL)` is a no-op, `calloc` zeroes its block and refuses a 16-bit
+- **The heap does not compact.** The runtime's `malloc` is the shared family
+  heap: first-fit over an address-ordered single-linked free list, splitting a
+  freed block when the remainder can hold a header and an aligned payload,
+  coalescing physically adjacent free blocks in both directions on `free`, and
+  returning a merged block that reaches the bump cursor to the top. There is no
+  previous pointer, footer or boundary tag, so `free` is O(n) in the number of
+  free blocks, and no compaction or moving of live blocks, so external
+  fragmentation can still make a request fail even though enough free bytes exist
+  across separate blocks. `free(NULL)` is a no-op, `calloc` zeroes its block
+  (through the family `memset` above 32 bytes) and refuses a 16-bit
   `count * size` overflow, and `realloc` copies the smaller of the old recorded
   size and the new request, then frees the old block; a failed `realloc` leaves
   the original allocated. `new`/`delete`, `std::string` growth and `std::vector`
-  growth allocate from the same heap; a long-running or allocation-heavy
-  program can still exhaust `__heap_end = 0xE000` through fragmentation or
-  through a request larger than the remaining space. Check allocation results.
+  growth allocate from the same heap. `_heapwalk` reports the free list and the
+  separate unallocated top region (`top_bytes`), which is where a freed top block
+  goes; a long-running or allocation-heavy program can still exhaust
+  `__heap_end = 0xE000` through fragmentation or through a request larger than
+  the remaining top space. There is no `sbrk` and no guard band between the heap
+  and the stack. Check allocation results.
 - **No file stdio.** The file API (`open`/`close`/`read`/`write`/`seek`) ships;
   `fopen`, `fread`, `fwrite`, `fclose` and file-backed `printf` are deferred
   (G-021). `printf` always writes the display.
@@ -2647,7 +2684,7 @@ reading [../kr216-isa.md](../kr216-isa.md) or the ABI appendix:
 | `--display` values | some older docs mention `headless` and `--display=null` | the surface accepts only `auto`, `window`, `null`, as separate words; `headless` and the `=` form are usage errors |
 | Default image base | `krld --help` prints `0x100` for KR216 (the imported user manual repeats it) | the target-4 linker default is `0x200`; shipped images, `size` and the current krc/krld user guide record `0x200` |
 | `crt0` startup | ABI appendix says `crt0` sets SP, zeroes `.bss`, passes `argc`/`argv` | `crt0` does none of those: the loader zeroes `.bss`, reset sets `SP = 0xFEF0`, and `main` is called with `R2 = R3 = 0`; `.init_array`/`.fini_array` are walked |
-| Heap | ABI appendix says first-fit free list and `sbrk` guard | `malloc` is a first-fit free list with four-byte headers, 2-byte alignment and no splitting/coalescing; `free(NULL)` is safe, `calloc`/`realloc` are provided; no `sbrk`; the limit is `__heap_end = 0xE000` |
+| Heap | ABI appendix says first-fit free list and `sbrk` guard | `malloc` is the shared family heap: four-byte headers, 2-byte alignment, address-ordered first-fit free list with splitting and coalescing, top absorption and an O(n) `free`; `_heapwalk` reports free-list and top bytes; `free(NULL)` is safe, `calloc`/`realloc` are provided; no `sbrk`; the limit is `__heap_end = 0xE000` |
 | `enter`/`leave` masks | bits 13–15 must be zero | matches (`mask_is_legal` rejects 13–15) |
 | `PUSH`/`POP` short forms | `R14`/`R15` illegal | matches (`0x0E`, `0x0F`, `0x1E`, `0x1F` trap) |
 

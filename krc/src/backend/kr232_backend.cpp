@@ -3753,8 +3753,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                 for (; remaining >= 4; remaining -= 4) {
                     out << "  .word 0\n";
                 }
-                if (remaining != 0) {
+                // Every remaining byte needs its own directive: one `.byte`
+                // reserved only one byte of a 2- or 3-byte object, so the next
+                // global overlapped the tail (a _Bool array or a char buffer
+                // whose initialiser is written at run time).
+                while (remaining > 0) {
                     out << "  .byte 0\n";
+                    --remaining;
                 }
             }
         }
