@@ -5247,7 +5247,11 @@ TEST_CASE("A bool scalar from a constant conversion folds to its truth value") {
             REQUIRE(global != nullptr);
             const auto* constant =
                 dynamic_cast<const krc::ir::ConstantInt*>(global->initializer);
-            REQUIRE_MESSAGE(constant != nullptr, name);
+            // The macro wraps its message in a lambda; Clang 14 rejects a
+            // structured binding referenced from that lambda, so copy the name
+            // to an ordinary local first.
+            const std::string label = name;
+            REQUIRE_MESSAGE(constant != nullptr, label);
             CHECK(constant->type != nullptr);
             CHECK(constant->type->bits == 1);
             CHECK(constant->value == value);
