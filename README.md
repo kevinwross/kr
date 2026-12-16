@@ -58,14 +58,32 @@ are not committed.
 
 ## Documents
 
+Current documents for the merged tree. The release archive's `share/doc/kr/`
+carries the root documents (`README.md`, `migration.md`, `cli-contract.md`,
+`gaps.md`), `docs/dbg-command.md` and the five guides/references below.
+
 | Document | Purpose |
 |---|---|
 | [migration.md](migration.md) | the plan: scope, target tree, build topology, agent concurrency, import plan, phases, risks, decisions |
 | [cli-contract.md](cli-contract.md) | surface 2: commands, option table, exit policy, and the `krcm::app` driver |
 | [docs/dbg-command.md](docs/dbg-command.md) | the in-VM debugger command: design, milestones, and the decisions behind it |
+| [KR32 Programmer's Reference](vm/kr32/docs/KR32ProgrammersReference.md) | running, programming, debugging and every instruction of the KR32 machine |
+| [KR232 Programmer's Reference](vm/kr232/docs/KR232ProgrammersReference.md) | the KR232 machine, ABI, runtime, devices and instruction reference |
+| [KR216 Programmer's Reference](vm/kr216/docs/KR216ProgrammersReference.md) | the KR216 machine, ABI, runtime and instruction reference |
+| [krc and krld user guide](krc/docs/KrcKrldUserGuide.md) | building, linking and targeting guest programs; exit codes and troubleshooting |
+| [KRDbg User Guide](debugger/docs/KRDbgUserGuide.md) | the embedded `<vm> dbg` debugger, window, headless automation and DAP |
 | [gaps.md](gaps.md) | the living gap register and worklist |
+| [docs/README.md](docs/README.md) | the documentation index, link policy and the imported-history boundary |
 | [p0-checklist.md](p0-checklist.md) | P0's execution checklist: measurements, licence, corpus, doctor baseline |
 | [p0/](p0/) | P0 working papers — doctor baseline and the parity-corpus manifest |
+
+`p0-checklist.md` and `p0/` are source-tree working papers and do not ship in the
+archive. Documentation under `krc/docs/` and `debugger/docs/` was imported with those
+components and is historical except the current guides and task owners named in
+[docs/README.md](docs/README.md). In the flat release copy of this file and of the five
+guides/references, links into owner specifications appear as `(source tree: path)`
+references because those documents are not shipped; links between shipped documents
+resolve by file name.
 
 ## Ground rules
 

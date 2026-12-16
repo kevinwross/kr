@@ -16,11 +16,41 @@ The merged tree's authoritative documents live at the repository root:
 | [p0/](../p0/) | P0 working papers, including the frozen parity corpus |
 | [scripts/](../scripts/) | the gate entry points (`gate-x64.ps1` for the Windows Debug/Release gate by default, with `-IncludeLinux` for the full six-row x64 matrix; `gate-x64.sh`, `gate-windows.ps1`, `gate-linux.sh`), `doctor`, the row-count table, the code-size measurement, and the release/verify scripts |
 
-## Quarantined component documentation
+## Current guides and references (release documents)
+
+These five documents are current for the merged tree at 0.2.0; they are not
+quarantined or imported history. The release archive installs them beside the
+root documents under `share/doc/kr/`, and the release-layout trial stages the
+same set under `docs/`.
+
+| Document | Purpose |
+|---|---|
+| [KR32 Programmer's Reference](../vm/kr32/docs/KR32ProgrammersReference.md) | running, programming, debugging and every instruction of the KR32 machine |
+| [KR232 Programmer's Reference](../vm/kr232/docs/KR232ProgrammersReference.md) | the KR232 machine, ABI, runtime, devices and instruction reference |
+| [KR216 Programmer's Reference](../vm/kr216/docs/KR216ProgrammersReference.md) | the KR216 machine, ABI, runtime and instruction reference |
+| [krc and krld user guide](../krc/docs/KrcKrldUserGuide.md) | building, linking and targeting guest programs; exit codes and troubleshooting |
+| [KRDbg User Guide](../debugger/docs/KRDbgUserGuide.md) | the embedded `<vm> dbg` debugger, window, headless automation and DAP |
+
+## Link policy
+
+Links in the current documents are relative to their place in the source tree.
+Owner specifications under `vm/*/docs`, `krc/docs`, `krcm/docs` and
+`debugger/docs` are source-tree documents; the release tree ships the root
+documents and the five guides/references. A release copy therefore marks links
+into the wider owner set as source-tree references and flattens links between
+shipped documents; the source tree resolves every relative link from these five
+documents.
+
+## Imported component documentation
 
 `krc/docs/` and `debugger/docs/` were imported with their components from the
-pre-merge repositories. They remain as reference and history: their paths, sibling
-checkouts and family-gate instructions describe the layout before the merge, not
-this tree. Where they disagree with the root documents above, the root documents
-win. Decisions about a removed machine (for example the kr16 removal ADR under
-`krc/docs/decisions/`) stay here as the record of that decision.
+pre-merge repositories. Most of that material remains as reference and history:
+its paths, sibling checkouts and family-gate instructions describe the layout
+before the merge, not this tree. The current exceptions are
+`krc/docs/KrcKrldUserGuide.md`, `debugger/docs/KRDbgUserGuide.md`,
+`debugger/docs/dap.md` (the DAP endpoint) and the task owners those guides link
+(`projects.md`, `settings.md`, `toolchain.md`, `register-promoted-locals.md`).
+Where imported documents disagree with the root documents or the current
+guides, the root documents win. Decisions about a removed machine (for example
+the kr16 removal ADR under `krc/docs/decisions/`) stay here as the record of
+that decision.

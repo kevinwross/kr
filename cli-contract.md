@@ -224,33 +224,37 @@ kr232 has the block device at `0xFFF01000` page 1 and the same sandbox behind SY
 |---|---|---|---|---|---|---|
 | `--load <path>` | path | none | yes | yes | yes | krdbg `--load` |
 | `--toolchain <dir>` | path | none | yes | yes | yes | krdbg `--toolchain` |
-| `--source-root <dir>` | path | cwd | yes | yes | yes | krdbg `--source-root` |
+| `--source-root <dir>` | path | collection/prefix root | yes | yes | yes | krdbg `--source-root` |
 | `--break-line <n>` | count | none | yes | yes | yes | krdbg `--break-line` |
 | `--run <n>` | count | none | yes | yes | yes | krdbg `--run` |
 | `--frames <n>` | count | none | yes | yes | yes | krdbg `--frames` |
 | `--headless` | flag | off | yes | yes | yes | krdbg `--headless` |
 | `--no-stop-at-main` | flag | off | yes | yes | yes | krdbg `--no-stop-at-main` |
 | `--print-status` | flag | off | yes | yes | yes | krdbg `--print-status` |
-| `--dap` | flag | off | no | no | no | krdbg `--dap` |
+| `--dap` | flag | off | yes | yes | yes | krdbg `--dap` |
 
-`--dap` serves the Debug Adapter Protocol on stdio (`docs/dap.md`). The debugger
-side is implemented: `krdbg_demo --dap` (and the embedded entry) speak the
-protocol over the same `DebugSession`, and the CTest rows `krdbg_dap_kr232` /
-`krdbg_dap_kr32` drive the real binary. The `<vm> dbg --dap` spelling above is
-not accepted yet: the surface-2 model declares the `dbg` option set and rejects
-unknown options, so the flag needs a model row plus a one-line pass-through in
-each `vm/krN/src/app.cpp` (`DebugOptions::dap` and `command_arguments` already
-support it). Those files are the VM front-end workstreams', not the debugger
-component's.
+`--dap` serves the Debug Adapter Protocol on stdio (`debugger/docs/dap.md`) and
+owns stdout: no window opens and the stream is pure protocol, with diagnostics on
+stderr. It is accepted by all three VMs (`<vm> dbg --dap`). The endpoint is the
+same server the `krdbg_demo --dap` harness and the `krdbg_dap_kr32` /
+`krdbg_dap_kr232` CTest rows drive; at this revision `initialize` answers on all
+three VMs and `launch`/`attach` were verified on `kr32`. There is no TCP listener
+and no port option.
 
 The debugger is **inside the VM executable**: the VM hosts the same krdbg surface and
 window the standalone demo used, with its own adapter linked. Without `--toolchain` the
 VM looks for the toolchain beside its own executable (the canonical `bin/` or `bin/debug/`
-collection, or an installed prefix), and the LOAD dialog starts at the project root, so
-loading a source works with no flags. `dbg` is a session, so it
-also accepts the execution options where they describe the machine it debugs; the
-options above are the session controls. `--headless` renders and exits, which is how the
-automated rows drive the same host as the window.
+collection, or an installed prefix). The default `--source-root` is the
+collection/prefix root owning the executable (`<repo>/bin`, `<repo>/bin/debug`, or
+an installed prefix), which is also where the LOAD dialog starts; a tree-built
+`krdbg_demo` defaults to the checkout root. The help and schema print
+`--source-root` as `default: cwd`; that label is stale, and the effective default
+is the collection/prefix root. `dbg` is a session, so it also parses the family
+execution and presentation options (`--display`, `--screenshot`, `--max-steps`,
+`--fs-*`, …), but they are not forwarded to the embedded debugger and have no
+effect on a debug session; the options above are the session controls. `--headless`
+renders and exits, which is how the automated rows drive the same host as the
+window.
 
 ### 4.9 Process and introspection (every command)
 

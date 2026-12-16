@@ -881,10 +881,13 @@ a compiled-and-run guest, and the Linux archive and verifier do the same
 install-and-consume rows green in every gated configuration. Next: P7, cleanup and retirement.
 
 **P7 progress (2026-12-02):** the tree documents itself as one repository.
-`docs/README.md` is the index: the root documents are canonical, and `krc/docs/`
-and `debugger/docs/` are quarantined as imported history — their sibling
-checkouts and family-gate instructions describe the pre-merge layout; where they
-disagree with the root documents, the root documents win (recorded in the debugger
+`docs/README.md` is the index: the root documents are canonical. Most of `krc/docs/`
+and `debugger/docs/` is imported history — their sibling checkouts and family-gate
+instructions describe the pre-merge layout; the current guides in those directories
+are `krc/docs/KrcKrldUserGuide.md` and `debugger/docs/KRDbgUserGuide.md` (plus
+`dap.md` and the task owners they link), and the release documents ship in the
+archive under `share/doc/kr/`. Where imported documents disagree with the root
+documents or the current guides, the root documents win (recorded in the debugger
 README too). Stale standing instructions were corrected rather than preserved:
 `krc/AGENTS.local.md` no longer describes binary copies, `build/vm/` fallbacks,
 `KRC_KR232_DIS` or sibling trees, `krc/Arm64-readme.md` is rewritten around the

@@ -125,4 +125,10 @@ install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/migration.md"
     "${CMAKE_CURRENT_SOURCE_DIR}/cli-contract.md"
     "${CMAKE_CURRENT_SOURCE_DIR}/gaps.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/dbg-command.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vm/kr32/docs/KR32ProgrammersReference.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vm/kr232/docs/KR232ProgrammersReference.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vm/kr216/docs/KR216ProgrammersReference.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/krc/docs/KrcKrldUserGuide.md"
+    "${CMAKE_CURRENT_SOURCE_DIR}/debugger/docs/KRDbgUserGuide.md"
     DESTINATION "share/doc/kr")

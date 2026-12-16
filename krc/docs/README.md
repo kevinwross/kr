@@ -1,5 +1,9 @@
 # KRCompiler documentation
 
+**Current guide for the merged tree:** [KrcKrldUserGuide.md](KrcKrldUserGuide.md) covers `krc`, `krld`, target profiles, linking, the sysroot, exit codes and troubleshooting at 0.2.0. The merged tree's root documents are [../../README.md](../../README.md), [../../migration.md](../../migration.md), [../../cli-contract.md](../../cli-contract.md) and [../../gaps.md](../../gaps.md); [../../docs/README.md](../../docs/README.md) is the documentation index.
+
+The index below was imported with the compiler component from the pre-merge `krcompiler` repository. Much of it is historical: it names sibling checkouts (`../kr32`, `../kr232`, `../krdbg`), the `krc-toolchain`/`krc-debug` packages and that repository's own root files (`plan.md`, `implementation.md`, `docs/...`). `krc-user-manual.md` is superseded as the current guide by `KrcKrldUserGuide.md`; `abi*.md`, `object.md`, `symbols.md`, `stdlib.md`, `host-services.md`, `targets/` and `decisions/` remain owner specifications where the merged tree relies on them. Where an imported document disagrees with the root documents or the current guide, they win.
+
 The plan is approved (2026-11-09). This index lists the documents under `docs/` and the point-in-time documents kept at the repository root. A document marked frozen is a stable contract; the rest are drafts, guides, plans, or records. `plan.md` and the owning ADR remain the design context for every frozen document.
 
 ## Core
@@ -11,7 +15,7 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 
 ## Guides
 
-- [krc-user-manual.md](krc-user-manual.md) — building and linking C and C++ programs for the KR VMs with `krc` and `krld`.
+- [krc-user-manual.md](krc-user-manual.md) — imported pre-merge manual for building and linking with `krc` and `krld`; superseded as the current guide by [KrcKrldUserGuide.md](KrcKrldUserGuide.md).
 - [kr-build-instructions.md](kr-build-instructions.md) — the family build and gate guide: presets, gate flags, install prefixes, generated images, and the clean-build procedure.
 - [new-target-guide.md](new-target-guide.md) — the checklist for bringing up architecture number five.
 - [arm64-tester.md](arm64-tester.md) — the tester loop for the Raspberry Pi host.
@@ -66,9 +70,9 @@ The plan is approved (2026-11-09). This index lists the documents under `docs/` 
 These are kept for their record of a moment; they are not current guidance.
 
 - [../Arm64-readme.md](../Arm64-readme.md) — the ARM64 verification checklist, superseded by [arm64-tester.md](arm64-tester.md).
-- [../handoff-11-19-26.md](../handoff-11-19-26.md) — handoff written at revision `085a8f5`.
-- [../Optimizer-handoff.md](../Optimizer-handoff.md) — optimisation handoff written at revision `7832371`.
 - [../new-target-guide.md](../new-target-guide.md) — the 2026-11-21 target-backend guide at revision `73611af`, superseded by [new-target-guide.md](new-target-guide.md).
+
+The pre-merge `handoff-11-19-26.md` and `Optimizer-handoff.md` are not carried in the merged tree.
 
 ## Decisions
 

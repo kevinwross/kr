@@ -187,11 +187,14 @@ rule agree, and it does not load the debug section into memory.
 The `.kr232` container is specified by
 [ADR 0058](decisions/0058-kr232-image-container.md): a 64-byte little-endian
 header with the magic `K232`, container version 1, kind 2, flags (bit 0 = debug
-present), the entry, **ABI version 1**, **target ID 5**, the image base (`0` for a
+present), the entry, **ABI version 3**, **target ID 5**, the image base (`0` for a
 kernel image, `0x08000000` for a user one), the section-table and string-table
 offsets, the file size, and a CRC32 at offset 48. Payloads follow the header,
 then 32-byte section records (name offset, type `1` progbits or `8` nobits, flags,
 32-bit address, file offset, size, alignment), then the string table.
+The ADR 0058 record wrote ABI version 1; [abi-kr232.md](abi-kr232.md) records the
+current **3** (v1 used R12 as the hardware trap-frame pointer, v2 used R8 as address
+scratch), the writer emits 3, and the loader rejects any other value.
 
 A kernel image carries a 4-byte `.reset` section at `0x0100` holding the entry
 address; the writer adds it when the caller did not. A user image does not have

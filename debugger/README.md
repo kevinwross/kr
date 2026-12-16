@@ -9,20 +9,28 @@ and KDBG as the debug format.
 - Standing instructions: <https://github.com/kevinwross/krdbg/blob/main/AGENTS.md>
 - Release layout: [docs/release.md](docs/release.md)
 - Third-party licenses: [docs/licenses.md](docs/licenses.md)
-- License: [LICENSE](LICENSE) (MIT)
+- License: [../LICENSE](../LICENSE) (MIT)
 
 Latest release: `0.2.0`.
 
-**Quarantined documentation.** This README and `docs/` were imported with the
-debugger from the pre-merge repository. Paths, sibling checkouts and family-gate
-instructions in them describe the layout before the merge; the merged tree's
-canonical documents are the root `README.md`, `migration.md` and
-`cli-contract.md`. kr16 is out of scope: the adapter and its code path are gone.
+**Current documentation.** The embedded debugger runs as `<vm> dbg`; its guide is
+[docs/KRDbgUserGuide.md](docs/KRDbgUserGuide.md). [docs/dap.md](docs/dap.md) owns the
+DAP endpoint, and the task owners it links (`projects.md`, `settings.md`,
+`toolchain.md`, `register-promoted-locals.md`) are current. The merged tree's
+canonical documents are the root `README.md`, `migration.md`, `cli-contract.md`
+and `docs/dbg-command.md`.
 
-Status: release 0.2.0 completed M0–M6 with the KR32 and KR16 adapters, and
-provided the Windows x64 zip, Linux x64 tarball and tester-built ARM64 tarball.
-`main` adds the unreleased kr216 and kr232 adapters; [implementation.md](implementation.md)
-records their current coverage.
+**Imported documentation.** Most of this README and the rest of `docs/` were
+imported with the debugger from the pre-merge repository. Paths, sibling
+checkouts, family-gate instructions and the release notes below describe the
+layout before the merge and are kept for that record. kr16 is out of scope: the
+adapter and its code path are gone.
+
+Status of the imported material: release 0.2.0 completed M0–M6 with the KR32 and
+KR16 adapters, and provided the Windows x64 zip, Linux x64 tarball and
+tester-built ARM64 tarball. In the merged tree the debugger is linked into the
+three VM executables and `krdbg_demo` is the screenshot/headless test harness;
+[implementation.md](implementation.md) records the imported history.
 
 ## Run
 

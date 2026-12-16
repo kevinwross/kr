@@ -1,5 +1,17 @@
 # kr232
 
+**Current state (merged tree).** KR232 is built from the `kr` repository root with the root
+presets; `krc`/`krld` and the guest runtime are in the same tree (`krc/`), not a sibling checkout.
+The canonical Release collection is `<repo>/bin` (Debug: `bin/debug/`). The current reference is
+[docs/KR232ProgrammersReference.md](docs/KR232ProgrammersReference.md); the merged tree's
+documentation index is [../../docs/README.md](../../docs/README.md), and build/gate/release notes are in
+[../../README.md](../../README.md).
+
+The sections below were imported from the pre-merge KR232 repository: the component presets, the
+`KR232_KRC_PREFIX` and sibling `krcompiler` requirements, the surface-1 wording and the 42-row
+count describe that layout and are historical. Where they disagree with the root documents or the
+reference, those win.
+
 A 32-bit teaching virtual machine: `kr216` 1.0 widened to 32-bit registers and a 4 GiB address
 space, with a protected kernel mode and a host-rendered display, console, keyboard and graphics
 command set shaped after `kr32`.
@@ -73,6 +85,9 @@ generated surface-1 help with every option's default.
 
 ## Read next
 
-[AGENTS.md](AGENTS.md) carries the standing rules; [AGENTS.local.md](AGENTS.local.md) carries this
-repository's own. The two drafts are the authority for the machine, the plan for the milestones, and
-the implementation plan for the work in front of you.
+[docs/KR232ProgrammersReference.md](docs/KR232ProgrammersReference.md) is the current reference;
+[../../README.md](../../README.md) carries the merged tree's build, gate and release rules and
+[../../AGENTS.md](../../AGENTS.md) its standing instructions. The two frozen drafts,
+[kr232-isa.md](kr232-isa.md) and [kr232-devices.md](kr232-devices.md), remain the machine's
+specification; the imported plan and implementation log are [kr232-plan.md](kr232-plan.md) and
+[kr232-impl.md](kr232-impl.md).

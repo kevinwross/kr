@@ -1,5 +1,7 @@
 # KRCompiler
 
+**Merged tree.** The compiler and linker are built from this repository's root with the root presets. [docs/KrcKrldUserGuide.md](docs/KrcKrldUserGuide.md) is the current user guide; [../README.md](../README.md) is the build/gate/release entry point and [docs/README.md](docs/README.md) the component documentation index. The status, plan and family-guide references below (`plan.md`, `implementation.md`, `docs/kr-build-instructions.md`) are imported pre-merge records.
+
 KRCompiler is a retargetable C/C++ compiler for the KR-family virtual machines. It ships `krc` — the driver, assembler, and image writer — and `krld`, the linker. The tree holds a C11 and C++17 front end, a typed-SSA IR with a verifier and optimiser, per-target backends, the KRO object format, the KDBG symbol and debug format, and a per-target runtime and C library.
 
 ## Status

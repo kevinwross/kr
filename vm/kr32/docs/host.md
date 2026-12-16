@@ -1,26 +1,28 @@
 # Host services and sandbox
 
-The guest reaches the host through `SYSCALL` vectors 6 and 32..60, vector 64
-and the bulk-memory vectors 77/78. Vectors 32..43, 51..59 and 64 are host
-services; 44..50 are the thread
-and futex services, provided by `vm::ClusterHost` rather than by `vm::Host`;
-vector 60 is the common display family (`docs/display-abi.md`); vector 6 is the
-family memory hypercall; vector 64 is the family millisecond sleep. Arguments
-are in `R0..R3`; the result is in `R0`. Errors
-are small negative values (`0xFFFFFFFF` for an unsupported or failed operation,
-`0xFFFFFFFC` for a bad argument or buffer).
+The guest reaches the host through `SYSCALL` vectors 32..43, 46, 50, 51..60,
+61, 64 and the deprecated bulk-memory vectors 77/78. Vectors 32..43, 51..59, 60,
+61 and 64 are host services; 44, 45, 47, 48 and 49 are the thread/futex group and
+are not served by a raw `kr32 vm` run (they fall through to the guest vector table
+and need a kernel); 46 (`thread_yield`) and 50 (`thread_self`) are answered by
+the raw VM. Vector 60 is the common display family ([display-abi.md](display-abi.md));
+vector 61 is the family memory hypercall ([memory-abi.md](../../../krcm/docs/memory-abi.md));
+vector 64 is the family millisecond sleep. Arguments are in `R0..R3`; the result
+is in `R0`. Errors are small negative values (`0xFFFFFFFF` for an unsupported or
+failed operation, `0xFFFFFFFC` for a bad argument or buffer).
 
-The ISA gives `SYSCALL #vec` the range 32..255, so the host hypercall handler is
-consulted before that floor is applied: the emulator binds host services to
-syscall vectors, and a handler that claims an 8-bit vector below 32 serves it. A
-machine without a host handler, or one that declines the vector, still raises
-`#GP` for a low vector as the ISA specifies. This is how the family memory
-hypercall is SYS 61 on kr32 even though its immediate is below 32. `INT` is not a
-host hypercall and keeps the ISA rule unchanged.
+`SYSCALL` and `INT` share one dispatch path: the machine enforces the vector in
+`32..255` before consulting anything, and a vector outside that range raises
+`#GP`. Both instructions ask the host handler first; if it declines, the vector is
+delivered as a software interrupt through the guest vector table. A handler
+therefore cannot claim a vector below 32 on this machine: the family memory
+hypercall is SYS 61 rather than SYS 6 for that reason, and `INT #33` with `R0`
+holding a character prints through SYS 33 exactly as `SYSCALL #33` does.
+`isa-v1.md` §10 and the KR32 Programmer's Reference §13 record this rule.
 
 | Vector | Name | Arguments | Result |
 | --- | --- | --- | --- |
-| 6 | memory | block address, block length | count or `-errno` |
+| 61 | memory | block address, block length | count or `-errno` |
 | 32 | exit | code | halts the machine |
 | 33 | putchar | character | 0 |
 | 34 | getchar | — | character or `-1` |
@@ -33,14 +35,14 @@ host hypercall and keeps the ISA rule unchanged.
 | 41 | random | — | deterministic xorshift value |
 | 42 | argc | — | guest argument count |
 | 43 | arg | index, buffer, size | copied length |
-| 44 | thread_create | entry, arg, stack_size | handle or `-1` |
-| 45 | thread_join | handle | exit code |
+| 44 | thread_create | entry, arg, stack_size | not served by a raw `kr32 vm`; needs a kernel |
+| 45 | thread_join | handle | not served by a raw `kr32 vm`; needs a kernel |
 | 46 | thread_yield | — | 0 |
-| 47 | thread_exit | code | halts the thread |
-| 48 | futex_wait | address, expected | 0 blocked, 1 value mismatch |
-| 49 | futex_wake | address, count | woken count |
-| 50 | thread_self | — | current thread handle |
-| 51 | file_dialog | mode, flags, path, capacity | path length or error |
+| 47 | thread_exit | code | not served by a raw `kr32 vm`; needs a kernel |
+| 48 | futex_wait | address, expected | not served by a raw `kr32 vm`; needs a kernel |
+| 49 | futex_wake | address, count | not served by a raw `kr32 vm`; needs a kernel |
+| 50 | thread_self | — | 1 (the single context) |
+| 51 | file_dialog | mode, flags, path, capacity | path length or error; `-2` when no dialog backend is installed (`kr32 vm` installs none) |
 | 52 | unlink | path | 0 or error |
 | 53 | rename | old_path, new_path | 0 or error |
 | 54 | stat | path, buffer, capacity | 0 or error |
@@ -54,11 +56,12 @@ host hypercall and keeps the ISA rule unchanged.
 | 77 | mem_copy | destination, source, count | count or `-errno` |
 | 78 | mem_fill | destination, pattern, count, element_size | count or `-errno` |
 
-`putchar`/`printf` (SYS 33) write the character to the common DISPLAY terminal
-page, the same `TextDisplay` SYS 60 serves, and the CLI host additionally
-echoes it to stdout. The debug serial COM page does not carry stdio output;
-it is a separate stream. This is the kr216/kr232 family behaviour: their
-runtime `putchar` writes their machine text display too.
+`putchar`/`printf` (SYS 33) write the character to the common DISPLAY text grid,
+the same `TextDisplay` SYS 60 serves, and the CLI host additionally
+echoes it to stdout. The MMIO terminal page 8 is a separate device: the debug
+serial COM page does not carry stdio output; it is a separate stream. This is the
+kr216/kr232 family behaviour: their runtime `putchar` writes their machine text
+display too.
 
 `getchar` likewise reads the DISPLAY line editor through SYS 60
 (`READ_LINE_PREFILL`): scripted input comes from `--display-input` /
@@ -69,7 +72,7 @@ not stdio. This matches kr216 and kr232.
 
 ## Common display and the kernel's display entry
 
-Vector 60 is the common display family (`docs/display-abi.md`): the host owns the
+Vector 60 is the common display family ([display-abi.md](display-abi.md)): the host owns the
 `krcm::display::TextDisplay` and serves the canonical block. KR32OS user programs
 reach it through the kernel. The kernel reserves the kernel-owned user vector 79
 (`SYSCALL_DISPLAY`), validates the block and every guest buffer against the user
@@ -80,16 +83,13 @@ length and returns the family status/result in `R0` — the same registers as th
 direct binding. Vector 79 is not a host service; the host handler declines it and
 the software interrupt delivers to the kernel.
 
-Thread services are provided by `vm::ClusterHost`, which maps one guest thread
-per `core::Cluster` core and advances one core turn at a time. A thread handle
-is `core + 1`; a mismatch in `futex_wait` returns immediately with `1`, and a
-matching wait suspends the thread until `futex_wake`. Guest `thread_join` blocks
-by servicing other runnable cores until the target exits and returns its exit
-code. Each thread receives a TCB at `R11` with the offsets in
-`include/kr32/vm/threads.h`: a 160-byte header (self, id, stack bounds, transform
-stack pointer, FPR save pointer, current exception, TLS block) followed by a
-128-byte FPR save area. The guest ABI that fixes those offsets is
-[abi.md](abi.md), which KRCompiler inherits for KR32.
+The thread group (44, 45, 47, 48, 49) is a kernel service in this tree; a raw
+`kr32 vm` run answers only 46 (`thread_yield`, returns 0) and 50 (`thread_self`,
+returns 1) and lets the rest fall through to the guest vector table. The
+pre-merge design routed the group through a `vm::ClusterHost` mapping guest
+threads onto `core::Cluster` cores; no such class is in this tree.
+`<kr32/thread.hpp>` documents the raw-VM behaviour and the kernel-service
+contract, and [abi.md](abi.md) owns the guest TCB at `R11`.
 
 Open flags: bits 0..1 select read/write (`0` read, `1` write, `2` both),
 bit 2 creates, bit 3 truncates, bit 4 appends.
@@ -108,22 +108,23 @@ returns 0
 The guest API is `void sleep(unsigned long milliseconds)`, declared in
 `<stdlib.h>` as a krc extension. It is milliseconds, not the POSIX seconds of
 `sleep(unsigned int)` in `<unistd.h>`; that header and function are not
-provided. `targets/kr32/runtime/fileio.s` holds the `krc_sys_sleep` stub and
+provided. `krc/targets/kr32/runtime/fileio.s` holds the `krc_sys_sleep` stub and
 `libc.c` the C wrapper.
 
 The host blocks on the operating system's sleep — `Sleep` on Windows,
 `nanosleep` on Unix, retrying `EINTR` with the remaining time — so the guest
 retires no instructions while it waits; the host does not busy-wait either.
-`vm::Host` serves the vector for `vm`, `run` and `os`; the debugger `Session`
-and the `kr32 dbg` adapter route it through the same service, so a loaded or
-debugged guest blocks identically. Because the host handler answers vector 64
+`vm::Host` serves the vector for `kr32 vm`; the `kr32 dbg` adapter routes it
+through the same service, so a loaded or debugged guest blocks identically.
+Because the host handler answers vector 64
 before the guest vector table is consulted, a KR32OS user program can issue it
 directly as well.
 
 ## Family memory hypercall (SYS 61)
 
-Vector 6 is the kr32 binding of the family memory hypercall
-(`../../krcm/docs/memory-abi.md`). The guest passes a six-word request block and
+Vector 61 is the kr32 binding of the family memory hypercall
+([memory-abi.md](../../../krcm/docs/memory-abi.md)). The guest passes a six-word
+request block and
 its exact byte length; the host validates the shape and both guest ranges and
 performs the whole move with its own optimized C library. The guest C library's
 `memcpy`, `memmove` and `memset` use it at every size, so no memory function
@@ -163,7 +164,7 @@ returns  count      on success
   back to the machine's validated per-byte access; the behaviour and statuses
   are the same.
 
-The `kr32 dbg` adapter serves vector 6 through the same
+The `kr32 dbg` adapter serves vector 61 through the same
 `kr32::vm::dispatch_memory` bridge, so a debug session and `kr32 vm` answer
 identical requests.
 
@@ -171,9 +172,9 @@ identical requests.
 
 Vectors 77 and 78 are the raw bulk-memory services, kept for a caller that wants
 the direct destination/source form and the error result. The C library uses
-SYS 61 above instead. `vm::Host` services them for `vm`, `run` and `os`, and the
-debugger session's handler does the same, so a program built against the krc
-runtime reaches them under every runner. KR32OS user programs can use the same
+SYS 61 above instead. `vm::Host` services them for `kr32 vm`, and the `kr32 dbg`
+adapter does the same, so a program built against the krc runtime reaches them
+under either runner. KR32OS user programs can use the same
 vectors: the host services them through the emulated MMU before the kernel
 vector table is consulted, which is why `kr32os/kernel/syscall.c` does not
 dispatch them.
@@ -203,11 +204,14 @@ returns  count      on success
 
 ## Runtime wrappers
 
-The krc sysroot and KR32 runtime supply the C wrappers over these vectors —
-`getchar`, `open`, `close`, `read`, `write`, `seek`, `sys_time`, `sleep`,
-`sys_random`, `sys_argc`, and `sys_arg` — together with the standard headers that declare
-them. This repository ships only the guest device and syscall headers under
-`include/kr32/`; [libc.md](libc.md) lists them.
+The krc sysroot (`krc/sysroot/`, staged to `share/krc/sysroot/`) and the guest
+runtime under `krc/targets/kr32/runtime/` supply the C wrappers over these
+vectors — `getchar`, `open`, `close`, `read`, `write`, `seek`, `sys_time`,
+`sleep`, `sys_random`, `sys_argc`, and `sys_arg` — together with the standard
+headers that declare them. The machine headers under `include/kr32/` are the
+host-facing and guest device headers; [libc.md](libc.md) is an imported
+pre-merge list, and [KrcKrldUserGuide.md](../../../krc/docs/KrcKrldUserGuide.md)
+owns the current build and runtime layout.
 
 The krc runtime's `memcpy`, `memmove`, and `memset` build the SYS 61 request
 block and make one host call, at every size; the guest never runs a byte loop.
@@ -215,12 +219,13 @@ The guest headers still declare the vector 77/78 wrappers as `sys_mem_copy` and
 `sys_mem_fill`, the deprecated raw services, for callers that need the error
 result.
 
-The standalone debugger `Session` installs its own handler for vectors 32..43,
-46, 50, and 51, and delegates 6, 35..41, 51, 60, 64, 77 and 78 to a `vm::Host`
-rooted at the current directory, so a file selected through the dialog can be
-opened by the guest and a sleeping guest blocks identically to `kr32 vm`.
-Vectors 44, 45, 47..49, and 52..59 are not served there: a guest that needs
-threads, futexes, or the extra file calls runs under `kr32 vm`.
+The `kr32 dbg` adapter installs its own handler and answers vectors 32 (exit),
+33 (putchar, into the debugger's DISPLAY), 34 (console input from the debugger
+queue), 60 (display), 61 (memory), 64 (sleep) and 77/78 (raw bulk memory). It
+does not claim the file and descriptor services 35..59, `time` (40), the dialog
+(51), or the thread group; those reach the guest vector table, which a plain C
+image does not install. Run a program that needs file I/O, `time()` or threads
+under `kr32 vm`. The KR32 Programmer's Reference §10.5 owns the service list.
 
 ## File dialogs
 
@@ -245,12 +250,13 @@ returns >= 0   UTF-8 path length, excluding NUL
 runtime wrappers. The C and C++ `<stdlib.h>` surfaces expose all three
 functions.
 
-The host callback is `HostOptions::file_dialog`. The command-line `kr32`
-wrappers and the GUI debugger install the platform dialog when the UI is built;
-tests inject a fake callback. A selected absolute path is recorded by the host
-as an authorized path, so a guest `open(path, ...)` can use the returned path
-without weakening the normal sandbox rule for other paths. Save does not create
-the file: the guest still calls `open` with the desired
+The host callback is `HostOptions::file_dialog`. A `kr32 vm` run installs none,
+so vector 51 returns `-2` (dialog backend unavailable); the `kr32 dbg` adapter
+does not claim the vector either. Host tests inject a fake callback, and a host
+that installs one serves the native dialog. A selected absolute path is recorded
+by the host as an authorized path, so a guest `open(path, ...)` can use the
+returned path without weakening the normal sandbox rule for other paths. Save
+does not create the file: the guest still calls `open` with the desired
 write/create/truncate flags.
 
 `stat` writes a 16-byte guest structure: `st_size`, `st_mode`, `st_mtime`, and
@@ -266,9 +272,10 @@ directories; `st_mtime` is the host file timestamp in seconds. `unlink` and
 - `read_only`: rejects every write/open-for-write.
 - `quota`: maximum bytes written through the host, 1 MiB by default.
 - `args`: strings returned by `argc`/`arg`.
-- `input`: text consumed by `getchar` before stdin.
-- `console`: read a line from stdin when `input` is exhausted, so a session stays
-  interactive after an `--inputfile` script.
+- `input`: text for the DISPLAY line editor; the CLI spells it `--display-input`
+  or `--display-inputfile`.
+- `console`: read a line from stdin when the console input is exhausted, so a
+  session stays interactive after a `--console-inputfile` script.
 
 Guest paths must be relative. Absolute paths and any `..` component are
 rejected before the path is resolved. The resolved path must remain below the
@@ -277,25 +284,29 @@ canonical root. The host checks this on every open.
 CLI:
 
 ```text
-kr32 vm fileio.kr32 --fs-root sandbox --read-only --quota 4096 --arg hello
+kr32 vm fileio.kr32 --fs-root sandbox --fs-read-only --fs-quota 4096 -- hello
 ```
 
-Build the image first with `krc` and `krld`; KRCompiler
-`docs/krc-user-manual.md` gives the exact link line and the runtime objects it
-needs.
+Build the image first with `krc` and `krld`;
+[KrcKrldUserGuide.md](../../../krc/docs/KrcKrldUserGuide.md) gives the link line
+and the runtime objects it needs.
 
 ## Shell
 
-`kr32 shell` accepts `debug`, `dis`, `run`, `size`, `vm`, `version`, `history`,
-`clear`, and `exit`; `run` is the `vm` alias. It keeps history and works from
-piped input for scripted tests.
+CLI surface 2 has no `shell` command. The surface-1 `kr32 shell` (`debug`, `dis`,
+`run`, `size`, `vm`, `version`, `history`, `clear`, `exit`) is retired; use the
+`kr32` commands directly, and `<vm> dbg` for the debugger.
 
 ## DAP
 
-`kr32 dap --stdio <image.kr32>` speaks DAP over stdio; `kr32 dap --port 4711
-<image.kr32>` listens on loopback TCP. Implemented requests are `initialize`,
-`launch`, `setBreakpoints`, `configurationDone`, `threads`, `stackTrace`,
-`scopes`, `variables`, `continue`, `next`, `stepIn`, `stepOut`, `evaluate`,
-`readMemory`, `disconnect`, and `terminate`. Events include `initialized`,
-`stopped`, `exited`, and `terminated`. The server shares `DebugSession` with
-the GUI and CLI.
+`kr32 dbg --dap [<image>]` speaks DAP over stdio (`Content-Length`-framed JSON on
+stdin/stdout); `--dap` owns stdout, so no window opens and no status line is
+printed. There is no TCP listener and no port option. Implemented requests are
+`initialize`, `launch`, `attach`, `setBreakpoints`, `configurationDone`,
+`threads`, `stackTrace`, `scopes`, `variables`, `source`, `evaluate`,
+`readMemory`, `continue`, `next`, `stepIn`, `stepOut`, `disconnect`, and
+`terminate`; `pause` is refused because the transport is synchronous. Events
+include `initialized`, `stopped`, `exited`, and `terminated`. The server shares
+`DebugSession` with the debugger window; see
+[`debugger/docs/dap.md`](../../../debugger/docs/dap.md). The surface-1
+`kr32 dap --stdio` / `--port` forms are retired.

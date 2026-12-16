@@ -563,10 +563,14 @@ The full contract is in `KR32-plan.md` §5.12. The vector map is:
 | 16..31 | hardware interrupt lines 0..15 |
 | 32..255 | software `INT`/`SYSCALL` |
 
-A host hypercall handler is consulted before a `SYSCALL` vector is delivered and
-may claim any 8-bit vector, including 0..31; `host.md` owns that host-services
-layer. `INT` is unaffected. The map above is what a bare machine and an unclaimed
-vector do.
+A host-service handler is consulted for `SYSCALL` and `INT` vectors in the
+architectural range `32..255`; a vector outside that range raises `#GP` before a
+handler is consulted, so the handler cannot claim 0..31. A vector the handler
+declines is delivered through the guest vector table at that vector. `INT` and
+`SYSCALL` share this path: `INT #33` with `R0` holding a character prints through
+the SYS 33 host service, and the family memory hypercall is bound as SYS 61
+rather than below 32 for this reason. `host.md` owns the host-services layer, and
+the KR32 Programmer's Reference §10 and §13 record the verified behaviour.
 
 Delivery pushes `error code`, saved `SP`, `FLAGS`, and `PC`; user→kernel
 switches to `KSP`; `IRET` reverses the frame. `#PF` carries

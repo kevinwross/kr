@@ -1,7 +1,7 @@
 # The DAP endpoint
 
-`krdbg --dap` (and, once the VM front ends declare the option, `<vm> dbg --dap`)
-speaks the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/)
+`krdbg_demo --dap` and `<vm> dbg --dap` speak the
+[Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/)
 over stdio: `Content-Length` framed JSON on stdin/stdout. It is a front end over
 the same `DebugSession` the GUI renders, so a client sees exactly what the
 surface sees — the same call stack, locals, registers, breakpoints and source
@@ -12,6 +12,8 @@ mapping — and no VM type appears anywhere in the protocol layer
 line breakpoints, continue, line/instruction stepping, threads, stack frames,
 scopes, variables, `source`, `evaluate`, `readMemory`, and disconnect/terminate
 are covered, exercised against the real binary on the kr32 and kr232 fixtures.
+The VM front ends declare and forward the option: `<vm> dbg --dap` is accepted
+by `kr32`, `kr216` and `kr232` (see [VM spelling](#vm-dbg---dap-spelling)).
 
 ## Invocation
 
@@ -30,9 +32,9 @@ a source build and a project build load exactly as they do in the GUI. If the
 command line loaded a program, `launch`/`attach` may name none and attach to it.
 
 `krdbg_demo --dap` is what the CTest rows drive. In a VM executable the same
-switch is spelled `<vm> dbg --dap`; that needs three small pieces of VM-side
-plumbing that are **not** part of the debugger component (see
-[`<vm> dbg --dap`](#vm-dbg---dap) below).
+switch is spelled `<vm> dbg --dap`; the front ends declare and forward it, so the
+shipped spelling works on all three VMs (see [VM `dbg --dap` spelling](#vm-dbg---dap-spelling)
+below).
 
 ## VS Code
 
@@ -52,8 +54,8 @@ vscode.debug.registerDebugAdapterDescriptorFactory('krdbg', {
 });
 ```
 
-The executable is your krdbg build (`krdbg_demo` in the tree, or `kr232` with
-`dbg --dap` once wired). The launch request then carries the program; this
+The executable is your krdbg build (`krdbg_demo` in the tree, or `kr32`/`kr216`/
+`kr232` with `dbg --dap`). The launch request then carries the program; this
 endpoint's `launch` arguments are `program`, `source`, `project`, `target`,
 `sourceRoot`, `cwd`, `args` and `stopAtEntry`:
 
@@ -154,11 +156,6 @@ restart, step back, disassemble, write memory, loaded sources, sourceReference
   has stopped, and it is answered with a failure instead of pretending. A
   future asynchronous reader thread could fix this without changing the session
   API.
-* **`<vm> dbg --dap` is not reachable yet.** The VM front ends pass a fixed
-  option set into `krdbg::embed::run` and their surface-2 schema rejects unknown
-  options, so the VM-side plumbing below is still needed. The debugger side is
-  done: `krdbg::embed::DebugOptions::dap` exists and `command_arguments` emits
-  `--dap` for it.
 * `args`/`cwd` are accepted but ignored (no guest argument block or per-session
   working directory in the machine model).
 * No conditional/hit-count/log breakpoints, no variable or memory writes, no
@@ -167,17 +164,20 @@ restart, step back, disassemble, write memory, loaded sources, sourceReference
   memory) but `continue`/steps fail until the session is restarted — the
   protocol currently has no restart, matching the session model.
 
-### `<vm> dbg --dap` — plumbing still needed
+### VM `dbg --dap` spelling
 
-1. `krcm`'s surface-2 `dbg` option list gets a `--dap` flag (model + schema
-   golden + the "every declared option consumed" assertion).
-2. Each `vm/krN/src/app.cpp` `read_debugger_options` sets
-   `debugger_.dap = reader.flag("--dap")` and `run_debugger` copies it into
-   `krdbg::embed::DebugOptions::dap`.
-3. `cli-contract.md` §4.8 gains the `--dap` row once the parser accepts it.
+The flag is part of the shared surface-2 `dbg` option set and is forwarded by
+each VM front end: `krcm`'s spec declares it (help, schema and the schema golden
+include it), each `vm/krN/src/app.cpp` reads it into
+`krdbg::embed::DebugOptions::dap`, and `cli-contract.md` §4.8 records it as
+supported on all three VMs. `--dap` owns stdout in every host, so a VM session
+with `--dap` opens no window and prints no status line.
 
-Those files are owned by the VM/front-end workstreams, not the debugger
-component; the DAP server and the embedded entry already handle the option.
+At this revision `initialize` answers on kr32, kr216 and kr232; `launch`, line
+breakpoints, `continue`, `stackTrace` and `disconnect` were verified on kr32
+(`stopped: entry`, `stopped: breakpoint`, `frame: main 26`). The
+`krdbg_dap_kr32` / `krdbg_dap_kr232` CTest rows still drive `krdbg_demo --dap`;
+there is no dedicated `<vm> dbg --dap` row yet.
 
 ## Tests
 

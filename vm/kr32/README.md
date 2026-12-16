@@ -1,23 +1,32 @@
 # KR32
 
-KR32 is a 32-bit teaching computer: an ISA, an emulator and a debugger in one
-`kr32` executable. The KR32OS sources under `kr32os/` are retained for future OS
-development; this build does not build, embed or load OS/BIOS images. Guest C and C++ is
-compiled by the installed **krc** toolchain (`krc` and `krld`, from KRCompiler);
-this repository contains no compiler, assembler, linker or libc.
+**Current state (merged tree).** KR32 is the 32-bit teaching machine of the `kr`
+repository: the `kr32` executable contains the emulator, the disassembler, the
+embedded debugger (`kr32 dbg`) and the host services. The compiler (`krc`), the
+assembler/linker (`krld`), the sysroot and the guest runtime are built from the
+same repository root (`krc/`), not from a sibling checkout. Build the whole tree
+with the root presets (`cmake --preset windows-msvc-debug`); the canonical Release
+collection is `<repo>/bin` and Debug is `<repo>/bin/debug`.
 
-The library is the complete reference: [KR32ProgrammersReference.md](docs/KR32ProgrammersReference.md)
-covers running an image, the machine a program sees, and every instruction.
-[docs/README.md](docs/README.md) indexes the subsystem documents,
-[implementation.md](implementation.md) is the working checklist and running log,
-and [KR32-plan.md](KR32-plan.md) is the architecture and decision record.
+The current reference is [docs/KR32ProgrammersReference.md](docs/KR32ProgrammersReference.md):
+running an image, the machine a program sees, host services, the debugger and
+every instruction. [docs/README.md](docs/README.md) indexes the subsystem
+documents, [../../docs/README.md](../../docs/README.md) is the merged tree's
+documentation index, and [../../README.md](../../README.md) covers the build, gate
+and release. The ISA is v1 (frozen 2026-11-15); `kr32` is 0.3.0 and `krc`/`krld`
+are 0.2.0. KR32OS sources under `kr32os/` are retained for future OS development;
+this build does not build, embed or load OS/BIOS images.
 
-**Status:** implementation active. The ISA is v1 (frozen 2026-11-15) and the
-`kr32` executable is 0.3.0. The emulator, disassembler, debugger, DAP server,
-host services, devices, KR32OS and the display path are implemented; the C and
-C++ front end, libc, ABI and object model now live in KRCompiler.
+The rest of this README — the standalone presets, the `krc-toolchain` CMake
+package, sibling `KRCompiler` checkouts and the KR32-only scripts — was imported
+from the pre-merge KR32 repository and is historical. Build and gate from the
+repository root; where the imported text disagrees with `README.md`,
+`migration.md` or the reference, those win.
 
 ## Build
+
+**Historical (pre-merge).** The commands below build KR32 standalone against a
+`krc-toolchain` package; the merged tree builds it with the root presets above.
 
 The configure requires the `krc-toolchain` CMake package: it owns the guest
 sysroot and the KR32 runtime, and every test image is built through it. Pass its prefix with `-DCMAKE_PREFIX_PATH`; configure prints

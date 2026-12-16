@@ -1,11 +1,25 @@
 # kr216
 
+**Current state (merged tree).** KR216 is built from the `kr` repository root with the root
+presets; `krc`/`krld` and the guest runtime are in the same tree (`krc/`). The canonical Release
+collection is `<repo>/bin` (Debug: `bin/debug/`). The current reference is
+[docs/KR216ProgrammersReference.md](docs/KR216ProgrammersReference.md); the merged tree's
+documentation index is [../../docs/README.md](../../docs/README.md), and build/gate/release notes are in
+[../../README.md](../../README.md).
+
+The sections below were imported from the pre-merge KR216 repository: the standalone build,
+sibling `krcompiler` and `krdbg` checkouts, `surface 1`, bare-image form, `kr216-dis`, and
+`--display=null` describe that layout and are historical. The current CLI is surface 2
+(`kr216 vm IMAGE --display null --dump display`, `kr216 dbg`, `<vm> dbg`); where the imported text
+disagrees with the root documents or the reference, those win.
+
 kr216 is a 16-bit little-endian virtual CPU designed as a first-class C++ target. It has 16
 general registers, uniform addressing with a variable-length encoding (1–6 bytes per
 instruction), an IEEE-754 binary64 FPU, and a 64 KiB address space. This repository owns the
 ISA, the reference emulator, the disassembler, the image loader, the KDBG debug payload and the
-integration tests that prove the compiler and the machine agree. The compiler and runtime live
-in [krcompiler](../krcompiler); the debugger is [krdbg](../krdbg).
+integration tests that prove the compiler and the machine agree. In the pre-merge layout the
+compiler and runtime lived in a sibling `krcompiler` checkout and the debugger in `krdbg`; in the
+merged tree they are `krc/` and `debugger/` (with the debugger embedded as `<vm> dbg`).
 
 The machine runs C++ classes, single inheritance and virtual dispatch, `new`/`delete`,
 templates, `double`, RTTI, exceptions with destructor cleanup, and a `std::string`/`std::vector`
@@ -136,8 +150,13 @@ krdbg --kr216 examples/build/example.kr216
 
 ### Emulator options and the trap report
 
-The emulator speaks the family's `krvm surface 1` grammar (ADR 0074,
-[`docs/vm-cli.md`](../krcompiler/docs/vm-cli.md)): `kr216 vm IMAGE [options] [-- guest args]`.
+> **Historical (surface 1).** This section describes the pre-merge surface-1 grammar and its
+> legacy exit policy. The merged tree's surface-2 options are in
+> [docs/KR216ProgrammersReference.md](docs/KR216ProgrammersReference.md) §2.4 and
+> [../../cli-contract.md](../../cli-contract.md).
+
+The emulator speaks the family's `krvm surface 1` grammar (ADR 0074, the imported `docs/vm-cli.md`):
+`kr216 vm IMAGE [options] [-- guest args]`.
 The `vm` word is optional, so the older bare `kr216 IMAGE [options]` form keeps working, and
 options may come before or after the image. `--` ends option parsing. The surface names are
 canonical; the spellings this VM accepted before the contract are deprecated aliases that still

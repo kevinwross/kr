@@ -1,5 +1,14 @@
 # Windowed debugger (M6)
 
+> **Historical design record.** This document describes the pre-merge,
+> KR32-only windowed debugger (`kr32 gui ...`, milestone M6) and its `--os` boot
+> path. The merged tree's debugger is the shared krdbg surface run as
+> `<vm> dbg`; its window, panels, controls and headless options are documented in
+> [`KRDbgUserGuide.md`](../../../debugger/docs/KRDbgUserGuide.md), and
+> `kr32 --help dbg` lists the current options. `kr32 gui`, `--os` and the
+> `--screenshot` headless form below are surface-1 spellings and are retired;
+> keep this page for the design and screenshots, not as current instructions.
+
 `kr32 gui <image.kr32|source.c|source.cpp>` opens the portable debugger at
 1440x900. A C or C++ source is compiled and linked with the krc package the build
 was configured against, and the resulting `.kr32` is loaded; a `.kr32` executable

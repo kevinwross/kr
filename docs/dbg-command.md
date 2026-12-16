@@ -1,8 +1,9 @@
 # In-VM debugger: the `dbg` command
 
-**Status:** approved direction, owner decisions 2026-12-02. Implementation follows the
-milestones below; this document owns the design. The completion goal for the work is
-tracked in the session that created it.
+**Status:** approved direction, owner decisions 2026-12-02; implemented by milestones
+D1–D4 below and shipped as `<vm> dbg`. This document owns the design; the Progress
+section records the completion, and the developer-facing guide is
+[`debugger/docs/KRDbgUserGuide.md`](../debugger/docs/KRDbgUserGuide.md).
 
 ## Decisions
 
@@ -16,7 +17,11 @@ tracked in the session that created it.
   is reduced to the headless/screenshot test harness; it stops being the debugger's
   only host.
 
-## Current state (measured, not assumed)
+## State at approval (2026-12-02, before D1) — historical
+
+These measurements describe the tree before the debugger was embedded. D1–D4
+below record its completion; the current state is `<vm> dbg`, the shared krdbg
+surface linked into each VM executable.
 
 - `krdbg` is a library set: `krdbg_core`, `krdbg_kdbg`, `krdbg_host`, `krdbg_ui`, the
   win32/SDL2/null platform layer, and three adapters (`krdbg_kr32`, `krdbg_kr216`,
@@ -33,24 +38,33 @@ tracked in the session that created it.
   container image into an `IDebugTarget`. The KR32OS sources are retained, but
   neither the `dbg` command nor the runner loads an OS or BIOS image.
 
-## Target surface 2 shape
+## Current surface 2 shape
 
 ```
-<vm> dbg <image> [execution options] [debugger options]
-<vm> dbg --load <source> --toolchain <prefix> [--target ...] [debugger options]
+<vm> dbg [<image>] [debugger options]
+<vm> dbg --load <source> [--toolchain <prefix>] [debugger options]
 ```
 
-Debugger options (new command row, existing model machinery): `--break-line <n>`,
-`--no-stop-at-main`, `--run <n>`, `--frames <n>`, `--screenshot <path>`,
-`--source-root <dir>`, `--toolchain <prefix>`, `--load <path>`. Execution options
+Debugger options: `--load <path>`, `--toolchain <prefix>`, `--source-root <dir>`,
+`--break-line <n>`, `--run <n>`, `--frames <n>`, `--headless`,
+`--no-stop-at-main`, `--print-status`, `--dap`. `--load` builds for the VM whose
+executable was invoked; there is no `--target` option. The family execution and
+presentation options (`--display`, `--serial-input`, `--fs-root`, `--max-steps`,
+`--screenshot`, …) stay in the shared option table and are parsed for `dbg`, but
+the embedded debugger does not forward them, so they have no effect on a session
+(`--screenshot` writes no file); the debugger page shows the controls it honours.
+Use `vm` for run-time controls and `krdbg_demo` for the screenshot/headless
+harness. `--dap` serves the Debug Adapter Protocol over stdio and owns stdout.
+A `dbg` command takes at most one image; a second positional argument is rejected
+with the one-line 125 diagnostic.
 
-When the debugger runs from an installed prefix (`bin/` beside `share/krc/sysroot`),
-its default source root is that prefix root; development builds keep the repository
-root. Release-relative debug paths therefore resolve without `--source-root` even
-when the VM is launched from another working directory.
-(`--display`, `--serial-input`, `--fs-root`, `--max-steps`, …) keep their current
-cells; the debugger page shows the ones it honours. Commands `dis`, `size`, `help`,
-`--version`, `--dump-schema` reject `dbg` with the one-line 125 diagnostic.
+**Default source root.** For `<vm> dbg` the default is the collection/prefix root
+that owns the executable: `<repo>/bin`, `<repo>/bin/debug`, or an installed
+prefix (`bin/` beside `share/krc/sysroot`). A tree-built `krdbg_demo` defaults to
+the checkout root. `--source-root <dir>` overrides it; it selects where recorded
+paths resolve and does not rewrite them. Help and `--dump-schema` still print
+`default: cwd` for `--source-root`; that label is stale, and the effective
+default is the collection/prefix root above.
 
 Exit policy for the debugger path (add to cli-contract §5): window closed by the user
 or `--frames` reached → 0; unreadable image / failed build / failed load → 125; a
@@ -98,8 +112,8 @@ not the process status of a debug session.
   the split in (1)/(2) is what avoids a cycle. Verified by a configure on each
   platform before the `dbg` rows are added.
 - **Interactive testing.** The rows must drive the debugger headlessly
-  (`--headless --frames N --screenshot`), or CI cannot test the window; the window
-  itself stays a manual check.
+  (`--headless --frames N`; the `krdbg_demo` harness also writes `--screenshot`), or
+  CI cannot test the window; the window itself stays a manual check.
 - **Release growth.** The debugger UI plus fonts and the compiler-facing host code
   enter three executables; D4 measures the archive and records it rather than
   assuming it is acceptable.
