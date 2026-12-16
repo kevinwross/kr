@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -415,19 +416,145 @@ TypePtr Sema::decay(TypePtr type) const {
     return type;
 }
 
+std::uint32_t Sema::integer_bits_of(const Type& type) const {
+    switch (type.kind) {
+    case TypeKind::Bool:
+        return 1;
+    case TypeKind::Char:
+        return profile_.char_bits;
+    case TypeKind::Short:
+        return profile_.short_bits;
+    case TypeKind::Int:
+        return profile_.int_bits;
+    case TypeKind::Long:
+        return profile_.long_bits;
+    case TypeKind::LongLong:
+        return profile_.long_long_bits;
+    case TypeKind::Enum:
+        return profile_.int_bits;
+    default:
+        return 0;
+    }
+}
+
 TypePtr Sema::promote(TypePtr type) const {
     if (!type) {
         return int_type_;
     }
     switch (type->kind) {
     case TypeKind::Bool:
+        // `_Bool` has a range of 0..1, which every int represents.
+        return int_type_;
     case TypeKind::Char:
-    case TypeKind::Short:
+    case TypeKind::Short: {
+        // C11 6.3.1.1: promote to int when int represents every value of the
+        // source type; otherwise to unsigned int. On KR216 (16-bit int) an
+        // unsigned short shares int's width and promotes to unsigned int,
+        // while the 32-bit-int targets promote it to int.
+        const auto bits = integer_bits_of(*type);
+        const bool fits_int = type->is_unsigned ? bits < profile_.int_bits
+                                                : bits <= profile_.int_bits;
+        return fits_int ? int_type_ : make_builtin(TypeKind::Int, true);
+    }
     case TypeKind::Enum:
         return int_type_;
     default:
         return type;
     }
+}
+
+TypePtr Sema::promote_integer_for_width(TypePtr type,
+                                        std::uint32_t bit_width) const {
+    if (!type || !is_integer(*type)) {
+        return type;
+    }
+    const auto declared_bits = integer_bits_of(*type);
+    if (bit_width == 0 ||
+        (declared_bits != 0 && bit_width > declared_bits)) {
+        return promote(type);
+    }
+    // C11 6.3.1.1p2: the width restricts the values of a bit-field. An int
+    // represents every value of a signed field no wider than int and every
+    // value of an unsigned field narrower than int; an unsigned field exactly
+    // int-wide promotes to unsigned int, and a wider field keeps its type.
+    if (type->is_unsigned) {
+        if (bit_width < profile_.int_bits) {
+            return int_type_;
+        }
+        if (bit_width == profile_.int_bits) {
+            return make_builtin(TypeKind::Int, true);
+        }
+        return type;
+    }
+    return bit_width <= profile_.int_bits ? int_type_ : type;
+}
+
+long long Sema::normalize_integer_value(long long value,
+                                        const Type& type) const {
+    if (type.kind == TypeKind::Bool) {
+        return value != 0 ? 1 : 0;
+    }
+    const auto bits = static_cast<unsigned>(integer_bits_of(type));
+    if (bits == 0 || bits >= 64) {
+        return value;
+    }
+    const auto mask = (1ull << bits) - 1;
+    auto narrowed = static_cast<unsigned long long>(value) & mask;
+    if (!type.is_unsigned && (narrowed & (1ull << (bits - 1))) != 0) {
+        narrowed |= ~mask;
+    }
+    return static_cast<long long>(narrowed);
+}
+
+long long Sema::convert_integer_value(long long value, const Type& to) const {
+    if (to.kind == TypeKind::Bool) {
+        return value != 0 ? 1 : 0;
+    }
+    if (to.is_unsigned) {
+        // A negative signed value sign-extends to the target width before the
+        // modulo reduction, so int -1 becomes ULONG_MAX rather than 65535.
+        auto converted = static_cast<unsigned long long>(value);
+        const auto bits = static_cast<unsigned>(integer_bits_of(to));
+        if (bits > 0 && bits < 64) {
+            converted &= (1ull << bits) - 1;
+        }
+        return static_cast<long long>(converted);
+    }
+    return normalize_integer_value(value, to);
+}
+
+TypePtr Sema::integer_common_type(TypePtr left, TypePtr right) const {
+    auto left_type = promote(left);
+    auto right_type = promote(right);
+    if (!left_type || !right_type || !is_integer(*left_type) ||
+        !is_integer(*right_type)) {
+        return int_type_;
+    }
+    const int left_rank = rank(*left_type);
+    const int right_rank = rank(*right_type);
+    if (left_type->is_unsigned == right_type->is_unsigned) {
+        if (left_rank != right_rank) {
+            return left_rank > right_rank ? left_type : right_type;
+        }
+        const auto left_bits = integer_bits_of(*left_type);
+        const auto right_bits = integer_bits_of(*right_type);
+        if (left_bits != right_bits) {
+            return left_bits > right_bits ? left_type : right_type;
+        }
+        return left_type;
+    }
+    const TypePtr signed_type = left_type->is_unsigned ? right_type : left_type;
+    const TypePtr unsigned_type = left_type->is_unsigned ? left_type : right_type;
+    if (rank(*unsigned_type) >= rank(*signed_type)) {
+        return unsigned_type;
+    }
+    // The signed type has the higher rank. It wins when it can represent every
+    // value of the unsigned type; otherwise both convert to its unsigned
+    // counterpart (C11 6.3.1.8).
+    if (integer_bits_of(*signed_type) > integer_bits_of(*unsigned_type)) {
+        return signed_type;
+    }
+    return make_builtin(signed_type->kind, true);
 }
 
 int Sema::rank(const Type& type) const {
@@ -4760,27 +4887,66 @@ TypePtr Sema::resolve_member_operator(const AstNode& expression, TypePtr object,
     return nullptr;
 }
 
+TypePtr Sema::member_access_type(const AstNode& expression,
+                                 std::uint32_t* bit_width) {
+    if (bit_width) {
+        *bit_width = 0;
+    }
+    if (expression.kind != AstKind::MemberExpression ||
+        expression.children.empty() || !expression.children.front()) {
+        return nullptr;
+    }
+    const auto& base_expression = *expression.children.front();
+    TypePtr base;
+    if (base_expression.kind == AstKind::Identifier &&
+        base_expression.text == "this" && enclosing_record_ != nullptr) {
+        base = type_named(enclosing_record_->tag);
+    } else if (base_expression.kind == AstKind::MemberExpression) {
+        base = member_access_type(base_expression, nullptr);
+    } else {
+        base = argument_type(base_expression);
+    }
+    if (!base) {
+        return nullptr;
+    }
+    const bool arrow = !expression.labels.empty() &&
+                       expression.labels.front() == "->";
+    if (arrow) {
+        base = decay(base);
+        if (base && base->kind == TypeKind::Pointer) {
+            base = base->element;
+        }
+    } else if (base->kind == TypeKind::Pointer && base->is_reference) {
+        base = base->element;
+    }
+    if (!base || base->kind != TypeKind::Record || !base->record ||
+        !base->record->complete) {
+        return nullptr;
+    }
+    for (const auto* record = base->record.get(); record != nullptr;
+         record = record->base && record->base->kind == TypeKind::Record &&
+                          record->base->record
+                      ? record->base->record.get()
+                      : nullptr) {
+        for (const auto& member : record->members) {
+            if (member.name == expression.text) {
+                if (bit_width && member.bit_field) {
+                    *bit_width = member.bit_width;
+                }
+                return member.type;
+            }
+        }
+    }
+    return nullptr;
+}
+
 TypePtr Sema::argument_type(const AstNode& argument) {
     switch (argument.kind) {
-    case AstKind::IntegerLiteral: {
-        const auto& text = argument.text;
-        const bool unsigned_suffix = text.find('u') != std::string::npos ||
-                                     text.find('U') != std::string::npos;
-        const bool long_long_suffix =
-            text.size() >= 2 &&
-            (text.compare(text.size() - 2, 2, "LL") == 0 ||
-             text.compare(text.size() - 2, 2, "ll") == 0);
-        const bool long_suffix =
-            !long_long_suffix && !text.empty() &&
-            (text.back() == 'l' || text.back() == 'L');
-        if (long_long_suffix) {
-            return make_builtin(TypeKind::LongLong, unsigned_suffix);
-        }
-        if (long_suffix) {
-            return make_builtin(TypeKind::Long, unsigned_suffix);
-        }
-        return make_builtin(TypeKind::Int, unsigned_suffix);
-    }
+    case AstKind::IntegerLiteral:
+        // The literal's type follows C11 6.4.4.1 on this target profile, so an
+        // unsuffixed hexadecimal value that does not fit int takes the unsigned
+        // type of its width (e.g. 0x8000 on KR216 is unsigned int).
+        return integer_literal_type(argument).type;
     case AstKind::FloatLiteral: {
         const bool is_float = !argument.text.empty() &&
                               (argument.text.back() == 'f' ||
@@ -4789,6 +4955,10 @@ TypePtr Sema::argument_type(const AstNode& argument) {
     }
     case AstKind::CharLiteral:
         return int_type_;
+    case AstKind::SizeofExpression:
+    case AstKind::AlignofExpression:
+    case AstKind::OffsetofExpression:
+        return size_type_;
     case AstKind::StringLiteral:
         return pointer_to(char_type_);
     case AstKind::Identifier: {
@@ -4798,7 +4968,8 @@ TypePtr Sema::argument_type(const AstNode& argument) {
         if (auto* symbol = lookup_ordinary(argument.text);
             symbol != nullptr &&
             (symbol->kind == SymbolKind::Variable ||
-             symbol->kind == SymbolKind::Function)) {
+             symbol->kind == SymbolKind::Function ||
+             symbol->kind == SymbolKind::EnumConstant)) {
             return symbol->type;
         }
         return nullptr;
@@ -4822,10 +4993,35 @@ TypePtr Sema::argument_type(const AstNode& argument) {
             return inner && inner->kind == TypeKind::Pointer ? inner->element : nullptr;
         }
         if (argument.text == "+" || argument.text == "-" || argument.text == "~") {
-            return argument_type(*argument.children.front());
+            // C11 6.5.3.3 applies the integer promotions to the operand before
+            // the operator, so the result type is the promoted operand type
+            // (target-dependent for unsigned short on KR216). A bit-field's
+            // promotion depends on its width, which the declared type alone
+            // does not carry.
+            const auto* operand = argument.children.front().get();
+            if (operand->kind == AstKind::MemberExpression) {
+                std::uint32_t bit_width = 0;
+                const auto member_type = member_access_type(*operand, &bit_width);
+                if (!member_type) {
+                    return nullptr;
+                }
+                return promote_integer_for_width(member_type, bit_width);
+            }
+            const auto inner = argument_type(*operand);
+            return inner ? promote(inner) : nullptr;
         }
         if (argument.text == "!") {
             return bool_type_;
+        }
+        return nullptr;
+    }
+    case AstKind::SubscriptExpression: {
+        if (argument.children.empty() || !argument.children.front()) {
+            return nullptr;
+        }
+        auto base = decay(argument_type(*argument.children.front()));
+        if (base && base->kind == TypeKind::Pointer) {
+            return base->element;
         }
         return nullptr;
     }
@@ -5443,79 +5639,12 @@ std::optional<TypePtr> Sema::analyze_builtin_call(const AstNode& expression) {
 TypePtr Sema::analyze_expression(const AstNode& expression) {
     switch (expression.kind) {
     case AstKind::IntegerLiteral: {
-        if (std::find(expression.labels.begin(), expression.labels.end(),
-                      "bool-literal") != expression.labels.end()) {
-            // C++ true/false keep the literal 1/0 spelling for constant
-            // evaluation but have type bool.
-            return bool_type_;
+        const auto literal = integer_literal_type(expression);
+        if (literal.too_large) {
+            error(expression.location,
+                  "integer constant is too large for its type");
         }
-        bool is_unsigned = false;
-        int long_count = 0;
-        for (auto index = expression.text.size(); index > 0; --index) {
-            const char c = expression.text[index - 1];
-            if (c == 'u' || c == 'U') {
-                is_unsigned = true;
-            } else if (c == 'l' || c == 'L') {
-                ++long_count;
-            } else {
-                break;
-            }
-        }
-        // C11 6.4.4.1: an unsuffixed literal takes the first type that holds it,
-        // and a hexadecimal or octal literal may take the unsigned type of the
-        // same width. A suffixed literal must fit the type its suffix names, so
-        // an out-of-range value is diagnosed there instead of being narrowed by
-        // a backend, which is how 5000000001L became 0x2001 on a 16-bit profile.
-        const auto width_of = [&](TypeKind candidate) -> std::uint32_t {
-            switch (candidate) {
-            case TypeKind::Int:
-                return profile_.int_bits;
-            case TypeKind::Long:
-                return profile_.long_bits;
-            case TypeKind::LongLong:
-                return profile_.long_long_bits;
-            default:
-                return 0;
-            }
-        };
-        const auto parsed = parse_integer_literal(expression.text);
-        if (!parsed) {
-            return int_type_;
-        }
-        const auto fits = [&](TypeKind candidate, bool candidate_unsigned) -> bool {
-            const auto bits = width_of(candidate);
-            if (bits == 0 || bits >= 64) {
-                return bits >= 64;
-            }
-            const auto maximum =
-                candidate_unsigned
-                    ? (static_cast<std::int64_t>(1) << bits) - 1
-                    : (static_cast<std::int64_t>(1) << (bits - 1)) - 1;
-            return *parsed <= maximum;
-        };
-        const bool prefixed_base =
-            expression.text.size() > 1 && expression.text.front() == '0';
-        if (long_count > 0 || is_unsigned) {
-            const auto chosen = long_count >= 2   ? TypeKind::LongLong
-                                : long_count == 1 ? TypeKind::Long
-                                                  : TypeKind::Int;
-            if (!fits(chosen, is_unsigned)) {
-                error(expression.location,
-                      "integer constant is too large for its type");
-            }
-            return make_builtin(chosen, is_unsigned);
-        }
-        for (const auto candidate : {TypeKind::Int, TypeKind::Long,
-                                     TypeKind::LongLong}) {
-            if (fits(candidate, false)) {
-                return make_builtin(candidate, false);
-            }
-            if (prefixed_base && fits(candidate, true)) {
-                return make_builtin(candidate, true);
-            }
-        }
-        error(expression.location, "integer constant is too large for its type");
-        return make_builtin(TypeKind::LongLong, true);
+        return literal.type;
     }
     case AstKind::FloatLiteral:
         return !expression.text.empty() &&
@@ -5721,10 +5850,17 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         if (operation == "!") {
             return int_type_;
         }
-        if (operation == "~") {
-            return promote(operand);
-        }
-        if (operation == "+" || operation == "-") {
+        if (operation == "~" || operation == "+" || operation == "-") {
+            // The operand of +, - and ~ is integer-promoted; a bit-field's
+            // promotion is decided by its width, not just its declared type.
+            const auto* operand_node = expression.children.front().get();
+            if (operand_node->kind == AstKind::MemberExpression) {
+                std::uint32_t bit_width = 0;
+                const auto member_type = member_access_type(*operand_node, &bit_width);
+                if (member_type && bit_width > 0) {
+                    return promote_integer_for_width(member_type, bit_width);
+                }
+            }
             return promote(operand);
         }
         return operand;
@@ -6686,6 +6822,85 @@ std::optional<long long> Sema::parse_integer_literal(std::string_view text) cons
     return static_cast<long long>(value);
 }
 
+Sema::IntegerLiteralType Sema::integer_literal_type(
+    const AstNode& expression) const {
+    IntegerLiteralType result;
+    result.type = int_type_;
+    if (std::find(expression.labels.begin(), expression.labels.end(),
+                  "bool-literal") != expression.labels.end()) {
+        // C++ true/false keep the literal 1/0 spelling for constant evaluation
+        // but have type bool.
+        result.type = bool_type_;
+        return result;
+    }
+    bool is_unsigned = false;
+    int long_count = 0;
+    for (auto index = expression.text.size(); index > 0; --index) {
+        const char c = expression.text[index - 1];
+        if (c == 'u' || c == 'U') {
+            is_unsigned = true;
+        } else if (c == 'l' || c == 'L') {
+            ++long_count;
+        } else {
+            break;
+        }
+    }
+    // C11 6.4.4.1: an unsuffixed literal takes the first type that holds it,
+    // and a hexadecimal or octal literal may take the unsigned type of the
+    // same width. A suffixed literal must fit the type its suffix names.
+    const auto width_of = [&](TypeKind candidate) -> std::uint32_t {
+        switch (candidate) {
+        case TypeKind::Int:
+            return profile_.int_bits;
+        case TypeKind::Long:
+            return profile_.long_bits;
+        case TypeKind::LongLong:
+            return profile_.long_long_bits;
+        default:
+            return 0;
+        }
+    };
+    const auto parsed = parse_integer_literal(expression.text);
+    if (!parsed) {
+        return result;
+    }
+    const auto fits = [&](TypeKind candidate, bool candidate_unsigned) -> bool {
+        const auto bits = width_of(candidate);
+        if (bits == 0 || bits >= 64) {
+            return bits >= 64;
+        }
+        const auto maximum =
+            candidate_unsigned
+                ? (static_cast<std::int64_t>(1) << bits) - 1
+                : (static_cast<std::int64_t>(1) << (bits - 1)) - 1;
+        return *parsed <= maximum;
+    };
+    const bool prefixed_base =
+        expression.text.size() > 1 && expression.text.front() == '0';
+    if (long_count > 0 || is_unsigned) {
+        const auto chosen = long_count >= 2   ? TypeKind::LongLong
+                            : long_count == 1 ? TypeKind::Long
+                                              : TypeKind::Int;
+        result.too_large = !fits(chosen, is_unsigned);
+        result.type = make_builtin(chosen, is_unsigned);
+        return result;
+    }
+    for (const auto candidate : {TypeKind::Int, TypeKind::Long,
+                                 TypeKind::LongLong}) {
+        if (fits(candidate, false)) {
+            result.type = make_builtin(candidate, false);
+            return result;
+        }
+        if (prefixed_base && fits(candidate, true)) {
+            result.type = make_builtin(candidate, true);
+            return result;
+        }
+    }
+    result.too_large = true;
+    result.type = make_builtin(TypeKind::LongLong, true);
+    return result;
+}
+
 std::optional<long long> Sema::parse_character_literal(std::string_view text) const {
     if (text.size() < 3 || text.front() != '\'') {
         return std::nullopt;
@@ -6831,8 +7046,13 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         if (!parsed) {
             return false;
         }
+        const auto literal = integer_literal_type(expression);
+        if (!literal.type) {
+            return false;
+        }
         value = ConstantValue{};
-        value.integer = *parsed;
+        value.integer_type = literal.type;
+        value.integer = normalize_integer_value(*parsed, *literal.type);
         return true;
     }
     case AstKind::CharLiteral: {
@@ -6841,7 +7061,8 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             return false;
         }
         value = ConstantValue{};
-        value.integer = *parsed;
+        value.integer_type = cxx_mode_ ? char_type_ : int_type_;
+        value.integer = normalize_integer_value(*parsed, *value.integer_type);
         return true;
     }
     case AstKind::FloatLiteral: {
@@ -6871,12 +7092,14 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             bound != template_value_bindings_.end()) {
             constant_folds_[&expression] = bound->second;
             value = ConstantValue{};
+            value.integer_type = int_type_;
             value.integer = bound->second;
             return true;
         }
         if (const auto local = constant_locals_.find(expression.text);
             local != constant_locals_.end()) {
             value = ConstantValue{};
+            value.integer_type = int_type_;
             value.integer = local->second;
             return true;
         }
@@ -6884,7 +7107,10 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             symbol && (symbol->kind == SymbolKind::EnumConstant ||
                        symbol->is_constant_value)) {
             value = ConstantValue{};
-            value.integer = symbol->constant_value;
+            value.integer_type =
+                symbol->type && is_integer(*symbol->type) ? symbol->type : int_type_;
+            value.integer =
+                normalize_integer_value(symbol->constant_value, *value.integer_type);
             return true;
         }
         return false;
@@ -6907,6 +7133,7 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             long long size = 0;
             if (evaluate_constant(*expression.children[1]->children[0], size)) {
                 value = ConstantValue{};
+                value.integer_type = int_type_;
                 value.integer =
                     profile_.has_atomics && (size == 1 || size == 2 || size == 4)
                         ? 1
@@ -6956,8 +7183,16 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         if (!evaluated) {
             return false;
         }
+        TypePtr return_type = int_type_;
+        if (const auto found = declarator_types_.find(definition->children[1].get());
+            found != declarator_types_.end() && found->second &&
+            found->second->kind == TypeKind::Function && found->second->return_type &&
+            is_integer(*found->second->return_type)) {
+            return_type = found->second->return_type;
+        }
         value = ConstantValue{};
-        value.integer = result;
+        value.integer_type = return_type;
+        value.integer = normalize_integer_value(result, *return_type);
         return true;
     }
     case AstKind::UnaryExpression: {
@@ -6972,6 +7207,7 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             }
             local->second += expression.text == "++" ? 1 : -1;
             value = ConstantValue{};
+            value.integer_type = int_type_;
             value.integer = local->second;
             return true;
         }
@@ -6979,34 +7215,83 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         if (!evaluate_constant_value(*expression.children.front(), operand)) {
             return false;
         }
-        if (expression.text == "+") {
-            value = operand;
-            return true;
-        }
-        if (expression.text == "-") {
-            value = operand;
-            if (operand.is_floating) {
-                value.real = -operand.real;
-            } else {
-                value.integer = -operand.integer;
-            }
-            return true;
-        }
         if (expression.text == "!") {
             value = ConstantValue{};
+            value.integer_type = int_type_;
             value.integer = operand.truthy() ? 0 : 1;
             return true;
         }
-        if (expression.text == "~") {
-            // The bitwise complement is defined on integer operands only.
-            if (operand.is_floating) {
+        if (expression.text != "+" && expression.text != "-" &&
+            expression.text != "~") {
+            return false;
+        }
+        if (operand.is_floating) {
+            if (expression.text == "~") {
                 return false;
             }
-            value = ConstantValue{};
-            value.integer = ~operand.integer;
+            value = operand;
+            if (expression.text == "-") {
+                value.real = -operand.real;
+            }
             return true;
         }
-        return false;
+        // C11 6.5.3.3 applies the integer promotions before +, - and ~, so the
+        // result has the promoted type. The promoted type matters for unsigned
+        // operands: unsigned short is unsigned int on KR216 and int on the
+        // 32-bit-int targets, and unsigned int wraps at its own width.
+        const TypePtr operand_type =
+            operand.integer_type ? operand.integer_type : int_type_;
+        if (!is_integer(*operand_type)) {
+            return false;
+        }
+        const TypePtr promoted = promote(operand_type);
+        if (!promoted || !is_integer(*promoted)) {
+            return false;
+        }
+        const long long promoted_value =
+            convert_integer_value(operand.integer, *promoted);
+        value = ConstantValue{};
+        value.integer_type = promoted;
+        if (expression.text == "+") {
+            value.integer = normalize_integer_value(promoted_value, *promoted);
+            return true;
+        }
+        if (expression.text == "~") {
+            if (promoted->is_unsigned) {
+                const auto bits = static_cast<unsigned>(integer_bits_of(*promoted));
+                auto result = ~static_cast<unsigned long long>(promoted_value);
+                if (bits > 0 && bits < 64) {
+                    result &= (1ull << bits) - 1;
+                }
+                value.integer = static_cast<long long>(result);
+            } else {
+                value.integer =
+                    normalize_integer_value(~promoted_value, *promoted);
+            }
+            return true;
+        }
+        if (promoted->is_unsigned) {
+            const auto bits = static_cast<unsigned>(integer_bits_of(*promoted));
+            auto result = 0ull - static_cast<unsigned long long>(promoted_value);
+            if (bits > 0 && bits < 64) {
+                result &= (1ull << bits) - 1;
+            }
+            value.integer = static_cast<long long>(result);
+            return true;
+        }
+        const auto bits = static_cast<unsigned>(integer_bits_of(*promoted));
+        if (bits > 0 && bits <= 64) {
+            const long long minimum =
+                bits == 64 ? std::numeric_limits<long long>::min()
+                           : -(1ll << (bits - 1));
+            if (promoted_value == minimum) {
+                // Negating the most negative signed value is undefined, so the
+                // expression is not a constant expression.
+                return false;
+            }
+        }
+        value.integer = normalize_integer_value(-promoted_value, *promoted);
+        return true;
     }
     case AstKind::AssignmentExpression: {
         if (expression.children.size() < 2 || !expression.children[0] ||
@@ -7019,9 +7304,17 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         if (!evaluate_constant(*expression.children[1], result)) {
             return false;
         }
-        constant_locals_[expression.children[0]->text] = result;
+        TypePtr assigned_type = int_type_;
+        if (auto* symbol = lookup_ordinary(expression.children[0]->text);
+            symbol && symbol->type && is_integer(*symbol->type)) {
+            assigned_type = symbol->type;
+        }
+        const long long assigned =
+            normalize_integer_value(result, *assigned_type);
+        constant_locals_[expression.children[0]->text] = assigned;
         value = ConstantValue{};
-        value.integer = result;
+        value.integer_type = assigned_type;
+        value.integer = assigned;
         return true;
     }
     case AstKind::BinaryExpression: {
@@ -7037,6 +7330,11 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         }
         const auto& operation = expression.text;
         const bool floating = left.is_floating || right.is_floating;
+        const bool left_integer =
+            !left.is_floating && left.integer_type && is_integer(*left.integer_type);
+        const bool right_integer =
+            !right.is_floating && right.integer_type && is_integer(*right.integer_type);
+        const bool typed_integers = left_integer && right_integer;
         if (operation == "+" || operation == "-" || operation == "*" ||
             operation == "/") {
             if (floating) {
@@ -7085,7 +7383,64 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
                 value.real = round_to_float_width(result, width);
                 return !std::isnan(value.real);
             }
+            if (typed_integers) {
+                const auto common = integer_common_type(left.integer_type,
+                                                        right.integer_type);
+                if (!common || !is_integer(*common)) {
+                    return false;
+                }
+                const auto left_value =
+                    convert_integer_value(left.integer, *common);
+                const auto right_value =
+                    convert_integer_value(right.integer, *common);
+                const auto bits =
+                    static_cast<unsigned>(integer_bits_of(*common));
+                long long result = 0;
+                if (operation == "/") {
+                    if (right_value == 0) {
+                        return false;
+                    }
+                    if (common->is_unsigned) {
+                        result = static_cast<long long>(
+                            static_cast<unsigned long long>(left_value) /
+                            static_cast<unsigned long long>(right_value));
+                    } else {
+                        if (left_value == std::numeric_limits<long long>::min() &&
+                            right_value == -1) {
+                            return false;
+                        }
+                        result = left_value / right_value;
+                    }
+                } else if (common->is_unsigned) {
+                    auto result_bits =
+                        static_cast<unsigned long long>(left_value);
+                    const auto right_bits =
+                        static_cast<unsigned long long>(right_value);
+                    if (operation == "+") {
+                        result_bits += right_bits;
+                    } else if (operation == "-") {
+                        result_bits -= right_bits;
+                    } else {
+                        result_bits *= right_bits;
+                    }
+                    if (bits > 0 && bits < 64) {
+                        result_bits &= (1ull << bits) - 1;
+                    }
+                    result = static_cast<long long>(result_bits);
+                } else if (operation == "+") {
+                    result = left_value + right_value;
+                } else if (operation == "-") {
+                    result = left_value - right_value;
+                } else {
+                    result = left_value * right_value;
+                }
+                value = ConstantValue{};
+                value.integer_type = common;
+                value.integer = normalize_integer_value(result, *common);
+                return true;
+            }
             value = ConstantValue{};
+            value.integer_type = int_type_;
             if (operation == "+") {
                 value.integer = left.integer + right.integer;
             } else if (operation == "-") {
@@ -7133,6 +7488,54 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
                 }
                 return true;
             }
+            value.integer_type = int_type_;
+            if (typed_integers) {
+                // Relational and equality operators apply the usual arithmetic
+                // conversions first, so an unsigned sum compares as unsigned:
+                // `~(unsigned short)0` equals -1 on KR216 where it is an
+                // unsigned int, but not on the 32-bit-int targets where it is
+                // the signed int -1.
+                const auto common = integer_common_type(left.integer_type,
+                                                        right.integer_type);
+                if (!common || !is_integer(*common)) {
+                    return false;
+                }
+                const auto left_value =
+                    convert_integer_value(left.integer, *common);
+                const auto right_value =
+                    convert_integer_value(right.integer, *common);
+                const bool unsigned_compare = common->is_unsigned;
+                const auto unsigned_left =
+                    static_cast<unsigned long long>(left_value);
+                const auto unsigned_right =
+                    static_cast<unsigned long long>(right_value);
+                const auto equal = [&]() {
+                    return unsigned_compare ? unsigned_left == unsigned_right
+                                            : left_value == right_value;
+                };
+                const auto less = [&]() {
+                    return unsigned_compare ? unsigned_left < unsigned_right
+                                            : left_value < right_value;
+                };
+                const auto greater = [&]() {
+                    return unsigned_compare ? unsigned_left > unsigned_right
+                                            : left_value > right_value;
+                };
+                if (operation == "==") {
+                    value.integer = equal();
+                } else if (operation == "!=") {
+                    value.integer = !equal();
+                } else if (operation == "<") {
+                    value.integer = less();
+                } else if (operation == ">") {
+                    value.integer = greater();
+                } else if (operation == "<=") {
+                    value.integer = less() || equal();
+                } else {
+                    value.integer = greater() || equal();
+                }
+                return true;
+            }
             if (operation == "==") {
                 value.integer = left.integer == right.integer;
             } else if (operation == "!=") {
@@ -7150,6 +7553,7 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         }
         if (operation == "&&" || operation == "||") {
             value = ConstantValue{};
+            value.integer_type = int_type_;
             value.integer = operation == "&&"
                                 ? (left.truthy() && right.truthy())
                                 : (left.truthy() || right.truthy());
@@ -7160,6 +7564,111 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             return false;
         }
         value = ConstantValue{};
+        if (typed_integers) {
+            if (operation == "%") {
+                const auto common = integer_common_type(left.integer_type,
+                                                        right.integer_type);
+                if (!common || !is_integer(*common)) {
+                    return false;
+                }
+                const auto left_value =
+                    convert_integer_value(left.integer, *common);
+                const auto right_value =
+                    convert_integer_value(right.integer, *common);
+                if (right_value == 0) {
+                    return false;
+                }
+                long long result = 0;
+                if (common->is_unsigned) {
+                    result = static_cast<long long>(
+                        static_cast<unsigned long long>(left_value) %
+                        static_cast<unsigned long long>(right_value));
+                } else {
+                    if (left_value == std::numeric_limits<long long>::min() &&
+                        right_value == -1) {
+                        return false;
+                    }
+                    result = left_value % right_value;
+                }
+                value.integer_type = common;
+                value.integer = normalize_integer_value(result, *common);
+                return true;
+            }
+            if (operation == "&" || operation == "|" || operation == "^") {
+                const auto common = integer_common_type(left.integer_type,
+                                                        right.integer_type);
+                if (!common || !is_integer(*common)) {
+                    return false;
+                }
+                const auto left_value =
+                    convert_integer_value(left.integer, *common);
+                const auto right_value =
+                    convert_integer_value(right.integer, *common);
+                long long result = 0;
+                if (common->is_unsigned) {
+                    const auto u_left = static_cast<unsigned long long>(left_value);
+                    const auto u_right = static_cast<unsigned long long>(right_value);
+                    const auto bits = static_cast<unsigned>(integer_bits_of(*common));
+                    auto bits_result = operation == "&" ? (u_left & u_right)
+                                       : operation == "|" ? (u_left | u_right)
+                                                          : (u_left ^ u_right);
+                    if (bits > 0 && bits < 64) {
+                        bits_result &= (1ull << bits) - 1;
+                    }
+                    result = static_cast<long long>(bits_result);
+                } else if (operation == "&") {
+                    result = left_value & right_value;
+                } else if (operation == "|") {
+                    result = left_value | right_value;
+                } else {
+                    result = left_value ^ right_value;
+                }
+                value.integer_type = common;
+                value.integer = normalize_integer_value(result, *common);
+                return true;
+            }
+            if (operation == "<<" || operation == ">>") {
+                const auto left_type = promote(left.integer_type);
+                const auto right_type = promote(right.integer_type);
+                if (!left_type || !right_type || !is_integer(*left_type) ||
+                    !is_integer(*right_type)) {
+                    return false;
+                }
+                const auto bits = static_cast<unsigned>(integer_bits_of(*left_type));
+                const auto count = convert_integer_value(right.integer, *right_type);
+                if (bits == 0 || count < 0 ||
+                    static_cast<unsigned long long>(count) >= bits) {
+                    return false;
+                }
+                const auto left_value =
+                    convert_integer_value(left.integer, *left_type);
+                long long result = 0;
+                if (left_type->is_unsigned) {
+                    auto u_left = static_cast<unsigned long long>(left_value);
+                    if (bits < 64) {
+                        u_left &= (1ull << bits) - 1;
+                    }
+                    u_left = operation == "<<" ? (u_left << count)
+                                               : (u_left >> count);
+                    result = static_cast<long long>(u_left);
+                } else if (operation == "<<") {
+                    // Shift in the unsigned domain so a signed shift cannot be
+                    // host undefined behaviour; the result is then normalized
+                    // to the promoted signed type.
+                    auto u_left = static_cast<unsigned long long>(left_value);
+                    if (bits < 64) {
+                        u_left &= (1ull << bits) - 1;
+                    }
+                    result = static_cast<long long>(u_left << count);
+                } else {
+                    result = left_value >> count;
+                }
+                value.integer_type = left_type;
+                value.integer = normalize_integer_value(result, *left_type);
+                return true;
+            }
+        }
+        value.integer_type = int_type_;
         if (operation == "%") {
             if (right.integer == 0) {
                 return false;
@@ -7209,6 +7718,7 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             // C 6.3.1.2: converting to _Bool yields 0 for zero and 1 for every
             // other value; NaN is nonzero, and it is not an 8-bit narrowing.
             value = ConstantValue{};
+            value.integer_type = bool_type_;
             value.integer = operand.truthy() ? 1 : 0;
             return true;
         }
@@ -7229,19 +7739,9 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
                 operand = ConstantValue{};
                 operand.integer = static_cast<long long>(truncated);
             }
-            const auto bits = static_cast<unsigned>(size_of(*cast_type) * 8);
-            if (bits > 0 && bits < 64) {
-                const auto mask = (1ull << bits) - 1;
-                auto narrowed =
-                    static_cast<unsigned long long>(operand.integer) & mask;
-                if (!cast_type->is_unsigned &&
-                    (narrowed & (1ull << (bits - 1))) != 0) {
-                    narrowed |= ~mask;
-                }
-                operand.integer = static_cast<long long>(narrowed);
-            }
             value = ConstantValue{};
-            value.integer = operand.integer;
+            value.integer_type = cast_type;
+            value.integer = normalize_integer_value(operand.integer, *cast_type);
             return true;
         }
         if (cast_type->kind == TypeKind::Float ||
@@ -7274,6 +7774,7 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             return false;
         }
         value = operand;
+        value.integer_type = int_type_;
         return true;
     }
     case AstKind::SizeofExpression:
@@ -7292,10 +7793,12 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             return false;
         }
         expression_types_[operand] = type;
+        const auto result = expression.kind == AstKind::SizeofExpression
+                                ? static_cast<long long>(size_of(*type))
+                                : static_cast<long long>(align_of(*type));
         value = ConstantValue{};
-        value.integer = expression.kind == AstKind::SizeofExpression
-                            ? static_cast<long long>(size_of(*type))
-                            : static_cast<long long>(align_of(*type));
+        value.integer_type = size_type_;
+        value.integer = normalize_integer_value(result, *size_type_);
         return true;
     }
     case AstKind::OffsetofExpression: {
@@ -7320,7 +7823,9 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             return false;
         }
         value = ConstantValue{};
-        value.integer = static_cast<long long>(*offset);
+        value.integer_type = size_type_;
+        value.integer =
+            normalize_integer_value(static_cast<long long>(*offset), *size_type_);
         return true;
     }
     case AstKind::CommaExpression:

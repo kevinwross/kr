@@ -205,15 +205,12 @@ the deferral.
 - **Post-deferral target work:** the KR216 free-list heap (`6ce40df`, five rows)
   and the sub-word cast fix plus fixture/golden refresh (`963aacb`/`8e35a97`,
   four rows) were verified on Windows only. Linux x64 and ARM64 were not rerun;
-  their row-count tables now expect 1474 default / 1472 sanitize, with the ARM64
-  tables at 1472 / 1470. The five-findings batch (unary promotions, bitfield
-  compound, float constant folding, C++ functional casts, one-byte i1 storage)
-  passed the clean Windows gate at `93ecebf` (1474/1474 Debug and Release;
-  canonical Windows refreshed). At 93ecebf Bitsmack's four ARM64 rows and
-  Bitscratch's debug/release passed; Bitscratch's Clang 14 sanitize build caught
-  a test-only structured-binding capture, fixed at `fae2874`, where the Windows
-  gate and Bitscratch sanitize build + krc_tests passed. Linux x64 remains
-  deferred.
+  their row-count tables now expect 1490 default / 1488 sanitize, with the ARM64
+  tables at 1488 / 1486. Batch 1 (bitfield `++`/`--`, unary-on-bitfield, floating
+  compound RHS, target-dependent unary promotion and `argument_type`) is verified
+  on Windows; its clean gate is recorded in `krc/implementation.md`. ARM64 is
+  temporarily unavailable while Bitsmack/Bitscratch work on another project; the
+  last ARM64 evidence is 93ecebf/fae2874. Linux x64 host builds remain deferred.
   Do not schedule host builds to close the Linux/ARM64 gap until the owner lifts
   the deferral.
 - The two-machine milestone split remains the model when the deferral lifts:

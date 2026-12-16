@@ -546,6 +546,64 @@ if(TARGET krc)
                     "-DEXPECT_TRANSCRIPT=bitfield 5 -1 12 3 -2"
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # Batch 1 IRGen: ++/-- on bit-fields and C _Bool, width-based unary
+        # promotion on bit-fields, and compound assignments with a floating RHS.
+        add_test(NAME krc_run_kr232_bitfield_unary_inc_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfield_unary_inc_semantics.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_bitfield_unary_inc_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=bitunary -6 -5 4 5 3 5"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_float_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_compound_semantics.c
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_float_compound_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=floatcompound 2 2 3"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        # Task-177 Sema unary-promotion fixtures: compile-time constant matrix
+        # and argument/overload type resolution. They need no libc or headers.
+        add_test(NAME krc_run_kr232_unary_promotion_constants
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_promotion_constants.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_unary_promotion_constants
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
+        add_test(NAME krc_run_kr232_unary_promotion_arguments
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_promotion_arguments.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_unary_promotion_arguments
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The same full-runtime image with the installed far-call packages, the
         # package set the debugger/project full-runtime fallback links. GC is the
         # default and drops the unreferenced package objects; the explicit
@@ -2143,6 +2201,55 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_bitfield_compound_semantics
                     -DEXPECT_EXIT=0
                     "-DEXPECT_TRANSCRIPT=bitfield 5 -1 12 3 -2"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # Batch 1 IRGen: ++/-- on bit-fields and C _Bool, width-based unary
+        # promotion on bit-fields, and compound assignments with a floating RHS.
+        add_test(NAME krc_run_kr216_bitfield_unary_inc_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfield_unary_inc_semantics.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_bitfield_unary_inc_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=bitunary -6 -5 4 5 3 5"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_float_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_compound_semantics.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_float_compound_semantics
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=floatcompound 2 2 3"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # Task-177 Sema unary-promotion fixtures; no libc or headers are used.
+        add_test(NAME krc_run_kr216_unary_promotion_constants
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_promotion_constants.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_unary_promotion_constants
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        add_test(NAME krc_run_kr216_unary_promotion_arguments
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_promotion_arguments.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_unary_promotion_arguments
+                    -DEXPECT_EXIT=0
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
     endif()
 
@@ -3850,6 +3957,45 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bitfield_compound_semantics_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    add_test(NAME krc_link_bitfield_unary_inc_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/bitfield_unary_inc_semantics.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bitfield_unary_inc_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_float_compound_semantics
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/float_compound_semantics.c
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/float_compound_semantics_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    # Task-177 Sema unary-promotion fixtures need only crt0, not libc.
+    add_test(NAME krc_link_unary_promotion_constants
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_promotion_constants.c
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/unary_promotion_constants_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
+    add_test(NAME krc_link_unary_promotion_arguments
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/unary_promotion_arguments.cpp
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/unary_promotion_arguments_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     # The cross-block CSE shape at both optimiser levels.
     add_test(NAME krc_compile_kr32_cross_block_cse_o1
         COMMAND $<TARGET_FILE:krc> -c --target=kr32 -O1
@@ -4038,6 +4184,44 @@ add_test(NAME krc_link_catch_copy_terminate
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_bitfield_compound_semantics PROPERTIES
             DEPENDS krc_link_bitfield_compound_semantics)
+
+        add_test(NAME krc_run_bitfield_unary_inc_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/bitfield_unary_inc_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=bitunary -6 -5 4 5 3 5"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_bitfield_unary_inc_semantics PROPERTIES
+            DEPENDS krc_link_bitfield_unary_inc_semantics)
+
+        add_test(NAME krc_run_float_compound_semantics
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/float_compound_semantics_linked.kr32
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_OUTPUT=floatcompound 2 2 3"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_float_compound_semantics PROPERTIES
+            DEPENDS krc_link_float_compound_semantics)
+
+        add_test(NAME krc_run_unary_promotion_constants
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/unary_promotion_constants_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_unary_promotion_constants PROPERTIES
+            DEPENDS krc_link_unary_promotion_constants)
+
+        add_test(NAME krc_run_unary_promotion_arguments
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/unary_promotion_arguments_linked.kr32
+                    -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_unary_promotion_arguments PROPERTIES
+            DEPENDS krc_link_unary_promotion_arguments)
 
         # The weak crt0 default and libc's strong `__krc_run_atexit` under GC:
         # the handler runs and calls exit(7). A wrong choice exits 0.

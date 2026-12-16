@@ -257,9 +257,42 @@ private:
     // diagnosed rather than lowered to a word operation.
     [[nodiscard]] bool is_supported_atomic_type(const Type& type) const;
     [[nodiscard]] TypePtr decay(TypePtr type) const;
+    // Bit width of an integer type on this target profile (1 for `_Bool`, 0 for
+    // a non-integer type).
+    [[nodiscard]] std::uint32_t integer_bits_of(const Type& type) const;
     [[nodiscard]] TypePtr promote(TypePtr type) const;
+    // C11 6.3.1.1p2 integer promotions for a bit-field of `bit_width` bits: an
+    // int represents every value of a signed field up to int width and every
+    // value of an unsigned field narrower than int; an unsigned field exactly
+    // int-wide promotes to unsigned int, and a wider field keeps its type.
+    [[nodiscard]] TypePtr promote_integer_for_width(TypePtr type,
+                                                     std::uint32_t bit_width) const;
+    // Normalizes a bit pattern to the signed or unsigned range of `type`.
+    [[nodiscard]] long long normalize_integer_value(long long value,
+                                                    const Type& type) const;
+    // Converts an already-normalized integer value to `to` under the C
+    // integer-conversion rules.
+    [[nodiscard]] long long convert_integer_value(long long value,
+                                                  const Type& to) const;
+    // Usual arithmetic conversions (C11 6.3.1.8) for two integer types, after
+    // their integer promotions. The result is a promoted integer type.
+    [[nodiscard]] TypePtr integer_common_type(TypePtr left, TypePtr right) const;
     [[nodiscard]] TypePtr usual_arithmetic(TypePtr left, TypePtr right) const;
     [[nodiscard]] int rank(const Type& type) const;
+    // Resolves `base.member` / `base->member` for a best-effort argument type,
+    // returning the member's declared type and, for a bit-field, its width.
+    // Returns null when the syntax does not name a known member.
+    [[nodiscard]] TypePtr member_access_type(const AstNode& expression,
+                                             std::uint32_t* bit_width);
+    // C11 6.4.4.1 type of an integer literal on this target profile. `too_large`
+    // is set when no candidate type holds the value, matching the diagnostic
+    // analyze_expression reports; the type is still the fallback chosen there.
+    struct IntegerLiteralType {
+        TypePtr type;
+        bool too_large = false;
+    };
+    [[nodiscard]] IntegerLiteralType integer_literal_type(
+        const AstNode& expression) const;
 
     [[nodiscard]] TypePtr base_type_from_specifiers(const AstNode& specifiers,
                                                     bool& is_typedef, bool& is_extern,
@@ -358,13 +391,17 @@ private:
 
     // A constant expression's value as the evaluator computes it. Floating
     // values carry the precision of their source type so an operation on a
-    // `float` rounds the way the target's floating type does; integer values
-    // keep the evaluator's long-standing `long long` representation.
+    // `float` rounds the way the target's floating type does. Integer values
+    // keep the evaluator's long-standing `long long` representation as a bit
+    // pattern and carry their C type so integer promotions and the usual
+    // arithmetic conversions can be applied; an integer result with no known
+    // type (a pointer-valued cast or a constexpr body local) falls back to int.
     struct ConstantValue {
         bool is_floating = false;
         long long integer = 0;
         double real = 0.0;
         std::uint32_t float_bits = 64;
+        TypePtr integer_type;
         [[nodiscard]] bool truthy() const {
             return is_floating ? real != 0.0 : integer != 0;
         }

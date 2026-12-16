@@ -1,6 +1,6 @@
 # Gap register — findings from the migration and CLI design
 
-**Status:** living document, updated 2026-12-14 against the merged tree.
+**Status:** living document, updated 2026-12-16 against the merged tree.
 
 **Owner principle added 2026-12-02 — uniformity.** Each VM's user-facing operations
 should work in the same way wherever its machine allows it: the same option names, the
@@ -140,6 +140,11 @@ the host filesystem behind the family SYS surface and behave like kr32.
 | G-225 | KR216 polymorphic class layout hardcoded a four-byte vptr: `member_offsets`/`size_of`/`align_of` in `krc/src/frontend/sema.cpp` placed the first data member at offset 4 even though KR216 pointers and its vptr are two bytes. A base class with a data member therefore stored `code` outside the object and over its saved frame pointer; the full C++ exception fixture trapped in `__krc_eh_walk` at `0x02B1` (exit 126) with and without GC. | `krc/src/frontend/sema.cpp` now derives the polymorphic vptr size and alignment from `profile_.pointer_bits / 8`; KR32/KR232 (4-byte pointers) are unchanged. Row `krc_run_kr216_exceptions` runs the full fixture on KR216 and expects 42. | **fixed 2026-12-14** | Any other layout code assuming a four-byte vptr should use the target pointer size; see G-226 for the remaining project-builder fallback issue. |
 | G-226 | KR232 debugger/project full-runtime fallback linked prebuilt narrow package objects into a large far-call image; native stng failed with a rel16 overflow from `.text.cons_putc` to `__kr232_syscall6`, while the external `build.cmake` recipe compiled packages with `--far-calls` and passed. | `krc/CMakeLists.txt` stages seven far-call package copies under `kr232/lib/debug-runtime/far` and the install rule carries them; `project_builder.cpp`/`build_chain.cpp` switch to those packages for the full-runtime fallback only, keeping narrow packages for the fileio-first attempt. New rows `krdbg_kr232_stng_native` and `krdbg_kr232_stng_external` build/load both paths; native image 1,297,849 B with `.text.cons_putc` at 0x13664 and `__kr232_syscall6` at 0x3a0. Removing the far directory makes the native row fail. | **fixed 2026-12-14 (task-121)** | Prefixes must be refreshed to carry `debug-runtime/far`; an old prefix still falls back to narrow packages. `BuildAndRunKr232` full-fixture rows stay on the narrow package directory because they do not overflow. |
 | G-227 | Data member access on a record returned by a call miscompiled: `make().b` or `slot.load().first` read the wrong word and could fault, although member calls on call-result bases worked. The atomics work resolved call-result bases for atomic lvalue detection but did not repair ordinary member loads/stores. | `emit_member_lvalue`'s `CallExpression` base branch treated a by-value record result as an address and cast the returned struct value to a pointer, so the member was read through the first word; IRGen's `emit_lvalue` already materialises a by-value call (or overloaded operator) result into `call.temp`/`operator.temp` and returns the referent's pointer for a reference-returning call (ADR 0036). The member base now goes through `emit_lvalue`, so direct calls, member calls returning records, member calls on call-result bases, nested record members, reference-returning calls and function-pointer calls returning a record or its reference all address the right object (`emit_lvalue` unwraps a reference-returning function-pointer call from the frontend result type, since its callee has no AST binding for `reference_result`). Unit case `test_irgen.cpp` "Member access on a call-returned record reads the value's temporary"; fixtures `record_return_member.c` and `cxx_record_return_member.cpp`; the atomic shape `slot.load().first` is covered in `cxx_atomic_aggregate.cpp` and the aggregate unit case. Rows `krc_link/run_record_return_member_kr32` and `krc_link/run_cxx_record_return_member_kr32`. | **fixed 2026-12-14** | `krc/src/irgen/c_irgen_expressions.cpp` member base lowering; ADR 0036 amended 2026-12-14. 661/661 unit cases (7919 assertions), 42/42 G-227+atomic rows, 320/320 broad record/call rows and 1340/1340 full Windows Debug rows pass; sanitize unit 661/661 and G-227+atomic 42/42 pass with no leak report. A member base that is neither an lvalue nor a call/operator result (e.g. a by-value cast) still has no address; that remains a front-end-level limitation, not a wrong read. |
+| G-228 | Conditional-expression bit-field result does not carry width promotion: on KR216 `~(cond ? x.ub : y.ub)` with `y.ub = 2` returns 65533 instead of -3, because the conditional result type comes from Sema's declared type. | Reproducer in the Batch 1 residual notes in `krc/implementation.md` (task-176); bit-field unary/inc direct operands are fixed. | open | Carry bit-field width metadata through conditional/Select result typing and promotion; compiler workstream. |
+| G-229 | Non-atomic floating `++`/`--` fails the IR verifier with `integer constant has a non-integer type` (pre-existing; Batch 1 covered bitfields and C `_Bool` only). | task-176 residual notes in `krc/implementation.md`; no fixture yet. | open | Add a floating increment/decrement lowering or reject it with a front-end diagnostic; compiler workstream. |
+| G-230 | Sema binary-expression typing still uses the pre-existing simplified mixed signed/unsigned `usual_arithmetic` rule, while the constant evaluator now uses exact C conversions (`integer_common_type`). | Batch 1 task-177 residual notes; unary/promotion paths are correct. | open | Unify Sema binary typing with the exact common-type logic; compiler workstream. |
+| G-231 | `argument_type()` lacks unary over binary/conditional operands and direct non-unary member arguments (unary over literal/identifier/cast/enum/sizeof/subscript/member/pointer/bitfield is covered). | Batch 1 task-177 residual notes; unit cases in `test_sema.cpp`. | open | Extend `argument_type()` for those expression shapes; compiler workstream. |
+| G-232 | Huge unsuffixed literal parsing above `INT64_MAX` without a suffix (e.g. `0xFFFFFFFFFFFFFFFF`) is unchanged from the pre-existing behavior. | Batch 1 task-177 residual notes. | open | Decide the ULL/overflow diagnostic and apply it in literal typing; compiler workstream. |
 
 
 ---
@@ -196,11 +201,15 @@ Still open or explicitly not closed:
 
 - **G-021 — guest stdio.** The file API and the five guest C wrappers ship; stdio is
   deferred for the 64 KiB address space, recorded in §5 and `vm/kr216/kr216-isa.md` §13.1.
-- **G-208 — ARM64 gate.** The merged presets are arch-neutral and a native
-  BitWhiz run at `94e72d2` is recorded; the post-fix current-tip run is pending
-  because BitWhiz is unavailable and the owner disabled ARM64 testing for now.
+- **G-208 — ARM64 gate.** Fixed: ARM64 runs at `9f1830a`, `93ecebf` and `fae2874`
+  cover Bitsmack's four rows and Bitscratch's debug/release/sanitize rows. Bitsmack
+  and Bitscratch are currently working on another project, so Batch 1 ARM64
+  verification is deferred; the Windows gate is the Batch 1 acceptance gate.
+- **G-228 through G-232** are the Batch 1 residual findings recorded above; none
+  blocks the Batch 1 Windows gate.
 
-Evidence of closure: six gate configurations green at 1220 default / 1218 sanitizer rows
-(Windows Debug/Release, Linux gcc Debug/Release, clang Debug, ASan/UBSan), the release
-archives rebuilt and `verify-release` passes on the packaged tools, and `cli-contract.md`
-§4/§9 records the current surface and the intended machine differences.
+Evidence of closure: the Batch 1 Windows Debug suite is 1490/1490 at the verified
+tip; the last ARM64 evidence is 1472 default / 1470 sanitize rows at `93ecebf`, with
+Bitscratch's Clang 14 sanitize build at `fae2874`; Linux x64 host builds remain
+deferred. `cli-contract.md` §4/§9 records the current surface and the intended
+machine differences.

@@ -1390,6 +1390,15 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
             }
             return {updated, address.type};
         }
+        if (address.bit_field ||
+            (address.type && ir::is_integer(address.type))) {
+            auto* updated =
+                emit_increment(address, expression.text == "++", false);
+            if (!updated) {
+                return {};
+            }
+            return {updated, address.type};
+        }
         auto* old = builder_.create_load(address.type, address.value, false, 0, "inc.old");
         ir::Value* updated = nullptr;
         if (address.type && address.type->kind == ir::TypeKind::Pointer) {
@@ -1418,9 +1427,13 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         // operator in the storage type made ~(unsigned char)0 a zero-extended
         // 255 instead of the int -1, and unary minus of signed char -128 stay
         // -128.
-        const auto promoted_type = integer_promoted_type(operand.type);
+        // A bit-field operand promotes by its width; the unary result is no
+        // longer a bit-field, so its width metadata ends here.
+        const auto promoted_type = promoted_operand_type(operand);
         operand.value = promote(operand.value, operand.type, promoted_type);
         operand.type = promoted_type;
+        operand.bit_field_value = false;
+        operand.bit_width = 0;
     }
     if (expression.text == "+" ) {
         return operand;
@@ -1490,6 +1503,16 @@ ir::TypePtr CIRGen::bitfield_promoted_type(ir::TypePtr type,
     return type;
 }
 
+ir::TypePtr CIRGen::promoted_operand_type(const Expression& operand) const {
+    if (!operand.type || !ir::is_integer(operand.type)) {
+        return operand.type;
+    }
+    if (operand.bit_field_value) {
+        return bitfield_promoted_type(operand.type, operand.bit_width);
+    }
+    return integer_promoted_type(operand.type);
+}
+
 ir::Value* CIRGen::sign_extend_bitfield_value(ir::Value* value,
                                                 ir::TypePtr type,
                                                 std::uint32_t width) {
@@ -1517,20 +1540,36 @@ ir::Value* CIRGen::read_bitfield(const Expression& address) {
         !address.value->type->element) {
         return nullptr;
     }
-    auto* loaded = builder_.create_load(address.type, address.value,
+    // A _Bool bit-field is one bit in a byte shared with its neighbours. Its
+    // declared i1 cannot address that byte or carry a bit offset, so the load
+    // and mask run in an i8 unit and narrow back to the declared type.
+    const bool narrow_declared = address.type->bits < 8;
+    const auto storage_type =
+        narrow_declared ? module_->types().int_type(8, false) : address.type;
+    ir::Value* storage_address = address.value;
+    if (narrow_declared) {
+        storage_address = builder_.create(
+            ir::Opcode::BitCast,
+            module_->types().pointer_type(storage_type), {address.value},
+            "bitfield.byte");
+    }
+    auto* loaded = builder_.create_load(storage_type, storage_address,
                                         address.is_volatile, 0,
                                         "bitfield.load");
-    auto* shift = module_->constant_int(address.type, address.bit_offset);
+    auto* shift = module_->constant_int(storage_type, address.bit_offset);
     auto* shifted = builder_.create_lshr(loaded, shift, "bitfield.shift");
     const auto width = address.bit_width;
-    const auto field_bits = address.type->bits;
     const std::uint64_t mask =
         width >= 64 ? ~0ull : ((std::uint64_t{1} << width) - 1);
     auto* mask_value =
-        module_->constant_int(address.type, static_cast<std::int64_t>(mask));
+        module_->constant_int(storage_type, static_cast<std::int64_t>(mask));
     auto* masked = builder_.create_and(shifted, mask_value, "bitfield.mask");
-    if (address.type->is_signed && width < field_bits) {
+    if (address.type->is_signed && width < address.type->bits) {
         return sign_extend_bitfield_value(masked, address.type, width);
+    }
+    if (narrow_declared) {
+        return builder_.create(ir::Opcode::Trunc, address.type, {masked},
+                               "bitfield.value");
     }
     return masked;
 }
@@ -1540,19 +1579,38 @@ ir::Value* CIRGen::write_bitfield(const Expression& address, ir::Value* value) {
         !address.value->type->element || !value) {
         return nullptr;
     }
-    auto* old = builder_.create_load(address.type, address.value,
+    // Match read_bitfield: a _Bool bit-field edits its byte unit and narrows
+    // the result to the declared i1, so truthiness conversion happens before
+    // the field's width mask (2 becomes true, not bit 0 of 2).
+    const bool narrow_declared = address.type->bits < 8;
+    const auto storage_type =
+        narrow_declared ? module_->types().int_type(8, false) : address.type;
+    ir::Value* storage_address = address.value;
+    if (narrow_declared) {
+        storage_address = builder_.create(
+            ir::Opcode::BitCast,
+            module_->types().pointer_type(storage_type), {address.value},
+            "bitfield.byte");
+    }
+    auto* old = builder_.create_load(storage_type, storage_address,
                                      address.is_volatile, 0,
                                      "bitfield.old");
     const auto width = address.bit_width;
-    const auto field_bits = address.type->bits;
+    const auto field_bits = storage_type->bits;
     const std::uint64_t mask =
         width >= 64 ? ~0ull : ((std::uint64_t{1} << width) - 1);
     auto* mask_value =
-        module_->constant_int(address.type, static_cast<std::int64_t>(mask));
-    auto* narrowed = builder_.create_and(value, mask_value, "bitfield.value");
+        module_->constant_int(storage_type, static_cast<std::int64_t>(mask));
+    ir::Value* stored_value = value;
+    if (narrow_declared) {
+        stored_value = promote(value, address.type, storage_type);
+    }
+    auto* narrowed =
+        builder_.create_and(stored_value, mask_value, "bitfield.value");
     ir::Value* shifted = narrowed;
     if (address.bit_offset != 0) {
-        auto* shift = module_->constant_int(address.type, address.bit_offset);
+        auto* shift =
+            module_->constant_int(storage_type, address.bit_offset);
         shifted = builder_.create_shl(narrowed, shift, "bitfield.shift");
     }
     std::uint64_t field_mask = mask << address.bit_offset;
@@ -1561,16 +1619,67 @@ ir::Value* CIRGen::write_bitfield(const Expression& address, ir::Value* value) {
         inverse_bits &= (std::uint64_t{1} << field_bits) - 1;
     }
     auto* inverse = module_->constant_int(
-        address.type, static_cast<std::int64_t>(inverse_bits));
+        storage_type, static_cast<std::int64_t>(inverse_bits));
     auto* cleared = builder_.create_and(old, inverse, "bitfield.clear");
     auto* combined = builder_.create_or(cleared, shifted, "bitfield.combine");
-    builder_.create_store(combined, address.value, address.is_volatile, 0);
+    builder_.create_store(combined, storage_address, address.is_volatile, 0);
     // The assignment result is the value the bit-field holds after truncation
     // to its width; a signed field narrower than its storage sign-extends.
-    if (address.type->is_signed && width < field_bits) {
+    if (address.type->is_signed && width < address.type->bits) {
         return sign_extend_bitfield_value(narrowed, address.type, width);
     }
+    if (narrow_declared) {
+        return builder_.create(ir::Opcode::Trunc, address.type, {narrowed},
+                               "bitfield.result");
+    }
     return narrowed;
+}
+
+ir::Value* CIRGen::emit_increment(const Expression& address, bool increment,
+                                  bool postfix) {
+    if (!address.value || !address.type) {
+        return nullptr;
+    }
+    if (address.bit_field) {
+        auto* old = read_bitfield(address);
+        if (!old) {
+            return nullptr;
+        }
+        // ++/-- on a bit-field is E1 += 1 / E1 -= 1: promote by the field's
+        // width, run the operation in that type, and convert back to the field.
+        const auto left_type =
+            bitfield_promoted_type(address.type, address.bit_width);
+        auto* left = promote(old, address.type, left_type);
+        auto* one = module_->constant_int(left_type, 1);
+        auto* operation = builder_.create(
+            increment ? ir::Opcode::Add : ir::Opcode::Sub, left_type,
+            {left, one}, "inc.op");
+        auto* converted = promote(operation, left_type, address.type);
+        auto* result = write_bitfield(address, converted);
+        if (!result) {
+            return nullptr;
+        }
+        return postfix ? old : result;
+    }
+    if (!ir::is_integer(address.type)) {
+        return nullptr;
+    }
+    // Integer and _Bool lvalues use the compound-assignment semantics: int
+    // promotes the operand, adds or subtracts one, and converts the result
+    // back. For _Bool that conversion is a truth test, so true++ stays true
+    // and false-- becomes true instead of wrapping bit 0.
+    const auto operation_type =
+        common_integer_type(address.type, int_type());
+    auto* old = builder_.create_load(address.type, address.value,
+                                     address.is_volatile, 0, "inc.old");
+    auto* left = promote(old, address.type, operation_type);
+    auto* one = module_->constant_int(operation_type, 1);
+    auto* operation = builder_.create(
+        increment ? ir::Opcode::Add : ir::Opcode::Sub, operation_type,
+        {left, one}, "inc.op");
+    auto* converted = promote(operation, operation_type, address.type);
+    builder_.create_store(converted, address.value, address.is_volatile);
+    return postfix ? old : converted;
 }
 
 CIRGen::Expression CIRGen::emit_lvalue(const frontend::AstNode& expression) {
@@ -2113,11 +2222,12 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
             // `x.sb /= 2` write 2 regardless of the old value.
             const auto left_type =
                 bitfield_promoted_type(address.type, address.bit_width);
+            const auto right_type = promoted_operand_type(right);
             const bool shift =
                 expression.text == "<<=" || expression.text == ">>=";
             const auto operation_type =
                 shift ? left_type
-                      : common_integer_type(left_type, right.type);
+                      : common_integer_type(left_type, right_type);
             auto* left_value = read_bitfield(address);
             if (!left_value) {
                 return {};
@@ -2149,7 +2259,14 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
             if (!left_value) {
                 return {};
             }
-            left_value = promote(left_value, address.type, operation_type);
+            // Integer promotion precedes the conversion to the floating type:
+            // a signed char bit-field must become int -3 before it becomes
+            // -3.0, not the zero-extended 253.0 a sub-word direct conversion
+            // would produce.
+            const auto left_type =
+                bitfield_promoted_type(address.type, address.bit_width);
+            left_value = promote(left_value, address.type, left_type);
+            left_value = promote(left_value, left_type, operation_type);
             auto* operation = builder_.create(opcode, operation_type,
                                               {left_value, right.value}, "assign.op");
             converted = promote(operation, operation_type, address.type);
@@ -2217,10 +2334,11 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
         // promote the left operand and use its type for the operation. Without
         // this a sub-word operation ran in its storage width, so a signed
         // character shifted or divided as the unsigned word representation.
+        const auto left_type = integer_promoted_type(address.type);
+        const auto right_type = promoted_operand_type(right);
         const bool shift = expression.text == "<<=" || expression.text == ">>=";
         const auto operation_type =
-            shift ? integer_promoted_type(address.type)
-                  : common_integer_type(address.type, right.type);
+            shift ? left_type : common_integer_type(left_type, right_type);
         ir::Value* left = builder_.create_load(address.type, address.value, false, 0,
                                                "assign.old");
         left = promote(left, address.type, operation_type);
@@ -2228,6 +2346,60 @@ CIRGen::Expression CIRGen::emit_assignment(const frontend::AstNode& expression) 
         auto* operation = builder_.create(
             integer_compound_opcode(expression.text, operation_type),
             operation_type, {left, operand}, "assign.op");
+        value = promote(operation, operation_type, address.type);
+    } else if (expression.text != "=" && address.type && right.value &&
+               right.type &&
+               (expression.text == "+=" || expression.text == "-=" ||
+                expression.text == "*=" || expression.text == "/=") &&
+               ((ir::is_integer(address.type) && ir::is_float(right.type)) ||
+                (ir::is_float(address.type) &&
+                 (ir::is_float(right.type) || ir::is_integer(right.type))))) {
+        // A floating operand makes the usual arithmetic conversions choose a
+        // floating type: promote the integer side to it, run the operation
+        // there, and convert the result back to the left operand's type. This
+        // is what makes `int x = 3; x /= 1.5` compute 3 / 1.5 rather than
+        // 3 / (int)1.5, and `float f += double` operate in double.
+        ir::TypePtr operation_type = address.type;
+        if (ir::is_integer(address.type)) {
+            operation_type = right.type;
+        } else if (ir::is_float(right.type) &&
+                   right.type->bits > address.type->bits) {
+            operation_type = right.type;
+        }
+        ir::Opcode opcode = ir::Opcode::FAdd;
+        if (expression.text == "-=") {
+            opcode = ir::Opcode::FSub;
+        } else if (expression.text == "*=") {
+            opcode = ir::Opcode::FMul;
+        } else if (expression.text == "/=") {
+            opcode = ir::Opcode::FDiv;
+        }
+        ir::Value* left = builder_.create_load(address.type, address.value,
+                                               address.is_volatile, 0,
+                                               "assign.old");
+        if (ir::is_integer(address.type)) {
+            // Integer promotion precedes the conversion to the floating type,
+            // so a negative signed char/short is converted by value (-5 to
+            // -5.0), not zero-extended through a sub-word-to-float conversion.
+            const auto left_integer_type =
+                integer_promoted_type(address.type);
+            left = promote(left, address.type, left_integer_type);
+            left = promote(left, left_integer_type, operation_type);
+        } else {
+            left = promote(left, address.type, operation_type);
+        }
+        ir::Value* operand = nullptr;
+        if (ir::is_integer(right.type)) {
+            const auto right_integer_type = promoted_operand_type(right);
+            auto* promoted_right =
+                promote(right.value, right.type, right_integer_type);
+            operand = promote(promoted_right, right_integer_type,
+                              operation_type);
+        } else {
+            operand = promote(right.value, right.type, operation_type);
+        }
+        auto* operation = builder_.create(opcode, operation_type,
+                                          {left, operand}, "assign.op");
         value = promote(operation, operation_type, address.type);
     } else {
         value = promote(right.value, right.type, address.type);
@@ -5604,7 +5776,11 @@ CIRGen::Expression CIRGen::emit_member(const frontend::AstNode& expression) {   
             error(expression.location, "bit-field has no storage type");
             return {};
         }
-        return {read_bitfield(address), address.type};
+        auto* value = read_bitfield(address);
+        Expression result{value, address.type};
+        result.bit_field_value = true;
+        result.bit_width = address.bit_width;
+        return result;
     }
     if (address.type && address.type->kind == ir::TypeKind::Array) {
         auto* zero = module_->constant_int(int_type(), 0);

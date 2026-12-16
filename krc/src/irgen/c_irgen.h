@@ -51,6 +51,9 @@ private:
         bool is_atomic = false;
         std::uint32_t bit_offset = 0;
         std::uint32_t bit_width = 0;
+        // The value was read from a bit-field: keep its width so an immediate
+        // unary or binary promotion uses the width-based bit-field promotion.
+        bool bit_field_value = false;
     };
 
     void collect_declarations();
@@ -689,6 +692,15 @@ private:
     // promotes to unsigned int; a wider field keeps its declared type.
     [[nodiscard]] ir::TypePtr bitfield_promoted_type(ir::TypePtr type,
                                                      std::uint32_t width) const;
+    // The type an integer operand takes after the integer promotions; a value
+    // read from a bit-field promotes by its width, not only its declared type.
+    [[nodiscard]] ir::TypePtr promoted_operand_type(const Expression& operand) const;
+    // Applies prefix or postfix ++/-- to an integer or bit-field lvalue; returns
+    // the old value for postfix or the updated value for prefix. _Bool and
+    // bit-fields convert the incremented/decremented result back like a
+    // compound assignment.
+    [[nodiscard]] ir::Value* emit_increment(const Expression& address,
+                                            bool increment, bool postfix);
     // Reads a bit-field from its storage unit and sign-extends a signed field
     // to the declared type.
     [[nodiscard]] ir::Value* read_bitfield(const Expression& address);

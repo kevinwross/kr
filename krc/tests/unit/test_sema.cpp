@@ -43,11 +43,12 @@ Analyzed analyze(std::string source, krc::target::TargetId target = krc::target:
 
 namespace {
 
-Analyzed analyze_cpp(std::string source) {
+Analyzed analyze_cpp(std::string source,
+                     krc::target::TargetId target = krc::target::TargetId::Kr32) {
     SourceManager sources;
     DiagnosticEngine diagnostics(sources);
     const auto file = sources.add_buffer("test.cpp", std::move(source));
-    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr32);
+    const auto& profile = krc::target::get_target(target);
     Preprocessor preprocessor(sources, diagnostics, profile);
     auto tokens = preprocessor.preprocess(file);
     Parser parser(std::move(tokens), diagnostics, sources, true);
@@ -662,4 +663,276 @@ TEST_CASE("Sema keeps invalid functional-cast syntax rejected") {
     // C has no functional casts.
     CHECK(analyze("int f(int x) { return _Bool(x); }\n").had_errors);
     CHECK(analyze("int f(int x) { return int(x); }\n").had_errors);
+}
+
+TEST_CASE("Sema folds sub-word, unsigned-long and bool unary promotions") {
+    // Signed types, _Bool and unsigned char promote to int on every KR target;
+    // unsigned long keeps its own 32-bit unsigned type.
+    const auto source = R"SRC(
+_Static_assert(~0 == -1, "int complement");
+_Static_assert(~1 == -2, "int complement one");
+_Static_assert(-1 == -1, "int negation");
+_Static_assert(+1 == 1, "int plus");
+_Static_assert(~(unsigned char)0xFF == -256, "unsigned char promotes to int");
+_Static_assert(-(unsigned char)0x80 == -128, "unsigned char negation");
+_Static_assert(+(unsigned char)0x80 == 128, "unsigned char plus");
+_Static_assert(~(signed char)0x80 == 127, "signed char promotes to int");
+_Static_assert(-(signed char)0x80 == 128, "signed char negation widens");
+_Static_assert(~(_Bool)1 == -2, "bool promotes to int");
+_Static_assert(-(_Bool)1 == -1, "bool negation");
+_Static_assert(~(short)0 == -1, "short promotes to int");
+_Static_assert(-(short)1 == -1, "short negation");
+_Static_assert(~(signed short)0x7FFF == -32768, "signed short complement");
+_Static_assert(~(unsigned long)0 == 4294967295ul, "unsigned long stays unsigned");
+_Static_assert(-(unsigned long)1 == 4294967295ul, "unsigned long negation wraps");
+_Static_assert((~(unsigned long)0) == -1L, "unsigned long compares as unsigned");
+int main(void) { return 0; }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze(source, target).had_errors);
+    }
+}
+
+TEST_CASE("Sema folds target-dependent unsigned-short unary promotions") {
+    // KR216 has a 16-bit int, so unsigned short (0..65535) promotes to
+    // unsigned int: complement, negation and shifts wrap at 16 bits.
+    const auto kr216 = analyze(R"SRC(
+_Static_assert((~(unsigned short)0x8000) == 32767, "unsigned short is unsigned int");
+_Static_assert((~(unsigned short)0) == 65535, "complement is unsigned 16-bit");
+_Static_assert((~(unsigned short)0) == -1, "unsigned int compares as unsigned");
+_Static_assert((~(unsigned short)0) > -1L, "signed long represents unsigned int");
+_Static_assert((~(unsigned short)0) != -1L, "unsigned int differs from -1L");
+_Static_assert((~(unsigned short)0x8000) >> 1 == 16383, "logical shift of unsigned");
+_Static_assert((~(unsigned short)0x8000) + 1 == 32768, "unsigned 16-bit wrap");
+_Static_assert((~(unsigned short)0x8000) * 2 == 65534, "unsigned multiply");
+_Static_assert((~(unsigned int)0) == 65535, "unsigned int wraps at 16 bits");
+_Static_assert(-(unsigned int)1 == 65535, "unsigned int negation wraps");
+_Static_assert(-(unsigned short)0x8000 == 32768, "negated unsigned short");
+_Static_assert(~0u == 65535u, "unsigned literal");
+_Static_assert(~0x8000 == 32767, "hex literal takes unsigned int");
+_Static_assert((~sizeof(int)) == 65533, "sizeof promotes from unsigned short");
+_Static_assert(((unsigned short)0x8000 + (unsigned short)0x8000) == 0,
+               "paired unsigned short add wraps");
+int main(void) { return 0; }
+)SRC", krc::target::TargetId::Kr216);
+    CHECK_FALSE(kr216.had_errors);
+
+    // The 32-bit-int result does not hold on KR216.
+    CHECK(analyze(R"SRC(
+_Static_assert((~(unsigned short)0x8000) == -32769, "32-bit int result");
+int main(void) { return 0; }
+)SRC", krc::target::TargetId::Kr216).had_errors);
+
+    // KR32 and KR232 have a 32-bit int, which represents every unsigned short
+    // value, so unsigned short promotes to signed int there.
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr232}) {
+        const auto wide = analyze(R"SRC(
+_Static_assert((~(unsigned short)0x8000) == -32769, "unsigned short promotes to int");
+_Static_assert((~(unsigned short)0) == -1, "signed int result");
+_Static_assert((~(unsigned short)0) == -1L, "int converts to long");
+_Static_assert(!((~(unsigned short)0) > -1L), "not greater than -1");
+_Static_assert((~(unsigned short)0x8000) >> 1 == -16385, "arithmetic shift of signed");
+_Static_assert((~(unsigned short)0x8000) + 1 == -32768, "signed add");
+_Static_assert((~(unsigned short)0x8000) * 2 == -65538, "signed multiply");
+_Static_assert(~(unsigned int)0 == 4294967295u, "unsigned int wraps at 32 bits");
+_Static_assert(-(unsigned int)1 == 4294967295u, "unsigned int negation wraps");
+_Static_assert(-(unsigned short)0x8000 == -32768, "signed int negation");
+_Static_assert(~0u == 4294967295u, "unsigned literal");
+_Static_assert(~0x8000 == -32769, "hex literal takes int");
+_Static_assert((~sizeof(int)) == 4294967291u, "sizeof is unsigned int");
+_Static_assert(((unsigned short)0x8000 + (unsigned short)0x8000) == 65536,
+               "paired add is signed int");
+int main(void) { return 0; }
+)SRC", target);
+        CHECK_FALSE(wide.had_errors);
+    }
+
+    // The 16-bit unsigned result does not hold on the 32-bit-int targets.
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr232}) {
+        CHECK(analyze(R"SRC(
+_Static_assert((~(unsigned short)0x8000) == 32767, "16-bit unsigned result");
+int main(void) { return 0; }
+)SRC", target).had_errors);
+    }
+}
+
+TEST_CASE("Sema folds 64-bit unsigned unary promotions where long long exists") {
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216}) {
+        const auto result = analyze(R"SRC(
+_Static_assert(~(unsigned long long)0 == 18446744073709551615ull,
+               "unsigned long long complement");
+_Static_assert(-(unsigned long long)1 == 18446744073709551615ull,
+               "unsigned long long negation wraps");
+_Static_assert((~(unsigned long long)0) == -1LL,
+               "unsigned long long compares as unsigned");
+int main(void) { return 0; }
+)SRC", target);
+        CHECK_FALSE(result.had_errors);
+    }
+    CHECK(analyze(R"SRC(
+_Static_assert(~(unsigned long long)0 == 0, "all ones is not zero");
+int main(void) { return 0; }
+)SRC", krc::target::TargetId::Kr32).had_errors);
+}
+
+TEST_CASE("Sema promotes unary argument types for constructor overload ranking") {
+    // Pick(int) wins on the 32-bit-int targets; Pick(unsigned int) wins on
+    // KR216, where unsigned short and the 16-bit unsigned ints are unsigned.
+    const auto pick_source = R"SRC(
+struct Pick {
+    int which;
+    Pick(int) : which(1) {}
+    Pick(unsigned int) = delete;
+};
+enum E { EOne = 1 };
+int main() {
+    unsigned short us = 0x8000;
+    enum E e = EOne;
+    Pick a(~us);
+    Pick b(~0);
+    Pick c(~(unsigned char)0xFF);
+    Pick d(~EOne);
+    Pick f(~e);
+    return a.which + b.which + c.which + d.which + f.which;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(pick_source, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(pick_source, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(pick_source, krc::target::TargetId::Kr216).had_errors);
+
+    const auto pick_wide_source = R"SRC(
+struct PickWide {
+    int which;
+    PickWide(int) : which(1) {}
+    PickWide(unsigned int) = delete;
+};
+int main() {
+    unsigned short us = 0x8000;
+    PickWide a(~us);
+    PickWide b(~0x8000);
+    return a.which + b.which;
+}
+)SRC";
+    CHECK_FALSE(
+        analyze_cpp(pick_wide_source, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(
+        analyze_cpp(pick_wide_source, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(pick_wide_source, krc::target::TargetId::Kr216).had_errors);
+
+    const auto pick2_source = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(2) {}
+};
+int main() {
+    unsigned short us = 0x8000;
+    Pick2 a(~us);
+    Pick2 b(~0u);
+    Pick2 c(~(unsigned int)0);
+    Pick2 d(~sizeof(int));
+    return a.which + b.which + c.which + d.which;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(pick2_source, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(pick2_source, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(pick2_source, krc::target::TargetId::Kr232).had_errors);
+
+    // `sizeof` has type size_t, an unsigned short on KR216 and unsigned int on
+    // KR32/KR232; its unary complement is unsigned int on every target, so the
+    // deleted Pick(unsigned int) is selected everywhere.
+    const auto sizeof_pick = R"SRC(
+struct PickSizeof {
+    int which;
+    PickSizeof(int) : which(1) {}
+    PickSizeof(unsigned int) = delete;
+};
+int main() {
+    PickSizeof a(~sizeof(int));
+    return a.which;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK(analyze_cpp(sizeof_pick, target).had_errors);
+    }
+
+    // A bit-field's promotion depends on its width, not only its declared type.
+    const auto bitfield_pick = R"SRC(
+struct PickB {
+    int which;
+    PickB(int) : which(1) {}
+    PickB(unsigned int) = delete;
+};
+struct B3 { unsigned int ub : 3; };
+struct B16 { unsigned int ub : 16; };
+struct BS { signed int sb : 3; };
+int main() {
+    B3 b3; b3.ub = 5;
+    B16 b16; b16.ub = 5;
+    BS bs; bs.sb = -2;
+    PickB a(~b3.ub);
+    PickB b(~bs.sb);
+    PickB c(~b16.ub);
+    return a.which + b.which + c.which;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(bitfield_pick, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(bitfield_pick, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(bitfield_pick, krc::target::TargetId::Kr216).had_errors);
+
+    const auto bitfield_pick2_int = R"SRC(
+struct PickB2 {
+    int which;
+    PickB2(int) = delete;
+    PickB2(unsigned int) : which(2) {}
+};
+struct B3 { unsigned int ub : 3; };
+struct BS { signed int sb : 3; };
+int main() {
+    B3 b3; b3.ub = 5;
+    BS bs; bs.sb = -2;
+    PickB2 a(~b3.ub);
+    PickB2 b(~bs.sb);
+    return a.which + b.which;
+}
+)SRC";
+    // A 3-bit unsigned field and a 3-bit signed field both promote to int on
+    // every target, so the deleted PickB2(int) is selected.
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK(analyze_cpp(bitfield_pick2_int, target).had_errors);
+    }
+
+    const auto bitfield_pick2_16 = R"SRC(
+struct PickB2 {
+    int which;
+    PickB2(int) = delete;
+    PickB2(unsigned int) : which(2) {}
+};
+struct B16 { unsigned int ub : 16; };
+int main() {
+    B16 b16; b16.ub = 5;
+    PickB2 c(~b16.ub);
+    B16 arr[2]; arr[0].ub = 5;
+    PickB2 d(~arr[0].ub);
+    B16 *ptr = arr;
+    PickB2 e(~ptr->ub);
+    return c.which + d.which + e.which;
+}
+)SRC";
+    // A 16-bit unsigned field is unsigned int on KR216 and int on the
+    // 32-bit-int targets, so only KR216 selects the live constructor. The
+    // array-element and pointer forms resolve the same field width.
+    CHECK_FALSE(
+        analyze_cpp(bitfield_pick2_16, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(bitfield_pick2_16, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(bitfield_pick2_16, krc::target::TargetId::Kr232).had_errors);
 }

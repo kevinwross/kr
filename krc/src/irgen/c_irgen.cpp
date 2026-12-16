@@ -4415,29 +4415,14 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                     auto* converted = promote(value_expression.value,
                                               value_expression.type,
                                               member_type);
-                    auto* old = builder_.create_load(
-                        member_type, slot, false, 0, "init.bitfield.old");
-                    const auto width =
+                    Expression bitfield;
+                    bitfield.value = slot;
+                    bitfield.type = member_type;
+                    bitfield.bit_field = true;
+                    bitfield.bit_offset = bit_offset;
+                    bitfield.bit_width =
                         member_record->members[index].bit_width;
-                    const std::uint64_t field_mask =
-                        width >= 64 ? ~0ull : ((1ull << width) - 1);
-                    auto* mask = module_->constant_int(member_type,
-                                                       field_mask);
-                    auto* inverse = module_->constant_int(
-                        member_type,
-                        ~(field_mask << bit_offset));
-                    auto* cleared =
-                        builder_.create_and(old, inverse, "init.bitfield.clear");
-                    auto* narrowed =
-                        builder_.create_and(converted, mask, "init.bitfield.value");
-                    auto* shift = module_->constant_int(member_type,
-                                                        bit_offset);
-                    auto* shifted =
-                        builder_.create_shl(narrowed, shift, "init.bitfield.shift");
-                    auto* combined =
-                        builder_.create_or(cleared, shifted,
-                                           "init.bitfield.combine");
-                    builder_.create_store(combined, slot, false, 0);
+                    static_cast<void>(write_bitfield(bitfield, converted));
                     return;
                 }
                 auto* member = member_address(struct_type, index, member_type);
@@ -5139,6 +5124,15 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
             auto* old = emit_atomic_update(
                 address, expression.text == "++" ? "+=" : "-=", one, int_type(), false,
                 expression.location);
+            if (!old) {
+                return {};
+            }
+            return {old, address.type};
+        }
+        if (address.bit_field ||
+            (address.type && ir::is_integer(address.type))) {
+            auto* old =
+                emit_increment(address, expression.text == "++", true);
             if (!old) {
                 return {};
             }
@@ -6137,11 +6131,14 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
     const auto& operation = expression.text;
     if (ir::is_integer(left.type) && ir::is_integer(right.type)) {
         // Shifts take the promoted type of the left operand (C 6.5.7); every
-        // other integer operator applies the usual arithmetic conversions.
+        // other integer operator applies the usual arithmetic conversions. A
+        // bit-field operand promotes by its width, not only its declared type.
+        const auto promoted_left = promoted_operand_type(left);
+        const auto promoted_right = promoted_operand_type(right);
         const bool shift = operation == "<<" || operation == ">>";
         const auto target = shift
-                                ? integer_promoted_type(left.type)
-                                : common_integer_type(left.type, right.type);
+                                ? promoted_left
+                                : common_integer_type(promoted_left, promoted_right);
         left.value = promote(left.value, left.type, target);
         left.type = target;
         right.value = promote(right.value, right.type, target);
