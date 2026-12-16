@@ -20,9 +20,11 @@ Post-deferral target work (KR216 free-list heap `6ce40df`; sub-word cast fix and
 fixture refresh `963aacb`/`8e35a97`) was verified on Windows only; Linux x64 and
 their row-count tables now expect 1474 default / 1472 sanitize (ARM64 1472 /
 1470). The five-findings batch passed the clean Windows gate at `93ecebf`
-(1474/1474 Debug and Release). At 9f1830a the ARM64 Bitsmack four-row check and
-Bitscratch debug/release + sanitize build passed; the 93ecebf ARM64
-confirmations were scheduled. Linux x64 host builds remain deferred.
+(1474/1474 Debug and Release). At 93ecebf Bitsmack's four ARM64 rows and
+Bitscratch's debug/release passed; Bitscratch's Clang 14 sanitize build exposed a
+test-only structured-binding capture, fixed at `fae2874`, where the Windows gate
+and Bitscratch sanitize build + krc_tests passed. Linux x64 host builds remain
+deferred.
 Do not schedule host builds to close that gap until the deferral is lifted.
 
 The old instructions in this file described copying the compiler's VM test

@@ -495,6 +495,33 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-15T21:50:00-08:00 — Windows gate for the Clang 14 test fix; final ARM64 confirmations
+Revision: fae2874 (93ecebf code + test_irgen.cpp label copy + docs)
+
+windows-msvc-debug    PASS 1474/1474
+windows-msvc-release  PASS 1474/1474
+canonical Windows     PASS (bin, bin/debug at fae2874)
+canonical Linux       not run (Linux x64 host builds remain deferred)
+
+ARM64 (Bitsmack Pi 5: GCC 14.2.0, Clang 19.1.7; Bitscratch Pi 4: GCC 12.2.0, Clang 14.0.6):
+- 9f1830a (shared heap/heapwalk/cast tip): Bitsmack four rows 1442/1442, 1442/1442,
+  1440/1440, 1442/1442; Bitscratch debug 1442/1442, release 1442/1442, sanitize
+  build PASS.
+- 93ecebf (five-findings code): Bitsmack four rows 1472/1472, 1472/1472, 1470/1470,
+  1472/1472; Bitscratch debug 1472/1472, release 1472/1472. Bitscratch's Clang 14
+  sanitize build failed deterministically at test_irgen.cpp:5250: REQUIRE_MESSAGE
+  captures a structured binding (`name`) in a lambda, which Clang 14 rejects.
+  No other changed test TU had that shape (test_ir.cpp and test_sema.cpp compiled
+  clean with Clang 14).
+- fae2874: test-only fix copies the binding to a plain local label; delta from
+  93ecebf is test_irgen.cpp plus docs, no product source. Bitscratch sanitize
+  build PASS (clean ASan/UBSan, 18m43s), assert-rows 1470/1470 PASS, sanitize
+  krc_tests PASS; Bitsmack's 93ecebf four-row evidence stands because the only
+  delta is test code/docs. 9f1830a and 93ecebf ARM64 rows remain green.
+Windows gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at
+fae2874; logs `build/gate-x64/20261216T053357Z/`.
+## Gate verification
+
 2026-12-15T20:42:00-08:00 — Windows gate for the five residual compiler findings
 Revision: 93ecebf
 
