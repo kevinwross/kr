@@ -130,6 +130,11 @@ public:
         std::string class_name;
         std::string method_name;
         bool is_const = false;
+        // A data member address is an offset-based pointer-to-member; the
+        // method fields above are unused for it.
+        bool is_data = false;
+        std::uint64_t data_offset = 0;
+        TypePtr data_type;
         // A static member function address is an ordinary function pointer,
         // not a member pointer; no object is prepended at the call.
         bool is_static = false;
@@ -211,6 +216,16 @@ public:
     [[nodiscard]] std::vector<std::uint64_t> record_member_offsets(const RecordInfo& record) const {
         return member_offsets(record);
     }
+    // The constructor an argument list selects among a record's declared
+    // constructors, ranked by argument type and value category. Public so
+    // lowering can pick the same constructor overload Sema ranked for a call.
+    struct ConstructorChoice {
+        const RecordMethod* method = nullptr;
+        bool resolved = false;
+        bool ambiguous = false;
+    };
+    [[nodiscard]] ConstructorChoice choose_constructor(
+        const RecordInfo& record, const std::vector<const AstNode*>& arguments);
 
 private:
     enum class SymbolKind {
@@ -222,7 +237,9 @@ private:
         EnumTag,
     };
 
+    struct ConstantValue;
     struct RecordConstant;
+    struct ArrayConstant;
 
     struct Symbol {
         SymbolKind kind = SymbolKind::Variable;
@@ -237,9 +254,19 @@ private:
         std::uint32_t constant_float_bits = 64;
         bool is_pointer_constant = false;
         bool pointer_is_nonnull = false;
+        std::string pointer_key;
+        std::shared_ptr<ArrayConstant> pointer_array_constant;
+        std::int64_t pointer_array_index = 0;
         bool is_record_constant = false;
         std::shared_ptr<RecordConstant> record_constant = nullptr;
+        bool is_array_constant = false;
+        std::shared_ptr<ArrayConstant> array_constant = nullptr;
         bool is_constexpr_function = false;
+    };
+
+    struct FunctionDefaults {
+        TypePtr type;
+        std::vector<const AstNode*> defaults;
     };
 
     // One overload of a constexpr free function. `link_name` is the symbol the
@@ -384,6 +411,36 @@ private:
     [[nodiscard]] TypePtr apply_declarator_operations(
         const std::vector<const AstNode*>& operations, TypePtr base);
     [[nodiscard]] TypePtr parameter_type(const AstNode& parameter);
+    struct ParameterView {
+        std::string name;
+        TypePtr type;
+        const AstNode* default_value = nullptr;
+    };
+    [[nodiscard]] std::vector<ParameterView> parameters_of(
+        const AstNode& function_declarator);
+    [[nodiscard]] std::size_t required_parameter_count(
+        const std::vector<ParameterView>& parameters,
+        const std::vector<const AstNode*>& defaults) const;
+    [[nodiscard]] bool evaluate_argument_values(
+        const std::vector<const AstNode*>& arguments,
+        std::vector<ConstantValue>& values);
+    [[nodiscard]] bool convert_provided_arguments(
+        const std::vector<ConstantValue>& raw,
+        const std::vector<ParameterView>& parameters,
+        std::vector<ConstantValue>& values);
+    [[nodiscard]] bool evaluate_provided_arguments(
+        const std::vector<const AstNode*>& arguments,
+        const std::vector<ParameterView>& parameters,
+        std::vector<ConstantValue>& values);
+    [[nodiscard]] bool apply_default_arguments(
+        const std::vector<ParameterView>& parameters,
+        const std::vector<const AstNode*>& defaults,
+        std::size_t provided_count);
+    void remember_free_function_defaults(
+        std::string_view name, const TypePtr& type,
+        const std::vector<ParameterView>& parameters);
+    [[nodiscard]] std::vector<const AstNode*> free_function_defaults_for(
+        std::string_view name, const TypePtr& type) const;
     [[nodiscard]] const AstNode* find_function_declarator(const AstNode& declarator) const;
     [[nodiscard]] std::string declarator_name(const AstNode& declarator) const;
     // Gives a class member's signature one parameter per pack element and rewrites
@@ -411,17 +468,6 @@ private:
     // else, leaving the ordinary call path in charge.
     [[nodiscard]] std::optional<TypePtr> analyze_builtin_call(const AstNode& expression);
     TypePtr analyze_initializer(const AstNode& initializer, TypePtr target);
-    // The constructor an initializer's argument list selects among a record's
-    // declared constructors, ranked by argument type and value category. An
-    // unresolved or ambiguous result means the syntax here cannot decide, so a
-    // deleted-constructor diagnostic is not reported on a guess.
-    struct ConstructorChoice {
-        const RecordMethod* method = nullptr;
-        bool resolved = false;
-        bool ambiguous = false;
-    };
-    [[nodiscard]] ConstructorChoice choose_constructor(
-        const RecordInfo& record, const std::vector<const AstNode*>& arguments);
     // A best-effort type for one constructor argument from its syntax and the
     // names in scope; null when it cannot be known at declaration analysis.
     [[nodiscard]] TypePtr argument_type(const AstNode& argument);
@@ -471,8 +517,14 @@ private:
         bool is_floating = false;
         bool is_pointer = false;
         bool is_record = false;
+        bool is_array = false;
         bool pointer_nonnull = false;
         std::shared_ptr<RecordConstant> record_value;
+        std::shared_ptr<ArrayConstant> array_value;
+        // A pointer that addresses the first element of a known constant array,
+        // so `p[i]`, `*(p + i)` and array decay stay evaluable.
+        std::shared_ptr<ArrayConstant> pointer_array;
+        std::int64_t pointer_array_index = 0;
         // Identity of a known address constant (object, element, function or
         // string literal). Empty when non-null but not a known object.
         std::string pointer_key;
@@ -484,6 +536,9 @@ private:
             if (is_pointer) {
                 return pointer_nonnull;
             }
+            if (is_array) {
+                return true;
+            }
             return is_floating ? real != 0.0 : integer != 0;
         }
     };
@@ -493,8 +548,18 @@ private:
         TypePtr type;
         std::vector<std::pair<std::string, ConstantValue>> fields;
     };
+    struct ArrayConstant {
+        TypePtr type;
+        std::vector<ConstantValue> elements;
+    };
     [[nodiscard]] bool evaluate_constant_value(const AstNode& expression,
                                                ConstantValue& value);
+    [[nodiscard]] bool evaluate_initializer_value(const TypePtr& target,
+                                                  const AstNode* initializer,
+                                                  ConstantValue& value);
+    [[nodiscard]] bool evaluate_array_initializer(const TypePtr& array_type,
+                                                  const AstNode* initializer,
+                                                  ConstantValue& value);
     [[nodiscard]] bool resolve_member_address(const AstNode& expression,
                                               TypePtr& result);
     [[nodiscard]] bool evaluate_record_constructor(
@@ -510,10 +575,20 @@ private:
     [[nodiscard]] ConstantValue zero_constant_for(TypePtr type);
     [[nodiscard]] ConstantValue* find_record_field(ConstantValue& record,
                                                    std::string_view name);
+    [[nodiscard]] ConstantValue* resolve_constant_lvalue(
+        const AstNode& expression);
     [[nodiscard]] TypePtr record_type_for_name(std::string_view name);
+    // Resolves a class spelling that may be a template-id (`Box<int>`) to the
+    // record type, instantiating the template when needed.
+    [[nodiscard]] TypePtr type_from_class_spelling(std::string_view spelling);
     [[nodiscard]] const AstNode* find_method_definition(
         const RecordInfo& record, std::string_view name, std::size_t arity,
         bool& is_constexpr) const;
+    [[nodiscard]] std::vector<const AstNode*> method_definitions(
+        const RecordInfo& record, std::string_view name) const;
+    [[nodiscard]] std::vector<const AstNode*> method_defaults(
+        const RecordInfo& record, std::string_view name,
+        const std::vector<ParameterView>& parameters) const;
     [[nodiscard]] bool evaluate_constant(const AstNode& expression, long long& value);
     [[nodiscard]] bool convert_constant_value(ConstantValue& value, TypePtr target);
     [[nodiscard]] bool evaluate_constexpr_body(const AstNode& statement,
@@ -522,7 +597,14 @@ private:
         constexpr_functions_;
     std::unordered_map<std::string, std::vector<FunctionOverload>>
         function_overloads_;
+    std::unordered_map<std::string, std::vector<FunctionDefaults>>
+        free_function_defaults_;
     std::unordered_map<const AstNode*, std::string> function_link_names_;
+    // Out-of-line member definitions, keyed by the record they define. Inline
+    // bodies live in the record's StructSpecifier; constant evaluation searches
+    // both.
+    std::unordered_map<const RecordInfo*, std::vector<const AstNode*>>
+        out_of_line_method_definitions_;
     std::unordered_map<std::string, ConstantValue> constant_locals_;
     // Fields of the constexpr object whose constructor or method body is being
     // evaluated; unqualified member names resolve here.
@@ -530,6 +612,9 @@ private:
     // Inside `new T[n]` the array bound may be a run-time value; lowering reads
     // the same bound from the TypeName's ArrayDeclarator.
     bool allow_runtime_array_bound_ = false;
+    // The target type of an initializer/assignment/cast, so an overloaded
+    // `&Class::method` can select the matching member-function pointer.
+    TypePtr expected_member_address_type_;
     std::size_t constant_depth_ = 0;
     bool auto_return_active_ = false;
     TypePtr auto_return_type_;

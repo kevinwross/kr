@@ -2715,3 +2715,17 @@ non-validating walk are unchanged. KR232 kernel images reserve a 64 KiB stack
 guard band (`__heap_end = __stack_limit = 0x07FF0000`, `__stack_top =
 0x08000000`); KR232 user images now include an allocator over
 `__heap_start..__heap_end = 0x0FFF0000` with `__stack_top = 0x10000000`.
+
+## Printf subset update (2026-12-17)
+
+KR216 `printf`/`snprintf`/`sprintf` now accept the non-`l`/`ll` length modifiers
+`h`, `hh`, `z`, `j`, `t` and `L` (including `%hhd/%hhu/%hhx/%hho`, `%Lf` and the
+matching `%n` target widths), and the runtime provides `fprintf`, `vfprintf` and
+`vprintf` over the display console with `stdout`/`stderr` stubs. `%e/%E/%g/%G/
+%a/%A` are still unsupported: measured safe versions exceed the 64 KiB image
+budget (startrek at 0xE0BE for `%e/%E` and 0xE866 for `%g/%G`), so they echo
+literally; `dprintf`/`vdprintf` and open `FILE` streams remain absent (G-241,
+G-262). `snprintf` returns the would-be length, truncates and terminates;
+`sprintf` is unbounded by C contract. KR32/KR232 now count converted fields in
+the `printf` return value and match KR216's integer sign/zero/alternate forms
+(G-251/G-252).

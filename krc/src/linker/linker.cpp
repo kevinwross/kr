@@ -20,6 +20,8 @@
 
 #include "krc/debug/kdbg.h"
 
+#include "debug/debug_record_text.h"
+
 namespace krc::linker {
 
 std::string overflow_message(std::uint64_t value, std::uint8_t width, std::size_t offset,
@@ -649,7 +651,9 @@ std::string merge_debug_records(
                         std::string tag;
                         std::string display;
                         std::string start;
-                        stream >> tag >> display >> start;
+                        stream >> tag;
+                        krc::debug::read_debug_name(stream, display);
+                        stream >> start;
                         const auto found = text_symbol_sections.find(start);
                         const bool kept = found != text_symbol_sections.end() &&
                                           section_kept(found->second);
@@ -664,7 +668,9 @@ std::string merge_debug_records(
                         std::string name;
                         std::string parent;
                         std::string start;
-                        stream >> tag >> function >> name >> parent >> start;
+                        stream >> tag >> function;
+                        krc::debug::read_debug_name(stream, name);
+                        stream >> parent >> start;
                         const auto found = text_symbol_sections.find(start);
                         const bool kept = found != text_symbol_sections.end() &&
                                           section_kept(found->second);
@@ -1473,7 +1479,9 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
             debug::KdbgFunction function;
             std::string start;
             std::string finish;
-            stream >> function.name >> start >> finish >> function.frame >> function.type;
+            // The display name may be quoted (`"S::operator bool"`).
+            krc::debug::read_debug_name(stream, function.name);
+            stream >> start >> finish >> function.frame >> function.type;
             const auto start_found = symbols.find(start);
             const auto end_found = symbols.find(finish);
             if (start_found != symbols.end() && end_found != symbols.end()) {
@@ -1546,8 +1554,9 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
             std::string parent;
             std::string start_label;
             std::string end_label;
-            stream >> scope.function >> scope.name >> parent >> start_label >>
-                end_label;
+            stream >> scope.function;
+            krc::debug::read_debug_name(stream, scope.name);
+            stream >> parent >> start_label >> end_label;
             const auto start_found = symbols.find(start_label);
             const auto end_found = symbols.find(end_label);
             if (start_found != symbols.end() && end_found != symbols.end()) {
@@ -1563,7 +1572,10 @@ bool attach_kdbg(LinkedImage& image, const std::string& source_root,
             std::string kind;
             std::string scope;
             std::string flags;
-            stream >> info.function >> info.name >> kind >> scope >> flags;
+            stream >> info.function >> info.name >> kind;
+            // KR216's scope is the function's display name, which may be quoted.
+            krc::debug::read_debug_name(stream, scope);
+            stream >> flags;
             if (kind == "param" || kind == "local" || kind == "static") {
                 info.kind = kind == "param" ? debug::KdbgVariableKind::Parameter
                             : kind == "static" ? debug::KdbgVariableKind::Static

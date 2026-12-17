@@ -5,7 +5,7 @@ ARM64 (Raspberry Pi) verification was re-enabled for the current program
 CMake 3.31.6, Ninja 1.12.1) runs the four ARM64 rows concurrently and
 independently; never serialize Windows or Linux work on it. The final ARM64
 evidence at the verified tip is in `krc/implementation.md`; the current row
-tables expect 1685 default / 1683 sanitize, with ARM64 tables at 1682 / 1680
+tables expect 1720 default / 1718 sanitize, with ARM64 tables at 1682 / 1680
 (`krdbg_` 43, sanitize `kr232_` 41).
 
 Historical ARM64 evidence before the re-enable:

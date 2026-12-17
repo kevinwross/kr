@@ -200,10 +200,10 @@ int main(void) {
 
     /* Forms still outside the runtime subset keep the Batch 2 fallback: the
      * whole specifier is echoed, and a trailing bare % is emitted safely.
-     * %e/%g/%a remain unsupported, as do length modifiers other than l/ll
-     * (the %hhd example), and a length-qualified %n. */
-    if (printf("unsupported=[%e][%g][%a][%hhd]\n") !=
-            (int)strlen("unsupported=[%e][%g][%a][%hhd]\n") ||
+     * %e/%g/%a remain unsupported; length modifiers are covered by
+     * kr216_length_modifiers.c. */
+    if (printf("unsupported=[%e][%g][%a]\n") !=
+            (int)strlen("unsupported=[%e][%g][%a]\n") ||
         printf("tail%") != (int)strlen("tail%")) {
         return 24;
     }

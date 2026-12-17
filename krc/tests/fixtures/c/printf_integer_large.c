@@ -5,9 +5,8 @@
  * in print_integer while writing its first digit, and negative/large values
  * exercise the other digit-buffer writes. KR32 is the parity target; KR216's
  * int is 16 bits, so its 32-bit coverage is the long form in
- * printf_integer_parity.c. The CTest row asserts the transcript below; the
- * fixture itself stays exit 0 (KR232's printf return value does not count
- * converted fields, so it cannot assert lengths the way KR32/KR216 do).
+ * printf_integer_parity.c. The CTest row asserts the transcript below; printf
+ * return lengths are covered by printf_return_count.c.
  *
  * Expected transcript:
  *   zero=[0][0][0][0][0][0]

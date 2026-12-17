@@ -990,3 +990,59 @@ TEST_CASE("kr216 gives cloned C++ functions distinct debug identities") {
     }
     CHECK_EQ(identities.size(), clones.size());
 }
+
+TEST_CASE("kr216 conversion-operator display names with a space reach KDBG") {
+    // A conversion operator's display name contains a space (`Meter::operator
+    // int`). The F record, the internal function's K name and the W scope are
+    // quoted as one field and decoded by the linker, so the whole name reaches
+    // the KDBG payload rather than the first token or no function at all.
+    const std::string_view text =
+        "struct Meter {\n"
+        "public:\n"
+        "    int value;\n"
+        "    Meter(int input) : value(input) {}\n"
+        "    operator int() const {\n"
+        "        int scaled = value * 2;\n"
+        "        return scaled;\n"
+        "    }\n"
+        "};\n"
+        "\n"
+        "int main(void) {\n"
+        "    Meter meter(21);\n"
+        "    return (int)meter - 42;\n"
+        "}\n";
+    auto options = kr216_options(true, 0);
+    options.gc_sections = true;
+    const auto built = krc::toolchain::build(
+        std::vector<Source>{source("convert.cpp", text)}, options);
+    REQUIRE_MESSAGE(built.ok, built.error);
+    const krc::debug::KdbgImage image = decode(built.image);
+
+    const krc::debug::KdbgFunction* convert =
+        find_function(image, "Meter::operator int");
+    REQUIRE(convert != nullptr);
+    // The pre-fix parser split the display name and dropped the function.
+    CHECK(find_function(image, "Meter::operator") == nullptr);
+    const std::string identity = function_identity(image, convert);
+    CHECK(identity != "Meter::operator int");
+
+    // K.name and the W scope carry the full display name, not the first token.
+    const krc::debug::KdbgScope* scope = nullptr;
+    for (const auto& record : image.scopes) {
+        if (record.function == identity && record.start == convert->start) {
+            scope = &record;
+        }
+    }
+    REQUIRE(scope != nullptr);
+    CHECK_EQ(scope->name, std::string("Meter::operator int"));
+    CHECK(scope->end >= convert->end);
+    const krc::debug::KdbgVarInfo* this_info =
+        find_varinfo(image, identity, "this");
+    REQUIRE(this_info != nullptr);
+    CHECK(this_info->kind == krc::debug::KdbgVariableKind::Parameter);
+    CHECK_EQ(this_info->scope, std::string("Meter::operator int"));
+    const krc::debug::KdbgVarInfo* scaled_info =
+        find_varinfo(image, identity, "scaled");
+    REQUIRE(scaled_info != nullptr);
+    CHECK_EQ(scaled_info->scope, std::string("Meter::operator int"));
+}

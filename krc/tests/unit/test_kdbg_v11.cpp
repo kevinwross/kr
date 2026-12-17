@@ -555,3 +555,62 @@ TEST_CASE("Every target records a by-value aggregate parameter as an indirect va
                       test.name << ": " << feature_error);
     }
 }
+
+TEST_CASE("KDBG reads quoted display names from F, K and W records") {
+    // Display names with a space are quoted in the debug bridge text: the F
+    // function name, the K scope name and the W variable scope. The linker
+    // decodes each before encoding KDBG, so the KDBG string table keeps the
+    // complete name and every following field stays in its column.
+    krc::linker::LinkedImage image;
+    image.target_id = 1;
+    image.base = 0x1000;
+    image.entry = 0x1000;
+    krc::linker::LinkedSection text;
+    text.name = ".text";
+    text.type = krc::linker::KroSectionType::Text;
+    text.address = 0x1000;
+    text.alignment = 2;
+    text.data.assign(16, 0x5A);
+    text.size = text.data.size();
+    image.sections.push_back(text);
+
+    std::string records;
+    const auto add = [&](const std::string& record) {
+        records += record;
+        records.push_back('\0');
+    };
+    add("S 0 conv.cpp");
+    add("F \"S::operator int\" start finish 12 i32");
+    add("K S_operator_int \"S::operator int\" - start finish");
+    add("W S_operator_int value local \"S::operator int\" 0x2");
+    krc::linker::LinkedSection info;
+    info.name = ".debug_info";
+    info.type = krc::linker::KroSectionType::Debug;
+    info.alignment = 1;
+    info.data.assign(records.begin(), records.end());
+    info.size = info.data.size();
+    image.sections.push_back(info);
+    image.symbols.push_back(
+        {"start", 0x1000, 16, 0, krc::linker::KroSymbolBinding::Global});
+    image.symbols.push_back(
+        {"finish", 0x1010, 0, 0, krc::linker::KroSymbolBinding::Global});
+
+    std::string error;
+    REQUIRE_MESSAGE(krc::linker::attach_kdbg(image, error), error);
+    REQUIRE(image.sections.back().name == ".kdbg");
+    krc::debug::KdbgImage decoded;
+    REQUIRE_MESSAGE(
+        krc::debug::decode_kdbg(image.sections.back().data, decoded, error), error);
+    REQUIRE_EQ(decoded.functions.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(decoded.functions[0].name, std::string("S::operator int"));
+    CHECK_EQ(decoded.functions[0].start, 0x1000u);
+    CHECK_EQ(decoded.functions[0].end, 0x1010u);
+    CHECK_EQ(decoded.functions[0].frame, 12u);
+    CHECK_EQ(decoded.functions[0].type, std::string("i32"));
+    REQUIRE_EQ(decoded.scopes.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(decoded.scopes[0].function, std::string("S_operator_int"));
+    CHECK_EQ(decoded.scopes[0].name, std::string("S::operator int"));
+    REQUIRE_EQ(decoded.variable_info.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(decoded.variable_info[0].scope, std::string("S::operator int"));
+    CHECK_EQ(decoded.variable_info[0].flags, 2u);
+}

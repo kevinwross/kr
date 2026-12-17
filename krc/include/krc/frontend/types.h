@@ -66,6 +66,11 @@ struct RecordMethod {
     bool is_constexpr = false;
     bool is_override = false;
     bool is_final = false;
+    // Default-argument expressions from the method's declaration, aligned with
+    // the explicit parameters (null where a parameter has no default). An
+    // out-of-line definition cannot repeat them, so constant evaluation and
+    // call lowering read them here.
+    std::vector<const AstNode*> default_arguments;
     SourceLocation location;
     AccessLevel access = AccessLevel::Public;
 };

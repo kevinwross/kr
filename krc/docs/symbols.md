@@ -102,6 +102,15 @@ the assembly text, not from IR debug locations:
 | `.debug_varinfo <function> <name> <kind> <scope> <flags>` | `W` | The kind (`param`, `local`, `static`), function scope and flags. |
 | `.debug_scope <function> <name> <parent> <start-label> <end-label>` | `K` | A lexical scope; the function scope is the function's range. |
 | `.debug_global <name> <type> <size>` | `G` | A defined global, whatever its linkage. `name` is the source name. |
+
+Name fields in `.debug_function`/F, K and W records use one quoting rule: a
+value containing whitespace, control characters, a double quote or a backslash
+is double-quoted with `"` and `\`; ordinary names retain the historical
+unquoted spelling. This is required for C++ conversion-operator display names
+such as `S::operator bool`. The KR232 assembler, the linker's GC/KDBG
+resolution and the readers decode the same rule; F record display names remain
+the source name (ADR 0030), the symbol column the linked symbol.
+
 | `.debug_type ...` | `T`/`C`/`M`/`A`/`R` | The type records the backend adds for every referenced type. |
 
 The assembler resolves every record's range through labels and emits its own

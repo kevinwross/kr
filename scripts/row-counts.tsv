@@ -14,7 +14,7 @@
 # flight, so integration re-counts with `ctest -N` before the batch gate.
 
 [default]
-krc_	1424
+krc_	1459
 krld_	2
 krcm_	11
 kr216_	96
@@ -22,10 +22,10 @@ kr232_	43
 kr32_	59
 krdbg_	46
 other	4
-total	1685
+total	1720
 
 [sanitize]
-krc_	1424
+krc_	1459
 krld_	2
 krcm_	11
 kr216_	96
@@ -33,10 +33,10 @@ kr232_	41
 kr32_	59
 krdbg_	46
 other	4
-total	1683
+total	1718
 
 [arm64]
-krc_	1424
+krc_	1459
 krld_	2
 krcm_	11
 kr216_	96
@@ -44,10 +44,10 @@ kr232_	43
 kr32_	59
 krdbg_	43
 other	4
-total	1682
+total	1717
 
 [sanitize-arm64]
-krc_	1424
+krc_	1459
 krld_	2
 krcm_	11
 kr216_	96
@@ -55,4 +55,4 @@ kr232_	41
 kr32_	59
 krdbg_	43
 other	4
-total	1680
+total	1715

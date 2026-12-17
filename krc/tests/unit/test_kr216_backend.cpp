@@ -212,6 +212,24 @@ struct GepFixture {
         }
         return builder.create_gep(source_type, base, operands, false, "address");
     }
+
+    Value* constant_index(std::int64_t value) {
+        return module.constant_int(module.types().int_type(16), value);
+    }
+
+    // A runtime index: loaded from a slot so the GEP sees a non-constant value.
+    Value* dynamic_index(const char* name = "index") {
+        auto* slot = builder.create_alloca(module.types().int_type(16), 0,
+                                           std::string(name) + ".slot");
+        return builder.create_load(module.types().int_type(16), slot, false, 0,
+                                   name);
+    }
+
+    Instruction* gep_values(TypePtr source_type,
+                            const std::vector<Value*>& indices) {
+        auto* base = builder.create_alloca(source_type, 0, "storage");
+        return builder.create_gep(source_type, base, indices, false, "address");
+    }
 };
 
 std::uint32_t offset_of(const Instruction& instruction) {
@@ -296,6 +314,106 @@ TEST_CASE("kr216 GEP strides a record with a 32-bit field by its eight bytes") {
         "PaddedLong", {i8, i32}, {"c", "l"});
     const auto array = fixture.module.types().array_type(record, 2);
     CHECK(offset_of(*fixture.gep(array, {0, 1})) == 8u);
+}
+
+TEST_CASE("kr216 GEP scales a dynamic array element index by the element") {
+    GepFixture fixture;
+    const auto i8 = fixture.module.types().int_type(8);
+    const auto i16 = fixture.module.types().int_type(16);
+    const auto record =
+        fixture.module.types().struct_type("Pair", {i8, i16}, {"c", "i"});
+    const auto array = fixture.module.types().array_type(record, 17);
+
+    // `gep [17 x Pair], base, 0, i`: the leading zero steps over the array and
+    // the runtime index selects elements, so the stride is the record's four
+    // bytes, not the array's 68.
+    const auto* address = fixture.gep_values(
+        array, {fixture.constant_index(0), fixture.dynamic_index()});
+    krc::backend::Kr216GepAddress lowered;
+    std::string error;
+    REQUIRE_MESSAGE(krc::backend::kr216_gep_address(*address, lowered, error),
+                    error);
+    CHECK(lowered.dynamic);
+    CHECK(lowered.offset == 0u);
+    CHECK(lowered.element_size == 4u);
+    CHECK(lowered.dynamic_operand == 2u);
+}
+
+TEST_CASE("kr216 GEP scales a dynamic pointer index by the pointee") {
+    GepFixture fixture;
+    const auto i16 = fixture.module.types().int_type(16);
+    const auto record =
+        fixture.module.types().struct_type("Wide", {i16, i16}, {"a", "b"});
+    const auto* address =
+        fixture.gep_values(record, {fixture.dynamic_index()});
+    krc::backend::Kr216GepAddress lowered;
+    std::string error;
+    REQUIRE_MESSAGE(krc::backend::kr216_gep_address(*address, lowered, error),
+                    error);
+    CHECK(lowered.dynamic);
+    CHECK(lowered.offset == 0u);
+    CHECK(lowered.element_size == 4u);
+    CHECK(lowered.dynamic_operand == 1u);
+}
+
+TEST_CASE("kr216 GEP rejects the dynamic shapes it cannot lower") {
+    GepFixture fixture;
+    const auto i16 = fixture.module.types().int_type(16);
+    const auto record =
+        fixture.module.types().struct_type("Wide", {i16, i16}, {"a", "b"});
+    const auto array = fixture.module.types().array_type(record, 3);
+    krc::backend::Kr216GepAddress lowered;
+    std::string error;
+
+    // A second dynamic index would need another scale and add.
+    const auto* two_dynamic = fixture.gep_values(
+        array, {fixture.dynamic_index("first"), fixture.dynamic_index("second")});
+    CHECK_FALSE(
+        krc::backend::kr216_gep_address(*two_dynamic, lowered, error));
+    CHECK(error == "kr216 dynamic GEP supports one dynamic index");
+
+    // A struct field cannot be selected by a runtime index.
+    const auto* member_dynamic = fixture.gep_values(
+        record, {fixture.constant_index(0), fixture.dynamic_index("member")});
+    CHECK_FALSE(
+        krc::backend::kr216_gep_address(*member_dynamic, lowered, error));
+    CHECK(error == "kr216 dynamic GEP index does not select an array element");
+}
+
+TEST_CASE("kr216 emits a dynamic array-element GEP with the element stride") {
+    GepFixture fixture;
+    const auto i8 = fixture.module.types().int_type(8);
+    const auto i16 = fixture.module.types().int_type(16);
+    const auto record =
+        fixture.module.types().struct_type("Pair", {i8, i16}, {"c", "i"});
+    const auto array = fixture.module.types().array_type(record, 17);
+    auto* element = fixture.gep_values(
+        array, {fixture.constant_index(0), fixture.dynamic_index()});
+    element->type = fixture.module.types().pointer_type(record);
+    fixture.builder.create_ret(nullptr);
+
+    const auto assembly = emit_assembly(fixture.module);
+    // The record is four bytes: the runtime index is shifted by two and added
+    // to the base, which is the lowering of `gep [17 x Pair], base, 0, i`.
+    CHECK(assembly.find("SHL R3, #2") != std::string::npos);
+    CHECK(assembly.find("ADD R2, R3") != std::string::npos);
+}
+
+TEST_CASE("kr216 refuses a GEP that needs two dynamic indices") {
+    GepFixture fixture;
+    const auto i16 = fixture.module.types().int_type(16);
+    const auto record =
+        fixture.module.types().struct_type("Wide", {i16, i16}, {"a", "b"});
+    const auto array = fixture.module.types().array_type(record, 3);
+    fixture.gep_values(
+        array, {fixture.dynamic_index("first"), fixture.dynamic_index("second")});
+    fixture.builder.create_ret(nullptr);
+
+    const krc::backend::Kr216Backend backend(fixture.module, kr216());
+    std::string error;
+    const auto assembly = backend.emit(error);
+    CHECK_FALSE(assembly.has_value());
+    CHECK(error.find("one dynamic index") != std::string::npos);
 }
 
 // --- Store-only parameter-alloca coalescing --------------------------------

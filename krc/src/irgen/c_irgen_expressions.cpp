@@ -430,6 +430,25 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         // carries the hidden object parameter; synthesize a small no-object thunk
         // so calls through the pointer pass only the explicit arguments.
         if (const auto target = sema_.member_address_target(expression)) {
+            if (target->is_data) {
+                if (!target->data_type) {
+                    error(expression.location,
+                          "data member pointer has no member type");
+                    return {};
+                }
+                auto* target_type = map_type(target->data_type);
+                auto* pointer_type =
+                    module_->types().pointer_type(target_type);
+                // A data member pointer is stored as an offset biased by one,
+                // so the zero bit pattern is the null member pointer.
+                auto* biased = module_->constant_int(
+                    size_type(),
+                    static_cast<long long>(target->data_offset) + 1);
+                auto* address = builder_.create(
+                    ir::Opcode::BitCast, pointer_type, {biased},
+                    "member.data.address");
+                return {address, pointer_type};
+            }
             const auto find_method =
                 [&](std::string_view class_name,
                     std::string_view method_name) -> ir::Function* {
@@ -470,7 +489,46 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                 }
                 return nullptr;
             };
-            auto* method = find_method(target->class_name, target->method_name);
+            const auto expected_frontend =
+                sema_.cached_expression_type(expression);
+            ir::Function* method = nullptr;
+            // An overloaded `&C::f` was selected by the front end against the
+            // target pointer type. The class method table may hold several
+            // same-name entries, so match the target's parameter signature (the
+            // first parameter is the hidden object for a non-static method)
+            // before falling back to the name-only lookup for a lone method.
+            if (expected_frontend &&
+                expected_frontend->kind == frontend::TypeKind::Pointer &&
+                expected_frontend->element &&
+                expected_frontend->element->kind ==
+                    frontend::TypeKind::Function) {
+                auto method_type = std::make_shared<frontend::Type>(
+                    *expected_frontend->element);
+                if (!target->is_static) {
+                    if (!method_type->parameters.empty()) {
+                        method_type->parameters.erase(
+                            method_type->parameters.begin());
+                    } else {
+                        method_type.reset();
+                    }
+                }
+                if (method_type) {
+                    const std::string key =
+                        method_key_of(target->method_name, target->is_const) +
+                        "#" + overload_signature_key(method_type);
+                    const auto class_entry =
+                        class_method_signatures_.find(target->class_name);
+                    if (class_entry != class_method_signatures_.end()) {
+                        const auto found = class_entry->second.find(key);
+                        if (found != class_entry->second.end()) {
+                            method = found->second;
+                        }
+                    }
+                }
+            }
+            if (method == nullptr) {
+                method = find_method(target->class_name, target->method_name);
+            }
             if (!method || !method->type ||
                 method->type->kind != ir::TypeKind::Function) {
                 error(expression.location,
@@ -478,8 +536,6 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                           target->method_name + "' has no IR definition");
                 return {};
             }
-            const auto expected_frontend =
-                sema_.cached_expression_type(expression);
             ir::TypePtr expected_pointer =
                 expected_frontend ? map_type(expected_frontend) : nullptr;
             if (expected_pointer &&
@@ -500,10 +556,13 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                     }
                     return result;
                 };
+                // The thunk takes the selected overload's explicit parameters;
+                // same-name static overloads therefore need one thunk each, keyed
+                // by the emitted method symbol rather than the source name.
                 const auto thunk_name =
                     "__krc_static_member_address_" +
                     sanitize(target->class_name) + "_" +
-                    sanitize(target->method_name);
+                    sanitize(method->name);
                 auto* thunk = lookup_function(thunk_name);
                 ir::TypePtr thunk_pointer = nullptr;
                 if (thunk) {
@@ -686,16 +745,18 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         if (type->kind == ir::TypeKind::Struct) {
             const auto record = ir_records_.find(type);
             if (record != ir_records_.end()) {
-                std::size_t argument_count = 0;
+                std::vector<const frontend::AstNode*> placement_arguments;
                 if (expression.children.size() > 2 &&
                     expression.children[2] &&
                     expression.children[2]->kind ==
                         frontend::AstKind::ExpressionStatement) {
-                    argument_count =
-                        expression.children[2]->children.size();
+                    for (const auto& argument :
+                         expression.children[2]->children) {
+                        placement_arguments.push_back(argument.get());
+                    }
                 }
                 auto* constructor = select_constructor(
-                    record->second->tag, argument_count);
+                    record->second->tag, placement_arguments);
                 // A constructor that exists only as a class template pattern's
                 // declaration has no body to call (ADR 0032), and a placement-new'd
                 // record with no members has nothing to construct. Emitting the call left
@@ -901,7 +962,12 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                                     count_value, "new.size"),
                 module_->constant_int(size_type(), 4), "new.cookie.size");
         }
-        if (runtime_bound) {
+        // Every array allocation checks the malloc result before writing the
+        // cookie or running constructors: a failed allocation yields null
+        // rather than storing through a null base. A run-time bound also
+        // branches around the allocation when the count cannot fit the target's
+        // size type.
+        if (array) {
             new_result_slot =
                 builder_.create_alloca(new_pointer_type, 0, "new.result");
             builder_.create_store(
@@ -912,15 +978,19 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                 current_function_->add_block("new.runtime.body");
             new_done_block =
                 current_function_->add_block("new.runtime.done");
-            emit_conditional_branch(too_large, new_done_block,
-                                    new_allocate_block);
+            if (runtime_bound) {
+                emit_conditional_branch(too_large, new_done_block,
+                                        new_allocate_block);
+            } else {
+                builder_.create_br(new_allocate_block);
+            }
             builder_.set_insert_point(new_allocate_block);
         }
         auto* call = create_call_instruction(malloc_function, {size},
                                           module_->types().pointer_type(
                                               module_->types().void_type()),
                                           "new.raw");
-        if (runtime_bound) {
+        if (array) {
             auto* is_null = builder_.create_icmp(
                 ir::ICmpPredicate::Eq, call,
                 module_->constant_null(call->type), "new.isnull");
@@ -1039,7 +1109,7 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
             const auto record = ir_records_.find(type);
             if (record != ir_records_.end()) {
                 auto* constructor = select_constructor(
-                    record->second->tag, constructor_arguments.size());
+                    record->second->tag, constructor_arguments);
                 if (!constructor && constructor_arguments.empty()) {
                     constructor = ensure_default_constructor(record->second);
                 }
@@ -1280,7 +1350,7 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                 }
             }
         }
-        if (runtime_bound) {
+        if (array) {
             builder_.create_store(pointer, new_result_slot);
             builder_.create_br(new_done_block);
             builder_.set_insert_point(new_done_block);
@@ -2071,6 +2141,56 @@ CIRGen::Expression CIRGen::emit_lvalue(const frontend::AstNode& expression) {
                 return result;
             }
             return {};
+        }
+    }
+    if (expression.kind == frontend::AstKind::BinaryExpression &&
+        expression.children.size() >= 2 && expression.children[0] &&
+        expression.children[1] &&
+        (expression.text == ".*" || expression.text == "->*")) {
+        const auto member_type =
+            sema_.cached_expression_type(*expression.children[1]);
+        if (member_type && member_type->is_member_pointer &&
+            member_type->element &&
+            member_type->element->kind != frontend::TypeKind::Function) {
+            Expression base;
+            if (expression.text == ".*") {
+                base = emit_lvalue(*expression.children[0]);
+                if (!base.value) {
+                    return {};
+                }
+            } else {
+                base = emit_expression(*expression.children[0]);
+                if (!base.value || !base.type ||
+                    base.type->kind != ir::TypeKind::Pointer) {
+                    error(expression.location,
+                          "member pointer arrow access requires a pointer");
+                    return {};
+                }
+            }
+            auto member = emit_expression(*expression.children[1]);
+            if (!member.value) {
+                return {};
+            }
+            auto* byte_type = module_->types().pointer_type(
+                module_->types().int_type(8));
+            auto* offset = builder_.create(
+                ir::Opcode::BitCast, size_type(), {member.value},
+                "member.pointer.offset");
+            auto* adjusted = builder_.create_sub(
+                offset, module_->constant_int(size_type(), 1),
+                "member.pointer.offset");
+            auto* base_bytes = builder_.create(
+                ir::Opcode::BitCast, byte_type, {base.value},
+                "member.pointer.base");
+            auto* address = builder_.create_gep(
+                module_->types().int_type(8), base_bytes, {adjusted}, false,
+                "member.pointer.address");
+            auto* target_type = map_type(member_type->element);
+            auto* typed = builder_.create(
+                ir::Opcode::BitCast,
+                module_->types().pointer_type(target_type), {address},
+                "member.pointer.typed");
+            return {typed, target_type};
         }
     }
     if (expression.kind == frontend::AstKind::Identifier) {
@@ -4487,8 +4607,12 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
             const auto record = ir_records_.find(type);
             if (record != ir_records_.end() && record->second) {
                 const auto& argument_nodes = expression.children[1]->children;
+                std::vector<const frontend::AstNode*> constructor_arguments;
+                for (const auto& argument : argument_nodes) {
+                    constructor_arguments.push_back(argument.get());
+                }
                 auto* constructor = select_constructor(
-                    record->second->tag, argument_nodes.size(), 0);
+                    record->second->tag, constructor_arguments, 0);
                 // A constructor that exists only as a class template pattern's declaration
                 // has no body to call (ADR 0032). A record with no members has nothing to
                 // construct, so it falls through to the zero-initialising path below.
@@ -5174,11 +5298,25 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
     // expression form would emit a function-pointer bitcast the call does not
     // use, and a tile intrinsic must not reference the symbol it replaces.
     const auto* call_callee = expression.children[0].get();
+    const auto callee_member_pointer =
+        call_callee->kind == frontend::AstKind::BinaryExpression &&
+                call_callee->children.size() >= 2 &&
+                call_callee->children[1]
+            ? sema_.cached_expression_type(*call_callee->children[1])
+            : nullptr;
+    // `(obj.*pm)()` binds the object only when `pm` is a pointer to member
+    // function. A data member pointer may hold a function pointer instead, and
+    // that is an ordinary indirect call through the loaded value.
     const bool member_pointer_call =
         call_callee->kind == frontend::AstKind::BinaryExpression &&
         (call_callee->text == ".*" || call_callee->text == "->*") &&
-        (call_callee->labels.empty() ||
-         call_callee->labels.front() == "member-pointer");
+        (callee_member_pointer
+             ? callee_member_pointer->is_member_pointer &&
+                   callee_member_pointer->element &&
+                   callee_member_pointer->element->kind ==
+                       frontend::TypeKind::Function
+             : (call_callee->labels.empty() ||
+                call_callee->labels.front() == "member-pointer"));
     ir::Value* member_object_value = nullptr;
     ir::Function* direct_function = nullptr;
     if (!member_pointer_call &&
@@ -5267,8 +5405,9 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
             argument.type->kind != ir::TypeKind::Struct) {
             const auto record = ir_records_.find(target);
             if (record != ir_records_.end() && record->second) {
-                auto* constructor =
-                    select_constructor(record->second->tag, 1, 0);
+                std::vector<const frontend::AstNode*> conversion_arguments{&node};
+                auto* constructor = select_constructor(
+                    record->second->tag, conversion_arguments, 0);
                 if (constructor && constructor->type &&
                     constructor->type->parameters.size() == 2) {
                     auto value = emit_expression(node);
@@ -6298,6 +6437,43 @@ CIRGen::Expression CIRGen::emit_member(const frontend::AstNode& expression) {   
     // An aggregate member is a value like any other: the backend copies it out
     // of the object into the value's frame slot.
     const auto aggregate = address.type->kind == ir::TypeKind::Struct ||
+                           address.type->kind == ir::TypeKind::Union;
+    return {builder_.create_load(address.type, address.value,
+                                 address.is_volatile, 0,
+                                 aggregate ? "member.aggregate" : "member.load"),
+            address.type};
+}
+
+CIRGen::Expression CIRGen::emit_member_pointer_data(
+    const frontend::AstNode& expression) {
+    if (expression.kind != frontend::AstKind::BinaryExpression ||
+        expression.children.size() < 2 || !expression.children[0] ||
+        !expression.children[1] ||
+        (expression.text != ".*" && expression.text != "->*")) {
+        return {};
+    }
+    const auto member_type =
+        sema_.cached_expression_type(*expression.children[1]);
+    if (!member_type || !member_type->is_member_pointer ||
+        !member_type->element ||
+        member_type->element->kind == frontend::TypeKind::Function) {
+        return {};
+    }
+    auto address = emit_lvalue(expression);
+    if (!address.value || !address.type) {
+        return {};
+    }
+    if (address.type->kind == ir::TypeKind::Array) {
+        auto* zero = module_->constant_int(int_type(), 0);
+        auto* decay = builder_.create_gep(address.type, address.value,
+                                          {zero, zero}, false, "member.decay");
+        decay->type = module_->types().pointer_type(address.type->element);
+        return {decay, decay->type};
+    }
+    if (address.is_atomic) {
+        return emit_atomic_load(address, expression.location);
+    }
+    const bool aggregate = address.type->kind == ir::TypeKind::Struct ||
                            address.type->kind == ir::TypeKind::Union;
     return {builder_.create_load(address.type, address.value,
                                  address.is_volatile, 0,

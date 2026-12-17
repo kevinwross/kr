@@ -71,9 +71,23 @@ private:
     void collect_class_methods(const frontend::AstNode& specifiers);
     void collect_out_of_line_method(const frontend::AstNode& definition);
     void record_defaults(ir::Function* function, const frontend::AstNode& declarator);
-    [[nodiscard]] ir::Function* select_constructor(const std::string& tag,
-                                                   std::size_t argument_count,
-                                                   int reference_mode = 0) const;
+    [[nodiscard]] ir::Function* select_constructor(
+        const std::string& tag, std::size_t argument_count,
+        int reference_mode = 0,
+        const std::vector<const frontend::AstNode*>* arguments = nullptr) const;
+    [[nodiscard]] ir::Function* select_constructor(
+        const std::string& tag,
+        const std::vector<const frontend::AstNode*>& arguments,
+        int reference_mode = 0) const;
+    // Whether two constructors of `record` with the same parameter count and
+    // emitted value-category spelling would share a symbol, so the parameter
+    // signature must be appended to the constructor key and symbol. The
+    // declaration and out-of-line paths spell every constructor `value`; the
+    // inline path uses the first parameter's value category.
+    [[nodiscard]] bool constructor_needs_signature(
+        const frontend::RecordInfo& record,
+        const frontend::TypePtr& function_type,
+        bool vary_by_reference_kind) const;
     // The record's user-declared copy constructor: one parameter that is an
     // lvalue reference to this very record. A one-argument constructor from any
     // other type is a converting constructor and is not selected here.
@@ -195,14 +209,30 @@ private:
     // Writes `initializer` into `bytes` as the data-section image of `type` at
     // `offset`; a _Bool field or element takes one byte and its truth value
     // (ADR 0082), and an integer field or element follows C's conversion rules
-    // as in fold_scalar_to_integer. Answers false when any part of the
-    // initializer is not a compile-time constant, or when the shape is one the
-    // image builder does not cover (a record with a base subobject or a member
-    // default initializer, or a type that names a pointer), so the caller keeps
-    // the existing run-time store.
+    // as in fold_scalar_to_integer. A record's omitted members and an array's
+    // omitted elements take their default member initializer or zero value.
+    // Answers false when any part of the initializer is not a compile-time
+    // constant, or when the shape is one the image builder does not cover (a
+    // record with a base subobject or a constructor, or a type that names a
+    // pointer), so the caller keeps the existing run-time store.
     [[nodiscard]] bool fold_constant_initializer(
         const frontend::AstNode& initializer, ir::TypePtr type,
         std::uint64_t offset, std::vector<std::uint8_t>& bytes);
+    // Writes the static-storage default initialization of `type` into `bytes`:
+    // zero for scalars, and default member initializers (recursively) where a
+    // record declares them. Answers false when default initialization would run
+    // a constructor or destructor, so the caller keeps the constructor path.
+    [[nodiscard]] bool fold_default_constant(ir::TypePtr type,
+                                             std::uint64_t offset,
+                                             std::vector<std::uint8_t>& bytes);
+    // Builds a pointer-free constant data image for a record, union or array
+    // global whose initializer is an aggregate brace list (including C++ brace
+    // initialization without `=`) or whose default initialization is constant
+    // default member initializers. Answers false to leave the constructor or
+    // run-time path in place.
+    bool try_emit_record_data_image(const frontend::AstNode* initializer,
+                                    ir::GlobalVariable* global,
+                                    const frontend::TypePtr& frontend_type);
     // Builds a constant initializer for a global whose elements are all
     // literals or string literals, so no runtime __krc_init_globals is needed.
     bool emit_constant_global_initializer(const frontend::AstNode& initializer,
@@ -659,6 +689,10 @@ private:
         const frontend::TypePtr& function_type) const;
     [[nodiscard]] Expression emit_member(const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_member_lvalue(const frontend::AstNode& expression);
+    // `object.*pointer` / `pointer->*pointer` for a data member pointer; empty
+    // for a member-function pointer, which the call path handles.
+    [[nodiscard]] Expression emit_member_pointer_data(
+        const frontend::AstNode& expression);
     [[nodiscard]] Expression emit_implicit_member(std::string_view name,
                                                   const frontend::SourceLocation& location);
     [[nodiscard]] Expression emit_implicit_member_lvalue(std::string_view name);
@@ -796,6 +830,29 @@ private:
     std::vector<GlobalInitInfo> global_initializers_;
     std::vector<std::pair<ir::GlobalVariable*, const frontend::RecordInfo*>>
         local_static_dtors_;
+    // A file-scope array of class records whose elements need construction or
+    // destruction at run time. `default_constructor` is null when the elements
+    // need no construction (zero fill, or an initializer constructs them), and
+    // `destructor` is null when no element cleanup is needed.
+    struct GlobalArrayInfo {
+        ir::GlobalVariable* global = nullptr;
+        ir::Function* default_constructor = nullptr;
+        ir::Function* destructor = nullptr;
+        ir::TypePtr element;
+        std::uint64_t count = 0;
+    };
+    std::vector<GlobalArrayInfo> global_arrays_;
+    // Block-scope static arrays whose elements are destroyed at program exit.
+    // The array registers its destructor when its declaration is lowered; the
+    // synthesized `__krc_static_array_dtor_N` calls the element destructor for
+    // each element in `__krc_destroy_globals`.
+    struct StaticArrayDtorInfo {
+        ir::GlobalVariable* global = nullptr;
+        ir::Function* destructor = nullptr;
+        ir::TypePtr element;
+        std::uint64_t count = 0;
+    };
+    std::vector<StaticArrayDtorInfo> static_array_dtors_;
     void generate_global_constructors();
     // Read-only class metadata: _ZTS<tag> holds the name, _ZTI<tag> the
     // type_info, and _ZTV<tag> the vtable with the typeinfo address at word 0

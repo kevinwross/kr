@@ -979,18 +979,29 @@ struct FILE *__krc_stdin_stream(void) {
     return 0;
 }
 
+/* The console is the only stream KR216 exposes; both output streams name it. */
+struct FILE *__krc_stdout_stream(void) {
+    return 0;
+}
+
+struct FILE *__krc_stderr_stream(void) {
+    return 0;
+}
+
 /*
  * printf fields. Width and precision are accumulated as unsigned int and
  * saturate at KRC_PRINTF_FIELD_LIMIT -- the largest positive 16-bit int -- so a
  * long digit run cannot wrap the field to a small width; `*` widths fold
  * INT_MIN through unsigned arithmetic instead of negating it. The conversions
- * are %%, %c, %s, %d/%i, %u, %o, %x/%X, %p, %f/%F and %n, with l/ll lengths
- * and the - 0 + space # flags; %F spells infinity and NaN in upper case.
- * snprintf/sprintf/vsnprintf/vsprintf share the same formatter through
- * emit_char. Forms still outside the subset -- %e/%E/%g/%G/%a/%A and length
- * modifiers other than l/ll -- print their whole specifier literally. %n
- * stores through int, long or long long for the plain, l and ll lengths; the
- * h/hh/z/j/t-qualified forms are outside the subset and print literally.
+ * are %%, %c, %s, %d/%i, %u, %o, %x/%X, %p, %f/%F and %n, with h/hh/l/ll/z/j/t/L
+ * length modifiers and the - 0 + space # flags; %F spells infinity and NaN in
+ * upper case. snprintf/sprintf/vsnprintf/vsprintf share the same formatter
+ * through emit_char; vprintf/fprintf/vfprintf route to the display because
+ * KR216 has no open FILE streams. Forms still outside the subset --
+ * %e/%E/%g/%G/%a/%A -- print their whole specifier literally, and
+ * dprintf/vdprintf have no implementation. %n stores through int, long,
+ * long long or signed char for the plain, l, ll and hh lengths (h/z/j/t map
+ * to their 16- or 64-bit counterparts).
  */
 /* The formatting engine writes through emit_char so the same conversions serve
  * printf (display) and snprintf/sprintf (a caller buffer). Only one output sink
@@ -1629,7 +1640,8 @@ static unsigned int emit_float(double value, unsigned int flags,
 }
 /* Store a %n count at the width selected by the l/ll length modifier. The
  * helper keeps the 32- and 64-bit stores out of the large format_output frame. */
-static void store_count(void *target, int long_count, unsigned int written) {
+static void store_count(void *target, int long_count, int narrow,
+                        unsigned int written) {
     if (target == 0) {
         return;
     }
@@ -1637,6 +1649,8 @@ static void store_count(void *target, int long_count, unsigned int written) {
         *(long long *)target = (long long)written;
     } else if (long_count == 1) {
         *(long *)target = (long)written;
+    } else if (narrow != 0) {
+        *(signed char *)target = (signed char)written;
     } else {
         *(int *)target = (int)written;
     }
@@ -1729,8 +1743,25 @@ static int format_output(const char *format, va_list arguments) {
             }
         }
         int long_count = 0;
+        int narrow = 0;
         while (format[index] == 'l') {
             long_count++;
+            index++;
+        }
+        /* int/short/size_t/ptrdiff_t are all 16 bits on KR216, so h, z and t
+         * need only be consumed; hh narrows integer and %n values to 8 bits;
+         * j is intmax_t (long long); L is long double (the 64-bit double). */
+        if (format[index] == 'h') {
+            index++;
+            if (format[index] == 'h') {
+                narrow = 1;
+                index++;
+            }
+        } else if (format[index] == 'j') {
+            long_count = 2;
+            index++;
+        } else if (format[index] == 'z' || format[index] == 't' ||
+                   format[index] == 'L') {
             index++;
         }
         const char conversion = format[index];
@@ -1760,7 +1791,7 @@ static int format_output(const char *format, va_list arguments) {
             continue;
         }
         if (conversion == 'n') {
-            store_count(va_arg(arguments, void *), long_count, written);
+            store_count(va_arg(arguments, void *), long_count, narrow, written);
             index++;
             continue;
         }
@@ -1786,7 +1817,10 @@ static int format_output(const char *format, va_list arguments) {
                 count = collect_unsigned_long(magnitude, 10, precision,
                                               precision_set, 0, digits);
             } else {
-                const int value = va_arg(arguments, int);
+                int value = va_arg(arguments, int);
+                if (narrow != 0) {
+                    value = (int)(signed char)value;
+                }
                 unsigned int magnitude = (unsigned int)value;
                 if (value < 0) {
                     negative = 1;
@@ -1811,8 +1845,12 @@ static int format_output(const char *format, va_list arguments) {
                                               10, precision, precision_set, 0,
                                               digits);
             } else {
-                count = collect_unsigned(va_arg(arguments, unsigned int), 10,
-                                         precision, precision_set, 0, digits);
+                unsigned int value = va_arg(arguments, unsigned int);
+                if (narrow != 0) {
+                    value &= 0xFFu;
+                }
+                count = collect_unsigned(value, 10, precision, precision_set,
+                                         0, digits);
             }
             written += emit_field(digits, count, 0, 0,
                                   flags & ~(KRC_PRINT_PLUS | KRC_PRINT_SPACE |
@@ -1833,8 +1871,12 @@ static int format_output(const char *format, va_list arguments) {
                                               8, precision, precision_set, 0,
                                               digits);
             } else {
-                count = collect_unsigned(va_arg(arguments, unsigned int), 8,
-                                         precision, precision_set, 0, digits);
+                unsigned int value = va_arg(arguments, unsigned int);
+                if (narrow != 0) {
+                    value &= 0xFFu;
+                }
+                count = collect_unsigned(value, 8, precision, precision_set,
+                                         0, digits);
             }
             unsigned int minimum = precision_set ? precision : 0u;
             if ((flags & KRC_PRINT_ALT) != 0) {
@@ -1878,7 +1920,10 @@ static int format_output(const char *format, va_list arguments) {
                 count = collect_unsigned_long(value, 16, precision,
                                               precision_set, uppercase, digits);
             } else {
-                const unsigned int value = va_arg(arguments, unsigned int);
+                unsigned int value = va_arg(arguments, unsigned int);
+                if (narrow != 0) {
+                    value &= 0xFFu;
+                }
                 prefix_kind = (flags & KRC_PRINT_ALT) != 0 && value != 0
                                   ? (uppercase ? 2 : 1)
                                   : 0;
@@ -1984,6 +2029,28 @@ int sprintf(char *buffer, const char *format, ...) {
 }
 
 int printf(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    const int written = format_output(format, arguments);
+    va_end(arguments);
+    return written;
+}
+
+int vprintf(const char *format, va_list arguments) {
+    return format_output(format, arguments);
+}
+
+/* KR216 exposes only the display console; there are no open FILE streams, and
+ * stdout/stderr both name that console. fprintf/vfprintf therefore direct
+ * their output to the display and ignore the FILE pointer, like the existing
+ * stdin-only FILE stubs. dprintf/vdprintf remain outside the subset. */
+int vfprintf(struct FILE *stream, const char *format, va_list arguments) {
+    (void)stream;
+    return format_output(format, arguments);
+}
+
+int fprintf(struct FILE *stream, const char *format, ...) {
+    (void)stream;
     va_list arguments;
     va_start(arguments, format);
     const int written = format_output(format, arguments);

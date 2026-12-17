@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -19,6 +20,22 @@ namespace krc::backend {
 // pin the offset without executing a fixture. A dynamic index is an error.
 [[nodiscard]] bool kr216_gep_offset(const ir::Instruction& instruction,
                                     std::uint32_t& offset, std::string& error);
+
+// The address arithmetic a `getelementptr` performs under the kr216 layout.
+// Constant indices contribute byte offsets; at most one index may be dynamic,
+// and it selects an array element (or the pointer's own element when it is the
+// first index). The emitter computes `base + offset + index * element_size`.
+// Exposed so the unit suite can pin the lowering without executing a fixture.
+struct Kr216GepAddress {
+    std::uint32_t offset = 0;
+    bool dynamic = false;
+    std::uint32_t element_size = 0;
+    std::size_t dynamic_operand = 0;
+};
+
+[[nodiscard]] bool kr216_gep_address(const ir::Instruction& instruction,
+                                     Kr216GepAddress& address,
+                                     std::string& error);
 
 // Emits assembly for docs/abi-kr216.md: 16- and 32-bit integer scalars,
 // pointers, arrays and memory-class aggregates, with ENTER/LEAVE frames, R2-R5

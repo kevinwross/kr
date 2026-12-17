@@ -3,8 +3,8 @@
  *
  * The values fit KR216's 16-bit int for %d/%u/%x/%o, and use 32-bit long for
  * the large zero/negative boundaries that all three targets share. The CTest
- * row asserts the transcript below on each target; the fixture stays exit 0
- * because KR232's printf return value does not count converted fields.
+ * row asserts the transcript below on each target; printf return lengths are
+ * covered by printf_return_count.c.
  *
  * Expected transcript (identical on all three targets):
  *   zero=[0][0][0][0][0][0]

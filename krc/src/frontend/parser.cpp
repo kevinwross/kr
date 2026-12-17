@@ -526,6 +526,20 @@ std::unique_ptr<AstNode> Parser::parse_declaration() {
                 ++position_;
                 if (match("(")) {
                     initializer->children.push_back(parse_argument_list());
+                } else if (cxx_mode_ && match("{")) {
+                    auto arguments = make_ast(AstKind::ExpressionStatement,
+                                              peek().location);
+                    while (!check("}") && !at_end()) {
+                        auto argument = parse_assignment_expression();
+                        if (argument) {
+                            arguments->children.push_back(std::move(argument));
+                        }
+                        if (!match(",")) {
+                            break;
+                        }
+                    }
+                    expect("}", "after braced member initializer");
+                    initializer->children.push_back(std::move(arguments));
                 }
                 member_initializers->children.push_back(std::move(initializer));
                 if (!match(",")) {
@@ -580,14 +594,10 @@ std::unique_ptr<AstNode> Parser::parse_declaration() {
             if (initializer) {
                 init->children.push_back(std::move(initializer));
             }
-        } else if (cxx_mode_ && check("{") &&
-                   declaration->children.front() &&
-                   std::any_of(declaration->children.front()->labels.begin(),
-                               declaration->children.front()->labels.end(),
-                               [&](const std::string& label) {
-                                   return class_names_.contains(label) ||
-                                          is_typedef_name(label);
-                               })) {
+        } else if (cxx_mode_ && check("{")) {
+            // C++ direct-list-initialisation without `=`: `T x{...}` and
+            // `T a[]{...}`. A function definition was handled above, so a brace
+            // here belongs to the declarator being initialised.
             ++position_;
             auto arguments = make_ast(AstKind::ExpressionStatement, peek().location);
             while (!check("}") && !at_end()) {
@@ -957,7 +967,11 @@ bool Parser::parse_parameter_list(AstNode& function) {
     // (documentation audit follow-up, stng). Both declarators now share this
     // parser, so the types travel with every declaration.
     local_scopes_.emplace_back();
-    bool has_prototype = false;
+    // In C++ an empty parameter list is a prototype with no parameters; only C
+    // reads `f()` as an unprototyped declaration. The distinction reaches IR as
+    // the function type's `unprototyped` flag, which an indirect call must not
+    // mistake for a variadic ABI on smaller targets.
+    bool has_prototype = cxx_mode_ && check(")");
     if (!check(")")) {
         has_prototype = true;
         if (check("void") && peek(1).text == ")") {
@@ -1088,7 +1102,83 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
     };
 
     std::unique_ptr<AstNode> direct;
-    if (peek().kind == TokenKind::Identifier && peek().text == "operator") {
+    // A pointer-to-member declarator whose class is a template-id (or a
+    // qualified name) spells the class before `::*`: `int (Box<int>::*p)()`.
+    // Look ahead for that shape without consuming tokens; when it does not
+    // match, the ordinary declarator paths below read the same tokens.
+    if (cxx_mode_ && peek().kind == TokenKind::Identifier &&
+        (peek(1).is("::") || peek(1).is("<"))) {
+        const auto at = [&](std::size_t offset) -> const Token& {
+            return peek(offset);
+        };
+        std::size_t probe = 0;
+        std::string class_name = at(probe).text;
+        ++probe;
+        bool ok = true;
+        const auto scan_template_arguments = [&]() {
+            if (!at(probe).is("<")) {
+                return true;
+            }
+            int depth = 0;
+            std::string spelling;
+            while (at(probe).kind != TokenKind::Eof) {
+                const auto& token = at(probe);
+                if (!spelling.empty() &&
+                    std::isalnum(static_cast<unsigned char>(spelling.back())) &&
+                    !token.text.empty() &&
+                    std::isalnum(static_cast<unsigned char>(token.text.front()))) {
+                    spelling += ' ';
+                }
+                spelling += token.text;
+                if (token.is("<")) {
+                    ++depth;
+                } else if (token.is(">")) {
+                    --depth;
+                } else if (token.is(">>")) {
+                    depth -= 2;
+                }
+                ++probe;
+                if (depth <= 0) {
+                    break;
+                }
+            }
+            if (depth > 0) {
+                return false;
+            }
+            class_name += spelling;
+            return true;
+        };
+        if (at(probe).is("<")) {
+            ok = scan_template_arguments();
+        }
+        while (ok && at(probe).is("::") &&
+               at(probe + 1).kind == TokenKind::Identifier) {
+            class_name += "::" + at(probe + 1).text;
+            probe += 2;
+            if (at(probe).is("<")) {
+                ok = scan_template_arguments();
+            }
+        }
+        if (ok && at(probe).is("::") && at(probe + 1).is("*")) {
+            const auto location = at(0).location;
+            position_ += probe + 2;
+            while (check("const") || check("volatile")) {
+                ++position_;
+            }
+            auto inner = make_ast(AstKind::Declarator, location);
+            if (peek().kind == TokenKind::Identifier) {
+                inner->text = peek().text;
+                ++position_;
+            }
+            auto pointer = make_ast(AstKind::PointerDeclarator, location);
+            pointer->labels.push_back("member-pointer");
+            pointer->text = class_name;
+            pointer->children.push_back(std::move(inner));
+            direct = std::move(pointer);
+        }
+    }
+    if (direct == nullptr && peek().kind == TokenKind::Identifier &&
+        peek().text == "operator") {
         const auto location = peek().location;
         ++position_;
         std::string name = "operator";
@@ -1105,7 +1195,8 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
             append_conversion_type(name);
         }
         direct = make_ast(AstKind::Declarator, location, std::move(name));
-    } else if (cxx_mode_ && peek().kind == TokenKind::Identifier &&
+    } else if (direct == nullptr && cxx_mode_ &&
+               peek().kind == TokenKind::Identifier &&
                peek(1).is("::") && peek(2).is("*")) {
         // A pointer-to-member declarator: `int (C::*p)(int)` has the class
         // qualifier inside the parenthesised declarator, so it is recognised
@@ -1126,7 +1217,7 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
         pointer->text = class_name;
         pointer->children.push_back(std::move(inner));
         direct = std::move(pointer);
-    } else if (peek().kind == TokenKind::Identifier) {
+    } else if (direct == nullptr && peek().kind == TokenKind::Identifier) {
         std::string name = peek().text;
         const auto location = peek().location;
         ++position_;
@@ -1163,12 +1254,12 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
             }
         }
         direct = make_ast(AstKind::Declarator, location, std::move(name));
-    } else if (match("(")) {
+    } else if (direct == nullptr && match("(")) {
         direct = parse_declarator(allow_abstract);
         expect(")", "after parenthesized declarator");
-    } else if (allow_abstract) {
+    } else if (direct == nullptr && allow_abstract) {
         direct = make_ast(AstKind::Declarator, peek().location);
-    } else {
+    } else if (direct == nullptr) {
         error(peek(), "expected declarator");
         return nullptr;
     }
@@ -1616,6 +1707,20 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
                     ++position_;
                     if (match("(")) {
                         initializer->children.push_back(parse_argument_list());
+                    } else if (cxx_mode_ && match("{")) {
+                        auto arguments = make_ast(AstKind::ExpressionStatement,
+                                                  peek().location);
+                        while (!check("}") && !at_end()) {
+                            auto argument = parse_assignment_expression();
+                            if (argument) {
+                                arguments->children.push_back(std::move(argument));
+                            }
+                            if (!match(",")) {
+                                break;
+                            }
+                        }
+                        expect("}", "after braced member initializer");
+                        initializer->children.push_back(std::move(arguments));
                     }
                     member_initializers->children.push_back(std::move(initializer));
                     if (!match(",")) {
@@ -1707,6 +1812,20 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
                     ++position_;
                     if (match("(")) {
                         initializer->children.push_back(parse_argument_list());
+                    } else if (cxx_mode_ && match("{")) {
+                        auto arguments = make_ast(AstKind::ExpressionStatement,
+                                                  peek().location);
+                        while (!check("}") && !at_end()) {
+                            auto argument = parse_assignment_expression();
+                            if (argument) {
+                                arguments->children.push_back(std::move(argument));
+                            }
+                            if (!match(",")) {
+                                break;
+                            }
+                        }
+                        expect("}", "after braced member initializer");
+                        initializer->children.push_back(std::move(arguments));
                     }
                     member_initializers->children.push_back(std::move(initializer));
                     if (!match(",")) {

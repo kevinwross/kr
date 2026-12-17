@@ -2108,9 +2108,6 @@ int main() {
     CHECK(analyze_cpp("struct V { virtual int f(int x) { return x; } };\n"
                       "int main() { auto p = &V::f; return 0; }\n")
               .had_errors);
-    CHECK(analyze_cpp("struct C { int x; };\n"
-                      "int main() { int C::*p = &C::x; return 0; }\n")
-              .had_errors);
     CHECK(analyze_cpp("struct C { int f(int x) { return x; } int f(double x) { return 0; } };\n"
                       "int main() { C c; auto p = &C::f; return 0; }\n")
               .had_errors);
@@ -2187,4 +2184,170 @@ TEST_CASE("Sema keeps a bit-field width separate from its default initializer") 
     CHECK_FALSE(analyze_cpp(source(4), krc::target::TargetId::Kr216).had_errors);
     // A wrong expected size must make the same assertion fail.
     CHECK(analyze_cpp(source(12), krc::target::TargetId::Kr32).had_errors);
+}
+
+TEST_CASE("Sema evaluates constexpr arrays, default arguments and out-of-line methods") {
+    const auto valid = R"SRC(
+constexpr int table[3] = {4, 5, 6};
+constexpr int zeroed[3]{};
+constexpr char letters[] = "ab";
+constexpr int grid[2][2] = {{1, 2}, {3, 4}};
+struct Point { int x; int y; };
+constexpr Point points[2] = {{7, 8}, {9, 10}};
+struct Holder {
+    int values[3] = {11, 12, 13};
+    constexpr int sum() const { return values[0] + values[1] + values[2]; }
+};
+constexpr int total(const int* values, int count) {
+    int sum = 0;
+    for (int i = 0; i < count; ++i) sum += values[i];
+    return sum;
+}
+constexpr int local_mutation() {
+    int values[4] = {1, 2, 3, 4};
+    int sum = 0;
+    for (int i = 0; i < 4; ++i) sum += values[i];
+    values[0] = 10;
+    ++values[1];
+    return sum + values[0] + values[1];
+}
+static_assert(table[2] == 6, "array element");
+static_assert(zeroed[0] == 0 && zeroed[2] == 0, "zeroed array");
+static_assert(letters[1] == 98 && letters[2] == 0, "string array");
+static_assert(grid[1][0] == 3, "nested array");
+static_assert(points[1].y == 10, "array of records");
+static_assert(Holder().sum() == 36, "array member");
+static_assert(total(table, 3) == 15, "array decay argument");
+static_assert(total(table + 1, 2) == 11, "array pointee argument");
+static_assert(*table == 4 && (table + 2) - table == 2, "array pointer operations");
+static_assert(local_mutation() == 23, "local array mutation");
+
+constexpr int defaulted(int a, int b = a * 2) { return a + b; }
+constexpr int declared_default(int a, int b = 3);
+constexpr int declared_default(int a, int b) { return a * b; }
+static_assert(defaulted(3) == 9, "default argument references an earlier parameter");
+static_assert(declared_default(4) == 12, "default argument declared on a prototype");
+
+struct Widget {
+    int value;
+    constexpr Widget(int a, int b = a + 1) : value(b) {}
+    constexpr Widget(int a, int b, int c) : value(a + b + c) {}
+    constexpr int scaled(int k = value) const { return value * k; }
+};
+static_assert(Widget(4).value == 5, "constructor default argument");
+static_assert(Widget(4).scaled() == 25, "method default argument reads a member");
+static_assert(Widget(1, 2, 3).value == 6, "constructor arity overload");
+
+struct OutOfLine {
+    int value;
+    constexpr OutOfLine(int a, int b = 2);
+    constexpr int get(int k = 3) const;
+    constexpr int pick(int x) const;
+    constexpr int pick(double x) const;
+};
+constexpr OutOfLine::OutOfLine(int a, int b) : value(a * b) {}
+constexpr int OutOfLine::get(int k) const { return value * k; }
+constexpr int OutOfLine::pick(int x) const { return x; }
+constexpr int OutOfLine::pick(double x) const { return (int)x + 10; }
+static_assert(OutOfLine(5).value == 10, "out-of-line constructor default");
+static_assert(OutOfLine(5).get() == 30, "out-of-line method default");
+static_assert(OutOfLine(0).pick(2) == 2, "out-of-line int overload");
+static_assert(OutOfLine(0).pick(2.0) == 12, "out-of-line double overload");
+
+struct Overloaded {
+    int tag;
+    constexpr Overloaded(int) : tag(1) {}
+    constexpr Overloaded(double) : tag(2) {}
+    constexpr int pick(int x) const { return x; }
+    constexpr int pick(double x) const { return (int)x + 20; }
+};
+static_assert(Overloaded(1).tag == 1 && Overloaded(1.0).tag == 2,
+              "same-arity constructor overload");
+static_assert(Overloaded(0).pick(2) == 2 && Overloaded(0).pick(2.0) == 22,
+              "same-arity method overload");
+int main() { return 0; }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+
+    // An out-of-range array index is not a constant expression, and a missing
+    // default argument still leaves the call under-supplied.
+    CHECK(analyze_cpp("constexpr int a[2] = {1, 2};\n"
+                      "static_assert(a[2] == 0, \"out of range\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr int f(int a, int b = 2) { return a + b; }\n"
+                      "static_assert(f() == 0, \"missing argument\");\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema resolves overloaded member addresses and data member pointers") {
+    const auto valid = R"SRC(
+struct C {
+    int x;
+    int y;
+    int add(int v) { return v + x; }
+    int add(double v) { return 0; }
+    static int pick(int v) { return v; }
+    static int pick(double v) { return 0; }
+};
+typedef int (C::*PMI)(int);
+typedef int (C::*PMD)(double);
+typedef int (*SFI)(int);
+typedef int (*SFD)(double);
+typedef int C::*DataMember;
+int C::*global_member = &C::y;
+struct Pair { int a; int b; };
+struct Holder { Pair pair; };
+template<class T> struct Box { T value; int get() { return value; } };
+int main() {
+    C c;
+    c.x = 1;
+    c.y = 2;
+    PMI pi = &C::add;
+    PMD pd = &C::add;
+    pi = &C::add;
+    pd = &C::add;
+    SFI si = &C::pick;
+    SFD sd = &C::pick;
+    DataMember py = &C::y;
+    DataMember px = &C::x;
+    auto auto_member = &C::y;
+    c.*py = 9;
+    int total = (c.*pi)(10) + (c.*pd)(1.0) + si(3) + sd(2.0) +
+                (c.*py) + (c.*px) + (c.*auto_member);
+    DataMember none = nullptr;
+    if (none != nullptr || none == py || !py || py == px) return 1;
+    Holder h;
+    Pair Holder::*pair_member = &Holder::pair;
+    (h.*pair_member).a = 5;
+    Box<int> box;
+    box.value = 7;
+    int Box<int>::*data_member = &Box<int>::value;
+    int (Box<int>::*method_member)() = &Box<int>::get;
+    return total + (h.*pair_member).a + (box.*data_member) + (box.*method_member) ==
+                   52
+               ? 0
+               : 3;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+
+    CHECK(analyze_cpp("struct C { int x; int y; };\n"
+                      "int main() { auto p = &C::x; double C::*q = &C::y; return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int x; };\n"
+                      "int main() { int (C::*p)(int) = &C::x; return 0; }\n")
+              .had_errors);
+    // A virtual member address still has no pointer representation.
+    CHECK(analyze_cpp("struct V { virtual int f() { return 1; } };\n"
+                      "typedef int (V::*M)();\n"
+                      "int main() { M m = &V::f; return 0; }\n")
+              .had_errors);
 }

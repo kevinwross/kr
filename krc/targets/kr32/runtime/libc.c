@@ -237,10 +237,10 @@ static void emit_char(int character) {
         if (format_limit < 0 || format_count < format_limit - 1) {
             format_buffer[format_count] = (char)character;
         }
-        format_count++;
     } else {
         putchar(character);
     }
+    format_count++;
 }
 
 static void print_unsigned(unsigned int value) {
@@ -291,7 +291,9 @@ static void print_hex(unsigned int value) {
 #define PRINT_PREFIX 16
 #define PRINT_PLUS 32
 #define PRINT_SPACE 64
-#define PRINT_PRECISION_SHIFT 8
+#define PRINT_ALT_OCTAL 128
+#define PRINT_PRECISION_SET 256
+#define PRINT_PRECISION_SHIFT 9
 
 static void print_integer(unsigned long long value, int base, int width,
                           int flags) {
@@ -300,10 +302,9 @@ static void print_integer(unsigned long long value, int base, int width,
     int negative = (flags & PRINT_NEGATIVE) != 0;
     int uppercase = (flags & PRINT_UPPER) != 0;
     int prefix = (flags & PRINT_PREFIX) != 0;
+    int precision_set = (flags & PRINT_PRECISION_SET) != 0;
     int precision = flags >> PRINT_PRECISION_SHIFT;
-    if (value == 0 && precision == 0) {
-        digits[count++] = '0';
-    } else {
+    if (!(value == 0 && precision_set && precision == 0)) {
         while (value > 0) {
             unsigned long long digit = value % (unsigned long long)base;
             if (digit < 10) {
@@ -320,12 +321,31 @@ static void print_integer(unsigned long long value, int base, int width,
     }
     char sign = negative ? '-' : ((flags & PRINT_PLUS) ? '+'
                                   : ((flags & PRINT_SPACE) ? ' ' : 0));
-    int zeros = precision > count ? precision - count : 0;
+    int minimum = precision_set ? precision : 0;
+    if (base == 8 && (flags & PRINT_ALT_OCTAL) != 0) {
+        int alternate_minimum = count;
+        if (count == 0 || digits[count - 1] != '0') {
+            alternate_minimum = count + 1;
+        }
+        if (alternate_minimum > minimum) {
+            minimum = alternate_minimum;
+        }
+        if (minimum == 0) {
+            minimum = 1;
+        }
+    }
+    int zeros = minimum > count ? minimum - count : 0;
     int prefix_length = (sign ? 1 : 0) + (prefix ? 2 : 0);
     int digits_length = count + zeros;
     int padding = width > prefix_length + digits_length
                       ? width - prefix_length - digits_length
                       : 0;
+    int zero_padding = (flags & PRINT_ZERO_PAD) != 0 && !precision_set;
+    if ((flags & PRINT_LEFT) == 0 && !zero_padding) {
+        for (int index = 0; index < padding; index++) {
+            emit_char(' ');
+        }
+    }
     if (sign) {
         emit_char(sign);
     }
@@ -333,10 +353,9 @@ static void print_integer(unsigned long long value, int base, int width,
         emit_char('0');
         emit_char(uppercase ? 'X' : 'x');
     }
-    if ((flags & PRINT_LEFT) == 0) {
-        int zero_padding = (flags & PRINT_ZERO_PAD) && precision == 0;
+    if ((flags & PRINT_LEFT) == 0 && zero_padding) {
         for (int index = 0; index < padding; index++) {
-            emit_char(zero_padding ? '0' : ' ');
+            emit_char('0');
         }
     }
     for (int index = 0; index < zeros; index++) {
@@ -546,12 +565,14 @@ static void print_general(double value, int precision) {
 }
 
 static int format_output(const char *format, va_list arguments) {
-    int written = 0;
+    /* emit_char counts every emitted character, including the fields printed
+     * by the void helper functions, so the return value is the complete
+     * formatted length rather than just the literal runs. */
+    const int written_start = format_count;
     while (*format) {
         if (*format != '%') {
             emit_char(*format);
             format++;
-            written++;
             continue;
         }
         format++;
@@ -621,15 +642,17 @@ static int format_output(const char *format, va_list arguments) {
         if (*format == 'z') {
             format++;
         }
+        const int precision_flags =
+            precision_set
+                ? (PRINT_PRECISION_SET | (precision << PRINT_PRECISION_SHIFT))
+                : 0;
         if (*format == '%') {
             emit_char('%');
-            written++;
         } else if (*format == 'd' || *format == 'i') {
             int flags = (zero_pad ? PRINT_ZERO_PAD : 0) |
                         (left_align ? PRINT_LEFT : 0) |
                         (plus ? PRINT_PLUS : 0) |
-                        (space ? PRINT_SPACE : 0) |
-                        (precision_set ? (precision << 8) : 0);
+                        (space ? PRINT_SPACE : 0) | precision_flags;
             if (long_count >= 2) {
                 long long value = va_arg(arguments, long long);
                 unsigned long long magnitude =
@@ -646,8 +669,7 @@ static int format_output(const char *format, va_list arguments) {
             }
         } else if (*format == 'u') {
             int flags = (zero_pad ? PRINT_ZERO_PAD : 0) |
-                        (left_align ? PRINT_LEFT : 0) |
-                        (precision_set ? (precision << 8) : 0);
+                        (left_align ? PRINT_LEFT : 0) | precision_flags;
             if (long_count >= 2) {
                 print_integer(va_arg(arguments, unsigned long long), 10,
                               width, flags);
@@ -657,8 +679,8 @@ static int format_output(const char *format, va_list arguments) {
             }
         } else if (*format == 'o') {
             int flags = (zero_pad ? PRINT_ZERO_PAD : 0) |
-                        (left_align ? PRINT_LEFT : 0) |
-                        (precision_set ? (precision << 8) : 0);
+                        (left_align ? PRINT_LEFT : 0) | precision_flags |
+                        (alternate ? PRINT_ALT_OCTAL : 0);
             if (long_count >= 2) {
                 print_integer(va_arg(arguments, unsigned long long), 8,
                               width, flags);
@@ -668,16 +690,21 @@ static int format_output(const char *format, va_list arguments) {
             }
         } else if (*format == 'x' || *format == 'X') {
             int flags = (*format == 'X' ? PRINT_UPPER : 0) |
-                        (alternate ? PRINT_PREFIX : 0) |
                         (zero_pad ? PRINT_ZERO_PAD : 0) |
-                        (left_align ? PRINT_LEFT : 0) |
-                        (precision_set ? (precision << 8) : 0);
+                        (left_align ? PRINT_LEFT : 0) | precision_flags;
             if (long_count >= 2) {
-                print_integer(va_arg(arguments, unsigned long long), 16,
-                              width, flags);
+                const unsigned long long value =
+                    va_arg(arguments, unsigned long long);
+                if (alternate && value != 0) {
+                    flags |= PRINT_PREFIX;
+                }
+                print_integer(value, 16, width, flags);
             } else {
-                print_integer(va_arg(arguments, unsigned int), 16, width,
-                              flags);
+                const unsigned int value = va_arg(arguments, unsigned int);
+                if (alternate && value != 0) {
+                    flags |= PRINT_PREFIX;
+                }
+                print_integer(value, 16, width, flags);
             }
         } else if (*format == 'p') {
             print_integer((unsigned int)va_arg(arguments, void *), 16, 0,
@@ -686,14 +713,12 @@ static int format_output(const char *format, va_list arguments) {
             emit_char('0');
             emit_char('x');
             print_hex((unsigned int)va_arg(arguments, void *));
-            written += 2;
         } else if (*format == 's') {
             int flags = (precision_set ? 2 : 0) |
                         (left_align ? 1 : 0);
             print_text(va_arg(arguments, char *), width, precision, flags);
         } else if (*format == 'c') {
             emit_char(va_arg(arguments, int));
-            written++;
         } else if (*format == 'f' || *format == 'F') {
             int flags = (zero_pad ? PRINT_ZERO_PAD : 0) |
                         (left_align ? PRINT_LEFT : 0) |
@@ -708,11 +733,10 @@ static int format_output(const char *format, va_list arguments) {
         } else {
             emit_char('%');
             emit_char(*format);
-            written += 2;
         }
         format++;
     }
-    return written;
+    return format_count - written_start;
 }
 
 int printf(const char *format, ...) {

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "backend/machine_cfg.h"
+#include "debug/debug_record_text.h"
 
 namespace krc::backend {
 
@@ -188,7 +189,11 @@ void collect_recorded_frame_slots(const std::vector<std::string>& lines,
             std::string directive;
             std::string display_name;
             std::string symbol;
-            stream >> directive >> display_name >> symbol;
+            stream >> directive;
+            // The display name may be quoted (`"S::operator bool"`); skip it as
+            // one field so the symbol that follows is read correctly.
+            krc::debug::read_debug_name(stream, display_name);
+            stream >> symbol;
             const auto found = recorded.by_function.find(symbol);
             current = found == recorded.by_function.end() ? &recorded.no_slots
                                                           : &found->second;

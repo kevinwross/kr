@@ -446,8 +446,12 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                     no_arguments;
                 const auto& argument_nodes =
                     delegated_arguments ? delegated_arguments->children : no_arguments;
+                std::vector<const frontend::AstNode*> constructor_arguments;
+                for (const auto& argument : argument_nodes) {
+                    constructor_arguments.push_back(argument.get());
+                }
                 auto* constructor =
-                    select_constructor(record->tag, argument_nodes.size());
+                    select_constructor(record->tag, constructor_arguments);
                 auto* self = lookup_local("this");
                 if (constructor && self) {
                     auto* self_value =
@@ -540,8 +544,12 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                     if (construction_arguments) {
                         const auto& inner_arguments =
                             construction_arguments->children;
+                        std::vector<const frontend::AstNode*> inner_argument_ptrs;
+                        for (const auto& argument : inner_arguments) {
+                            inner_argument_ptrs.push_back(argument.get());
+                        }
                         ir::Function* constructor = select_constructor(
-                            record->second->tag, inner_arguments.size(), 0);
+                            record->second->tag, inner_argument_ptrs, 0);
                         // The same empty-record guard the prvalue path uses: a
                         // declaration-only constructor on a member-less class has
                         // no body to call (ADR 0032).
@@ -716,12 +724,16 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                     reference_mode = 2;
                 }
                 if (record != ir_records_.end() && record->second) {
-                    constructor = select_constructor(record->second->tag,
-                                                     argument_nodes.size(),
-                                                     reference_mode);
+                    std::vector<const frontend::AstNode*> constructor_arguments;
+                    for (const auto& argument : argument_nodes) {
+                        constructor_arguments.push_back(argument.get());
+                    }
+                    constructor = select_constructor(
+                        record->second->tag, constructor_arguments,
+                        reference_mode);
                     if (!constructor) {
-                        constructor = select_constructor(record->second->tag,
-                                                         argument_nodes.size(), 0);
+                        constructor = select_constructor(
+                            record->second->tag, constructor_arguments, 0);
                     }
                 }
                 if (!constructor) {
@@ -2588,7 +2600,9 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                   (init->children[1]->kind ==
                        frontend::AstKind::InitializerList ||
                    init->children[1]->kind ==
-                       frontend::AstKind::StringLiteral)) ||
+                       frontend::AstKind::StringLiteral ||
+                   init->children[1]->kind ==
+                       frontend::AstKind::ExpressionStatement)) ||
                  (type->kind == ir::TypeKind::Struct &&
                   init->children[1]->kind ==
                       frontend::AstKind::InitializerList &&
@@ -2782,7 +2796,8 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                     }
                 }
             }
-            if (type->kind == ir::TypeKind::Array && type->element &&
+            if (!aggregate_initializer &&
+                type->kind == ir::TypeKind::Array && type->element &&
                 type->element->kind == ir::TypeKind::Struct &&
                 type->count > 0) {
                 const auto record = ir_records_.find(type->element);
@@ -2830,6 +2845,22 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                         }
                         emit_branch(end_block);
                         builder_.set_insert_point(end_block);
+                    }
+                }
+            }
+            // A static-local array owns every element until program exit, like
+            // the scalar record above; register one destructor for the array.
+            // Construction ran on whichever path above built the elements, so
+            // the cleanup only has to call the element destructor per element.
+            if (type->kind == ir::TypeKind::Array && type->element &&
+                type->element->kind == ir::TypeKind::Struct &&
+                type->count > 0) {
+                const auto record = ir_records_.find(type->element);
+                if (record != ir_records_.end() && record->second) {
+                    if (ir::Function* destructor =
+                            ensure_member_destructor(record->second)) {
+                        static_array_dtors_.push_back(
+                            {global, destructor, type->element, type->count});
                     }
                 }
             }
@@ -3177,9 +3208,13 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 }
             }
             if (record != ir_records_.end()) {
-                constructor = select_constructor(record->second->tag,
-                                                 argument_nodes.size(),
-                                                 reference_mode);
+                std::vector<const frontend::AstNode*> constructor_arguments;
+                constructor_arguments.reserve(argument_nodes.size());
+                for (const auto& argument : argument_nodes) {
+                    constructor_arguments.push_back(argument.get());
+                }
+                constructor = select_constructor(
+                    record->second->tag, constructor_arguments, reference_mode);
             }
             if (!constructor) {
             }
@@ -3816,6 +3851,46 @@ bool record_has_bit_field(const frontend::RecordInfo& record) {
                        });
 }
 
+const frontend::AstNode* default_member_value(
+    const frontend::RecordMember& member) {
+    if (member.default_initializer == nullptr ||
+        member.default_initializer->children.empty() ||
+        !member.default_initializer->children.front()) {
+        return nullptr;
+    }
+    return member.default_initializer->children.front().get();
+}
+
+// True when default-initialising `type` writes at least one default member
+// initializer, directly or through a nested record or array element. A global
+// with no such initializer needs no image: zero-initialisation already covers
+// it, and keeping it in the BSS avoids widening every trivial aggregate.
+bool frontend_type_has_default_member_initializer(
+    const frontend::TypePtr& type) {
+    if (!type) {
+        return false;
+    }
+    if (type->kind == frontend::TypeKind::Array) {
+        return frontend_type_has_default_member_initializer(type->element);
+    }
+    if (type->kind != frontend::TypeKind::Record || !type->record) {
+        return false;
+    }
+    if (type->record->base &&
+        frontend_type_has_default_member_initializer(type->record->base)) {
+        return true;
+    }
+    for (const auto& member : type->record->members) {
+        if (member.default_initializer != nullptr) {
+            return true;
+        }
+        if (frontend_type_has_default_member_initializer(member.type)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
@@ -3897,10 +3972,12 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             }
             return true;
         }
-        if (node->kind != frontend::AstKind::InitializerList) {
+        if (node->kind != frontend::AstKind::InitializerList &&
+            node->kind != frontend::AstKind::ExpressionStatement) {
             return false;
         }
         const auto stride = ir_size_of(type->element);
+        std::vector<bool> initialized(type->count, false);
         std::size_t positional = 0;
         for (const auto& element : node->children) {
             if (!element) {
@@ -3924,16 +4001,29 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             if (!value) {
                 continue;
             }
-            if (index < type->count &&
-                !fold_constant_initializer(*value, type->element,
-                                           offset + index * stride, bytes)) {
+            if (index < type->count) {
+                initialized[index] = true;
+                if (!fold_constant_initializer(*value, type->element,
+                                               offset + index * stride,
+                                               bytes)) {
+                    return false;
+                }
+            }
+        }
+        // An omitted element is value-initialised: a record element applies its
+        // default member initializers, and a scalar element stays zero.
+        for (std::size_t index = 0; index < type->count; ++index) {
+            if (!initialized[index] &&
+                !fold_default_constant(type->element,
+                                       offset + index * stride, bytes)) {
                 return false;
             }
         }
         return true;
     }
     case ir::TypeKind::Union: {
-        if (node->kind != frontend::AstKind::InitializerList) {
+        if (node->kind != frontend::AstKind::InitializerList &&
+            node->kind != frontend::AstKind::ExpressionStatement) {
             return false;
         }
         const auto found = ir_records_.find(type);
@@ -3970,7 +4060,16 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             }
         }
         if (value == nullptr) {
-            // `union U object = {};` is an all-zero image, like a struct's.
+            // `union U object = {};` is an all-zero image unless the first member
+            // declares a default member initializer, which value-initialisation
+            // applies.
+            if (!record.members.empty()) {
+                if (const auto* dmi =
+                        default_member_value(record.members.front())) {
+                    return fold_constant_initializer(*dmi, type->fields.front(),
+                                                     offset, bytes);
+                }
+            }
             return true;
         }
         if (index >= type->fields.size()) {
@@ -3980,7 +4079,8 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
                                          bytes);
     }
     case ir::TypeKind::Struct: {
-        if (node->kind != frontend::AstKind::InitializerList) {
+        if (node->kind != frontend::AstKind::InitializerList &&
+            node->kind != frontend::AstKind::ExpressionStatement) {
             return false;
         }
         const auto found = ir_records_.find(type);
@@ -4152,16 +4252,10 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             }
             return true;
         }
-        // A base subobject puts fields in front of the members, and a member
-        // default initialiser is written by the constructor path this image
-        // would bypass; both keep the run-time lowering.
+        // A base subobject puts fields in front of the members; keep the
+        // run-time lowering for that shape.
         if (record.base || record.members.size() != type->fields.size()) {
             return false;
-        }
-        for (const auto& member : record.members) {
-            if (member.default_initializer) {
-                return false;
-            }
         }
         // The same layout `ir_size_of` reports: explicit offsets when Sema had to
         // override natural layout (explicit member alignment), otherwise a field
@@ -4190,6 +4284,7 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             }
             return record.members.size();
         };
+        std::vector<bool> initialized(type->fields.size(), false);
         std::size_t positional = 0;
         for (const auto& element : node->children) {
             if (!element) {
@@ -4213,10 +4308,30 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             if (!value) {
                 continue;
             }
-            if (index < type->fields.size() &&
-                !fold_constant_initializer(*value, type->fields[index],
-                                           offset + field_offsets[index],
-                                           bytes)) {
+            if (index < type->fields.size()) {
+                initialized[index] = true;
+                if (!fold_constant_initializer(*value, type->fields[index],
+                                               offset + field_offsets[index],
+                                               bytes)) {
+                    return false;
+                }
+            }
+        }
+        // An omitted member takes its default member initializer when it has
+        // one, and otherwise value-initialises (zero for a scalar, recursively
+        // default-initialised for a record or array).
+        for (std::size_t index = 0; index < type->fields.size(); ++index) {
+            if (initialized[index]) {
+                continue;
+            }
+            const auto member_offset = offset + field_offsets[index];
+            if (const auto* dmi = default_member_value(record.members[index])) {
+                if (!fold_constant_initializer(*dmi, type->fields[index],
+                                               member_offset, bytes)) {
+                    return false;
+                }
+            } else if (!fold_default_constant(type->fields[index], member_offset,
+                                              bytes)) {
                 return false;
             }
         }
@@ -4227,6 +4342,212 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
         return false;
     }
     return false;
+}
+
+bool CIRGen::fold_default_constant(ir::TypePtr type, std::uint64_t offset,
+                                   std::vector<std::uint8_t>& bytes) {
+    if (!type) {
+        return false;
+    }
+    const auto record_has_constructor = [this](
+                                            const frontend::RecordInfo& record) {
+        const auto found = class_constructors_.find(record.tag);
+        return found != class_constructors_.end() && !found->second.empty();
+    };
+    const auto record_has_special_member = [](const frontend::RecordInfo& record) {
+        return std::any_of(
+            record.methods.begin(), record.methods.end(),
+            [&](const frontend::RecordMethod& method) {
+                return method.name.starts_with("~") ||
+                       method.name == record.tag ||
+                       method.name.starts_with(record.tag + "#");
+            });
+    };
+    switch (type->kind) {
+    case ir::TypeKind::Integer:
+    case ir::TypeKind::Float:
+    case ir::TypeKind::Pointer:
+        return true;
+    case ir::TypeKind::Array: {
+        const auto stride = ir_size_of(type->element);
+        for (std::size_t index = 0; index < type->count; ++index) {
+            if (!fold_default_constant(type->element,
+                                       offset + index * stride, bytes)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case ir::TypeKind::Union: {
+        const auto found = ir_records_.find(type);
+        if (found == ir_records_.end() || !found->second) {
+            return false;
+        }
+        const frontend::RecordInfo& record = *found->second;
+        if (record.base || record.polymorphic ||
+            record_has_constructor(record) ||
+            record_has_special_member(record)) {
+            return false;
+        }
+        if (record.members.empty() || record.members.size() != type->fields.size()) {
+            return record.members.empty();
+        }
+        const auto* dmi = default_member_value(record.members.front());
+        if (dmi == nullptr) {
+            return true;
+        }
+        if (record.members.front().bit_field) {
+            return false;
+        }
+        return fold_constant_initializer(*dmi, type->fields.front(), offset,
+                                         bytes);
+    }
+    case ir::TypeKind::Struct: {
+        const auto found = ir_records_.find(type);
+        if (found == ir_records_.end() || !found->second) {
+            return false;
+        }
+        const frontend::RecordInfo& record = *found->second;
+        if (record.base || record.polymorphic ||
+            record_has_constructor(record) ||
+            record_has_special_member(record) ||
+            record.members.size() != type->fields.size()) {
+            return false;
+        }
+        if (record_has_bit_field(record)) {
+            // The byte image writes whole fields, not packed bit-fields; a
+            // bit-field member with a default initializer stays on the
+            // constructor path. A bit-field record with no default initializer
+            // is an all-zero static image, which the caller already has.
+            return std::none_of(
+                record.members.begin(), record.members.end(),
+                [](const frontend::RecordMember& member) {
+                    return member.default_initializer != nullptr;
+                });
+        }
+        std::vector<std::uint64_t> field_offsets(type->fields.size(), 0);
+        if (type->has_explicit_layout() &&
+            type->field_offsets.size() == type->fields.size()) {
+            for (std::size_t index = 0; index < type->fields.size(); ++index) {
+                field_offsets[index] = type->field_offsets[index];
+            }
+        } else {
+            std::uint64_t position = 0;
+            for (std::size_t index = 0; index < type->fields.size(); ++index) {
+                const auto field_alignment = ir_align_of(type->fields[index]);
+                position = (position + field_alignment - 1) / field_alignment *
+                           field_alignment;
+                field_offsets[index] = position;
+                position += ir_size_of(type->fields[index]);
+            }
+        }
+        for (std::size_t index = 0; index < record.members.size(); ++index) {
+            const auto member_offset = offset + field_offsets[index];
+            if (const auto* dmi =
+                    default_member_value(record.members[index])) {
+                if (!fold_constant_initializer(*dmi, type->fields[index],
+                                               member_offset, bytes)) {
+                    return false;
+                }
+            } else if (!fold_default_constant(type->fields[index], member_offset,
+                                              bytes)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    case ir::TypeKind::Void:
+    case ir::TypeKind::Function:
+        return false;
+    }
+    return false;
+}
+
+bool CIRGen::try_emit_record_data_image(const frontend::AstNode* initializer,
+                                        ir::GlobalVariable* global,
+                                        const frontend::TypePtr& frontend_type) {
+    if (!global || !global->element_type || !frontend_type) {
+        return false;
+    }
+    const auto type = global->element_type;
+    if (type->kind != ir::TypeKind::Struct &&
+        type->kind != ir::TypeKind::Union &&
+        type->kind != ir::TypeKind::Array) {
+        return false;
+    }
+    if (type_contains_pointer(type) ||
+        frontend_type_contains_pointer(frontend_type)) {
+        return false;
+    }
+    const auto record_has_constructor = [this](
+                                            const frontend::RecordInfo& record) {
+        const auto found = class_constructors_.find(record.tag);
+        return found != class_constructors_.end() && !found->second.empty();
+    };
+    const auto record_has_special_member = [](const frontend::RecordInfo& record) {
+        return std::any_of(
+            record.methods.begin(), record.methods.end(),
+            [&](const frontend::RecordMethod& method) {
+                return method.name.starts_with("~") ||
+                       method.name == record.tag ||
+                       method.name.starts_with(record.tag + "#");
+            });
+    };
+    // A record with a user constructor, destructor, base or vptr cannot be a
+    // static image: its constructor/destructor/vptr initialisation must run.
+    // Check array elements recursively as well, so `S g[N]` with a user
+    // constructor does not fold its default member initializers while skipping
+    // the constructor body.
+    const auto contains_unsafe_record = [&](const auto& self,
+                                             const ir::TypePtr& checked) -> bool {
+        if (!checked) {
+            return false;
+        }
+        if (checked->kind == ir::TypeKind::Array) {
+            return self(self, checked->element);
+        }
+        if (checked->kind != ir::TypeKind::Struct &&
+            checked->kind != ir::TypeKind::Union) {
+            return false;
+        }
+        const auto found = ir_records_.find(checked);
+        if (found == ir_records_.end() || !found->second) {
+            return true;
+        }
+        const auto& record = *found->second;
+        return record.base || record.polymorphic ||
+               record_has_constructor(record) ||
+               record_has_special_member(record);
+    };
+    if (contains_unsafe_record(contains_unsafe_record, type)) {
+        return false;
+    }
+    std::vector<std::uint8_t> image(ir_size_of(type), 0);
+    if (initializer != nullptr) {
+        const bool aggregate_list =
+            initializer->kind == frontend::AstKind::InitializerList ||
+            (initializer->kind == frontend::AstKind::ExpressionStatement &&
+             (type->kind == ir::TypeKind::Struct ||
+              type->kind == ir::TypeKind::Union ||
+              type->kind == ir::TypeKind::Array));
+        if (!aggregate_list ||
+            !fold_constant_initializer(*initializer, type, 0, image)) {
+            return false;
+        }
+        global->initializer =
+            module_->constant_data_array(type, std::move(image));
+        return true;
+    }
+    // A bare declaration has no initializer AST. Only default member
+    // initializers make it more than an all-zero static object; otherwise keep
+    // the BSS zero image.
+    if (!frontend_type_has_default_member_initializer(frontend_type) ||
+        !fold_default_constant(type, 0, image)) {
+        return false;
+    }
+    global->initializer =
+        module_->constant_data_array(type, std::move(image));
+    return true;
 }
 
 bool CIRGen::emit_constant_global_initializer(const frontend::AstNode& initializer,
@@ -4331,6 +4652,27 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
         emit_initializer(*initializer.children[1], address, type);
         return;
     }
+    // Empty or single-element braces value/list-initialise a scalar, pointer or
+    // member pointer: `T x{}`/`T x = {}` is zero and `T x{v}` uses the element.
+    // Records, unions and arrays keep their aggregate/constructor paths below.
+    if (type && type->kind != ir::TypeKind::Struct &&
+        type->kind != ir::TypeKind::Union &&
+        type->kind != ir::TypeKind::Array &&
+        (initializer.kind == frontend::AstKind::InitializerList ||
+         initializer.kind == frontend::AstKind::ExpressionStatement)) {
+        if (initializer.children.empty()) {
+            emit_zero_initializer(address, type);
+            return;
+        }
+        if (initializer.children.size() == 1 &&
+            initializer.children.front()) {
+            emit_initializer(*initializer.children.front(), address, type,
+                             is_volatile);
+            return;
+        }
+        error(initializer.location, "scalar initializer takes at most one value");
+        return;
+    }
     auto* conversion_local =
         initializer.kind == frontend::AstKind::Identifier
             ? lookup_local(initializer.text)
@@ -4431,8 +4773,61 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
         }
         return;
     }
-    if (type && type->kind == ir::TypeKind::Struct &&
-        initializer.kind != frontend::AstKind::InitializerList) {
+    // C++ brace initialization without `=` is an ExpressionStatement whose
+    // children are the aggregate elements. It is a list initializer, not a
+    // single expression, unless the one element is a same-record lvalue that
+    // the copy/constructor path below must handle.
+    const bool aggregate_list = [&]() {
+        if (!type) {
+            return false;
+        }
+        if (initializer.kind == frontend::AstKind::InitializerList) {
+            return true;
+        }
+        if (initializer.kind != frontend::AstKind::ExpressionStatement) {
+            return false;
+        }
+        if (type->kind == ir::TypeKind::Array) {
+            return true;
+        }
+        if (type->kind != ir::TypeKind::Struct &&
+            type->kind != ir::TypeKind::Union) {
+            return false;
+        }
+        const auto record = ir_records_.find(type);
+        if (record == ir_records_.end() || !record->second ||
+            record->second->base ||
+            class_constructors_.find(record->second->tag) !=
+                class_constructors_.end()) {
+            return false;
+        }
+        if (initializer.children.size() != 1 ||
+            !initializer.children.front()) {
+            return true;
+        }
+        const auto& child = *initializer.children.front();
+        const bool reference_shaped =
+            child.kind == frontend::AstKind::Identifier ||
+            child.kind == frontend::AstKind::MemberExpression ||
+            child.kind == frontend::AstKind::CallExpression ||
+            (child.kind == frontend::AstKind::UnaryExpression &&
+             child.text == "*");
+        if (!reference_shaped) {
+            return true;
+        }
+        const auto child_type = sema_.cached_expression_type(child);
+        if (child_type) {
+            if (child_type->kind == frontend::TypeKind::Record) {
+                return child_type->record == nullptr ||
+                       child_type->record->tag != record->second->tag;
+            }
+            // A scalar or pointer expression is an aggregate element, not a
+            // same-record copy.
+            return true;
+        }
+        return false;
+    }();
+    if (type && type->kind == ir::TypeKind::Struct && !aggregate_list) {
         const bool scalar_initializer =
             initializer.kind == frontend::AstKind::IntegerLiteral ||
             initializer.kind == frontend::AstKind::FloatLiteral ||
@@ -4480,7 +4875,7 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             return;
         }
     }
-    if (initializer.kind == frontend::AstKind::InitializerList) {
+    if (aggregate_list) {
         const auto member_address = [&](ir::Value* base, ir::TypePtr aggregate,
                                         std::size_t index,
                                         ir::TypePtr member_type) {
@@ -6361,6 +6756,11 @@ CIRGen::Expression CIRGen::emit_binary(const frontend::AstNode& expression) {
     if (expression.children.size() < 2 || !expression.children[0] ||
         !expression.children[1]) {
         return {};
+    }
+    if (expression.text == ".*" || expression.text == "->*") {
+        if (auto data = emit_member_pointer_data(expression); data.value) {
+            return data;
+        }
     }
     // `typeid(a) == typeid(b)` is type equality. The compiler emits one
     // typeinfo object per class, so two type_info lvalues compare equal

@@ -4,6 +4,8 @@
 
 #include "kr232_cfg.h"
 
+#include "debug/debug_record_text.h"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -3965,8 +3967,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             function->type != nullptr && function->type->return_type != nullptr
                 ? debug_type_name(function->type->return_type)
                 : std::string("void");
-        out << ".debug_function " << display_name << " " << name << " " << frame
-            << " " << result_type << "\n";
+        // A display name such as `S::operator bool` contains a space; quote it
+        // so the assembler reads one display field and the value survives into
+        // the F record and KDBG.
+        out << ".debug_function " << krc::debug::encode_debug_name(display_name)
+            << " " << name << " " << frame << " " << result_type << "\n";
         out << "  enter #" << frame << ", #0\n";
         for (std::uint32_t reg = 8; reg <= 12; ++reg) {
             if (reg == 11 ||

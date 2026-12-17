@@ -9,6 +9,7 @@
 #include <tuple>
 
 #include "asm/kr232_parser.h"
+#include "debug/debug_record_text.h"
 
 namespace krc::asm_kr232 {
 namespace {
@@ -310,15 +311,19 @@ bool assemble_once(std::string_view source, std::string_view file_name,
             continue;
         }
         // `.debug_function <display> <symbol> <frame> <type>`: the function's
-        // debugger description. The assembler resolves the symbol to this
-        // object's label and labels the range itself; a `.globl` function and an
-        // internal one are recorded identically.
+        // debugger description. A display name with whitespace is double-quoted
+        // (`"S::operator bool"`), with `\"` and `\\` escapes; the symbol, frame
+        // and type follow as bare fields. The assembler resolves the symbol to
+        // this object's label and labels the range itself; a `.globl` function
+        // and an internal one are recorded identically.
         if (line.rfind(".debug_function ", 0) == 0) {
             std::istringstream stream{trim(line.substr(16))};
             DebugFunctionRecord record;
-            stream >> record.display >> record.symbol >> record.frame >> record.type;
-            if (record.display.empty() || record.symbol.empty() || record.type.empty() ||
-                !stream) {
+            const bool has_display =
+                krc::debug::read_debug_name(stream, record.display);
+            stream >> record.symbol >> record.frame >> record.type;
+            if (!has_display || record.display.empty() || record.symbol.empty() ||
+                record.type.empty() || !stream) {
                 error = "line " + std::to_string(line_number) +
                         ": .debug_function needs display name, symbol, frame size "
                         "and result type";
@@ -943,9 +948,9 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                 add_bridge_symbol("fnb", section, begin->second);
             const std::string function_end_label =
                 add_bridge_symbol("fne", section, end);
-            emit("F " + record.display + " " + begin_label + " " +
-                 function_end_label + " " + std::to_string(record.frame) + " " +
-                 record.type);
+            emit("F " + krc::debug::encode_debug_name(record.display) + " " +
+                 begin_label + " " + function_end_label + " " +
+                 std::to_string(record.frame) + " " + record.type);
         }
     } else {
         // Hand-written assembly: functions are the named text labels that are
@@ -982,7 +987,8 @@ bool assemble_once(std::string_view source, std::string_view file_name,
                                             section_size(label.section));
                 }
             }
-            emit("F " + name + " " + name + " " + end + " 0 0");
+            emit("F " + krc::debug::encode_debug_name(name) + " " + name + " " + end +
+                 " 0 0");
         }
     }
     // One scope per `.debug_scope` directive. The function field is the symbol,

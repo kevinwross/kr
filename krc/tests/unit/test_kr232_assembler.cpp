@@ -190,6 +190,52 @@ TEST_CASE("kr232 assembly keeps per-function text sections and their debug range
     CHECK(fne_sections[1] == 1);
 }
 
+TEST_CASE("kr232 assembly reads a quoted conversion-operator display name") {
+    // A conversion operator's display name contains a space (`S::operator int`).
+    // The backend quotes it as one `.debug_function` field; the assembler must
+    // keep it whole and re-emit it quoted in the F bridge record.
+    const std::string source =
+        ".globl S_operator_int\n"
+        ".text.S_operator_int\n"
+        "S_operator_int:\n"
+        ".L_S_operator_int.begin:\n"
+        ".debug_function \"S::operator int\" S_operator_int 12 i32\n"
+        "  ret\n"
+        ".L_S_operator_int.end:\n";
+    AssembledProgram program;
+    std::string error;
+    REQUIRE_MESSAGE(assemble(source, "conv.s", program, error), error);
+    REQUIRE(program.program.sections.size() >= 3);
+    const auto& bridge = program.program.sections[2].bytes;
+    const std::string records(bridge.begin(), bridge.end());
+    CHECK(records.find("F \"S::operator int\" ") != std::string::npos);
+    CHECK(records.find(" 12 i32") != std::string::npos);
+
+    // The symbol, not the display name, is what resolves the label and range.
+    const auto& profile = krc::target::get_target(krc::target::TargetId::Kr232);
+    krc::linker::KroObject object;
+    REQUIRE(krc::asm_kr232::make_object(program.program, profile, object, error));
+    bool saw_symbol = false;
+    for (const auto& symbol : object.symbols) {
+        if (symbol.name == "S_operator_int") {
+            saw_symbol = true;
+        }
+    }
+    CHECK(saw_symbol);
+}
+
+TEST_CASE("kr232 assembly refuses an unterminated .debug_function display name") {
+    AssembledProgram program;
+    std::string error;
+    const std::string source =
+        ".text\n"
+        "main:\n"
+        ".debug_function \"S::operator int main 0 i32\n"
+        "  ret\n";
+    CHECK_FALSE(assemble(source, "unterminated.s", program, error));
+    CHECK(error.find(".debug_function needs display name") != std::string::npos);
+}
+
 TEST_CASE("kr232 assembly places a .cpp_except descriptor table with relocations") {
     // The shape the backend emits: a word-multiple descriptor of absolute
     // addresses, bracketed by `.cpp_except`/`.text`, with the three code labels

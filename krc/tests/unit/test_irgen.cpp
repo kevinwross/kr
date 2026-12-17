@@ -4757,7 +4757,9 @@ int main() { return 0; }
     // and into a record field.
     std::ostringstream out;
     krc::ir::print_module(*generated.module, out);
-    CHECK(out.str().find("%Holder = type {ptr<fn(...) noexcept -> void>}") !=
+    // C++ `()` is a prototype with no parameters; the pointer type carries the
+    // noexcept contract without an unprototyped `...` parameter list.
+    CHECK(out.str().find("%Holder = type {ptr<fn() noexcept -> void>}") !=
           std::string::npos);
 }
 
@@ -5335,6 +5337,240 @@ TEST_CASE("Integer aggregates are constant images on every target") {
                 (0x01020304u >> (8 * index)) & 0xFF);
         }
         CHECK(global_image(*bits) == expected_bits);
+    }
+}
+
+TEST_CASE("C++ brace and default-member-initialized record globals are data images") {
+    // A C++ brace initializer without `=` reaches IRGen as an ExpressionStatement,
+    // and a record with default member initializers used to take the
+    // constructor path (or report "global initializer is not supported yet").
+    // Pointer-free constant records are now byte images, so a non-main
+    // translation unit initializes them without __krc_init_globals.
+    const std::string source = R"SRC(
+struct Brace { int x; int y; };
+struct WithDefault { int x = 5; int y; };
+struct Outer { WithDefault w; int z = 3; };
+struct Nested { Brace b; WithDefault w; int tail; };
+Brace g_brace{2, 3};
+constexpr Brace g_braced{4, 5};
+WithDefault g_defaulted;
+WithDefault g_empty{};
+WithDefault g_one{7};
+WithDefault g_eq = {9};
+constexpr WithDefault g_constexpr;
+Brace g_array[2]{{1, 2}, {3, 4}};
+Nested g_nested{{6, 7}, {8}, 10};
+WithDefault g_dmi_array[2]{{11}, {}};
+WithDefault g_dmi_bare[2];
+Outer g_outer;
+Outer g_outer_brace{{7}, 9};
+int plain[2]{12, 13};
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        const std::size_t int_bytes =
+            target == krc::target::TargetId::Kr216 ? 2 : 4;
+        const auto image = [&](std::initializer_list<int> values) {
+            std::vector<std::uint8_t> bytes;
+            for (const auto value : values) {
+                const auto bits = static_cast<std::uint32_t>(value);
+                for (std::size_t index = 0; index < int_bytes; ++index) {
+                    bytes.push_back(
+                        static_cast<std::uint8_t>((bits >> (8 * index)) & 0xFF));
+                }
+            }
+            return bytes;
+        };
+        const auto require_image = [&](std::string_view name,
+                                       std::initializer_list<int> values) {
+            const auto* global = global_named(*generated.module, name);
+            REQUIRE_MESSAGE(global != nullptr, name);
+            CHECK_MESSAGE(dynamic_cast<const krc::ir::ConstantDataArray*>(
+                              global->initializer) != nullptr,
+                          name);
+            CHECK_MESSAGE(global_image(*global) == image(values), name);
+        };
+
+        require_image("g_brace", {2, 3});
+        require_image("g_braced", {4, 5});
+        require_image("g_defaulted", {5, 0});
+        require_image("g_empty", {5, 0});
+        require_image("g_one", {7, 0});
+        require_image("g_eq", {9, 0});
+        require_image("g_constexpr", {5, 0});
+        require_image("g_array", {1, 2, 3, 4});
+        require_image("g_nested", {6, 7, 8, 0, 10});
+        require_image("g_dmi_array", {11, 0, 5, 0});
+        require_image("g_dmi_bare", {5, 0, 5, 0});
+        require_image("g_outer", {5, 0, 3});
+        require_image("g_outer_brace", {7, 0, 9});
+        require_image("plain", {12, 13});
+
+        // The data images need no run-time store; any generated initializer
+        // for this object is empty (the marker that keeps the main wrapper does
+        // not emit one).
+        std::ostringstream out;
+        krc::ir::print_module(*generated.module, out);
+        const auto init = out.str().find("define internal void @__krc_init_globals");
+        if (init != std::string::npos) {
+            const auto end = out.str().find("\n}", init);
+            REQUIRE(end != std::string::npos);
+            CHECK(out.str().substr(init, end - init).find("store ") ==
+                  std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("A user-constructor record global keeps its constructor path") {
+    // A record with a user-declared constructor must run that constructor, so
+    // its default-initialized global stays on the per-TU constructor path rather
+    // than becoming a static image. Cross-TU ordering for such dynamic
+    // initializers remains the D-042 residual.
+    const auto generated = generate_cxx(R"SRC(
+struct S { int value; constexpr S() : value(9) {} };
+S dynamic_global;
+constexpr S constexpr_global;
+int main() { return dynamic_global.value + constexpr_global.value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK(generated.verifier_error.empty());
+    const auto* dynamic = global_named(*generated.module, "dynamic_global");
+    REQUIRE(dynamic != nullptr);
+    CHECK(dynamic->initializer == nullptr);
+    const auto* constant = global_named(*generated.module, "constexpr_global");
+    REQUIRE(constant != nullptr);
+    CHECK(constant->initializer == nullptr);
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("define internal void @__krc_init_globals") !=
+          std::string::npos);
+}
+
+TEST_CASE("Empty and single-element braces initialize scalars and pointers") {
+    // `T x{}` / `T x = {}` value-initialize a scalar or pointer to zero, and
+    // `T x{v}` / `T x = {v}` initialize from the single element. The parser uses
+    // ExpressionStatement for the no-`=` form and InitializerList for `={...}`.
+    const std::string source = R"SRC(
+int g_zero{};
+int g_zero_eq = {};
+int g_one{7};
+int g_one_eq = {8};
+int *g_pointer{};
+int *g_pointer_eq = {};
+static int g_target;
+int *g_address{&g_target};
+int main() {
+    int local_zero{};
+    int local_zero_eq = {};
+    int local_one{9};
+    int *local_pointer{};
+    return local_zero + local_zero_eq + local_one + (local_pointer != 0);
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+
+        const auto require_integer = [&](std::string_view name,
+                                         std::int64_t expected) {
+            const auto* global = global_named(*generated.module, name);
+            REQUIRE_MESSAGE(global != nullptr, name);
+            if (expected == 0 && global->initializer == nullptr) {
+                return;  // zeroinitializer is already zero
+            }
+            const auto* constant =
+                dynamic_cast<const krc::ir::ConstantInt*>(global->initializer);
+            REQUIRE_MESSAGE(constant != nullptr, name);
+            CHECK_MESSAGE(constant->value == expected, name);
+        };
+        require_integer("g_zero", 0);
+        require_integer("g_zero_eq", 0);
+        require_integer("g_one", 7);
+        require_integer("g_one_eq", 8);
+        for (const auto name : {"g_pointer", "g_pointer_eq"}) {
+            const auto* global = global_named(*generated.module, name);
+            REQUIRE_MESSAGE(global != nullptr, name);
+            if (global->initializer != nullptr) {
+                CHECK_MESSAGE(
+                    dynamic_cast<const krc::ir::ConstantNull*>(
+                        global->initializer) != nullptr,
+                    name);
+            }
+        }
+        // An address initializer still needs a run-time store.
+        const auto* address = global_named(*generated.module, "g_address");
+        REQUIRE(address != nullptr);
+        CHECK(address->initializer == nullptr);
+        std::ostringstream out;
+        krc::ir::print_module(*generated.module, out);
+        CHECK(out.str().find("define internal void @__krc_init_globals") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("Same-arity constructor overloads emit distinct symbols and select by type") {
+    // Two constructors of the same arity must not share a symbol (KR216 rejects
+    // the duplicate label), and a call must reach the overload matching the
+    // argument type. A lone constructor keeps its historical symbol.
+    const std::string source = R"SRC(
+struct SameArity {
+    int tag;
+    constexpr SameArity(int) : tag(1) {}
+    constexpr SameArity(double) : tag(2) {}
+};
+struct OutOfLine {
+    int tag;
+    constexpr OutOfLine(int);
+    constexpr OutOfLine(double);
+};
+constexpr OutOfLine::OutOfLine(int) : tag(1) {}
+constexpr OutOfLine::OutOfLine(double) : tag(2) {}
+struct One {
+    int value;
+    constexpr One(int v) : value(v) {}
+};
+SameArity g_int(1);
+SameArity g_double(1.0);
+OutOfLine go_int(1);
+OutOfLine go_double(1.0);
+One single(5);
+int main() {
+    SameArity a(1);
+    SameArity b(1.0);
+    OutOfLine c(2);
+    OutOfLine d(2.0);
+    return a.tag + b.tag + c.tag + d.tag + single.value;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        std::ostringstream out;
+        krc::ir::print_module(*generated.module, out);
+        const auto text = out.str();
+        for (const std::string_view prefix : {"SameArity_ctor_1_value__i",
+                                              "SameArity_ctor_1_value__d",
+                                              "OutOfLine_ctor_1_value__i",
+                                              "OutOfLine_ctor_1_value__d"}) {
+            const std::string call = "call void @" + std::string(prefix);
+            CHECK_MESSAGE(text.find("@" + std::string(prefix) + "(") !=
+                              std::string::npos,
+                          prefix);
+            CHECK_MESSAGE(text.find(call) != std::string::npos, prefix);
+        }
+        CHECK(text.find("define weak void @One_ctor_1_value(") !=
+              std::string::npos);
+        CHECK(text.find("One_ctor_1_value__") == std::string::npos);
     }
 }
 
@@ -7282,4 +7518,179 @@ int implicit_cast(void) {
     CHECK(text.find("bitcast") == std::string::npos);
     CHECK(text.find("ret i16 65534") != std::string::npos);
     CHECK(text.find("store i16 1") != std::string::npos);
+}
+
+TEST_CASE("A local record array past 16 elements destroys through a runtime index") {
+    // The cleanup unrolls up to 16 constant-index element GEPs. Past that it
+    // emits the loop whose element index is loaded at run time; KR216 lowers
+    // that shape instead of rejecting it.
+    const std::string source = R"SRC(
+struct Item {
+    int value;
+    ~Item() {}
+};
+int small() {
+    Item items[16];
+    return items[15].value;
+}
+int large() {
+    Item items[17];
+    return items[16].value;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK_FALSE(generated.had_errors);
+        CHECK(generated.verifier_error.empty());
+
+        std::ostringstream out;
+        krc::ir::print_module(*generated.module, out);
+        const auto text = out.str();
+        const auto small_at = text.find("@small(");
+        const auto large_at = text.find("@large(");
+        REQUIRE(small_at != std::string::npos);
+        REQUIRE(large_at != std::string::npos);
+        const auto small_text =
+            small_at < large_at
+                ? text.substr(small_at, large_at - small_at)
+                : text.substr(small_at);
+        const auto large_text =
+            large_at < small_at
+                ? text.substr(large_at, small_at - large_at)
+                : text.substr(large_at);
+        CHECK(small_text.find("dtor.cond") == std::string::npos);
+        CHECK(small_text.find("dtor.body") == std::string::npos);
+        CHECK(large_text.find("dtor.cond") != std::string::npos);
+        CHECK(large_text.find("dtor.body") != std::string::npos);
+        CHECK(large_text.find("dtor.index.load") != std::string::npos);
+    }
+}
+
+TEST_CASE("A bare global record array constructs and destroys its elements") {
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+    ~Item() {}
+};
+Item items[17];
+int main() { return items[16].value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "__krc_init_globals",
+                      "__krc_global_array_ctor_0") == 1u);
+    CHECK(count_calls(*generated.module, "__krc_destroy_globals",
+                      "__krc_global_array_dtor_0") == 1u);
+    CHECK(count_calls(*generated.module, "__krc_global_array_ctor_0",
+                      "Item_ctor_0_value") == 1u);
+    CHECK(count_calls(*generated.module, "__krc_global_array_dtor_0",
+                      "__krc_member_dtor_Item") == 1u);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    const auto text = out.str();
+    CHECK(text.find("global.array.ctor.element") != std::string::npos);
+    CHECK(text.find("dtor.cond") != std::string::npos);
+}
+
+TEST_CASE("A global array with user constructors is not swallowed by a data image") {
+    // An element's user ctor overrides its default member initializer, so the
+    // array must be constructed at run time rather than folded to bytes.
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value = 7;
+    Item() : value(9) {}
+    ~Item() {}
+};
+Item items[2];
+int main() { return items[1].value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto* global = global_named(*generated.module, "items");
+    REQUIRE(global != nullptr);
+    CHECK(global->initializer == nullptr);
+    CHECK(count_calls(*generated.module, "__krc_init_globals",
+                      "__krc_global_array_ctor_0") == 1u);
+}
+
+TEST_CASE("A default-member-initialized global array remains a data image") {
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value = 5;
+};
+Item items[17];
+int main() { return items[16].value; }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    const auto* global = global_named(*generated.module, "items");
+    REQUIRE(global != nullptr);
+    const auto image = global_image(*global);
+    REQUIRE(image.size() == 68u);
+    for (std::size_t offset = 0; offset < image.size(); offset += 4) {
+        CHECK_EQ(image[offset], 5);
+        CHECK_EQ(image[offset + 1], 0);
+        CHECK_EQ(image[offset + 2], 0);
+        CHECK_EQ(image[offset + 3], 0);
+    }
+    CHECK(count_calls(*generated.module, "__krc_init_globals",
+                      "__krc_global_array_ctor_0") == 0u);
+}
+
+TEST_CASE("A static-local record array registers an exit-time destructor") {
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+    ~Item() {}
+};
+int touch() {
+    static Item items[17];
+    return items[16].value;
+}
+int main() { return touch(); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "__krc_destroy_globals",
+                      "__krc_static_array_dtor_0") == 1u);
+    CHECK(count_calls(*generated.module, "__krc_static_array_dtor_0",
+                      "__krc_member_dtor_Item") == 1u);
+
+    std::ostringstream out;
+    krc::ir::print_module(*generated.module, out);
+    CHECK(out.str().find("dtor.cond") != std::string::npos);
+}
+
+TEST_CASE("A static-local brace array is not default-constructed twice") {
+    // The brace initializer constructs both elements with the value
+    // constructor; the bare-declaration default-constructor loop must not also
+    // run and overwrite them.
+    const auto generated = generate_cxx(R"SRC(
+struct Item {
+    int value;
+    Item() : value(7) {}
+    Item(int v) : value(v) {}
+    ~Item() {}
+};
+int touch() {
+    static Item items[2] = {Item(11), Item(12)};
+    return items[0].value;
+}
+int main() { return touch(); }
+)SRC");
+    REQUIRE(generated.module);
+    CHECK_FALSE(generated.had_errors);
+    CHECK(generated.verifier_error.empty());
+    CHECK(count_calls(*generated.module, "touch", "Item_ctor_1_value") == 2u);
+    CHECK(count_calls(*generated.module, "touch", "Item_ctor_0_value") == 0u);
 }

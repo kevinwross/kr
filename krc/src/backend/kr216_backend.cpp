@@ -1,5 +1,7 @@
 #include "backend/kr216_backend.h"
 
+#include "debug/debug_record_text.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -1016,25 +1018,43 @@ SsaAllocaAliases ssa_alloca_aliases(const ir::Function& function) {
 
 }  // namespace
 
-bool kr216_gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
-                      std::string& error) {
-    offset = 0;
+bool kr216_gep_address(const ir::Instruction& instruction,
+                       Kr216GepAddress& address, std::string& error) {
+    address = Kr216GepAddress{};
     ir::TypePtr current = instruction.source_type;
     for (std::size_t index = 1; index < instruction.operands.size(); ++index) {
         const auto* constant =
             dynamic_cast<const ir::ConstantInt*>(instruction.operands[index]);
         if (!constant) {
-            error = "kr216 dynamic GEP indices are not implemented";
-            return false;
+            if (address.dynamic) {
+                error = "kr216 dynamic GEP supports one dynamic index";
+                return false;
+            }
+            if (index == 1) {
+                // A pointer's own element: `gep T, base, i` advances by
+                // `sizeof(T)` per step.
+                address.element_size = type_size(current);
+            } else if (current && current->kind == ir::TypeKind::Array) {
+                // `gep [N x T], base, 0, i` selects array element `i`; stride by
+                // the element, not by the whole array.
+                address.element_size = type_size(current->element);
+                current = current->element;
+            } else {
+                error = "kr216 dynamic GEP index does not select an array element";
+                return false;
+            }
+            address.dynamic = true;
+            address.dynamic_operand = index;
+            continue;
         }
         const auto element = constant->value;
         if (index == 1) {
-            offset += static_cast<std::uint32_t>(element *
-                                                 static_cast<std::int64_t>(type_size(current)));
+            address.offset += static_cast<std::uint32_t>(
+                element * static_cast<std::int64_t>(type_size(current)));
             continue;
         }
         if (current && current->kind == ir::TypeKind::Array) {
-            offset += static_cast<std::uint32_t>(
+            address.offset += static_cast<std::uint32_t>(
                 element * static_cast<std::int64_t>(type_size(current->element)));
             current = current->element;
             continue;
@@ -1044,13 +1064,27 @@ bool kr216_gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
                 error = "kr216 GEP struct index is out of range";
                 return false;
             }
-            offset += field_offset(current, static_cast<std::size_t>(element));
+            address.offset += field_offset(current, static_cast<std::size_t>(element));
             current = current->fields[static_cast<std::size_t>(element)];
             continue;
         }
         error = "kr216 GEP index does not select an aggregate element";
         return false;
     }
+    return true;
+}
+
+bool kr216_gep_offset(const ir::Instruction& instruction, std::uint32_t& offset,
+                      std::string& error) {
+    Kr216GepAddress address;
+    if (!kr216_gep_address(instruction, address, error)) {
+        return false;
+    }
+    if (address.dynamic) {
+        error = "kr216 dynamic GEP indices are not implemented";
+        return false;
+    }
+    offset = address.offset;
     return true;
 }
 
@@ -2910,20 +2944,12 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     folded_casts.renames.count(instruction.get()) != 0) {
                     break;
                 }
-                const bool dynamic_index =
-                    instruction->operands.size() > 1 &&
-                    dynamic_cast<const ir::ConstantInt*>(instruction->operands[1]) == nullptr;
-                std::uint32_t offset = 0;
-                if (!dynamic_index) {
-                    if (!kr216_gep_offset(*instruction, offset, error)) return;
-                } else if (instruction->operands.size() != 2) {
-                    error = "kr216 dynamic GEP with more than one index is not implemented";
-                    return;
-                }
+                Kr216GepAddress address;
+                if (!kr216_gep_address(*instruction, address, error)) return;
                 load_word(instruction->operands[0], "R2");
-                if (dynamic_index) {
-                    load_word(instruction->operands[1], "R3");
-                    const auto size = type_size(instruction->source_type);
+                if (address.dynamic) {
+                    load_word(instruction->operands[address.dynamic_operand], "R3");
+                    const auto size = address.element_size;
                     if (size == 2) {
                         out += "    ADD R3, R3\n";
                     } else if (size == 4) {
@@ -2936,7 +2962,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     }
                     out += "    ADD R2, R3\n";
                 }
-                if (offset != 0) add_immediate("R2", static_cast<std::int32_t>(offset));
+                if (address.offset != 0) {
+                    add_immediate("R2", static_cast<std::int32_t>(address.offset));
+                }
                 store_word(*instruction, "R2");
                 break;
             }
@@ -3258,13 +3286,18 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
     // second F token is the start label, no longer the bare symbol, so two
     // translation units with the same internal name keep their own ranges; the
     // display name is the first token and is what a debugger shows.
-    debug_info_ += "F " + display_name + " " + begin_label + " " + ret_label + " " +
+    // A display name such as `S::operator bool` contains a space; quote it so
+    // the linker's F and K record parsers read it as one field.
+    const auto scope_name =
+        debug_identity == function.name ? function.name : display_name;
+    debug_info_ += "F " + krc::debug::encode_debug_name(display_name) + " " +
+                   begin_label + " " + ret_label + " " +
                    std::to_string(layout.frame_size) + " " +
                    debug_type_name(function.type ? function.type->return_type : nullptr) +
                    std::string(1, '\0');
-    debug_info_ += "K " + debug_identity + " " +
-                   (debug_identity == function.name ? function.name : display_name) +
-                   " - " + begin_label + " " + ret_label + std::string(1, '\0');
+    debug_info_ += "K " + krc::debug::encode_debug_name(debug_identity) + " " +
+                   krc::debug::encode_debug_name(scope_name) + " - " + begin_label +
+                   " " + ret_label + std::string(1, '\0');
     const auto frame_offset = [&](std::uint32_t slot_offset) {
         return layout.frame_size >= slot_offset ? layout.frame_size - slot_offset : 0u;
     };
@@ -3302,8 +3335,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                                std::to_string(type_size(element)) +
                                std::string(1, '\0');
                 debug_info_ += "W " + debug_identity + " " + parameter->name +
-                               " param " + display_name + " 0x0" +
-                               std::string(1, '\0');
+                               " param " +
+                               krc::debug::encode_debug_name(display_name) +
+                               " 0x0" + std::string(1, '\0');
                 continue;
             }
         }
@@ -3314,7 +3348,8 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                        std::to_string(type_size(parameter->type)) +
                        std::string(1, '\0');
         debug_info_ += "W " + debug_identity + " " + parameter->name + " param " +
-                       display_name + " 0x0" + std::string(1, '\0');
+                       krc::debug::encode_debug_name(display_name) + " 0x0" +
+                       std::string(1, '\0');
     }
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
@@ -3338,7 +3373,8 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                            std::to_string(type_size(instruction->allocated_type)) +
                            std::string(1, '\0');
             debug_info_ += "W " + debug_identity + " " + name + " local " +
-                           display_name + " 0x0" + std::string(1, '\0');
+                           krc::debug::encode_debug_name(display_name) + " 0x0" +
+                           std::string(1, '\0');
         }
     }
 

@@ -27,6 +27,7 @@
 #include "backend/kr232_backend.h"
 #include "backend/kr232_cfg.h"
 #include "backend/register_allocator.h"
+#include "debug/debug_record_text.h"
 #include "doctest.h"
 #include "ir/ir.h"
 #include "krc/target/target.h"
@@ -227,8 +228,16 @@ std::map<std::string, std::uint32_t> debug_function_frames(
         std::string display_name;
         std::string symbol;
         std::string frame;
-        fields >> directive >> display_name >> symbol >> frame;
-        if (directive != ".debug_function" || symbol.empty() || frame.empty()) {
+        fields >> directive;
+        if (directive != ".debug_function") {
+            continue;
+        }
+        // The display name is one field, quoted when it contains a space.
+        if (!krc::debug::read_debug_name(fields, display_name)) {
+            continue;
+        }
+        fields >> symbol >> frame;
+        if (symbol.empty() || frame.empty()) {
             continue;
         }
         frames.emplace(symbol, static_cast<std::uint32_t>(std::stoul(frame)));
@@ -2296,4 +2305,30 @@ TEST_CASE("KR232 lays out blocks so a conditional branch falls through") {
     REQUIRE(else_at != std::string::npos);
     CHECK(then_at < filler_at);
     CHECK(then_at < else_at);
+}
+
+TEST_CASE("kr232 quotes a conversion-operator display name in .debug_function") {
+    Module module(krc::target::TargetId::Kr232);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "Box_operator_int", module.types().function_type(i32, {}),
+        Linkage::External);
+    function->debug_name = "Box::operator int";
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    builder.create_ret(module.constant_int(i32, 0));
+
+    const Emitted emitted = emit_assembly(module);
+    REQUIRE_MESSAGE(emitted.ok, emitted.error);
+    // The display name is one quoted field; the symbol, frame and type follow as
+    // bare fields, so the KR232 assembler's `.debug_function` parse sees one name.
+    CHECK(emitted.text.find(
+              ".debug_function \"Box::operator int\" Box_operator_int ") !=
+          std::string::npos);
+    // Plain display names keep their historical unquoted spelling.
+    CHECK(emitted.text.find("Box_operator_int \"Box::operator int\"") ==
+          std::string::npos);
+    const auto frames = debug_function_frames(emitted.text);
+    CHECK(frames.count("Box_operator_int") == 1u);
 }
