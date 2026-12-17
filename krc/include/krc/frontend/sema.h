@@ -254,8 +254,8 @@ private:
         std::uint32_t constant_float_bits = 64;
         bool is_pointer_constant = false;
         bool pointer_is_nonnull = false;
-        std::string pointer_key;
-        std::shared_ptr<ArrayConstant> pointer_array_constant;
+        std::string pointer_key = {};
+        std::shared_ptr<ArrayConstant> pointer_array_constant = nullptr;
         std::int64_t pointer_array_index = 0;
         bool is_record_constant = false;
         std::shared_ptr<RecordConstant> record_constant = nullptr;
