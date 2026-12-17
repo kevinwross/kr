@@ -495,6 +495,48 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-17T07:21:00-08:00 — Windows gate for Phase 1 (Batch 3 + release/hygiene)
+Revision: 69f697b
+
+windows-msvc-debug    PASS 1552/1552
+windows-msvc-release  PASS 1552/1552
+canonical Windows     PASS (bin, bin/debug at 69f697b)
+canonical Linux       not run (Windows-only; Linux x64 remains deferred)
+ARM64                 excluded from this gate (suspended after the in-flight
+                      BitWhiz check at 426cce7; see ARM64 evidence below)
+
+Rows: krc_ 1292, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 42, kr32_ 59, krdbg_ 46,
+other 4; 1552 default / 1550 sanitize. ARM64 tables: 1549 default / 1547
+sanitize (`krdbg_` 43 on ARM64), not host-gated while suspended.
+What Phase 1 adds (tasks 183, 184, 189, 190, 191; integration plus 186/187):
+- G-228 conditional bit-field width; G-229 floating ++/--; G-230 exact mixed
+  binary typing; G-231 argument_type gaps; G-232 huge literal typing;
+  G-239 IR LShr folding (AShr/Shl audited).
+- G-236 KR216 wide right-shift carry; G-237 far-frame 32-bit multiply;
+  G-238 KR216 -0.0; focused fixtures; G-240/G-241/G-242 residual.
+- Release/trial: SDK prefix resolution, presenter fonts, archive/verify with
+  SDK consumer, tracked scripts/release-trial tooling; hygiene: CRLF/LF source
+  loader + LF-state Linux goldens (derived, not Linux run), krld help 0x200,
+  --source-root label, DAP VM rows, installed-docs link normalization,
+  SYSCALL-no-handler diagnostic, p0 baseline note.
+- Rows +52; full Windows Debug 1552/1552 before gate.
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at 69f697b;
+logs `build/gate-x64/20261217T072136Z/`.
+
+ARM64 evidence (BitWhiz, Pi 5, 4 cores; clean at 426cce7, not 69f697b):
+- linux-gcc-debug: PASS 1498/1498; linux-clang-debug: PASS 1498/1498;
+  linux-gcc-release: PASS 1498/1498.
+- linux-sanitize: ctest 1496/1496 PASS, but the gate failed its row assertion
+  (`kr232_` found 39, wanted 41) because `[sanitize]`/`[sanitize-arm64]` in
+  `scripts/row-counts.tsv` at 426cce7 carried the default count; the two
+  omitted rows are `kr232_path_hygiene` and `kr232_path_hygiene_selftest`.
+  Corrected in this tip (sanitize `kr232_` 40; default 42). No sanitize rerun
+  per the owner's ARM64 suspension. Do not claim a host-gated ARM64 pass at
+  69f697b; the last completed ARM64 run is 426cce7 (three rows green, sanitize
+  suite green, assertion corrected).
+Logs: `build/gate-arm64/bitwhiz/426cce7/` (SUMMARY.md, summary.txt, row logs).
+## Gate verification
+
 2026-12-17T05:12:00-08:00 — Windows gate for Batch 2 (examples, KR216 runtime, kernel SYSCALL ABI)
 Revision: 234dd12
 

@@ -21,8 +21,10 @@ fixture refresh `963aacb`/`8e35a97`) was verified on Windows only; Linux x64 and
 their row-count tables now expect 1552 default / 1550 sanitize (ARM64 1549 /
 1547). Batch 3 and the release/hygiene work are verified on Windows; the clean
 gate is recorded in `krc/implementation.md`. ARM64 is suspended after the
-in-flight 426cce7 BitWhiz check until the owner re-enables it; the last completed
-ARM64 evidence is at `93ecebf`/`fae2874`. Linux x64 host builds remain deferred.
+426cce7 BitWhiz check until the owner re-enables it. Last completed ARM64 run:
+426cce7 — debug/clang/release 1498/1498 PASS; sanitize tests 1496/1496 PASS with
+only the stale sanitize `kr232_` row assertion failing (39 found vs 41; corrected
+to 40 in this tip; no rerun per suspension). Linux x64 host builds remain deferred.
 Do not schedule host builds to close that gap until the deferral is lifted.
 
 The old instructions in this file described copying the compiler's VM test
