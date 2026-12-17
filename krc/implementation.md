@@ -503,7 +503,7 @@ windows-msvc-release  PASS 1720/1720
 canonical Windows     PASS (bin, bin/debug at df47be8)
 Linux x64             PASS at df47be8 (four rows below)
 ARM64                 prior program d930188 PASS all four rows; P1/P2 df47be8
-                      run launched independently and in flight (not a P1/P2 blocker)
+                      PASS all four rows (1717/1717, 1717/1717, 1715/1715, 1717/1717)
 
 Rows: krc_ 1459, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43, kr32_ 59, krdbg_ 46,
 other 4; 1720 default / 1718 sanitize (ARM64 tables 1717 / 1715).
@@ -541,9 +541,13 @@ linux-gcc-debug 1682/1682, linux-clang-debug 1682/1682, linux-sanitize
 other 4); canonical/HEAD unchanged; `docs_install_links` passed on all four
 (CMake 3.31 plain-backtick fix confirmed). Evidence:
 `build/gate-arm64/bitwhiz/d930188/`.
-P1/P2 ARM64 at `df47be8` was launched 2026-12-17T16:47:59Z and runs
-independently; it is not a completion blocker for P1/P2 and its result is
-recorded when it lands (task-214).
+P1/P2 ARM64 at `df47be8` (task-214) PASS: linux-gcc-debug 1717/1717,
+linux-clang-debug 1717/1717, linux-sanitize 1715/1715, linux-gcc-release
+1717/1717; buckets matched (krc_ 1459, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43/41,
+kr32_ 59, krdbg_ 43, other 4); `docs_install_links` passed on all four; no
+ARM64-specific failure or patch. Window 16:47:59Z–19:12:08Z; evidence
+`build/gate-arm64/bitwhiz/df47be8/` (SUMMARY.md, summary.txt, row logs,
+SHA-256 matched remote).
 
 ## Gate verification
 
@@ -9583,4 +9587,4 @@ not verified: native Linux x64, Linux ARM64
 
 - **2026-12-17T08:15:00-08:00** — **P1/P2 program: global records, array lifetimes, printf parity, C++ limits and debug names.** G-254 (task-208): C++ brace-without-`=` and default-member-initialized record globals become pointer-free data images in every TU, with runtime fallback for pointer-bearing braces and default-arg/ctor handling; residuals G-258 (user-ctor globals non-main TU), G-259 (base-subobject brace), G-260 (non-constant/pointer/bitfield DMI). G-253 (task-210): KR216 dynamic GEP for the >16-element cleanup loop, static-local array exit destructors, global array ctor/dtor registration and no double construction; residuals G-261. G-251/G-252 (task-211): KR232/KR32 printf return counts converted fields; integer `%6d`/`%.0d`/`%#x`/`%#o` forms unified with KR216; `%e/%E/%g/%G/%a/%A` measured over budget and remain G-241/G-262. G-241 partial (task-211): KR216 length modifiers h/hh/z/j/t/L with `%n` targets and `fprintf`/`vfprintf`/`vprintf`; startrek 0xDD9A/+614 B. G-255 (task-209): constexpr arrays/default arguments/out-of-line methods/same-arity overloads, overloaded member addresses, data/template-qualified member pointers, constant-array OOM; residual virtual member pointers, MI adjustments, dependent `T::*`, `&overloaded_free_function`, runtime ctor/method defaults in G-255. G-257 (task-212): shared debug-record quoting for whitespace-bearing conversion-operator names across KR32/KR216/KR232 and linker; docs in `krc/docs/symbols.md`. Rows +35: krc_ 1424->1459; totals 1720 default / 1718 sanitize (ARM64 1717/1715). Full Windows Debug 1720/1720 before the gate. Linux x64 and ARM64 final runs follow; the earlier ARM64 d930188 run continues independently.
 
-- **2026-12-17T09:15:00-08:00** — **P1/P2 final archive and C:\kr restage (`df47be8`).** `verify-release.ps1 -Keep` at clean `df47be8`: two byte-identical builds, `kr-0.2.0-windows-x64.zip` 162 files, 14,812,612 bytes, SHA-256 `ee529a9bf31667108cbbe003082693e217644d29e9dfd33c6c621871bda113cc`; LF 134; canonical `bin/` unchanged (195 files; Release now `df47be8`); VMs/debuggers/guest exit 42/SDK consumer pass. `build/releases` replaced; `C:\kr` restaged at `df47be8` (backup `C:\kr-backup-20261217-0902`): matrix 18/18 + games on all targets, KDBG 57/317/0, SDK/DAP pass, `check-tree-lf` 301/301. An earlier 8978302 verify attempt was aborted correctly when `df47be8` landed mid-run (only `sema.h` differed; nothing published). Arena: Linux x64 at `df47be8` all four rows + verify-release PASS; prior ARM64 at `d930188` all four rows PASS; P1/P2 ARM64 at `df47be8` runs independently and is recorded when complete. P1/P2 residuals G-258..G-262, G-241/G-255 partial, G-256 deferred.
+- **2026-12-17T09:15:00-08:00** — **P1/P2 final archive and C:\kr restage (`df47be8`).** `verify-release.ps1 -Keep` at clean `df47be8`: two byte-identical builds, `kr-0.2.0-windows-x64.zip` 162 files, 14,812,612 bytes, SHA-256 `ee529a9bf31667108cbbe003082693e217644d29e9dfd33c6c621871bda113cc`; LF 134; canonical `bin/` unchanged (195 files; Release now `df47be8`); VMs/debuggers/guest exit 42/SDK consumer pass. `build/releases` replaced; `C:\kr` restaged at `df47be8` (backup `C:\kr-backup-20261217-0902`): matrix 18/18 + games on all targets, KDBG 57/317/0, SDK/DAP pass, `check-tree-lf` 301/301. An earlier 8978302 verify attempt was aborted correctly when `df47be8` landed mid-run (only `sema.h` differed; nothing published). Arena: Linux x64 at `df47be8` all four rows + verify-release PASS; prior ARM64 at `d930188` all four rows PASS; P1/P2 ARM64 at `df47be8` all four rows PASS (1717/1717, 1717/1717, 1715/1715, 1717/1717). P1/P2 residuals G-258..G-262, G-241/G-255 partial, G-256 deferred.
