@@ -1524,7 +1524,7 @@ int main(void) { return 0; }
     // Unsuffixed decimal literals are signed-only: a value above INT64_MAX has
     // no type, even when an unsigned long long could hold it. Values above
     // UINT64_MAX overflow the parse on every target.
-    for (const std::string source : {
+    for (const std::string& source : {
              std::string("_Static_assert(9223372036854775808 > 0, \"2^63\"); int main(void) { return 0; }\n"),
              std::string("_Static_assert(18446744073709551615 > 0, \"u64 max\"); int main(void) { return 0; }\n"),
              std::string("_Static_assert(18446744073709551616 > 0, \"2^64\"); int main(void) { return 0; }\n"),
@@ -1535,7 +1535,7 @@ int main(void) { return 0; }
     }
 
     // Suffixed literals must fit the type the suffix names (ADR 0034).
-    for (const std::string source : {
+    for (const std::string& source : {
              std::string("_Static_assert(0xFFFFFFFFFFFFFFFFu == 0, \"U\"); int main(void) { return 0; }\n"),
              std::string("_Static_assert(0xFFFFFFFFFFFFFFFFLL == 0, \"LL\"); int main(void) { return 0; }\n"),
              std::string("_Static_assert(0xFFFFFFFFFFFFFFFFUL == 0, \"UL\"); int main(void) { return 0; }\n")}) {
@@ -1546,7 +1546,7 @@ int main(void) { return 0; }
 
     // A profile without a 64-bit type diagnoses values its 32-bit long cannot
     // hold, even when the value would fit unsigned long long on KR32.
-    for (const std::string source : {
+    for (const std::string& source : {
              std::string("_Static_assert(0x100000000 > 0, \"hex > 32 bits\"); int main(void) { return 0; }\n"),
              std::string("_Static_assert(2147483648 > 0, \"decimal > long\"); int main(void) { return 0; }\n"),
              std::string("_Static_assert(4294967295 > 0, \"decimal > ulong\"); int main(void) { return 0; }\n")}) {
@@ -1648,7 +1648,7 @@ int main(void) { return 0; }
 
     // A shift count at or beyond the promoted left width, or negative, is not
     // an integer constant expression at that target's width.
-    for (const std::string source : {
+    for (const std::string& source : {
              std::string("_Static_assert((0xFEDCBA98ul >> 32ul) == 0, \"32-bit count\"); int main(void) { return 0; }\n"),
              std::string("_Static_assert((1u << -1) == 0, \"negative count\"); int main(void) { return 0; }\n")}) {
         CHECK(analyze(source, krc::target::TargetId::Kr32).had_errors);
