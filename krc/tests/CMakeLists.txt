@@ -1086,6 +1086,39 @@ if(TARGET krc)
                     -DEXPECT_EXIT=2
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
 
+        # Batch 2 regressions: KR32 variadic outgoing-area overlap (Invoke)
+        # and KR232 indirect calls returning a double from F0.
+        add_test(NAME krc_run_kr232_containers_example_regression
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/containers_example_regression.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_containers_example_regression
+                    -DEXPECT_EXIT=42
+                    "-DEXPECT_TRANSCRIPT=kr216 ready: 4 values, last=9"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+        add_test(NAME krc_run_kr232_virtual_double_return_regression
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR232_VM}
+                    -DCRT0=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/crt0.s
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_double_return_regression.cpp
+                    -DLIBC=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/libc_full.c
+                    -DEXTRA=${PROJECT_SOURCE_DIR}/targets/kr232/runtime/fileio_full.s
+                    -DINCLUDE=${KRC_STAGE_SYSROOT}/kr232/include
+                    -DFAR_CALLS=ON
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr232_virtual_double_return_regression
+                    -DEXPECT_EXIT=42
+                    "-DEXPECT_TRANSCRIPT=area_x100=625"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr232.cmake)
+
         # The reserved typeinfo word below the vptr must be present and zero: this
         # program reads it and returns it, so 0 is the assertion.
         add_test(NAME krc_kr232_run_typeinfo
@@ -2149,6 +2182,40 @@ add_test(NAME krc_run_catch_copy_terminate_kr232
                     -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/functional_cast.cpp
                     -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_functional_cast_semantics
                     -DEXPECT_EXIT=0
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+
+        # Batch 2 regressions on KR216: the focused strings/printf runtime row
+        # and the two example regressions.
+        add_test(NAME krc_run_kr216_runtime_strings_printf
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/kr216_runtime_strings_printf.c
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_runtime_strings_printf
+                    -DEXPECT_EXIT=0
+                    "-DEXPECT_TRANSCRIPT=copy=hello cat=abcde n=xyz n2=wx;fmt=07|xy    |    9|   9|z     |abc"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_containers_example_regression
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/containers_example_regression.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_containers_example_regression
+                    -DEXPECT_EXIT=42
+                    -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
+        add_test(NAME krc_run_kr216_virtual_double_return_regression
+            COMMAND ${CMAKE_COMMAND}
+                    -DKRC=$<TARGET_FILE:krc>
+                    -DKRLD=$<TARGET_FILE:krld>
+                    -DVM=${KRC_KR216_VM}
+                    -DRUNTIME=${PROJECT_SOURCE_DIR}/targets/kr216/runtime
+                    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_double_return_regression.cpp
+                    -DWORK=${KRC_TEST_OUTPUT_DIR}/krc_run_kr216_virtual_double_return_regression
+                    -DEXPECT_EXIT=42
                     -P ${PROJECT_SOURCE_DIR}/cmake/BuildAndRunKr216.cmake)
 
         # One-byte i1 storage: compile-time bool aggregates in a data image.
@@ -3937,6 +4004,26 @@ add_test(NAME krc_link_catch_copy_terminate
                 -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/bool_data_image_linked.kr32
                 -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
 
+    # Batch 2 regression controls on KR32.
+    add_test(NAME krc_link_containers_example_regression
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/containers_example_regression.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/containers_example_regression_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+    add_test(NAME krc_link_virtual_double_return_regression
+        COMMAND ${CMAKE_COMMAND}
+                -DKRC=$<TARGET_FILE:krc>
+                -DKRLD=$<TARGET_FILE:krld>
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/fixtures/c/virtual_double_return_regression.cpp
+                -DLIBC=${KRC_STAGE_RUNTIME}/libkrcrt.kro
+                -DRUNTIME=${KRC_STAGE_RUNTIME}/crt0.s
+                -DOUTPUT=${KRC_TEST_OUTPUT_DIR}/virtual_double_return_regression_linked.kr32
+                -P ${PROJECT_SOURCE_DIR}/cmake/LinkRuntime.cmake)
+
     add_test(NAME krc_link_unary_subword_semantics
         COMMAND ${CMAKE_COMMAND}
                 -DKRC=$<TARGET_FILE:krc>
@@ -4164,6 +4251,25 @@ add_test(NAME krc_link_catch_copy_terminate
                     -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
         set_tests_properties(krc_run_bool_data_image PROPERTIES
             DEPENDS krc_link_bool_data_image)
+
+        add_test(NAME krc_run_containers_example_regression
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/containers_example_regression_linked.kr32
+                    -DEXPECT_EXIT=42
+                    "-DEXPECT_OUTPUT=kr216 ready: 4 values, last=9"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_containers_example_regression PROPERTIES
+            DEPENDS krc_link_containers_example_regression)
+        add_test(NAME krc_run_virtual_double_return_regression
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=${KRC_KR32_VM}
+                    -DIMAGE=${KRC_TEST_OUTPUT_DIR}/virtual_double_return_regression_linked.kr32
+                    -DEXPECT_EXIT=42
+                    "-DEXPECT_OUTPUT=area_x100=625"
+                    -P ${PROJECT_SOURCE_DIR}/cmake/RunKr32Image.cmake)
+        set_tests_properties(krc_run_virtual_double_return_regression PROPERTIES
+            DEPENDS krc_link_virtual_double_return_regression)
 
         add_test(NAME krc_run_unary_subword_semantics
             COMMAND ${CMAKE_COMMAND}

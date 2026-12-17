@@ -146,6 +146,8 @@ the host filesystem behind the family SYS surface and behave like kr32.
 | G-231 | `argument_type()` lacks unary over binary/conditional operands and direct non-unary member arguments (unary over literal/identifier/cast/enum/sizeof/subscript/member/pointer/bitfield is covered). | Batch 1 task-177 residual notes; unit cases in `test_sema.cpp`. | open | Extend `argument_type()` for those expression shapes; compiler workstream. |
 | G-232 | Huge unsuffixed literal parsing above `INT64_MAX` without a suffix (e.g. `0xFFFFFFFFFFFFFFFF`) is unchanged from the pre-existing behavior. | Batch 1 task-177 residual notes. | open | Decide the ULL/overflow diagnostic and apply it in literal typing; compiler workstream. |
 | G-233 | KR232 `kernel.s` was not updated when R8 became callee-saved (`848fb1d`): the handler clobbered R8–R10; the C stubs saved them, but a raw user `SYSCALL` lost R8 (direct probe exited 1 instead of 42). | `vm/kr232/targets/kr232/kernel/kernel.s` saves/restores R8–R10 around every handled SYSCALL via `syscall_return`; direct-SYSCALL fixture `vm/kr232/tests/fixtures/user-syscall-regs.s`, row `kr232_kernel_syscall_regs`; `abi-kr232.md` and `KR232ProgrammersReference.md` §7.6 updated. | **fixed 2026-12-16** | R12 remains hardware-trap-frame protected; FP/SP/F0–F3 are untouched by the sample handler; C stubs keep their own R8–R10 saves as boundary defense. |
+| G-234 | Startrek's full transcript is not visible in the default 30-row display page on KR216/KR232 after the game runs; the short script passes, and a grid shim (`display_set_grid(96,80,1)`) makes the full transcript visible and the shared regex pass. | Batch 2 task-179 notes in `krc/implementation.md`; `C:\kr\examples\pending\startrek.cpp`; trial `kr216-startrek.out`/`kr232-startrek.out`. | open | Decide whether to raise the default display rows, add scrollback, or promote startrek with a short scripted transcript; display/examples policy. |
+| G-235 | KR216 printf still leaves `%f`, `%o`, `%X` and `%p` unsupported after Batch 2's flags/width/precision/`*` work. | Batch 2 task-179 notes; `krc/targets/kr216/runtime/libc.c`; focused fixture `krc/tests/fixtures/c/kr216_runtime_strings_printf.c`. | open | Add float/octal/hex/pointer conversions with 16-bit guards, or record the deliberate subset; runtime workstream. |
 
 
 ---
@@ -209,8 +211,9 @@ Still open or explicitly not closed:
 - **G-228 through G-232** are the Batch 1 residual findings recorded above; none
   blocks the Batch 1 Windows gate.
 
-Evidence of closure: Batch 1 passed the clean Windows gate at `9000d54`
-(1490/1490 Debug and Release, canonical Windows refreshed); the last ARM64
-evidence is 1472 default / 1470 sanitize rows at `93ecebf`, with Bitscratch's
-Clang 14 sanitize build at `fae2874`; Linux x64 host builds remain deferred. `cli-contract.md` §4/§9 records the current surface and the intended
+Evidence of closure: Batch 2 is verified on Windows (Windows Debug 1500/1500;
+clean gate recorded in `krc/implementation.md`); the last ARM64 evidence is 1472
+default / 1470 sanitize rows at `93ecebf`, with Bitscratch's Clang 14 sanitize
+build at `fae2874`; Linux x64 host builds remain deferred and ARM64 is unavailable
+while we are away from the machines. `cli-contract.md` §4/§9 records the current surface and the intended
 machine differences.
