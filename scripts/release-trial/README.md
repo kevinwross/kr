@@ -79,6 +79,7 @@ clean-tip archive (`archive-clean/`), the final-restage logs
 (`verify-eol-lf.log`, `verify-eol-crlf.log`, `archive-eol-lf/`,
 `archive-eol-crlf/`), the G-248 rehearsal (`stage-g248-rehearsal.log`, `*-g248.*`,
 `g248-check/`), and the logs named per rehearsal. `RESTAGE.md` records the
-restages at `b35f3e0`, `a620387` and `d930188` (the final normalized archive,
-`b76ea907…`, G-248 closed), the verifier/EOL hardening runs, and the G-248
-staged-tree normalization.
+restages at `b35f3e0`, `a620387`, `d930188` and `df47be8` (the final P1/P2
+normalized archive, `ee529a9b…`; G-248 closed), the verifier/EOL hardening runs,
+the G-248 staged-tree normalization, and the aborted `8978302` mid-run attempt
+(`task215-8978302-aborted/`).

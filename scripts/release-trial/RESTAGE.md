@@ -1,16 +1,18 @@
 # Trial restage runbook (`C:\kr`)
 
 Tooling lives in `scripts/release-trial/`; evidence and rehearsal trees live in
-`build/release-trial/` (ignored build output). Status 2026-12-17: **restaged at
-`d930188` from the normalized LF archive** (clean final tip; Windows gate at
-`caa9fd5`, 1685/1685; `e72afef`, `2cf909f` and `d930188` are docs/scripts/CMake-
-docs-only after it; Linux x64 and ARM64 final gates rerun at `d930188`).
-`C:\kr` carries tools reporting `d930188`, and its staged text is canonical LF
-(G-248 closed). Backups: previous `a620387` tree at
-`C:\kr-backup-20261217-0635`; `b35f3e0` at `C:\kr-backup-20261217-0105`;
-`41bf64f` at `C:\kr-backup-20261216-2342`. The runbook below is both the
-procedure and the record; the `b35f3e0`, `a620387` and `d930188` runs are
-recorded near the end.
+`build/release-trial/` (ignored build output). Status 2026-12-17 (P1/P2 final):
+**restaged at `df47be8` from the normalized LF archive** (clean final tip; P1/P2
+Windows gate at `b149b12`, 1720/1720; `8978302` is the docs-only gate record;
+`df47be8` is the Linux-only `-Werror` fix that default-initializes two new
+`Symbol` member-pointer fields; Linux x64 reran at `df47be8`, BitWhiz
+independent). `C:\kr` carries tools reporting `df47be8`, and its staged text is
+canonical LF (G-248 closed). Backups: previous `d930188` tree at
+`C:\kr-backup-20261217-0902`; `a620387` at `C:\kr-backup-20261217-0635`;
+`b35f3e0` at `C:\kr-backup-20261217-0105`; `41bf64f` at
+`C:\kr-backup-20261216-2342`. The runbook below is both the procedure and the
+record; the `b35f3e0`, `a620387`, `d930188` and `df47be8` runs are recorded near
+the end.
 
 ## What the restage includes
 
@@ -316,6 +318,58 @@ probes; `C:\kr` is fully canonical LF outside binaries and generated
   separate work (no trial `.sh` staging; `linux-x64` publishes no archive in
   `build/releases`); ARM64 is independent on BitWhiz; the archive hash remains
   revision/build-root dependent (13 files).
+
+## Final restage at `df47be8` (P1/P2 payload, 2026-12-17)
+
+- **Verify from the clean main checkout at `df47be8`**:
+  `scripts/verify-release.ps1 -Keep` → PASS (`verify-release-df47be8.log`).
+  Install folded 58 source text files (main CRLF state), pack folded 9; two
+  builds byte-identical: `kr-0.2.0-windows-x64.zip`, 162 files, 14,812,612
+  bytes, SHA-256
+  `ee529a9bf31667108cbbe003082693e217644d29e9dfd33c6c621871bda113cc`;
+  `installed text assets are LF (134 file(s) checked)`;
+  `verify-release: canonical bin/ unchanged (195 file(s))`; main `bin/` snapshot
+  identical before/after (`task215-canonical-before/after.txt`),
+  `refresh-canonical-bins.ps1 -Check -Configuration Release
+  -AllowStaleRevision` PASS (revision `df47be8`; the Windows gate refreshed the
+  canonical collection to the final tip). VMs/debuggers/guest exit 42/SDK
+  flat+sdk pass. HEAD stayed `df47be8` throughout the run.
+- **Publish**: `build/releases/` replaced with the normalized archive and
+  matching `SHA256SUMS` (`ee529a9b…`); copy at
+  `build/release-trial/archive-df47be8/`. Older normalized archives kept at
+  `archive-d930188/` (`b76ea907…`) and `archive-a620387/` (`2e3cab5f…`).
+  Windows-only: no Linux archive is published here.
+- **Backup + stage**: old `C:\kr` (`d930188`, 520 files) →
+  `C:\kr-backup-20261217-0902`; staged from
+  `build/release-verify/unpack/kr-0.2.0-windows-x64` at `df47be8` via
+  `stage.ps1 -Force` (`stage-df47be8.log`). `C:\kr\bin\krc.exe` reports
+  `df47be8`; 520 files (164 generated under `examples/build/`; 356 shipped); 18
+  flat portable, 5 pending (4 + README), `kr32/` 5, `kr232/` 9, no `kr216/`;
+  12 docs; 4 fonts; 18 KR32OS images + KR232 kernel. `stage: normalized 47 text
+  file(s) to canonical LF (301 text files checked; generated examples/build
+  excluded)`; `check-tree-lf: 301 text file(s) are canonical LF` after the
+  probes (G-248 remains closed). Binaries untouched (`kernel.sym`, `.kro`,
+  `krc.exe`).
+- **Probes against `C:\kr`**: matrix 18/18 expected + all games on all 3
+  (`examples-matrix-df47be8.md`); KDBG 57 images / 317 sources / 0 missing / 0
+  outside / 1 no-KDBG (`kdbg-audit-df47be8.md`); SDK PASS with
+  `KRC_SYSROOT=C:/kr/share/krc/sysroot` and
+  `KRC_FONTS=C:/kr/share/krcm/presenter/fonts` (`sdk-probe-df47be8.log`); DAP 23
+  checks (`dap-probe-df47be8.log`). KR216 `types.c`/`floats.c` print
+  `6.25`/`10.5625` and `-20.142857`; startrek's short transcript is present.
+- **Aborted `8978302` attempt**: the first P1/P2 run started on `8978302` and
+  failed its archive comparison because `df47be8` landed mid-run: 162 entries
+  each, 161 identical, only `include/krc/frontend/sema.h` differed (`8978302`
+  41,495 B vs `df47be8` 41,510 B, the two default member initializers); the
+  change is header-only so binaries and stamps matched. That was a mid-run
+  source change, not a determinism regression; nothing was published, and the
+  run was redone at clean `df47be8`. Evidence:
+  `build/release-trial/task215-8978302-aborted/` and
+  `task215-8978302-midrun-diff.md`.
+- Residuals: Linux x64 final gates at `df47be8` are running (BitWhiz
+  independent); canonical Release is `df47be8` (matches the tip); the archive
+  hash remains revision/build-root dependent (13 files); G-248 remains closed;
+  the Linux `.sh` mirror is task-201's separate work.
 
 ## Rollback
 
