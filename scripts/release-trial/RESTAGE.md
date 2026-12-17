@@ -1,12 +1,13 @@
 # Trial restage runbook (`C:\kr`)
 
 Tooling lives in `scripts/release-trial/`; evidence and rehearsal trees live in
-`build/release-trial/` (ignored build output). Status 2026-12-16: **prepared and
-rehearsed, not restaged.** `C:\kr` still carries the 2026-12-15 trial (its
-`krc.exe` reports `41bf64f`) and the READMEs that mark the six candidates "ready
-to promote". The plan is approved; the restage is held until the lead confirms
-that the Phase 1/2 fixes are integrated and the Windows gate is green at the
-final tip.
+`build/release-trial/` (ignored build output). Status 2026-12-16: **restaged at
+`b35f3e0`** (clean tip with Phase 1 Batch 3, G-235/KR216 runtime, the startrek
+short promotion and the release/hygiene work; Windows gate at `69f697b`,
+1552/1552 Debug+Release). `C:\kr` carries tools reporting `b35f3e0`; the
+previous tree (tools `41bf64f`) is backed up at `C:\kr-backup-20261216-2342`.
+The runbook below is both the procedure and the record of that run; a future
+restage repeats the same sequence after the next gate.
 
 ## What the restage includes
 
@@ -112,6 +113,44 @@ still exit 0.
   `426cce7` plus the packaging changes in a clean worktree (two byte-identical
   archives, unpacked run, SDK consumer in both layouts, PASS); the archive is
   kept in `build/release-trial/archive-clean/`.
+
+## Final restage record (`b35f3e0`, 2026-12-16)
+
+- **Archive/verify**: PASS. Two Release builds produced byte-identical
+  `kr-0.2.0-windows-x64.zip` (162 files, SHA-256
+  `acdf01ac9b4b66268ace34b94b62f3d1fa089b770ea0d14e9bb9be236403d7a1`), matching
+  `SHA256SUMS`; unpacked archive ran the 3 VMs + debuggers, guest exit 42, SDK
+  consumer in flat and `sdk/` layouts. Log:
+  `build/release-trial/verify-release-final.log`. The verified archive and
+  `SHA256SUMS` are published to `build/releases/`.
+- **Payload**: `build/release-verify/unpack/kr-0.2.0-windows-x64`; backup
+  `C:\kr-backup-20261216-2342` (597 files); stager log
+  `build/release-trial/stage-trial.log`.
+- **Restaged tree**: `b35f3e0` tools; 12 install-normalized docs; 18 flat
+  portable examples, 4 pending, `kr32/` 5 files, `kr232/` 9 files, no `kr216/`;
+  KR32OS 18 images + KR232 kernel; rebuilt runtime prebuilt objects; fonts;
+  `sdk/`. 520 files total, 164 of them generated `examples/build/` output.
+- **Matrix** (no `-Allow`): all 18 expected statuses, all 3 games match on all 3
+  targets; KR216 `types.c` `6.25`/`10.5625`, `floats.c` `-20.142857`, startrek
+  short transcript lines present —
+  `build/release-trial/examples-matrix-trial.md`.
+- **KDBG audit**: 57 images, 303 sources, 0 missing, 0 outside, 1 no-KDBG
+  (`bios.kr32`), 0 failed — `build/release-trial/kdbg-audit-trial.md`.
+- **SDK probe**: `KRC_SYSROOT=C:/kr/share/krc/sysroot`,
+  `KRC_PRESENTER_FONTS_DIR=C:/kr/share/krcm/presenter/fonts`, PASS —
+  `build/release-trial/sdk-probe-trial.log`.
+- **DAP probe**: 23 checks, PASS — `build/release-trial/dap-probe-trial.log`.
+- **Canonical collection**: the verifier's `-BuildDir` builds (default
+  `KR_BIN_COLLECT=ON`) copied `krc.exe`/`krld.exe` into `bin/`; the Release
+  collection was restored from the gate build tree (`build/windows-msvc-release`,
+  revision `69f697b`) with `refresh-canonical-bins.ps1 -Configuration Release
+  -SkipBuild -BuildDir build\windows-msvc-release -Revision
+  69f697b3cc6dd1b4fcfe50dc21b6a02f791a64a9`; all five executable hashes match
+  `build/release-trial/canonical-release-before-verify.txt`, and
+  `-Check -Configuration Release -AllowStaleRevision` passes. Follow-up:
+  configure `-BuildDir` builds with `-DKR_BIN_COLLECT=OFF` (or refresh after the
+  verifier) so verification never edits `bin/`. Details and residuals:
+  `build/release-trial/trial-report.md`.
 
 ## Rollback
 

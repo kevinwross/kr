@@ -50,4 +50,6 @@ can be the unpacked archive from `verify-release.ps1 -Keep`; see `RESTAGE.md`.
 
 `build/release-trial/trial-report.md` is the trial report; the directory also
 holds the rehearsal trees (`candidate/`, `promo-test/`, `tooling-check/`), the
-clean-tip archive (`archive-clean/`), and the logs named per rehearsal.
+clean-tip archive (`archive-clean/`), the final-restage logs
+(`verify-release-final.log`, `stage-trial.log`, `*-trial.*`), and the logs named
+per rehearsal. `RESTAGE.md` records the final restage at `b35f3e0`.
