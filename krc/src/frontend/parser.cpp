@@ -3258,7 +3258,6 @@ void Parser::register_typedefs(const AstNode& specifiers, const AstNode& declara
         }
         bool base_scalar = specifiers_are_scalar_type(specs);
         bool base_enum = false;
-        bool base_record = false;
         bool base_void = false;
         bool base_alias_cast = false;
         bool base_invalid = false;
@@ -3266,7 +3265,6 @@ void Parser::register_typedefs(const AstNode& specifiers, const AstNode& declara
             if (label == "enum") {
                 base_enum = true;
             } else if (label == "struct" || label == "union" || label == "class") {
-                base_record = true;
             } else if (label == "void") {
                 base_void = true;
             } else if (scalar_typedef_names_.contains(label)) {
@@ -3280,10 +3278,8 @@ void Parser::register_typedefs(const AstNode& specifiers, const AstNode& declara
                 base_scalar = false;
                 base_enum = false;
                 base_void = false;
-                base_record = false;
                 base_alias_cast = false;
             } else if (class_names_.contains(label)) {
-                base_record = true;
             }
         }
         for (const auto& child : specs.children) {
@@ -3294,7 +3290,6 @@ void Parser::register_typedefs(const AstNode& specifiers, const AstNode& declara
                 base_enum = true;
             } else if (child->kind == AstKind::StructSpecifier ||
                        child->kind == AstKind::UnionSpecifier) {
-                base_record = true;
             }
         }
         AstKind top = AstKind::Declarator;
