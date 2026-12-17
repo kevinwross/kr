@@ -53,6 +53,17 @@ struct Type {
     // a prototype and pushes only the arguments past the fixed ones.
     bool unprototyped = false;
     bool packed = false;
+    // Explicit record layout, used when Sema's packed layout for a legacy
+    // bit-field record cannot be expressed by sequential natural fields (the
+    // fields stay in member order and pointers remain visible). Each field
+    // lives at its byte offset and the whole record has this size and
+    // alignment; empty/zero means the natural sequential layout.
+    std::vector<std::uint32_t> field_offsets;
+    std::uint32_t explicit_size = 0;
+    std::uint32_t explicit_alignment = 0;
+    [[nodiscard]] bool has_explicit_layout() const {
+        return kind == TypeKind::Struct && !field_offsets.empty();
+    }
     std::string name;
     // The base class's IR type name for a derived record, empty otherwise.
     // Debug metadata only: the base's fields are already flattened into `fields`
@@ -84,6 +95,14 @@ public:
                                        std::vector<std::string> field_names = {},
                                        bool packed = false, std::string base = {},
                                        TypePtr base_type = nullptr);
+    // Installs a Sema-exact explicit field layout on a completed struct. The
+    // offset vector must name every field; size and alignment are the record's
+    // complete object layout. Pointers stay ordinary fields so the verifier,
+    // relocations and pointer propagation still see them.
+    [[nodiscard]] bool set_explicit_layout(TypePtr type,
+                                           std::vector<std::uint32_t> field_offsets,
+                                           std::uint32_t size,
+                                           std::uint32_t alignment);
     [[nodiscard]] TypePtr union_type(std::string name, std::vector<TypePtr> fields,
                                      std::vector<std::string> field_names = {});
     [[nodiscard]] TypePtr function_type(TypePtr return_type, std::vector<TypePtr> parameters,

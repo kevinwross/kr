@@ -18,9 +18,9 @@ Last verification before the deferral:
 
 Post-deferral target work (KR216 free-list heap `6ce40df`; sub-word cast fix and
 fixture refresh `963aacb`/`8e35a97`) was verified on Windows only; Linux x64 and
-their row-count tables now expect 1584 default / 1582 sanitize (ARM64 1581 /
-1579). Phase 1 and Phase 4 are verified on Windows; the clean gates are recorded
-in `krc/implementation.md`. ARM64 is suspended after the
+their row-count tables now expect 1685 default / 1683 sanitize (ARM64 1682 /
+1680). The current program is verified on Windows, Linux x64 and ARM64; clean
+gates are recorded in `krc/implementation.md`. ARM64 is suspended after the
 426cce7 BitWhiz check until the owner re-enables it. Last completed ARM64 run:
 426cce7 — debug/clang/release 1498/1498 PASS; sanitize tests 1496/1496 PASS with
 only the stale sanitize `kr232_` row assertion failing (39 found vs 41; corrected

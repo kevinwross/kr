@@ -13,28 +13,57 @@
  *                          (__heap_end on every target)
  *
  * Bounds come from the linker, not from a fixed address: the heap is the region
- * between the end of the loaded image and the stack limit. On KR32 and KR232
- * the linker's __heap_start is 8- and 4-byte aligned respectively, so the bump
- * cursor is aligned up to KRC_HEAP_ALIGNMENT once before the first block; at
- * most four bytes at the start of the KR232 region are padding.
+ * between the end of the loaded image and the stack reservation. On KR32 and
+ * KR232 the linker's __heap_start is 8- and 4-byte aligned respectively, so the
+ * bump cursor is aligned up to KRC_HEAP_ALIGNMENT once before the first block;
+ * at most four bytes at the start of the KR232 region are padding.
  *
  * Block layout is deliberately small and uniform: every block, allocated or
  * free, starts with `struct heap_header { size, next }` -- four bytes on KR216
  * and eight on KR32/KR232. `size` is the payload length in bytes (rounded up to
- * the alignment), and `next` links free blocks only. The free list is a single
- * linked list kept in address order; there is no previous pointer, footer or
- * boundary tag. A free block's physical successor is therefore at
- * `(header + 1) + header->size`, and its physical predecessor is found by
- * scanning the free list. `free` is O(n) in the number of free blocks.
+ * the alignment). Bit 0 of `size` is the free flag; sizes are always aligned, so
+ * the bit is otherwise zero. The `next` word has two meanings:
  *
- * Allocation is first-fit: a free block that is large enough is split when the
- * remainder can hold another header plus one aligned payload, and the remainder
- * becomes a free block at the split address; otherwise the whole block is used.
- * When no free block fits, a new block is carved from the bump cursor. `free`
- * inserts in address order, coalesces with a physically adjacent free
- * predecessor and successor, and returns a merged block that reaches the bump
- * cursor to the top of the heap. Blocks are not compacted, so external
- * fragmentation can still refuse an allocation that would fit after a move.
+ *   allocated  the block's physical predecessor, when that predecessor is free
+ *              at the block's last update; 0 when the predecessor is allocated
+ *              or the block is the first one.
+ *   free       the next block on the free list.
+ *
+ * A free block's first payload word holds the free list's previous pointer. The
+ * smallest free payload is one alignment unit (2 bytes on KR216, 8 on KR32 and
+ * KR232), which holds that pointer on every target. The free list is therefore
+ * a doubly linked, unordered list. Adjacent free blocks never exist: every
+ * free operation coalesces with both physical neighbours before it returns.
+ *
+ * `free` is O(1). It reads the predecessor from the block's `next` word,
+ * inspects the physical successor at `header + header_size + size` (a free flag
+ * at a known aligned address), unlinks any free successor through its list
+ * links, and either merges into the free predecessor (which stays at its list
+ * position) or pushes the merged block at the list head. The physical successor
+ * is updated in the same step so an allocated block always names a free
+ * predecessor exactly. Any merged block that reaches the bump cursor is
+ * returned to the top region (`heap_next` moves down) rather than left on the
+ * list; the top region has no header and is not on the list.
+ *
+ * `malloc` keeps the observable first-fit rule: it takes the lowest-address free
+ * block large enough for the request, so a sequence allocates from the same
+ * addresses as an address-ordered first-fit list. The unordered list makes that
+ * a full scan of the free blocks (O(n) in free blocks, the same worst case as
+ * first-fit), while the split rule is unchanged: a remainder is only split off
+ * when it can hold another header plus one aligned payload, and a whole block
+ * keeps its recorded size when the remainder is too small to split. Fresh
+ * blocks are carved from the bump cursor; requests and fresh blocks are aligned
+ * to KRC_HEAP_ALIGNMENT (a zero-byte request still occupies one alignment unit,
+ * so every block has a payload word and never overlaps its neighbour's header).
+ *
+ * The heap is not compacted: moving a live block would invalidate every pointer
+ * the program holds to it, and the runtime cannot rewrite arbitrary pointers in
+ * registers, stack frames or memory. The safe alternatives are implemented:
+ * coalescing runs on every free, the top region is reclaimed, and `realloc`
+ * grows or shrinks a block in place when the adjacent free space (or the top)
+ * allows it, avoiding a copy and a fragmentation hole. External fragmentation
+ * can still refuse a request that would fit after moving live blocks; that is
+ * the documented product limit.
  */
 #ifndef KRC_HEAP_INC
 #define KRC_HEAP_INC
@@ -55,6 +84,8 @@
 #endif
 
 #define KRC_HEAP_MAX_SIZE ((KRC_HEAP_SIZE_TYPE)~(KRC_HEAP_SIZE_TYPE)0)
+#define KRC_HEAP_FREE_BIT ((KRC_HEAP_SIZE_TYPE)1u)
+#define KRC_HEAP_SIZE_MASK ((KRC_HEAP_SIZE_TYPE)~(KRC_HEAP_SIZE_TYPE)KRC_HEAP_FREE_BIT)
 
 extern char KRC_HEAP_START_SYMBOL[];
 extern char KRC_HEAP_END_SYMBOL[];
@@ -67,42 +98,122 @@ struct heap_header {
 static unsigned char *heap_next;
 static struct heap_header *free_head;
 
+/* Payload length without the free flag. */
+static KRC_HEAP_SIZE_TYPE heap_block_size(const struct heap_header *header) {
+    return header->size & KRC_HEAP_SIZE_MASK;
+}
+
+static int heap_block_is_free(const struct heap_header *header) {
+    return (header->size & KRC_HEAP_FREE_BIT) != 0u;
+}
+
+/* The free-list previous pointer lives in the first payload word. Every free
+   payload is at least one alignment unit, which is one pointer on every target. */
+static struct heap_header **heap_free_previous(struct heap_header *header) {
+    return (struct heap_header **)(header + 1);
+}
+
+static void heap_list_unlink(struct heap_header *header) {
+    struct heap_header *previous = *heap_free_previous(header);
+    struct heap_header *next = header->next;
+    if (previous != 0) {
+        previous->next = next;
+    } else {
+        free_head = next;
+    }
+    if (next != 0) {
+        *heap_free_previous(next) = previous;
+    }
+}
+
+static void heap_list_push(struct heap_header *header) {
+    *heap_free_previous(header) = 0;
+    header->next = free_head;
+    if (free_head != 0) {
+        *heap_free_previous(free_head) = header;
+    }
+    free_head = header;
+}
+
+/* Size and link writes go through calls with the value in a fixed frame slot.
+   Some backends lower a store of a spilled temporary through a computed address
+   into the wrong register pair; a call boundary keeps the record a plain
+   word store on every target. */
+static void heap_set_size(struct heap_header *header, KRC_HEAP_SIZE_TYPE size) {
+    header->size = size;
+}
+
+static void heap_mark_free(struct heap_header *header, KRC_HEAP_SIZE_TYPE size) {
+    header->size = size | KRC_HEAP_FREE_BIT;
+}
+
+/* Record `value` as the allocated block at `address`'s free physical
+   predecessor. Kept as a call with a pointer-to-integer boundary so the record
+   is a plain word store on every backend. */
+static void heap_set_predecessor(KRC_HEAP_SIZE_TYPE address,
+                                 struct heap_header *value) {
+    struct heap_header *successor = (struct heap_header *)address;
+    successor->next = value;
+}
+
 void *malloc(KRC_HEAP_SIZE_TYPE size) {
     if (size > KRC_HEAP_MAX_SIZE - (KRC_HEAP_ALIGNMENT - 1u)) {
         return 0;
     }
-    const KRC_HEAP_SIZE_TYPE request =
+    KRC_HEAP_SIZE_TYPE request =
         (size + (KRC_HEAP_ALIGNMENT - 1u)) & ~(KRC_HEAP_ALIGNMENT - 1u);
+    if (request < (KRC_HEAP_SIZE_TYPE)KRC_HEAP_ALIGNMENT) {
+        request = (KRC_HEAP_SIZE_TYPE)KRC_HEAP_ALIGNMENT;
+    }
 
-    struct heap_header *previous = 0;
-    struct heap_header *header = free_head;
-    while (header != 0) {
-        if (header->size >= request) {
-            const KRC_HEAP_SIZE_TYPE remainder = header->size - request;
-            if (remainder >= (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header) +
-                                 KRC_HEAP_ALIGNMENT) {
-                struct heap_header *split = (struct heap_header *)(
-                    (unsigned char *)(header + 1) + request);
-                split->size =
-                    remainder - (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header);
-                split->next = header->next;
-                if (previous != 0) {
-                    previous->next = split;
-                } else {
-                    free_head = split;
-                }
-                header->size = request;
-            } else {
-                if (previous != 0) {
-                    previous->next = header->next;
-                } else {
-                    free_head = header->next;
-                }
+    /* Lowest-address first fit over the unordered free list: the same block an
+       address-ordered first-fit list would hand out, and the same split. The
+       scan reads the size word directly because it is the hot path. */
+    struct heap_header *chosen = 0;
+    KRC_HEAP_SIZE_TYPE chosen_address = KRC_HEAP_MAX_SIZE;
+    for (struct heap_header *header = free_head; header != 0;
+         header = header->next) {
+        if ((header->size & KRC_HEAP_SIZE_MASK) >= request) {
+            const KRC_HEAP_SIZE_TYPE address = (KRC_HEAP_SIZE_TYPE)header;
+            if (address < chosen_address) {
+                chosen_address = address;
+                chosen = header;
             }
-            return (void *)(header + 1);
         }
-        previous = header;
-        header = header->next;
+    }
+    if (chosen != 0) {
+        const KRC_HEAP_SIZE_TYPE full = heap_block_size(chosen);
+        const KRC_HEAP_SIZE_TYPE successor_address =
+            (KRC_HEAP_SIZE_TYPE)(chosen + 1) + full;
+        heap_list_unlink(chosen);
+        if (full - request >=
+            (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header) + KRC_HEAP_ALIGNMENT) {
+            struct heap_header *remainder = (struct heap_header *)(
+                (unsigned char *)(chosen + 1) + request);
+            const KRC_HEAP_SIZE_TYPE remainder_size =
+                full - request - (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header);
+            heap_set_size(chosen, request);
+            heap_set_predecessor((KRC_HEAP_SIZE_TYPE)chosen, 0);
+            heap_mark_free(remainder, remainder_size);
+            if (successor_address < (KRC_HEAP_SIZE_TYPE)heap_next) {
+                /* The remainder is now free, so the allocated successor names
+                   it as its free physical predecessor. */
+                heap_list_push(remainder);
+                heap_set_predecessor(successor_address, remainder);
+            } else {
+                /* Defensive: a free block touching the top would already have
+                   been absorbed, so the remainder joins the top instead. */
+                heap_next = (unsigned char *)remainder;
+            }
+            return (void *)(chosen + 1);
+        }
+        /* The remainder is too small to split; the block keeps its full size. */
+        heap_set_size(chosen, full);
+        heap_set_predecessor((KRC_HEAP_SIZE_TYPE)chosen, 0);
+        if (successor_address < (KRC_HEAP_SIZE_TYPE)heap_next) {
+            heap_set_predecessor(successor_address, 0);
+        }
+        return (void *)(chosen + 1);
     }
 
     if (heap_next == 0) {
@@ -124,12 +235,13 @@ void *malloc(KRC_HEAP_SIZE_TYPE size) {
         limit - next - (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header)) {
         return 0;
     }
-    header = (struct heap_header *)heap_next;
-    header->size = request;
-    header->next = 0;
-    heap_next =
-        (unsigned char *)(next + (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header) +
-                          request);
+    struct heap_header *header = (struct heap_header *)heap_next;
+    heap_set_size(header, request);
+    /* The block below the cursor is allocated or absent. */
+    heap_set_predecessor((KRC_HEAP_SIZE_TYPE)header, 0);
+    heap_next = (unsigned char *)(next +
+                                  (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header) +
+                                  request);
     return (void *)(header + 1);
 }
 
@@ -141,57 +253,70 @@ void free(void *pointer) {
     const KRC_HEAP_SIZE_TYPE address = (KRC_HEAP_SIZE_TYPE)header;
     const KRC_HEAP_SIZE_TYPE header_size =
         (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header);
+    const KRC_HEAP_SIZE_TYPE block_size = heap_block_size(header);
+    const KRC_HEAP_SIZE_TYPE next_limit = (KRC_HEAP_SIZE_TYPE)heap_next;
 
-    /* Find the insertion point in the address-ordered free list. `previous` is
-       the last free block below the target; `before` is the block before it,
-       which is needed to unlink `previous` if it merges and reaches the top. */
-    struct heap_header *before = 0;
-    struct heap_header *previous = 0;
-    struct heap_header *current = free_head;
-    while (current != 0 && (KRC_HEAP_SIZE_TYPE)current < address) {
-        before = previous;
-        previous = current;
-        current = current->next;
+    /* The predecessor was recorded when it was last changed; verify it is still
+       free and immediately before this block before coalescing with it. */
+    struct heap_header *previous = header->next;
+    if (previous != 0) {
+        if (!heap_block_is_free(previous) ||
+            (KRC_HEAP_SIZE_TYPE)((unsigned char *)(previous + 1) +
+                                 heap_block_size(previous)) != address) {
+            previous = 0;
+        }
+    }
+    struct heap_header *successor = 0;
+    const KRC_HEAP_SIZE_TYPE successor_address =
+        address + header_size + block_size;
+    if (successor_address < next_limit) {
+        struct heap_header *candidate = (struct heap_header *)successor_address;
+        if (heap_block_is_free(candidate)) {
+            successor = candidate;
+        }
     }
 
     struct heap_header *merged;
-    struct heap_header *link_before;
-    if (previous != 0 &&
-        (KRC_HEAP_SIZE_TYPE)(previous + 1) + previous->size == address) {
-        /* The physical predecessor is free: absorb the block into it. Its
-           `next` already points at `current`, the first free block above. */
+    KRC_HEAP_SIZE_TYPE merged_size;
+    if (previous != 0) {
+        /* A free predecessor already holds a list position; merging into it
+           needs no list insertion. */
         merged = previous;
-        merged->size = merged->size + header_size + header->size;
-        link_before = before;
+        merged_size = heap_block_size(previous) + header_size + block_size;
+        if (successor != 0) {
+            heap_list_unlink(successor);
+            merged_size = merged_size + header_size + heap_block_size(successor);
+        }
     } else {
         merged = header;
-        merged->next = current;
-        link_before = previous;
-    }
-    if (current != 0 &&
-        (KRC_HEAP_SIZE_TYPE)(merged + 1) + merged->size ==
-            (KRC_HEAP_SIZE_TYPE)current) {
-        /* The physical successor is free: absorb it too. */
-        merged->size = merged->size + header_size + current->size;
-        merged->next = current->next;
-    }
-    if (link_before != 0) {
-        link_before->next = merged;
-    } else {
-        free_head = merged;
-    }
-
-    /* A merged block that reaches the bump cursor is returned to the top of the
-       heap instead of staying on the free list; the next fresh allocation
-       reuses the space from its start. */
-    if ((KRC_HEAP_SIZE_TYPE)(merged + 1) + merged->size ==
-        (KRC_HEAP_SIZE_TYPE)heap_next) {
-        if (link_before != 0) {
-            link_before->next = merged->next;
-        } else {
-            free_head = merged->next;
+        merged_size = block_size;
+        if (successor != 0) {
+            heap_list_unlink(successor);
+            merged_size = merged_size + header_size + heap_block_size(successor);
         }
-        heap_next = (unsigned char *)merged;
+    }
+    const KRC_HEAP_SIZE_TYPE merged_end =
+        (KRC_HEAP_SIZE_TYPE)((unsigned char *)(merged + 1) + merged_size);
+
+    if (previous != 0) {
+        if (merged_end == next_limit) {
+            /* The merged block reaches the cursor: return it to the top region
+               instead of leaving it on the list. */
+            heap_list_unlink(merged);
+            heap_next = (unsigned char *)merged;
+        } else {
+            heap_mark_free(merged, merged_size);
+            /* The allocated successor now names the free merged block. */
+            heap_set_predecessor(merged_end, merged);
+        }
+    } else {
+        heap_mark_free(merged, merged_size);
+        if (merged_end == next_limit) {
+            heap_next = (unsigned char *)merged;
+        } else {
+            heap_list_push(merged);
+            heap_set_predecessor(merged_end, merged);
+        }
     }
 }
 
@@ -219,21 +344,139 @@ void *calloc(KRC_HEAP_SIZE_TYPE count, KRC_HEAP_SIZE_TYPE size) {
     return result;
 }
 
-/* The family shape: allocate a replacement, copy the bytes the old block owns
- * (up to the new request), free the old block, and return the replacement. The
- * original stays allocated and intact when the allocation fails. `realloc(p, 0)`
- * therefore allocates a zero-size block, copies nothing, frees `p`, and returns
- * the new non-null pointer. */
+/* `realloc` keeps the family contract: NULL allocates, a failed request leaves
+ * the original intact, `realloc(p, 0)` allocates a non-null zero-size
+ * replacement, copies nothing, frees `p`, and returns the replacement. It also
+ * uses the adjacent free space in place: grow into the top region or an
+ * immediately following free block, and shrink by splitting off a free
+ * remainder when one fits. Those paths avoid a move and a new fragmentation
+ * hole; when neither fits, the block is reallocated and copied as before.
+ * A block's recorded predecessor is preserved across a size change. */
 void *realloc(void *pointer, KRC_HEAP_SIZE_TYPE size) {
     if (pointer == 0) {
         return malloc(size);
     }
+    if (size > KRC_HEAP_MAX_SIZE - (KRC_HEAP_ALIGNMENT - 1u)) {
+        return 0;
+    }
+    KRC_HEAP_SIZE_TYPE request =
+        (size + (KRC_HEAP_ALIGNMENT - 1u)) & ~(KRC_HEAP_ALIGNMENT - 1u);
+    if (request < (KRC_HEAP_SIZE_TYPE)KRC_HEAP_ALIGNMENT) {
+        request = (KRC_HEAP_SIZE_TYPE)KRC_HEAP_ALIGNMENT;
+    }
     struct heap_header *header = (struct heap_header *)pointer - 1;
+    const KRC_HEAP_SIZE_TYPE current = heap_block_size(header);
+    const KRC_HEAP_SIZE_TYPE header_size =
+        (KRC_HEAP_SIZE_TYPE)sizeof(struct heap_header);
+
+    if (size == 0) {
+        /* Family shape: the replacement is a distinct non-null block, so the
+           old block returns to the heap and the caller gets a fresh pointer. */
+        unsigned char *replacement = (unsigned char *)malloc(0);
+        if (replacement == 0) {
+            return 0;
+        }
+        free(pointer);
+        return replacement;
+    }
+
+    if (request <= current) {
+        /* Shrink in place only when the remainder can hold a header and one
+           aligned payload; otherwise the block keeps its recorded size so the
+           physical chain stays contiguous. */
+        const KRC_HEAP_SIZE_TYPE remainder = current - request;
+        if (remainder >= header_size + KRC_HEAP_ALIGNMENT) {
+            struct heap_header *rest = (struct heap_header *)(
+                (unsigned char *)(header + 1) + request);
+            const KRC_HEAP_SIZE_TYPE rest_end =
+                (KRC_HEAP_SIZE_TYPE)((unsigned char *)(header + 1) + current);
+            heap_set_size(header, request);
+            if (rest_end == (KRC_HEAP_SIZE_TYPE)heap_next) {
+                /* The old block was the last one: the remainder joins the top. */
+                heap_mark_free(rest, remainder - header_size);
+                heap_next = (unsigned char *)rest;
+            } else {
+                struct heap_header *after = (struct heap_header *)rest_end;
+                if (heap_block_is_free(after)) {
+                    /* The old block was followed by a free block; the remainder
+                       must coalesce with it so no two free blocks are adjacent. */
+                    const KRC_HEAP_SIZE_TYPE merged_size =
+                        remainder + heap_block_size(after);
+                    const KRC_HEAP_SIZE_TYPE merged_end =
+                        (KRC_HEAP_SIZE_TYPE)((unsigned char *)(after + 1) +
+                                             heap_block_size(after));
+                    heap_list_unlink(after);
+                    heap_mark_free(rest, merged_size);
+                    if (merged_end == (KRC_HEAP_SIZE_TYPE)heap_next) {
+                        heap_next = (unsigned char *)rest;
+                    } else {
+                        heap_set_predecessor(merged_end, rest);
+                        heap_list_push(rest);
+                    }
+                } else {
+                    /* The allocated block after the old block names the
+                       remainder as its free physical predecessor. */
+                    heap_mark_free(rest, remainder - header_size);
+                    heap_set_predecessor(rest_end, rest);
+                    heap_list_push(rest);
+                }
+            }
+        }
+        return pointer;
+    }
+
+    /* Grow: first try the adjacent space after this block. */
+    const KRC_HEAP_SIZE_TYPE end = (KRC_HEAP_SIZE_TYPE)((unsigned char *)(header + 1) +
+                                                        current);
+    if (end == (KRC_HEAP_SIZE_TYPE)heap_next) {
+        const KRC_HEAP_SIZE_TYPE limit = (KRC_HEAP_SIZE_TYPE)KRC_HEAP_END_SYMBOL;
+        const KRC_HEAP_SIZE_TYPE base = (KRC_HEAP_SIZE_TYPE)header;
+        if (base <= limit && limit - base >= header_size &&
+            request <= limit - base - header_size) {
+            heap_set_size(header, request);
+            heap_next = (unsigned char *)(header + 1) + request;
+            return pointer;
+        }
+        /* No room at the top; fall through to the copy path. */
+    } else {
+        struct heap_header *successor = (struct heap_header *)end;
+        if (heap_block_is_free(successor)) {
+            const KRC_HEAP_SIZE_TYPE merged_size =
+                current + header_size + heap_block_size(successor);
+            if (merged_size >= request) {
+                const KRC_HEAP_SIZE_TYPE merged_end =
+                    (KRC_HEAP_SIZE_TYPE)((unsigned char *)(header + 1) +
+                                         merged_size);
+                heap_list_unlink(successor);
+                if (merged_size - request >= header_size + KRC_HEAP_ALIGNMENT) {
+                    struct heap_header *rest = (struct heap_header *)(
+                        (unsigned char *)(header + 1) + request);
+                    heap_set_size(header, request);
+                    heap_mark_free(rest, merged_size - request - header_size);
+                    heap_list_push(rest);
+                    if (merged_end < (KRC_HEAP_SIZE_TYPE)heap_next) {
+                        heap_set_predecessor(merged_end, rest);
+                    } else {
+                        heap_list_unlink(rest);
+                        heap_next = (unsigned char *)rest;
+                    }
+                } else {
+                    heap_set_size(header, merged_size);
+                    if (merged_end < (KRC_HEAP_SIZE_TYPE)heap_next) {
+                        heap_set_predecessor(merged_end, 0);
+                    }
+                }
+                return pointer;
+            }
+            /* The successor is too small; fall through and copy elsewhere. */
+        }
+    }
+
     unsigned char *replacement = (unsigned char *)malloc(size);
     if (replacement == 0) {
         return 0;
     }
-    KRC_HEAP_SIZE_TYPE copy = header->size;
+    KRC_HEAP_SIZE_TYPE copy = current;
     if (copy > size) {
         copy = size;
     }
@@ -248,14 +491,17 @@ void *realloc(void *pointer, KRC_HEAP_SIZE_TYPE size) {
  * 0 on success and -1 for a null pointer.
  *
  * `free_blocks`/`free_bytes`/`smallest_free`/`largest_free`/`average_free`
- * describe the address-ordered free list only: `free_bytes` is the sum of the
- * free payload sizes, the extremes are 0 with no free block, and `average_free`
- * is the integer mean, 0 with no free block. The top region is tracked
- * separately because a block that coalesces into the bump cursor is returned to
- * the top and leaves the free list: `top_bytes` is the byte count from the bump
- * cursor (or the aligned start before the first allocation) to `heap_limit`. It
- * has no header; a future fresh block consumes a header out of it. `total_bytes`
- * is `heap_limit - heap_start`, or 0 if an overfull image put the limit below the
+ * describe the free list only: `free_bytes` is the sum of the free payload
+ * sizes, the extremes are 0 with no free block, and `average_free` is the
+ * integer mean, 0 with no free block. The list is unordered (the allocator
+ * chooses the lowest-address fit by scanning it), so these are the statistics
+ * of the same blocks an address-ordered walk would report; `_heapwalk` does not
+ * promise a list order. The top region is tracked separately because a block
+ * that coalesces into the bump cursor is returned to the top and leaves the
+ * free list: `top_bytes` is the byte count from the bump cursor (or the aligned
+ * start before the first allocation) to `heap_limit`. It has no header; a
+ * future fresh block consumes a header out of it. `total_bytes` is
+ * `heap_limit - heap_start`, or 0 if an overfull image put the limit below the
  * start; on KR232 `heap_start` is only 4-byte aligned, so up to four bytes
  * between `heap_start` and the first block are padding and the empty-heap
  * `top_bytes` can be up to four less than `total_bytes`.
@@ -287,13 +533,14 @@ int _heapwalk(struct heap_info *info) {
     info->largest_free = 0;
     for (struct heap_header *header = free_head; header != 0;
          header = header->next) {
+        const unsigned int block = (unsigned int)heap_block_size(header);
         info->free_blocks++;
-        info->free_bytes += (unsigned int)header->size;
-        if (info->free_blocks == 1 || header->size < info->smallest_free) {
-            info->smallest_free = (unsigned int)header->size;
+        info->free_bytes += block;
+        if (info->free_blocks == 1 || block < info->smallest_free) {
+            info->smallest_free = block;
         }
-        if (header->size > info->largest_free) {
-            info->largest_free = (unsigned int)header->size;
+        if (block > info->largest_free) {
+            info->largest_free = block;
         }
     }
     info->average_free =

@@ -110,4 +110,12 @@ private:
 // transform line by line.
 [[nodiscard]] std::string fold_frame_addresses(std::string_view assembly);
 
+// Reuses one R7 frame base across consecutive far accesses the emitter spells as
+// `MOV R7, SP; LD R6, #imm; ADD R7, R6`, replacing later setups with
+// `ADD R7, #delta`/`SUB R7, #delta` while the delta fits the immediate. The
+// emitter uses that spelling only where the flags are dead, so the inserted
+// arithmetic cannot erase a carry; flag-live multi-word add/sub accesses use
+// `LEA` and are not recognised. Exposed so the unit suite can pin the transform.
+[[nodiscard]] std::string reuse_frame_addresses(std::string_view assembly);
+
 }  // namespace krc::backend

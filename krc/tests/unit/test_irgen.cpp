@@ -4987,6 +4987,16 @@ const krc::ir::GlobalVariable* global_named(const krc::ir::Module& module,
     return nullptr;
 }
 
+krc::ir::TypePtr named_type(const krc::ir::Module& module,
+                                  std::string_view name) {
+    for (const auto& type : module.types().named_types()) {
+        if (type && type->name == name) {
+            return type;
+        }
+    }
+    return nullptr;
+}
+
 std::vector<std::uint8_t> global_image(const krc::ir::GlobalVariable& global) {
     const auto* data =
         dynamic_cast<const krc::ir::ConstantDataArray*>(global.initializer);
@@ -5262,6 +5272,262 @@ TEST_CASE("A bool scalar from a constant conversion folds to its truth value") {
         krc::ir::print_module(*generated.module, out);
         CHECK(out.str().find("define internal void @__krc_init_globals") ==
               std::string::npos);
+    }
+}
+
+TEST_CASE("Integer aggregates are constant images on every target") {
+    // A strided/plain integer aggregate in a data-only translation unit has no
+    // `main`, so its initializer cannot wait for __krc_init_globals. The byte
+    // image carries the target-width integers and the padding the layout needs.
+    const std::string source =
+        "struct Pair { int x; int y; };\n"
+        "struct Nested { struct Pair pair; int arr[2]; };\n"
+        "struct Pair pair = { 11, 22 };\n"
+        "int numbers[3] = { 1, -2, 300 };\n"
+        "struct Nested nested = { { 3, 4 }, { 5, 6 } };\n"
+        "union Bits { int value; unsigned char bytes[4]; };\n"
+        "union Bits bits = { .value = 0x01020304 };\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        const std::size_t int_bytes =
+            target == krc::target::TargetId::Kr216 ? 2 : 4;
+        const auto append_int = [&](std::vector<std::uint8_t>& bytes,
+                                    int value) {
+            const auto bits = static_cast<std::uint32_t>(value);
+            for (std::size_t index = 0; index < int_bytes; ++index) {
+                bytes.push_back(
+                    static_cast<std::uint8_t>((bits >> (8 * index)) & 0xFF));
+            }
+        };
+        const auto expected = [&](std::initializer_list<int> values) {
+            std::vector<std::uint8_t> bytes;
+            for (const auto value : values) {
+                append_int(bytes, value);
+            }
+            return bytes;
+        };
+
+        const auto* pair = global_named(*generated.module, "pair");
+        REQUIRE(pair != nullptr);
+        CHECK(dynamic_cast<const krc::ir::ConstantDataArray*>(
+                  pair->initializer) != nullptr);
+        CHECK(global_image(*pair) == expected({11, 22}));
+
+        const auto* numbers = global_named(*generated.module, "numbers");
+        REQUIRE(numbers != nullptr);
+        CHECK(global_image(*numbers) == expected({1, -2, 300}));
+
+        const auto* nested = global_named(*generated.module, "nested");
+        REQUIRE(nested != nullptr);
+        CHECK(global_image(*nested) == expected({3, 4, 5, 6}));
+
+        const auto* bits = global_named(*generated.module, "bits");
+        REQUIRE(bits != nullptr);
+        // The union is four bytes on every target; KR216's 16-bit int fills
+        // only the first two, leaving the rest zero.
+        std::vector<std::uint8_t> expected_bits(4, 0);
+        for (std::size_t index = 0; index < int_bytes; ++index) {
+            expected_bits[index] = static_cast<std::uint8_t>(
+                (0x01020304u >> (8 * index)) & 0xFF);
+        }
+        CHECK(global_image(*bits) == expected_bits);
+    }
+}
+
+TEST_CASE("C++ integer aggregates are constant images on every target") {
+    const std::string source =
+        "struct Leaf { int value; };\n"
+        "struct Node { Leaf leaf; int values[2]; };\n"
+        "Node node = { { 7 }, { 8, 9 } };\n"
+        "Leaf leaves[2] = { { 10 }, { 11 } };\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        const std::size_t int_bytes =
+            target == krc::target::TargetId::Kr216 ? 2 : 4;
+        const auto expected = [&](std::initializer_list<int> values) {
+            std::vector<std::uint8_t> bytes;
+            for (const auto value : values) {
+                const auto bits = static_cast<std::uint32_t>(value);
+                for (std::size_t index = 0; index < int_bytes; ++index) {
+                    bytes.push_back(static_cast<std::uint8_t>(
+                        (bits >> (8 * index)) & 0xFF));
+                }
+            }
+            return bytes;
+        };
+        const auto* node = global_named(*generated.module, "node");
+        REQUIRE(node != nullptr);
+        CHECK(global_image(*node) == expected({7, 8, 9}));
+        const auto* leaves = global_named(*generated.module, "leaves");
+        REQUIRE(leaves != nullptr);
+        CHECK(global_image(*leaves) == expected({10, 11}));
+    }
+}
+
+TEST_CASE("A pointer hidden by a union keeps an aggregate global on the run-time path") {
+    // The union's IR type is a byte coverage array, so an IR-only pointer walk
+    // misses its pointer member. The frontend-aware check must keep the whole
+    // object out of a data image, which cannot carry a relocation.
+    const std::string source =
+        "static int target = 3;\n"
+        "union U { int *pointer; int value; };\n"
+        "struct Wrap { union U u; int tail; };\n"
+        "struct BitsPtr { unsigned a : 3; int *pointer; };\n"
+        "struct Wrap wrap = { { .value = 5 }, 7 };\n"
+        "struct BitsPtr bits = { 1, &target };\n"
+        "int main(void) { return 0; }\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        const auto* wrap = global_named(*generated.module, "wrap");
+        REQUIRE(wrap != nullptr);
+        CHECK(dynamic_cast<const krc::ir::ConstantDataArray*>(
+                  wrap->initializer) == nullptr);
+        const auto* bits = global_named(*generated.module, "bits");
+        REQUIRE(bits != nullptr);
+        CHECK(dynamic_cast<const krc::ir::ConstantDataArray*>(
+                  bits->initializer) == nullptr);
+    }
+}
+
+TEST_CASE("A static integer aggregate is a data image without a guard") {
+    const std::string source =
+        "struct Pair { int x; int y; };\n"
+        "int sum(void) {\n"
+        "    static struct Pair pair = { 7, 8 };\n"
+        "    static int values[2] = { 9, 10 };\n"
+        "    return pair.x + pair.y + values[0] + values[1];\n"
+        "}\n"
+        "int main(void) { return sum(); }\n";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, false);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        const auto* pair = global_named(*generated.module, "__static_0_pair");
+        REQUIRE(pair != nullptr);
+        CHECK(dynamic_cast<const krc::ir::ConstantDataArray*>(
+                  pair->initializer) != nullptr);
+        const auto* values = global_named(*generated.module, "__static_1_values");
+        REQUIRE(values != nullptr);
+        CHECK(dynamic_cast<const krc::ir::ConstantDataArray*>(
+                  values->initializer) != nullptr);
+        for (const auto& global : generated.module->globals()) {
+            CHECK(global->name.find("__static_guard_") == std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Legacy bit-field records carry explicit Sema layout and visible pointers") {
+    const std::string source = R"SRC(
+struct PtrBits { unsigned a : 3; unsigned b : 5; int *p; int x; };
+struct BaseBits { unsigned a : 3; unsigned b : 5; int x; };
+struct DerivedBits : BaseBits { unsigned c : 4; int y; };
+struct AlignBits { char c; alignas(8) int x; unsigned b : 3; };
+struct DefaultBits { unsigned a : 3 = 5; unsigned b : 5 = 17; int x = 42; };
+struct VBase { virtual int ping() { return 1; } unsigned a : 3; int x; };
+struct VDerived : VBase { unsigned b : 5; int y; int ping() override { return 2; } };
+struct CtorBits {
+    unsigned a : 3;
+    unsigned b : 5;
+    int x;
+    CtorBits(unsigned aa, unsigned bb, int xx) : a(aa), b(bb), x(xx) {}
+    ~CtorBits() {}
+};
+PtrBits *ptr_bits_global;
+DerivedBits *derived_bits_global;
+AlignBits *align_bits_global;
+DefaultBits *default_bits_global;
+VBase *vbase_global;
+VDerived *vderived_global;
+CtorBits *ctor_bits_global;
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                              krc::target::TargetId::Kr216,
+                              krc::target::TargetId::Kr232}) {
+        const auto generated = generate_for(source, target, true);
+        REQUIRE(generated.module);
+        CHECK(generated.verifier_error.empty());
+        const std::size_t int_size =
+            target == krc::target::TargetId::Kr216 ? 2 : 4;
+        const auto require_layout = [&](std::string_view name,
+                                        std::vector<std::uint32_t> offsets,
+                                        std::uint32_t size,
+                                        std::uint32_t alignment) {
+            const auto type = named_type(*generated.module, name);
+            REQUIRE_MESSAGE(type != nullptr, name);
+            REQUIRE_MESSAGE(type->has_explicit_layout(), name);
+            CHECK(type->field_offsets == offsets);
+            CHECK(type->explicit_size == size);
+            CHECK(type->explicit_alignment == alignment);
+        };
+
+        // Bit-fields overlap their allocation unit, the pointer stays an actual
+        // field, and x lands after it.
+        require_layout("PtrBits", {0, 0, static_cast<std::uint32_t>(int_size),
+                                   static_cast<std::uint32_t>(2 * int_size)},
+                       static_cast<std::uint32_t>(3 * int_size),
+                       static_cast<std::uint32_t>(int_size));
+        const auto ptr_bits = named_type(*generated.module, "PtrBits");
+        REQUIRE(ptr_bits != nullptr);
+        REQUIRE(ptr_bits->fields.size() == 4);
+        CHECK(ptr_bits->fields[2]->kind == krc::ir::TypeKind::Pointer);
+
+        // A derived record inherits its base's explicit offsets; c and y follow
+        // the base's Sema size.
+        require_layout("DerivedBits", {0, static_cast<std::uint32_t>(2 * int_size),
+                                       static_cast<std::uint32_t>(3 * int_size)},
+                       static_cast<std::uint32_t>(4 * int_size),
+                       static_cast<std::uint32_t>(int_size));
+
+        // Explicit member alignment shifts x to 8 and the bit-field unit after
+        // it; the record's size and alignment are Sema's.
+        const std::uint32_t bitfield_offset = static_cast<std::uint32_t>(
+            target == krc::target::TargetId::Kr216 ? 10 : 12);
+        require_layout("AlignBits",
+                       {0, 8, bitfield_offset}, 16, 8);
+
+        // Default member initializers stay packed: a and b share the unit at 0.
+        require_layout("DefaultBits",
+                       {0, 0, static_cast<std::uint32_t>(int_size)},
+                       static_cast<std::uint32_t>(2 * int_size),
+                       static_cast<std::uint32_t>(int_size));
+
+        // The virtual base's vptr is field 0 and remains a pointer field.
+        require_layout("VBase",
+                       {0, static_cast<std::uint32_t>(int_size),
+                        static_cast<std::uint32_t>(2 * int_size)},
+                       static_cast<std::uint32_t>(3 * int_size),
+                       static_cast<std::uint32_t>(int_size));
+        const auto vbase = named_type(*generated.module, "VBase");
+        REQUIRE(vbase != nullptr);
+        REQUIRE(vbase->fields.size() == 3);
+        CHECK(vbase->fields[0]->kind == krc::ir::TypeKind::Pointer);
+
+        require_layout("VDerived",
+                       {0, static_cast<std::uint32_t>(int_size),
+                        static_cast<std::uint32_t>(2 * int_size),
+                        static_cast<std::uint32_t>(3 * int_size),
+                        static_cast<std::uint32_t>(4 * int_size)},
+                       static_cast<std::uint32_t>(5 * int_size),
+                       static_cast<std::uint32_t>(int_size));
+
+        require_layout("CtorBits",
+                       {0, 0, static_cast<std::uint32_t>(int_size)},
+                       static_cast<std::uint32_t>(2 * int_size),
+                       static_cast<std::uint32_t>(int_size));
     }
 }
 

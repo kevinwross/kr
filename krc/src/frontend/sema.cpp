@@ -1235,8 +1235,12 @@ TypePtr Sema::record_type(const AstNode& specifier, bool is_union) {
                 method_entry.name = declarator_name(*member->children[1]);
                 method_entry.type = function_type;
                 method_entry.is_virtual = is_virtual;
+                method_entry.is_static = is_static;
                 method_entry.is_const =
                     function_declarator_is_const(*member->children[1]);
+                method_entry.is_constexpr =
+                    std::find(labels.begin(), labels.end(), "constexpr") !=
+                    labels.end();
                 method_entry.is_override =
                     declarator_has_label(*member->children[1], "override");
                 method_entry.is_final =
@@ -1453,10 +1457,16 @@ void Sema::analyze_member_declaration(const AstNode& member, RecordInfo& record)
             entry.name = name;
             entry.type = type;
             entry.is_virtual = is_virtual;
+            entry.is_static = is_static;
             entry.is_pure = is_pure;
             entry.is_deleted = is_deleted;
             entry.is_defaulted = is_defaulted;
             entry.is_const = is_const;
+            entry.is_constexpr =
+                member.children.size() > 0 && member.children[0] &&
+                std::find(member.children[0]->labels.begin(),
+                          member.children[0]->labels.end(),
+                          "constexpr") != member.children[0]->labels.end();
             entry.is_override = is_override;
             entry.is_final = is_final;
             entry.location = member.location;
@@ -1668,6 +1678,45 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
         const auto& node = **operation;
         switch (node.kind) {
         case AstKind::PointerDeclarator: {
+            if (std::find(node.labels.begin(), node.labels.end(),
+                          "member-pointer") != node.labels.end()) {
+                TypePtr class_type;
+                if (auto* tag = lookup_tag(node.text); tag && tag->type) {
+                    class_type = tag->type;
+                } else if (auto* symbol = lookup_ordinary(node.text);
+                           symbol && symbol->type) {
+                    class_type = symbol->type;
+                }
+                while (class_type && class_type->is_reference &&
+                       class_type->element) {
+                    class_type = class_type->element;
+                }
+                if (!class_type || class_type->kind != TypeKind::Record ||
+                    !class_type->record) {
+                    error(node.location,
+                          "pointer-to-member class '" + node.text +
+                              "' is not a class");
+                    type = pointer_to(std::move(type));
+                    break;
+                }
+                if (!type || type->kind != TypeKind::Function) {
+                    error(node.location,
+                          "pointer-to-data-member is not supported");
+                    type = pointer_to(std::move(type));
+                    break;
+                }
+                auto member_function = std::make_shared<Type>(*type);
+                member_function->parameters.insert(
+                    member_function->parameters.begin(),
+                    pointer_to(class_type));
+                auto pointer = pointer_to(member_function);
+                auto member_pointer = std::make_shared<Type>(*pointer);
+                member_pointer->is_member_pointer = true;
+                member_pointer->member_class = class_type->record;
+                member_pointer->member_adjustment = 0;
+                type = std::move(member_pointer);
+                break;
+            }
             type = pointer_to(std::move(type));
             // `int * _Atomic p` makes the pointer object atomic; the qualifier
             // after `*` names the pointer, not the pointee. `_Atomic int *p`
@@ -1707,6 +1756,11 @@ TypePtr Sema::apply_declarator_operations(const std::vector<const AstNode*>& ope
                 if (evaluate_constant(*node.children[1], value) && value >= 0) {
                     count = static_cast<std::uint64_t>(value);
                     has_count = true;
+                } else if (allow_runtime_array_bound_) {
+                    // `new T[n]`: the bound is evaluated at run time by the
+                    // allocation lowering, which reads this declarator; the
+                    // type is an array of unknown bound for this expression.
+                    static_cast<void>(analyze_expression(*node.children[1]));
                 } else {
                     error(node.location, "variable length arrays are not supported");
                 }
@@ -2014,16 +2068,589 @@ bool Sema::convert_constant_value(ConstantValue& value, TypePtr target) {
             return false;
         }
         const bool nonnull = value.integer != 0;
+        const auto integer_bits = value.integer;
         value = ConstantValue{};
         value.is_pointer = true;
         value.pointer_nonnull = nonnull;
+        value.pointer_key =
+            nonnull ? "intptr:" + std::to_string(integer_bits) : std::string{};
         value.integer_type = target;
         return true;
     }
     if (target->is_reference && target->element) {
         return convert_constant_value(value, target->element);
     }
+    if (target->kind == TypeKind::Record) {
+        if (!value.is_record || !value.record_value) {
+            return false;
+        }
+        value.integer_type = target;
+        value.record_value->type = target;
+        return true;
+    }
     return false;
+}
+
+Sema::ConstantValue Sema::zero_constant_for(TypePtr type) {
+    ConstantValue value;
+    if (!type) {
+        value.integer_type = int_type_;
+        return value;
+    }
+    switch (type->kind) {
+    case TypeKind::Float:
+    case TypeKind::Double:
+    case TypeKind::LongDouble: {
+        value.is_floating = true;
+        value.integer_type = type;
+        if (type->kind == TypeKind::Float) {
+            value.float_bits = profile_.float_bits == 0 ? 32 : profile_.float_bits;
+        } else if (type->kind == TypeKind::Double) {
+            value.float_bits = profile_.double_bits == 0 ? 64 : profile_.double_bits;
+        } else {
+            value.float_bits =
+                profile_.long_double_bits == 0 ? 64 : profile_.long_double_bits;
+        }
+        value.real = 0.0;
+        return value;
+    }
+    case TypeKind::Pointer:
+    case TypeKind::Array:
+    case TypeKind::Function:
+        value.is_pointer = true;
+        value.pointer_nonnull = false;
+        value.integer_type = type;
+        return value;
+    case TypeKind::Record: {
+        value.is_record = true;
+        value.integer_type = type;
+        value.record_value = std::make_shared<RecordConstant>();
+        value.record_value->type = type;
+        if (type->record) {
+            const auto fill = [&](const auto& self, const RecordInfo& record) -> void {
+                if (record.base && record.base->record) {
+                    self(self, *record.base->record);
+                }
+                for (const auto& member : record.members) {
+                    ConstantValue initial;
+                    const AstNode* default_value = member.default_initializer;
+                    if (default_value &&
+                        default_value->kind == AstKind::DefaultMemberInitializer &&
+                        !default_value->children.empty()) {
+                        default_value = default_value->children.front().get();
+                    }
+                    if (default_value &&
+                        evaluate_constant_value(*default_value, initial) &&
+                        (!member.type || convert_constant_value(initial, member.type))) {
+                        value.record_value->fields.emplace_back(member.name,
+                                                               std::move(initial));
+                    } else {
+                        value.record_value->fields.emplace_back(
+                            member.name, zero_constant_for(member.type));
+                    }
+                }
+            };
+            fill(fill, *type->record);
+        }
+        return value;
+    }
+    default:
+        value.integer_type = type;
+        value.integer = 0;
+        return value;
+    }
+}
+
+Sema::ConstantValue* Sema::find_record_field(ConstantValue& record,
+                                             std::string_view name) {
+    if (!record.is_record || !record.record_value) {
+        return nullptr;
+    }
+    for (auto& field : record.record_value->fields) {
+        if (field.first == name) {
+            return &field.second;
+        }
+    }
+    return nullptr;
+}
+
+TypePtr Sema::record_type_for_name(std::string_view name) {
+    // A variable or function with the name shadows a typedef/class name.
+    if (auto* ordinary = lookup_ordinary(name)) {
+        if (ordinary->kind != SymbolKind::Typedef || !ordinary->type) {
+            return nullptr;
+        }
+        auto type = ordinary->type;
+        while (type && type->is_reference && type->element) {
+            type = type->element;
+        }
+        return type && type->kind == TypeKind::Record ? type : nullptr;
+    }
+    if (auto* tag = lookup_tag(name); tag && tag->type &&
+        tag->type->kind == TypeKind::Record) {
+        return tag->type;
+    }
+    return nullptr;
+}
+
+const AstNode* Sema::find_method_definition(const RecordInfo& record,
+                                            std::string_view name,
+                                            std::size_t arity,
+                                            bool& is_constexpr) const {
+    is_constexpr = false;
+    for (const RecordInfo* level = &record; level != nullptr;
+         level = level->base && level->base->record ? level->base->record.get()
+                                                    : nullptr) {
+        if (!level->definition) {
+            continue;
+        }
+        for (const auto& child : level->definition->children) {
+            if (!child || child->kind != AstKind::FunctionDefinition ||
+                child->text != name || child->children.size() < 3 ||
+                !child->children[0] || !child->children[1] ||
+                !child->children[2]) {
+                continue;
+            }
+            const auto* function = find_function_declarator(*child->children[1]);
+            if (!function) {
+                function = child->children[1].get();
+            }
+            std::size_t count = 0;
+            for (std::size_t index = 1; index < function->children.size(); ++index) {
+                const auto* parameter = function->children[index].get();
+                if (parameter && parameter->kind == AstKind::ParameterDeclaration) {
+                    ++count;
+                }
+            }
+            if (count != arity) {
+                continue;
+            }
+            is_constexpr =
+                std::find(child->children[0]->labels.begin(),
+                          child->children[0]->labels.end(),
+                          "constexpr") != child->children[0]->labels.end();
+            return child.get();
+        }
+    }
+    return nullptr;
+}
+
+bool Sema::resolve_member_address(const AstNode& expression, TypePtr& result) {
+    if (expression.children.empty() || !expression.children.front()) {
+        return false;
+    }
+    const auto& qualified = expression.children.front()->text;
+    const auto separator = qualified.rfind("::");
+    if (separator == std::string::npos) {
+        return false;
+    }
+    auto class_name = qualified.substr(0, separator);
+    const auto method_name = qualified.substr(separator + 2);
+    TypePtr class_type;
+    if (auto* tag = lookup_tag(class_name); tag && tag->type) {
+        class_type = tag->type;
+    } else if (auto* symbol = lookup_ordinary(class_name);
+               symbol && symbol->type) {
+        class_type = symbol->type;
+    }
+    if (!class_type && class_name.rfind("::") != std::string::npos) {
+        class_name = class_name.substr(class_name.rfind("::") + 2);
+        if (auto* tag = lookup_tag(class_name); tag && tag->type) {
+            class_type = tag->type;
+        } else if (auto* symbol = lookup_ordinary(class_name);
+                   symbol && symbol->type) {
+            class_type = symbol->type;
+        }
+    }
+    while (class_type && class_type->is_reference && class_type->element) {
+        class_type = class_type->element;
+    }
+    if (!class_type || class_type->kind != TypeKind::Record ||
+        !class_type->record) {
+        error(expression.location,
+              "'" + qualified + "' does not name a class member function");
+        return false;
+    }
+    const RecordMethod* selected = nullptr;
+    const RecordInfo* owner = nullptr;
+    std::size_t matches = 0;
+    for (const RecordInfo* level = class_type->record.get(); level != nullptr;
+         level = level->base && level->base->record ? level->base->record.get()
+                                                    : nullptr) {
+        for (const auto& method : level->methods) {
+            if (method.name == method_name && method.type &&
+                method.type->kind == TypeKind::Function) {
+                if (selected == nullptr) {
+                    selected = &method;
+                    owner = level;
+                }
+                ++matches;
+            }
+        }
+    }
+    if (selected == nullptr || owner == nullptr) {
+        error(expression.location,
+              "no member function named '" + method_name + "' in class '" +
+                  class_name + "'");
+        return false;
+    }
+    if (matches > 1) {
+        error(expression.location,
+              "address of overloaded member function '" + qualified +
+                  "' is not supported");
+        return false;
+    }
+    if (selected->is_virtual) {
+        error(expression.location,
+              "pointer to virtual member function '" + qualified +
+                  "' is not supported");
+        return false;
+    }
+    check_member_access(expression.location, *owner, method_name,
+                        selected->access);
+    if (selected->is_static) {
+        // A static member function's address is an ordinary function pointer;
+        // no object parameter is prepended and no member-pointer adjustment is
+        // involved.
+        result = pointer_to(selected->type);
+        MemberAddressTarget target;
+        target.class_name = owner->tag;
+        target.method_name = method_name;
+        target.is_const = selected->is_const;
+        target.is_static = true;
+        member_address_targets_[&expression] = std::move(target);
+        return true;
+    }
+    // The owner may be an inherited base; the member pointer's class and object
+    // parameter name the owner, so an object of a derived class is accepted
+    // through the base chain.
+    TypePtr owner_type = class_type;
+    std::shared_ptr<RecordInfo> owner_shared = class_type->record;
+    for (TypePtr current = class_type; current && current->record;
+         current = current->record->base) {
+        if (current->record.get() == owner) {
+            owner_type = current;
+            owner_shared = current->record;
+            break;
+        }
+    }
+    // A method's stored type lists only its explicit parameters; a member
+    // pointer value is an ordinary function pointer whose first parameter is
+    // the object, matching the function-pointer declarator form.
+    auto member_function = std::make_shared<Type>(*selected->type);
+    member_function->parameters.insert(member_function->parameters.begin(),
+                                       pointer_to(owner_type));
+    auto pointer = pointer_to(member_function);
+    auto member_pointer = std::make_shared<Type>(*pointer);
+    member_pointer->is_member_pointer = true;
+    member_pointer->member_class = owner_shared;
+    member_pointer->member_adjustment = 0;
+    result = std::move(member_pointer);
+    MemberAddressTarget target;
+    target.class_name = owner->tag;
+    target.method_name = method_name;
+    target.is_const = selected->is_const;
+    member_address_targets_[&expression] = std::move(target);
+    return true;
+}
+
+bool Sema::evaluate_record_constructor(
+    const TypePtr& record_type, const std::vector<const AstNode*>& arguments,
+    ConstantValue& value) {
+    if (!record_type || record_type->kind != TypeKind::Record ||
+        !record_type->record || constant_depth_ > 32) {
+        return false;
+    }
+    const RecordInfo& record = *record_type->record;
+    bool is_constexpr = false;
+    const AstNode* definition =
+        find_method_definition(record, record.tag, arguments.size(), is_constexpr);
+    ConstantValue result = zero_constant_for(record_type);
+    if (definition == nullptr) {
+        // No matching constructor: an empty argument list value-initialises an
+        // aggregate to zero; a non-empty list would need aggregate paren-init.
+        if (arguments.empty()) {
+            value = std::move(result);
+            return true;
+        }
+        return false;
+    }
+    if (!is_constexpr) {
+        return false;
+    }
+    const auto* function = find_function_declarator(*definition->children[1]);
+    if (!function) {
+        return false;
+    }
+    std::vector<std::string> parameter_names;
+    std::vector<TypePtr> parameter_types;
+    for (std::size_t index = 1; index < function->children.size(); ++index) {
+        const auto* parameter = function->children[index].get();
+        if (parameter && parameter->kind == AstKind::ParameterDeclaration &&
+            parameter->children.size() > 1 && parameter->children[1]) {
+            parameter_names.push_back(declarator_name(*parameter->children[1]));
+            parameter_types.push_back(parameter_type(*parameter));
+        }
+    }
+    if (parameter_names.size() != arguments.size()) {
+        return false;
+    }
+    // Arguments are evaluated in the caller's scope before parameter names
+    // shadow anything.
+    std::vector<ConstantValue> evaluated;
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        ConstantValue argument;
+        if (!arguments[index] ||
+            !evaluate_constant_value(*arguments[index], argument)) {
+            return false;
+        }
+        if (index < parameter_types.size() && parameter_types[index] &&
+            !convert_constant_value(argument, parameter_types[index])) {
+            return false;
+        }
+        evaluated.push_back(std::move(argument));
+    }
+    auto saved_locals = std::move(constant_locals_);
+    constant_locals_.clear();
+    for (std::size_t index = 0; index < parameter_names.size(); ++index) {
+        constant_locals_[parameter_names[index]] = evaluated[index];
+    }
+    RecordConstant* saved_record = active_record_;
+    active_record_ = result.record_value.get();
+    ++constant_depth_;
+    bool ok = true;
+    // Member-initializer list (part of the constructor definition).
+    if (definition->children.size() > 3 && definition->children[3]) {
+        for (const auto& initializer : definition->children[3]->children) {
+            if (!initializer || initializer->kind != AstKind::MemberInitializer) {
+                continue;
+            }
+            if (initializer->text == record.tag) {
+                // A delegating constructor names the class itself; evaluate the
+                // target constructor and let this body run on its object.
+                std::vector<const AstNode*> delegated_arguments;
+                if (!initializer->children.empty() &&
+                    initializer->children.front()) {
+                    for (const auto& argument :
+                         initializer->children.front()->children) {
+                        if (argument) {
+                            delegated_arguments.push_back(argument.get());
+                        }
+                    }
+                }
+                ConstantValue delegated;
+                if (!evaluate_record_constructor(record_type, delegated_arguments,
+                                                 delegated) ||
+                    !delegated.record_value) {
+                    ok = false;
+                    break;
+                }
+                result = std::move(delegated);
+                active_record_ = result.record_value.get();
+                continue;
+            }
+            ConstantValue* field = find_record_field(result, initializer->text);
+            if (field == nullptr) {
+                // A base-class initializer is not represented as a field.
+                continue;
+            }
+            if (initializer->children.empty() || !initializer->children.front() ||
+                initializer->children.front()->children.empty()) {
+                *field = zero_constant_for(field->integer_type);
+                continue;
+            }
+            const auto& argument_list = *initializer->children.front();
+            if (argument_list.children.empty() || !argument_list.children.front() ||
+                !evaluate_constant_value(*argument_list.children.front(), *field)) {
+                ok = false;
+                break;
+            }
+            if (field->integer_type &&
+                !convert_constant_value(*field, field->integer_type)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (ok) {
+        ConstantValue ignored;
+        static_cast<void>(
+            evaluate_constexpr_body(*definition->children[2], ignored));
+    }
+    --constant_depth_;
+    active_record_ = saved_record;
+    constant_locals_ = std::move(saved_locals);
+    if (!ok) {
+        return false;
+    }
+    value = std::move(result);
+    return true;
+}
+
+bool Sema::evaluate_constexpr_function(
+    const AstNode& definition, const std::vector<const AstNode*>& arguments,
+    ConstantValue& value) {
+    if (definition.children.size() < 3 || !definition.children[1] ||
+        !definition.children[2]) {
+        return false;
+    }
+    const auto* declarator = definition.children[1].get();
+    const AstNode* function_declarator = nullptr;
+    for (const AstNode* current = declarator; current != nullptr;
+         current = current->children.empty() ? nullptr
+                                             : current->children.front().get()) {
+        if (current->kind == AstKind::FunctionDeclarator) {
+            function_declarator = current;
+        }
+        if (current->kind == AstKind::Declarator) {
+            break;
+        }
+    }
+    if (function_declarator == nullptr) {
+        function_declarator = declarator;
+    }
+    std::vector<std::string> parameter_names;
+    std::vector<TypePtr> parameter_types;
+    for (std::size_t index = 1; index < function_declarator->children.size();
+         ++index) {
+        const auto* parameter = function_declarator->children[index].get();
+        if (parameter && parameter->kind == AstKind::ParameterDeclaration &&
+            parameter->children.size() > 1 && parameter->children[1]) {
+            parameter_names.push_back(declarator_name(*parameter->children[1]));
+            parameter_types.push_back(parameter_type(*parameter));
+        }
+    }
+    if (parameter_names.size() != arguments.size()) {
+        return false;
+    }
+    std::unordered_map<std::string, ConstantValue> values;
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        ConstantValue argument;
+        if (!arguments[index] ||
+            !evaluate_constant_value(*arguments[index], argument)) {
+            return false;
+        }
+        if (index < parameter_types.size() && parameter_types[index] &&
+            !convert_constant_value(argument, parameter_types[index])) {
+            return false;
+        }
+        values[parameter_names[index]] = argument;
+    }
+    auto saved = std::move(constant_locals_);
+    constant_locals_ = std::move(values);
+    RecordConstant* saved_record = active_record_;
+    active_record_ = nullptr;
+    ++constant_depth_;
+    ConstantValue result;
+    const bool evaluated =
+        evaluate_constexpr_body(*definition.children[2], result);
+    --constant_depth_;
+    active_record_ = saved_record;
+    constant_locals_ = std::move(saved);
+    if (!evaluated) {
+        return false;
+    }
+    TypePtr return_type = int_type_;
+    if (const auto found = declarator_types_.find(definition.children[1].get());
+        found != declarator_types_.end() && found->second &&
+        found->second->kind == TypeKind::Function &&
+        found->second->return_type) {
+        return_type = found->second->return_type;
+    }
+    if (return_type->kind == TypeKind::Void) {
+        value = ConstantValue{};
+        return true;
+    }
+    if (!convert_constant_value(result, return_type)) {
+        return false;
+    }
+    value = std::move(result);
+    return true;
+}
+
+bool Sema::evaluate_record_method(const AstNode& member,
+                                  const AstNode& arguments_node,
+                                  const ConstantValue& object,
+                                  ConstantValue& value) {
+    if (!object.is_record || !object.record_value ||
+        !object.record_value->type || !object.record_value->type->record ||
+        constant_depth_ > 32) {
+        return false;
+    }
+    const auto& arguments = arguments_node.children;
+    const RecordInfo& record = *object.record_value->type->record;
+    bool is_constexpr = false;
+    const AstNode* definition = find_method_definition(
+        record, member.text, arguments.size(), is_constexpr);
+    if (definition == nullptr || !is_constexpr) {
+        return false;
+    }
+    const auto* function = find_function_declarator(*definition->children[1]);
+    if (!function) {
+        return false;
+    }
+    std::vector<std::string> parameter_names;
+    std::vector<TypePtr> parameter_types;
+    for (std::size_t index = 1; index < function->children.size(); ++index) {
+        const auto* parameter = function->children[index].get();
+        if (parameter && parameter->kind == AstKind::ParameterDeclaration &&
+            parameter->children.size() > 1 && parameter->children[1]) {
+            parameter_names.push_back(declarator_name(*parameter->children[1]));
+            parameter_types.push_back(parameter_type(*parameter));
+        }
+    }
+    if (parameter_names.size() != arguments.size()) {
+        return false;
+    }
+    std::vector<ConstantValue> evaluated;
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        ConstantValue argument;
+        if (!arguments[index] ||
+            !evaluate_constant_value(*arguments[index], argument)) {
+            return false;
+        }
+        if (index < parameter_types.size() && parameter_types[index] &&
+            !convert_constant_value(argument, parameter_types[index])) {
+            return false;
+        }
+        evaluated.push_back(std::move(argument));
+    }
+    // A constexpr method observes the object's fields; edits stay local unless
+    // the caller keeps the object (constexpr objects are immutable here).
+    RecordConstant fields = *object.record_value;
+    auto saved_locals = std::move(constant_locals_);
+    constant_locals_.clear();
+    for (std::size_t index = 0; index < parameter_names.size(); ++index) {
+        constant_locals_[parameter_names[index]] = evaluated[index];
+    }
+    RecordConstant* saved_record = active_record_;
+    active_record_ = &fields;
+    ++constant_depth_;
+    ConstantValue result;
+    const bool evaluated_body =
+        evaluate_constexpr_body(*definition->children[2], result);
+    --constant_depth_;
+    active_record_ = saved_record;
+    constant_locals_ = std::move(saved_locals);
+    if (!evaluated_body) {
+        return false;
+    }
+    TypePtr return_type = int_type_;
+    if (const auto found = declarator_types_.find(definition->children[1].get());
+        found != declarator_types_.end() && found->second &&
+        found->second->kind == TypeKind::Function &&
+        found->second->return_type) {
+        return_type = found->second->return_type;
+    }
+    if (return_type->kind == TypeKind::Void) {
+        value = ConstantValue{};
+        return true;
+    }
+    if (!convert_constant_value(result, return_type)) {
+        return false;
+    }
+    value = std::move(result);
+    return true;
 }
 
 namespace {
@@ -3850,14 +4477,89 @@ void Sema::analyze_declaration(const AstNode& declaration) {
             kind = SymbolKind::Function;
         }
         Symbol symbol{kind, name, type, declarator->location, has_initializer, 0};
-        if (has_initializer &&
+        if (kind == SymbolKind::Function &&
             std::find(specifiers->labels.begin(), specifiers->labels.end(),
-                      "constexpr") != specifiers->labels.end() &&
-            init->children.size() > 1 && init->children[1]) {
+                      "constexpr") != specifiers->labels.end()) {
+            symbol.is_constexpr_function = true;
+        }
+        if (std::find(specifiers->labels.begin(), specifiers->labels.end(),
+                      "constexpr") != specifiers->labels.end()) {
             ConstantValue constant;
-            if (evaluate_constant_value(*init->children[1], constant) &&
-                (!type || convert_constant_value(constant, type))) {
-                if (constant.is_pointer) {
+            bool evaluated = false;
+            const AstNode* init_value =
+                has_initializer && init->children.size() > 1
+                    ? init->children[1].get()
+                    : nullptr;
+            if (type && type->kind == TypeKind::Record) {
+                std::vector<const AstNode*> constructor_arguments;
+                bool construction = false;
+                if (init_value == nullptr) {
+                    construction = true;
+                } else if (init_value->kind == AstKind::ExpressionStatement) {
+                    construction = true;
+                    for (const auto& argument : init_value->children) {
+                        if (argument) {
+                            constructor_arguments.push_back(argument.get());
+                        }
+                    }
+                } else if (init_value->kind == AstKind::InitializerList) {
+                    construction = true;
+                    for (const auto& argument : init_value->children) {
+                        if (argument) {
+                            constructor_arguments.push_back(argument.get());
+                        }
+                    }
+                }
+                if (construction) {
+                    evaluated = evaluate_record_constructor(
+                        type, constructor_arguments, constant);
+                    if (!evaluated && init_value &&
+                        (init_value->kind == AstKind::InitializerList ||
+                         init_value->kind == AstKind::ExpressionStatement) &&
+                        !init_value->children.empty()) {
+                        // Aggregate list-initialisation: assign the listed
+                        // values to the record's fields in declaration order.
+                        ConstantValue aggregate = zero_constant_for(type);
+                        if (aggregate.is_record && aggregate.record_value) {
+                            std::size_t field_index = 0;
+                            bool fields_ok = true;
+                            for (auto& field : aggregate.record_value->fields) {
+                                if (field_index >= init_value->children.size()) {
+                                    break;
+                                }
+                                const AstNode* element =
+                                    init_value->children[field_index].get();
+                                ConstantValue value;
+                                if (!element ||
+                                    !evaluate_constant_value(*element, value) ||
+                                    (field.second.integer_type &&
+                                     !convert_constant_value(
+                                         value, field.second.integer_type))) {
+                                    fields_ok = false;
+                                    break;
+                                }
+                                field.second = std::move(value);
+                                ++field_index;
+                            }
+                            if (fields_ok &&
+                                field_index == init_value->children.size()) {
+                                constant = std::move(aggregate);
+                                evaluated = true;
+                            }
+                        }
+                    }
+                } else if (init_value) {
+                    evaluated = evaluate_constant_value(*init_value, constant);
+                }
+            } else if (init_value) {
+                evaluated = evaluate_constant_value(*init_value, constant);
+            }
+            if (evaluated && (!type || convert_constant_value(constant, type))) {
+                if (constant.is_record) {
+                    symbol.is_record_constant = true;
+                    symbol.record_constant = constant.record_value;
+                    symbol.is_constant_value = true;
+                } else if (constant.is_pointer) {
                     symbol.is_pointer_constant = true;
                     symbol.pointer_is_nonnull = constant.pointer_nonnull;
                     symbol.is_constant_value = true;
@@ -4029,12 +4731,83 @@ void Sema::analyze_function_definition(const AstNode& definition) {
         type->return_type->kind == TypeKind::Void) {
         error(declarator->location, "main must return int, not void");
     }
-    if (std::find(specifiers->labels.begin(), specifiers->labels.end(),
-                  "constexpr") != specifiers->labels.end()) {
-        constexpr_functions_[name] = &definition;
+    const bool is_constexpr_definition =
+        std::find(specifiers->labels.begin(), specifiers->labels.end(),
+                  "constexpr") != specifiers->labels.end();
+    if (is_constexpr_definition) {
+        constexpr_functions_[name].push_back(&definition);
     }
     Symbol symbol{SymbolKind::Function, name, type, declarator->location, true, 0};
-    declare_ordinary(std::move(symbol));
+    symbol.is_constexpr_function = is_constexpr_definition;
+    // Overloaded constexpr free functions share a source name but need distinct
+    // symbols: the first keeps the source name, later signatures get a suffix
+    // and calls record the selected link name. Non-constexpr redefinitions keep
+    // the ordinary single-symbol diagnostics.
+    auto* previous_function = lookup_ordinary(name);
+    const bool overloadable =
+        is_constexpr_definition &&
+        (previous_function == nullptr ||
+         (previous_function->kind == SymbolKind::Function &&
+          previous_function->is_constexpr_function));
+    bool registered = false;
+    if (overloadable) {
+        auto& overloads = function_overloads_[name];
+        for (auto& entry : overloads) {
+            if (!same_declared_type(entry.type, type)) {
+                continue;
+            }
+            if (entry.defined) {
+                error(declarator->location,
+                      "redefinition of function '" + name + "'");
+                return;
+            }
+            entry.defined = true;
+            entry.definition = &definition;
+            if (entry.link_name.empty()) {
+                entry.link_name = name;
+            }
+            function_link_names_[&definition] = entry.link_name;
+            if (previous_function != nullptr &&
+                previous_function->kind == SymbolKind::Function &&
+                same_declared_type(previous_function->type, type)) {
+                previous_function->defined = true;
+                previous_function->is_constexpr_function = true;
+            }
+            registered = true;
+            break;
+        }
+        if (!registered) {
+            FunctionOverload entry;
+            entry.type = type;
+            entry.defined = true;
+            entry.is_constexpr = true;
+            entry.definition = &definition;
+            entry.location = declarator->location;
+            entry.link_name =
+                overloads.empty()
+                    ? name
+                    : name + "__ov" + std::to_string(overloads.size());
+            function_link_names_[&definition] = entry.link_name;
+            overloads.push_back(std::move(entry));
+            if (overloads.size() == 1) {
+                declare_ordinary(symbol);
+            }
+            registered = true;
+        }
+    }
+    if (!registered) {
+        declare_ordinary(symbol);
+        if (is_constexpr_definition) {
+            function_link_names_[&definition] = name;
+        }
+    }
+    // Code generation collects functions from their declarators, so the
+    // definition's link name is also filed under the declarator node.
+    if (const auto link = function_link_names_.find(&definition);
+        link != function_link_names_.end() && definition.children.size() > 1 &&
+        definition.children[1]) {
+        function_link_names_[definition.children[1].get()] = link->second;
+    }
 
     const auto saved_function_name = current_function_name_;
     current_function_name_ = name;
@@ -6028,7 +6801,10 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         if (operation == "placement_new") {
             if (expression.children.size() > 1 && expression.children[1] &&
                 expression.children[1]->kind == AstKind::TypeName) {
+                const bool saved_runtime_bound = allow_runtime_array_bound_;
+                allow_runtime_array_bound_ = true;
                 const auto type = analyze_type_name(*expression.children[1]);
+                allow_runtime_array_bound_ = saved_runtime_bound;
                 if (type) {
                     return pointer_to(type);
                 }
@@ -6037,12 +6813,24 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
         if (operation == "new") {
             if (expression.children.front()->kind == AstKind::TypeName) {
+                const bool saved_runtime_bound = allow_runtime_array_bound_;
+                allow_runtime_array_bound_ = true;
                 const auto type = analyze_type_name(*expression.children.front());
+                allow_runtime_array_bound_ = saved_runtime_bound;
                 if (type) {
                     return pointer_to(type);
                 }
             }
             return pointer_to(int_type_);
+        }
+        if (operation == "&" &&
+            std::find(expression.labels.begin(), expression.labels.end(),
+                      "member-address") != expression.labels.end()) {
+            TypePtr member_pointer;
+            if (resolve_member_address(expression, member_pointer)) {
+                return member_pointer;
+            }
+            return pointer_to(void_type_);
         }
         auto operand = analyze_expression(*expression.children.front());
         if (operation == "delete" || operation == "delete[]") {
@@ -6116,9 +6904,59 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             !expression.children[1]) {
             return int_type_;
         }
+        const auto& operation = expression.text;
+        if (operation == ".*" || operation == "->*") {
+            auto object = analyze_expression(*expression.children[0]);
+            auto member = analyze_expression(*expression.children[1]);
+            if (!member || !member->is_member_pointer) {
+                error(expression.location,
+                      "'" + operation + "' requires a pointer to member function");
+                return int_type_;
+            }
+            TypePtr object_type = object;
+            while (object_type && object_type->is_reference &&
+                   object_type->element) {
+                object_type = object_type->element;
+            }
+            if (operation == "->*") {
+                object_type = decay(object_type);
+                if (object_type && object_type->kind == TypeKind::Pointer) {
+                    object_type = object_type->element;
+                } else {
+                    object_type = nullptr;
+                }
+            }
+            if (!object_type || object_type->kind != TypeKind::Record ||
+                !object_type->record) {
+                error(expression.location,
+                      "'" + operation + "' requires a class object or pointer");
+                return int_type_;
+            }
+            bool compatible = member->member_class == nullptr;
+            for (const RecordInfo* level = object_type->record.get();
+                 level != nullptr && !compatible;
+                 level = level->base && level->base->record
+                             ? level->base->record.get()
+                             : nullptr) {
+                if (member->member_class && level == member->member_class.get()) {
+                    compatible = true;
+                }
+            }
+            if (!compatible) {
+                error(expression.location,
+                      "pointer to member of class '" +
+                          (member->member_class ? member->member_class->tag
+                                                : std::string{}) +
+                          "' cannot be applied to '" + object_type->record->tag +
+                          "'");
+                return int_type_;
+            }
+            // The expression denotes an unbound member function; a following
+            // call binds the object. A non-call use is a function lvalue.
+            return member->element ? member->element : int_type_;
+        }
         auto left = analyze_expression(*expression.children[0]);
         auto right = analyze_expression(*expression.children[1]);
-        const auto& operation = expression.text;
         if (left && left->kind == TypeKind::Record && left->record) {
             const auto name = "operator" + operation;
             bool declared = false;
@@ -6377,10 +7215,105 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
         TypePtr callee_type;
         const auto* callee = expression.children[0].get();
+        if (callee->kind == AstKind::BinaryExpression &&
+            (callee->text == ".*" || callee->text == "->*")) {
+            // `(obj.*pm)(args)` / `(objp->*pm)(args)`: the callee denotes a
+            // method function whose first parameter is the object. Lowering
+            // binds the object; arity here counts only the explicit arguments.
+            const auto function_type = analyze_expression(*callee);
+            if (!function_type || function_type->kind != TypeKind::Function) {
+                return int_type_;
+            }
+            const auto& arguments = expression.children[1]->children;
+            for (const auto& argument : arguments) {
+                if (argument) {
+                    static_cast<void>(analyze_expression(*argument));
+                }
+            }
+            const auto user_parameters =
+                function_type->parameters.empty()
+                    ? std::size_t{0}
+                    : function_type->parameters.size() - 1;
+            const auto required =
+                user_parameters > function_type->default_argument_count
+                    ? user_parameters - function_type->default_argument_count
+                    : std::size_t{0};
+            if (arguments.size() < required || arguments.size() > user_parameters) {
+                error(expression.location,
+                      "wrong number of arguments in member-pointer call: got " +
+                          std::to_string(arguments.size()) + ", expected " +
+                          std::to_string(required) + ".." +
+                          std::to_string(user_parameters));
+            }
+            return function_type->return_type ? function_type->return_type
+                                              : int_type_;
+        }
         if (callee->kind == AstKind::Identifier) {
             if (auto builtin = analyze_builtin_call(expression)) {
                 expression_types_[&expression] = *builtin;
                 return *builtin;
+            }
+            const auto overloads = function_overloads_.find(callee->text);
+            if (overloads != function_overloads_.end() &&
+                overloads->second.size() > 1) {
+                const auto& arguments = expression.children[1]->children;
+                std::vector<TypePtr> argument_types;
+                for (const auto& argument : arguments) {
+                    argument_types.push_back(argument
+                                                 ? analyze_expression(*argument)
+                                                 : nullptr);
+                }
+                const FunctionOverload* selected = nullptr;
+                int best_score = std::numeric_limits<int>::max();
+                bool ambiguous = false;
+                for (const auto& entry : overloads->second) {
+                    if (!entry.type || entry.type->kind != TypeKind::Function) {
+                        continue;
+                    }
+                    const auto& parameters = entry.type->parameters;
+                    const auto required =
+                        parameters.size() > entry.type->default_argument_count
+                            ? parameters.size() -
+                                  entry.type->default_argument_count
+                            : std::size_t{0};
+                    if (arguments.size() < required ||
+                        arguments.size() > parameters.size()) {
+                        continue;
+                    }
+                    bool viable = true;
+                    int score = 0;
+                    for (std::size_t index = 0; index < arguments.size(); ++index) {
+                        const auto rank =
+                            conversion_rank(argument_types[index], parameters[index]);
+                        if (!rank) {
+                            viable = false;
+                            break;
+                        }
+                        score += *rank;
+                    }
+                    if (!viable) {
+                        continue;
+                    }
+                    if (score < best_score) {
+                        best_score = score;
+                        selected = &entry;
+                        ambiguous = false;
+                    } else if (score == best_score) {
+                        ambiguous = true;
+                    }
+                }
+                if (selected == nullptr || ambiguous) {
+                    error(expression.location,
+                          ambiguous
+                              ? "call to overloaded function '" + callee->text +
+                                    "' is ambiguous"
+                              : "no matching overload for call to '" +
+                                    callee->text + "'");
+                    return int_type_;
+                }
+                call_targets_[&expression] = selected->link_name;
+                return selected->type->return_type ? selected->type->return_type
+                                                   : int_type_;
             }
         }
         // Filled in by the unqualified member branch below, then resolved after
@@ -6811,22 +7744,74 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
                 error(expression.location, "invalid cast to function type");
             } else if (functional && target && operand_type) {
                 // A functional cast uses a direct-initialisation conversion,
-                // unlike a C-style cast: an enum accepts arithmetic operands,
-                // and a pointer accepts an integer or a pointer, not a record
-                // or floating value.
+                // unlike a C-style cast. Scalar targets accept arithmetic
+                // operands; bool also accepts pointers; pointers accept
+                // integers and pointers; a record is only accepted when it
+                // declares a conversion operator to the target type.
                 const bool arithmetic_operand =
                     is_integer(*operand_type) ||
                     operand_type->kind == TypeKind::Float ||
                     operand_type->kind == TypeKind::Double ||
                     operand_type->kind == TypeKind::LongDouble;
-                if (target->kind == TypeKind::Enum && !arithmetic_operand) {
-                    error(expression.location, "invalid cast to enum type");
-                } else if (target->kind == TypeKind::Pointer &&
-                           (operand_type->kind == TypeKind::Record ||
-                            operand_type->kind == TypeKind::Float ||
-                            operand_type->kind == TypeKind::Double ||
-                            operand_type->kind == TypeKind::LongDouble)) {
-                    error(expression.location, "invalid cast to pointer type");
+                const bool pointerish_operand =
+                    operand_type->kind == TypeKind::Pointer ||
+                    operand_type->kind == TypeKind::Array ||
+                    operand_type->kind == TypeKind::Function;
+                const bool record_operand = operand_type->kind == TypeKind::Record;
+                const auto record_converts_to = [&](const TypePtr& wanted) {
+                    if (!record_operand || !operand_type->record || !wanted) {
+                        return false;
+                    }
+                    for (const auto* record = operand_type->record.get();
+                         record != nullptr;
+                         record = record->base && record->base->record
+                                      ? record->base->record.get()
+                                      : nullptr) {
+                        for (const auto& method : record->methods) {
+                            if (method.type && method.type->kind == TypeKind::Function &&
+                                method.type->return_type &&
+                                method.name.rfind("operator ", 0) == 0 &&
+                                same_declared_type(method.type->return_type, wanted)) {
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                };
+                const bool scalar_target =
+                    is_integer(*target) || target->kind == TypeKind::Float ||
+                    target->kind == TypeKind::Double ||
+                    target->kind == TypeKind::LongDouble ||
+                    target->kind == TypeKind::Enum;
+                if (target->kind == TypeKind::Enum) {
+                    if (!arithmetic_operand && !record_converts_to(target)) {
+                        error(expression.location, "invalid cast to enum type");
+                    }
+                } else if (scalar_target) {
+                    if (record_operand) {
+                        if (!record_converts_to(target)) {
+                            error(expression.location, "invalid cast to scalar type");
+                        }
+                    } else if (target->kind == TypeKind::Bool) {
+                        if (!arithmetic_operand && !pointerish_operand) {
+                            error(expression.location, "invalid cast to bool type");
+                        }
+                    } else if (!arithmetic_operand) {
+                        error(expression.location,
+                              "invalid cast from pointer to arithmetic type");
+                    }
+                } else if (target->kind == TypeKind::Pointer) {
+                    if (record_operand) {
+                        if (!record_converts_to(target)) {
+                            error(expression.location, "invalid cast to pointer type");
+                        }
+                    } else if (!arithmetic_operand && !pointerish_operand) {
+                        error(expression.location, "invalid cast to pointer type");
+                    } else if (operand_type->kind == TypeKind::Float ||
+                               operand_type->kind == TypeKind::Double ||
+                               operand_type->kind == TypeKind::LongDouble) {
+                        error(expression.location, "invalid cast to pointer type");
+                    }
                 }
             }
             if (!expression.labels.empty() &&
@@ -7059,10 +8044,6 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, ConstantValue& valu
                 init->children.size() < 2 || !init->children[1]) {
                 continue;
             }
-            ConstantValue initial;
-            if (!evaluate_constant_value(*init->children[1], initial)) {
-                continue;
-            }
             TypePtr declared;
             if (!statement.children.empty() && statement.children.front() &&
                 !init->children.empty() && init->children.front()) {
@@ -7075,6 +8056,25 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, ConstantValue& valu
                     declared = declaration_type(*statement.children.front(),
                                                 init->children.front().get());
                 }
+            }
+            ConstantValue initial;
+            bool evaluated = false;
+            if (declared && declared->kind == TypeKind::Record &&
+                init->children[1]->kind == AstKind::ExpressionStatement) {
+                std::vector<const AstNode*> constructor_arguments;
+                for (const auto& argument : init->children[1]->children) {
+                    if (argument) {
+                        constructor_arguments.push_back(argument.get());
+                    }
+                }
+                evaluated = evaluate_record_constructor(declared,
+                                                        constructor_arguments,
+                                                        initial);
+            } else {
+                evaluated = evaluate_constant_value(*init->children[1], initial);
+            }
+            if (!evaluated) {
+                continue;
             }
             if (declared && !convert_constant_value(initial, declared)) {
                 continue;
@@ -7412,6 +8412,7 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         value = ConstantValue{};
         value.is_pointer = true;
         value.pointer_nonnull = true;
+        value.pointer_key = "str:" + expression.text;
         value.integer_type = pointer_to(char_type_);
         return true;
     }
@@ -7433,21 +8434,31 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         value = ConstantValue{};
         value.is_floating = true;
         value.float_bits = profile_.double_bits == 0 ? 64 : profile_.double_bits;
+        value.integer_type = double_type_;
         if (!expression.text.empty()) {
             const char last = expression.text.back();
             if (last == 'f' || last == 'F') {
                 // The target's `float` is binary32 where it is narrower than
                 // `double`, and binary64 on KR232 where the two are one format.
                 value.float_bits = profile_.float_bits == 0 ? 32 : profile_.float_bits;
+                value.integer_type = float_type_;
             } else if (last == 'l' || last == 'L') {
                 value.float_bits =
                     profile_.long_double_bits == 0 ? 64 : profile_.long_double_bits;
+                value.integer_type = long_double_type_;
             }
         }
         value.real = round_to_float_width(*parsed, value.float_bits);
         return true;
     }
     case AstKind::Identifier:
+        if (expression.text == "this" && active_record_ != nullptr) {
+            value = ConstantValue{};
+            value.is_record = true;
+            value.record_value = std::make_shared<RecordConstant>(*active_record_);
+            value.integer_type = active_record_->type;
+            return true;
+        }
         if (const auto bound = template_value_bindings_.find(expression.text);
             bound != template_value_bindings_.end()) {
             constant_folds_[&expression] = bound->second;
@@ -7461,10 +8472,24 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             value = local->second;
             return true;
         }
+        if (active_record_ != nullptr) {
+            for (const auto& field : active_record_->fields) {
+                if (field.first == expression.text) {
+                    value = field.second;
+                    return true;
+                }
+            }
+        }
         if (auto* symbol = lookup_ordinary(expression.text);
             symbol && (symbol->kind == SymbolKind::EnumConstant ||
                        symbol->is_constant_value)) {
             value = ConstantValue{};
+            if (symbol->is_record_constant && symbol->record_constant) {
+                value.is_record = true;
+                value.record_value = symbol->record_constant;
+                value.integer_type = symbol->type;
+                return true;
+            }
             if (symbol->is_pointer_constant) {
                 value.is_pointer = true;
                 value.pointer_nonnull = symbol->pointer_is_nonnull;
@@ -7486,6 +8511,58 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         }
         return false;
     case AstKind::CallExpression: {
+        if (constant_depth_ <= 32 && expression.children.size() >= 2 &&
+            expression.children[0] && expression.children[1]) {
+            if (expression.children[0]->kind == AstKind::MemberExpression) {
+                const auto& member = *expression.children[0];
+                ConstantValue receiver;
+                if (member.children.empty() || !member.children.front() ||
+                    !evaluate_constant_value(*member.children.front(), receiver)) {
+                    return false;
+                }
+                return evaluate_record_method(member, *expression.children[1],
+                                              receiver, value);
+            }
+            if (expression.children[0]->kind == AstKind::Identifier) {
+                // Inside a constexpr member body, an unqualified call resolves
+                // to a method of the active object before any free function.
+                if (active_record_ != nullptr && active_record_->type &&
+                    active_record_->type->record &&
+                    expression.children[0]->text !=
+                        active_record_->type->record->tag) {
+                    bool member_constexpr = false;
+                    const AstNode* member_definition = find_method_definition(
+                        *active_record_->type->record,
+                        expression.children[0]->text,
+                        expression.children[1]->children.size(),
+                        member_constexpr);
+                    if (member_definition != nullptr) {
+                        ConstantValue self;
+                        self.is_record = true;
+                        self.record_value =
+                            std::make_shared<RecordConstant>(*active_record_);
+                        self.integer_type = active_record_->type;
+                        AstNode member;
+                        member.kind = AstKind::MemberExpression;
+                        member.location = expression.children[0]->location;
+                        member.text = expression.children[0]->text;
+                        return evaluate_record_method(
+                            member, *expression.children[1], self, value);
+                    }
+                }
+                if (auto record_type =
+                        record_type_for_name(expression.children[0]->text)) {
+                    std::vector<const AstNode*> arguments;
+                    for (const auto& argument : expression.children[1]->children) {
+                        if (argument) {
+                            arguments.push_back(argument.get());
+                        }
+                    }
+                    return evaluate_record_constructor(record_type, arguments,
+                                                       value);
+                }
+            }
+        }
         if (constant_depth_ > 32 || expression.children.size() < 2 ||
             !expression.children[0] ||
             expression.children[0]->kind != AstKind::Identifier) {
@@ -7513,82 +8590,100 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             }
             return false;
         }
-        const auto function =
+        const auto functions =
             constexpr_functions_.find(expression.children[0]->text);
-        if (function == constexpr_functions_.end() || !function->second) {
+        if (functions == constexpr_functions_.end() ||
+            functions->second.empty()) {
             return false;
-        }
-        const auto* definition = function->second;
-        if (definition->children.size() < 3 || !definition->children[1] ||
-            !definition->children[2]) {
-            return false;
-        }
-        const auto* declarator = definition->children[1].get();
-        const AstNode* function_declarator = nullptr;
-        for (const AstNode* current = declarator; current != nullptr;
-             current = current->children.empty()
-                           ? nullptr
-                           : current->children.front().get()) {
-            if (current->kind == AstKind::FunctionDeclarator) {
-                function_declarator = current;
-            }
-            if (current->kind == AstKind::Declarator) {
-                break;
-            }
-        }
-        if (function_declarator == nullptr) {
-            function_declarator = declarator;
-        }
-        std::vector<std::string> parameter_names;
-        std::vector<TypePtr> parameter_types;
-        for (std::size_t index = 1;
-             index < function_declarator->children.size(); ++index) {
-            const auto* parameter = function_declarator->children[index].get();
-            if (parameter && parameter->kind == AstKind::ParameterDeclaration &&
-                parameter->children.size() > 1 && parameter->children[1]) {
-                parameter_names.push_back(declarator_name(*parameter->children[1]));
-                parameter_types.push_back(parameter_type(*parameter));
-            }
         }
         const auto& arguments = expression.children[1]->children;
-        std::unordered_map<std::string, ConstantValue> values;
-        for (std::size_t index = 0; index < arguments.size(); ++index) {
-            if (!arguments[index] || index >= parameter_names.size()) {
+        // Evaluate the arguments once in the caller's scope so overload
+        // selection can rank them by the value types they produced.
+        std::vector<ConstantValue> argument_values;
+        std::vector<TypePtr> argument_types;
+        for (const auto& argument : arguments) {
+            if (!argument) {
                 return false;
             }
-            ConstantValue argument;
-            if (!evaluate_constant_value(*arguments[index], argument)) {
+            ConstantValue evaluated;
+            if (!evaluate_constant_value(*argument, evaluated)) {
                 return false;
             }
-            if (index < parameter_types.size() && parameter_types[index] &&
-                !convert_constant_value(argument, parameter_types[index])) {
-                return false;
-            }
-            values[parameter_names[index]] = argument;
+            argument_types.push_back(evaluated.integer_type);
+            argument_values.push_back(std::move(evaluated));
         }
-        const auto saved = std::move(constant_locals_);
-        constant_locals_ = std::move(values);
-        ++constant_depth_;
-        ConstantValue result;
-        const bool evaluated =
-            evaluate_constexpr_body(*definition->children[2], result);
-        --constant_depth_;
-        constant_locals_ = saved;
-        if (!evaluated) {
+        const AstNode* selected = nullptr;
+        int best_score = std::numeric_limits<int>::max();
+        bool ambiguous = false;
+        for (const auto* definition : functions->second) {
+            if (!definition || definition->children.size() < 3 ||
+                !definition->children[1] || !definition->children[2]) {
+                continue;
+            }
+            const auto* declarator = definition->children[1].get();
+            const AstNode* function_declarator = nullptr;
+            for (const AstNode* current = declarator; current != nullptr;
+                 current = current->children.empty()
+                               ? nullptr
+                               : current->children.front().get()) {
+                if (current->kind == AstKind::FunctionDeclarator) {
+                    function_declarator = current;
+                }
+                if (current->kind == AstKind::Declarator) {
+                    break;
+                }
+            }
+            if (function_declarator == nullptr) {
+                function_declarator = declarator;
+            }
+            std::vector<TypePtr> parameter_types;
+            for (std::size_t index = 1;
+                 index < function_declarator->children.size(); ++index) {
+                const auto* parameter =
+                    function_declarator->children[index].get();
+                if (parameter &&
+                    parameter->kind == AstKind::ParameterDeclaration &&
+                    parameter->children.size() > 1 && parameter->children[1]) {
+                    parameter_types.push_back(parameter_type(*parameter));
+                }
+            }
+            if (parameter_types.size() != arguments.size()) {
+                continue;
+            }
+            bool viable = true;
+            int score = 0;
+            for (std::size_t index = 0; index < parameter_types.size(); ++index) {
+                ConstantValue converted = argument_values[index];
+                if (!parameter_types[index] ||
+                    !convert_constant_value(converted, parameter_types[index])) {
+                    viable = false;
+                    break;
+                }
+                const auto rank =
+                    conversion_rank(argument_types[index], parameter_types[index]);
+                score += rank.value_or(4);
+            }
+            if (!viable) {
+                continue;
+            }
+            if (score < best_score) {
+                best_score = score;
+                selected = definition;
+                ambiguous = false;
+            } else if (score == best_score) {
+                ambiguous = true;
+            }
+        }
+        if (selected == nullptr || ambiguous) {
             return false;
         }
-        TypePtr return_type = int_type_;
-        if (const auto found = declarator_types_.find(definition->children[1].get());
-            found != declarator_types_.end() && found->second &&
-            found->second->kind == TypeKind::Function &&
-            found->second->return_type) {
-            return_type = found->second->return_type;
+        std::vector<const AstNode*> argument_nodes;
+        for (const auto& argument : arguments) {
+            if (argument) {
+                argument_nodes.push_back(argument.get());
+            }
         }
-        if (!convert_constant_value(result, return_type)) {
-            return false;
-        }
-        value = result;
-        return true;
+        return evaluate_constexpr_function(*selected, argument_nodes, value);
     }
     case AstKind::UnaryExpression: {
         if (expression.children.empty() || !expression.children.front()) {
@@ -7616,9 +8711,65 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             // Taking the address of a string literal, object, member, element
             // or function is an address constant. It is non-null for every
             // valid operand; the operand itself need not be a constant value.
+            // A stable key identifies the object for pointer equality, so
+            // `&x == &x` and `"abc" == "abc"` fold while distinct objects do
+            // not compare equal.
+            std::function<std::string(const AstNode&)> address_key =
+                [&](const AstNode& node) -> std::string {
+                switch (node.kind) {
+                case AstKind::StringLiteral:
+                    return "str:" + node.text;
+                case AstKind::Identifier:
+                    return "&" + node.text;
+                case AstKind::MemberExpression: {
+                    if (node.children.empty() || !node.children.front()) {
+                        return {};
+                    }
+                    const auto base = address_key(*node.children.front());
+                    if (base.empty()) {
+                        return {};
+                    }
+                    return base + "." + node.text;
+                }
+                case AstKind::SubscriptExpression: {
+                    if (node.children.size() < 2 || !node.children[0] ||
+                        !node.children[1]) {
+                        return {};
+                    }
+                    const auto base = address_key(*node.children[0]);
+                    if (base.empty()) {
+                        return {};
+                    }
+                    ConstantValue index;
+                    if (!evaluate_constant_value(*node.children[1], index) ||
+                        index.is_floating || index.is_pointer || index.integer < 0) {
+                        return {};
+                    }
+                    // A string literal and its element zero are the same address.
+                    if (node.children[0]->kind == AstKind::StringLiteral &&
+                        index.integer == 0) {
+                        return base;
+                    }
+                    return base + "[" + std::to_string(index.integer) + "]";
+                }
+                case AstKind::UnaryExpression:
+                    if (node.text == "*" && !node.children.empty() &&
+                        node.children.front()) {
+                        ConstantValue inner;
+                        if (evaluate_constant_value(*node.children.front(), inner) &&
+                            inner.is_pointer) {
+                            return inner.pointer_key;
+                        }
+                    }
+                    return {};
+                default:
+                    return {};
+                }
+            };
             value = ConstantValue{};
             value.is_pointer = true;
             value.pointer_nonnull = true;
+            value.pointer_key = address_key(*expression.children.front());
             value.integer_type = pointer_to(void_type_);
             return true;
         }
@@ -7715,6 +8866,19 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         if (!evaluate_constant_value(*expression.children[1], assigned)) {
             return false;
         }
+        if (active_record_ != nullptr) {
+            for (auto& field : active_record_->fields) {
+                if (field.first == expression.children[0]->text) {
+                    if (field.second.integer_type &&
+                        !convert_constant_value(assigned, field.second.integer_type)) {
+                        return false;
+                    }
+                    field.second = assigned;
+                    value = assigned;
+                    return true;
+                }
+            }
+        }
         TypePtr assigned_type = int_type_;
         if (const auto local =
                 constant_locals_.find(expression.children[0]->text);
@@ -7767,9 +8931,14 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
                     equal = false;
                 } else if (!left.pointer_nonnull) {
                     equal = true;
+                } else if (!left.pointer_key.empty() &&
+                           !right.pointer_key.empty()) {
+                    // Two known addresses: equality is well defined for any two
+                    // object/function addresses, including the same literal.
+                    equal = left.pointer_key == right.pointer_key;
                 } else {
-                    // Two distinct non-null object addresses: their ordering or
-                    // equality is unspecified, so this is not a constant.
+                    // One or both non-null addresses are unknown; their
+                    // ordering or equality cannot be folded.
                     return false;
                 }
             } else {
@@ -8155,6 +9324,20 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         return evaluate_constant_value(
             *expression.children[condition.truthy() ? 1 : 2], value);
     }
+    case AstKind::MemberExpression: {
+        if (expression.children.empty() || !expression.children.front()) {
+            return false;
+        }
+        ConstantValue receiver;
+        if (!evaluate_constant_value(*expression.children.front(), receiver)) {
+            return false;
+        }
+        if (auto* field = find_record_field(receiver, expression.text)) {
+            value = *field;
+            return true;
+        }
+        return false;
+    }
     case AstKind::CastExpression: {
         if (expression.children.size() < 2 || !expression.children[0] ||
             !expression.children[1]) {
@@ -8238,8 +9421,13 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         if (cast_type->kind == TypeKind::Pointer) {
             value = operand;
             if (!value.is_pointer) {
+                const bool nonnull = value.integer != 0;
+                const auto integer_bits = value.integer;
                 value.is_pointer = true;
-                value.pointer_nonnull = value.integer != 0;
+                value.pointer_nonnull = nonnull;
+                value.pointer_key =
+                    nonnull ? "intptr:" + std::to_string(integer_bits)
+                            : std::string{};
                 value.integer = 0;
             }
             value.integer_type = cast_type;

@@ -956,6 +956,7 @@ bool Parser::parse_parameter_list(AstNode& function) {
     // was lowered as aggregate initialization, never calling the constructor
     // (documentation audit follow-up, stng). Both declarators now share this
     // parser, so the types travel with every declaration.
+    local_scopes_.emplace_back();
     bool has_prototype = false;
     if (!check(")")) {
         has_prototype = true;
@@ -997,6 +998,16 @@ bool Parser::parse_parameter_list(AstNode& function) {
                     if (parameter_declarator) {
                         parameter->children.push_back(std::move(parameter_declarator));
                     }
+                    // A parameter is visible in its own default argument and in
+                    // later parameters' default arguments; it hides a typedef of
+                    // the same name while those expressions are parsed.
+                    if (parameter->children.size() > 1 && parameter->children[1]) {
+                        const auto parameter_name =
+                            declarator_name(*parameter->children[1]);
+                        if (!parameter_name.empty()) {
+                            local_scopes_.back().insert(parameter_name);
+                        }
+                    }
                     if (match("=")) {
                         auto default_value = parse_assignment_expression();
                         if (default_value) {
@@ -1013,6 +1024,7 @@ bool Parser::parse_parameter_list(AstNode& function) {
         }
     }
     expect(")", "after parameter list");
+    local_scopes_.pop_back();
     return has_prototype;
 }
 
@@ -1093,6 +1105,27 @@ std::unique_ptr<AstNode> Parser::parse_declarator(bool allow_abstract) {
             append_conversion_type(name);
         }
         direct = make_ast(AstKind::Declarator, location, std::move(name));
+    } else if (cxx_mode_ && peek().kind == TokenKind::Identifier &&
+               peek(1).is("::") && peek(2).is("*")) {
+        // A pointer-to-member declarator: `int (C::*p)(int)` has the class
+        // qualifier inside the parenthesised declarator, so it is recognised
+        // before the ordinary qualified-name path would consume `C::`.
+        const auto location = peek().location;
+        const std::string class_name = peek().text;
+        position_ += 3;  // class, ::, *
+        while (check("const") || check("volatile")) {
+            ++position_;
+        }
+        auto inner = make_ast(AstKind::Declarator, location);
+        if (peek().kind == TokenKind::Identifier) {
+            inner->text = peek().text;
+            ++position_;
+        }
+        auto pointer = make_ast(AstKind::PointerDeclarator, location);
+        pointer->labels.push_back("member-pointer");
+        pointer->text = class_name;
+        pointer->children.push_back(std::move(inner));
+        direct = std::move(pointer);
     } else if (peek().kind == TokenKind::Identifier) {
         std::string name = peek().text;
         const auto location = peek().location;
@@ -1611,6 +1644,12 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
     if (!specifiers) {
         return nullptr;
     }
+    // `explicit`, `constexpr` and `inline` lead a member declaration before
+    // the return type; keep them with the other specifiers so analysis can see
+    // constexpr constructors/methods and IRGen can treat inline bodies alike.
+    for (const auto& leading : leading_specifiers) {
+        specifiers->labels.push_back(leading);
+    }
     if (is_virtual) {
         specifiers->labels.push_back("virtual");
     }
@@ -1688,7 +1727,11 @@ std::unique_ptr<AstNode> Parser::parse_member_declaration() {
             return definition;
         }
         if (match(":")) {
-            auto width = parse_assignment_expression();
+            // A bit-field width is a conditional-expression: `a : 3 = 5` has the
+            // width `3` and a separate default member initializer `5`, so an
+            // assignment-expression here would swallow `3 = 5` as one node and
+            // lose both the bit-field flag and the initializer.
+            auto width = parse_conditional_expression();
             if (width) {
                 member->children.push_back(std::move(width));
             }
@@ -1987,6 +2030,13 @@ bool Parser::is_declaration_start() const {
         const Token& next = peek(1);
         return (next.kind == TokenKind::Keyword && is_decl_specifier_keyword(next.text)) ||
                (next.kind == TokenKind::Identifier && is_typedef_name(next.text));
+    }
+    // At statement start `void(x)` is the functional cast expression, not a
+    // declaration of a parenthesised variable x of type void. A pointer or
+    // reference declarator (`void (*p)(int)`) is still a declaration.
+    if (cxx_mode_ && token.kind == TokenKind::Keyword && token.text == "void" &&
+        peek(1).is("(") && !peek(2).is("*") && !peek(2).is("&")) {
+        return false;
     }
     if (token.kind == TokenKind::Keyword && is_decl_specifier_keyword(token.text)) {
         return true;
@@ -2519,7 +2569,27 @@ std::unique_ptr<AstNode> Parser::parse_unary_expression() {
         } else if (is_type_name_start()) {
             auto type = parse_type_name();
             if (type) {
+                // `new T[n]()` reads the trailing `()` as an abstract
+                // function declarator around the array; it belongs to the new
+                // expression as value-initialisation, so unwrap the array and
+                // keep an empty argument list for the lowering path.
+                bool value_initialized = false;
+                if (type->children.size() > 1 && type->children[1] &&
+                    type->children[1]->kind == AstKind::FunctionDeclarator &&
+                    !type->children[1]->children.empty() &&
+                    type->children[1]->children.front() &&
+                    type->children[1]->children.front()->kind ==
+                        AstKind::ArrayDeclarator) {
+                    auto function = std::move(type->children[1]);
+                    auto array = std::move(function->children[0]);
+                    type->children[1] = std::move(array);
+                    value_initialized = true;
+                }
                 node->children.push_back(std::move(type));
+                if (value_initialized) {
+                    node->children.push_back(make_ast(AstKind::ExpressionStatement,
+                                                      location));
+                }
             }
         } else if (peek().kind == TokenKind::Identifier) {
             auto type = make_ast(AstKind::TypeName, peek().location, peek().text);
@@ -2596,6 +2666,14 @@ std::unique_ptr<AstNode> Parser::parse_unary_expression() {
         auto operand = parse_unary_expression();
         auto node = make_ast(AstKind::UnaryExpression, location, operation);
         node->children.push_back(std::move(operand));
+        if (cxx_mode_ && operation == "&" && !node->children.empty() &&
+            node->children.front() &&
+            node->children.front()->kind == AstKind::Identifier &&
+            node->children.front()->text.find("::") != std::string::npos) {
+            // Qualified address-of: Sema decides whether `Class::name` names a
+            // non-static member function or a static/namespace entity.
+            node->labels.push_back("member-address");
+        }
         return node;
     }
     if (check("sizeof") || check("_Alignof") || check("alignof")) {
@@ -2858,6 +2936,19 @@ std::unique_ptr<AstNode> Parser::parse_postfix_tail(std::unique_ptr<AstNode> exp
             expression = std::move(node);
             continue;
         }
+        if (cxx_mode_ && (check(".*") || check("->*"))) {
+            const auto operation = peek().text;
+            const auto location = peek().location;
+            ++position_;
+            auto member_pointer = parse_unary_expression();
+            auto node =
+                make_ast(AstKind::BinaryExpression, location, operation);
+            node->labels.push_back("member-pointer");
+            node->children.push_back(std::move(expression));
+            node->children.push_back(std::move(member_pointer));
+            expression = std::move(node);
+            continue;
+        }
         if (check(".") || check("->")) {
             const auto operation = peek().text;
             const auto location = peek().location;
@@ -2943,6 +3034,7 @@ std::unique_ptr<AstNode> Parser::parse_try_statement() {
         ++position_;
         expect("(", "after 'catch'");
         auto clause = make_ast(AstKind::CatchClause, catch_location);
+        local_scopes_.emplace_back();
         if (match("...")) {
             // catch-all: no parameter
         } else {
@@ -2951,14 +3043,20 @@ std::unique_ptr<AstNode> Parser::parse_try_statement() {
             // by-value handler, so the declarator is the abstract form a
             // prototype parameter also allows.
             auto declarator = parse_declarator(true);
+            const auto catch_name =
+                declarator ? declarator_name(*declarator) : std::string{};
             auto parameter =
                 make_ast(AstKind::ParameterDeclaration, catch_location);
             parameter->children.push_back(std::move(specifiers));
             parameter->children.push_back(std::move(declarator));
             clause->children.push_back(std::move(parameter));
+            if (!catch_name.empty()) {
+                local_scopes_.back().insert(catch_name);
+            }
         }
         expect(")", "after catch parameter");
         clause->children.push_back(parse_statement());
+        local_scopes_.pop_back();
         node->children.push_back(std::move(clause));
     }
     return node;

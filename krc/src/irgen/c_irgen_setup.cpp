@@ -278,7 +278,9 @@ ir::Function* CIRGen::ensure_default_constructor(
     } else if (record->polymorphic) {
         field_position = 1;
     }
-    for (const auto& member : record->members) {
+    for (std::size_t member_index = 0;
+         member_index < record->members.size(); ++member_index) {
+        const auto& member = record->members[member_index];
         auto* constructor =
             member.type && member.type->kind == frontend::TypeKind::Record &&
                     member.type->record
@@ -297,8 +299,9 @@ ir::Function* CIRGen::ensure_default_constructor(
         if (member.default_initializer &&
             !member.default_initializer->children.empty() &&
             member.default_initializer->children.front()) {
-            emit_initializer(*member.default_initializer->children.front(), field,
-                             type->fields[field_position]);
+            emit_member_initializer(
+                field, type->fields[field_position], *record, member_index,
+                *member.default_initializer->children.front());
         } else if (member.type &&
                    member.type->kind == frontend::TypeKind::Array &&
                    member.type->element && member.type->element->record) {
@@ -691,9 +694,10 @@ void CIRGen::generate_global_constructors() {
                 if (member.default_initializer &&
                     !member.default_initializer->children.empty() &&
                     member.default_initializer->children.front()) {
-                    emit_initializer(
-                        *member.default_initializer->children.front(), field,
-                        type->fields[position]);
+                    emit_member_initializer(
+                        field, type->fields[position], *info.record,
+                        member_index,
+                        *member.default_initializer->children.front());
                     continue;
                 }
                 if (member.type &&
@@ -1518,9 +1522,121 @@ ir::TypePtr CIRGen::map_record(const frontend::RecordInfo& record) {
         fields.push_back(map_type(member.type));
         field_names.push_back(member.name);
     }
+    // A legacy bit-field record (base, virtual dispatch, user constructor or
+    // destructor, pointer/atomic members, explicit member alignment, default
+    // member initializer) cannot use the one-coverage-field form -- pointers
+    // must stay visible and constructors/destructors walk fields by member
+    // index. Keep the one-field-per-member layout but install Sema's exact
+    // field offsets, object size and alignment: the backends lay out and GEP
+    // through those offsets, so IR size/ABI/array stride match Sema while the
+    // field order and pointer fields stay intact.
+    const bool base_explicit =
+        base_ir_type != nullptr && base_ir_type->has_explicit_layout();
+    const bool zero_width_bitfield = std::any_of(
+        record.members.begin(), record.members.end(),
+        [](const frontend::RecordMember& member) {
+            return member.bit_field && member.bit_width == 0;
+        });
+    const bool polymorphic_with_nonpoly_base =
+        record.polymorphic && record.base && base_ir_type &&
+        !base_polymorphic;
+    const bool explicit_member_alignment = std::any_of(
+        record.members.begin(), record.members.end(),
+        [](const frontend::RecordMember& member) {
+            return member.alignment > 0;
+        });
+    const bool needs_explicit =
+        (record_has_bit_field || base_explicit || explicit_member_alignment) &&
+        !zero_width_bitfield && !polymorphic_with_nonpoly_base;
+    std::vector<std::uint32_t> explicit_offsets;
+    std::uint64_t explicit_size = 0;
+    std::uint64_t explicit_alignment = 0;
+    bool explicit_valid = false;
+    if (needs_explicit) {
+        const auto round_up = [](std::uint64_t value, std::uint64_t alignment) {
+            return alignment == 0 ? value
+                                  : (value + alignment - 1) / alignment * alignment;
+        };
+        const auto natural_offsets = [&](ir::TypePtr type) {
+            std::vector<std::uint32_t> offsets;
+            if (type->has_explicit_layout()) {
+                offsets = type->field_offsets;
+                return offsets;
+            }
+            std::uint64_t position = 0;
+            for (const auto& field : type->fields) {
+                const auto alignment = ir_align_of(field);
+                position = round_up(position, alignment);
+                offsets.push_back(static_cast<std::uint32_t>(position));
+                position += ir_size_of(field);
+            }
+            return offsets;
+        };
+        const auto member_offsets = sema_.record_member_offsets(record);
+        std::size_t cursor = 0;
+        const auto append = [&](std::uint32_t offset) {
+            explicit_offsets.push_back(offset);
+            ++cursor;
+        };
+        if (record.polymorphic && !base_polymorphic) {
+            append(0);
+        }
+        if (base_ir_type) {
+            for (const auto offset : natural_offsets(base_ir_type)) {
+                append(offset);
+            }
+        }
+        for (std::size_t index = 0; index < record.members.size(); ++index) {
+            if (!record.members[index].type) {
+                continue;
+            }
+            append(static_cast<std::uint32_t>(member_offsets[index]));
+        }
+        explicit_alignment = record.base
+                                 ? sema_.align_of_type(record.base)
+                                 : 1;
+        if (!record.base && record.polymorphic) {
+            explicit_alignment =
+                std::max<std::uint64_t>(explicit_alignment,
+                                        profile_.pointer_bits / 8);
+        }
+        for (const auto& member : record.members) {
+            if (!member.type) {
+                continue;
+            }
+            explicit_alignment =
+                std::max(explicit_alignment, sema_.align_of_type(member.type));
+            explicit_alignment =
+                std::max<std::uint64_t>(explicit_alignment, member.alignment);
+        }
+        std::uint64_t end = record.base ? sema_.size_of_type(record.base) : 0;
+        if (!record.base && record.polymorphic) {
+            end = std::max<std::uint64_t>(end, profile_.pointer_bits / 8);
+        }
+        for (std::size_t index = 0; index < record.members.size(); ++index) {
+            if (record.members[index].type) {
+                end = std::max(
+                    end, member_offsets[index] +
+                             sema_.size_of_type(record.members[index].type));
+            }
+        }
+        explicit_size = round_up(end, explicit_alignment);
+        explicit_valid = cursor == fields.size() && explicit_size > 0 &&
+                         explicit_size <= 0xFFFFFFFFull &&
+                         explicit_alignment <= 0xFFFFFFFFull;
+    }
     if (!module_->types().complete_struct(forward, std::move(fields), std::move(field_names),
                                           false, std::move(base_name), base_ir_type)) {
         error(frontend::SourceLocation{}, "cannot complete struct type '" + name + "'");
+        return forward;
+    }
+    if (explicit_valid &&
+        !module_->types().set_explicit_layout(
+            forward, std::move(explicit_offsets),
+            static_cast<std::uint32_t>(explicit_size),
+            static_cast<std::uint32_t>(explicit_alignment))) {
+        error(frontend::SourceLocation{},
+              "cannot install the explicit layout of struct type '" + name + "'");
     }
     return forward;
 }
@@ -2759,15 +2875,22 @@ void CIRGen::collect_function(const frontend::AstNode& specifiers,
         error(declarator.location, "function has no name");
         return;
     }
+    // An overloaded constexpr function's later signatures get a distinct link
+    // name; its primary signature keeps the source name. Calls already resolve
+    // to that name through Sema, so the IR function must be keyed the same way.
+    const auto mapped_link_name = sema_.function_link_name(declarator);
+    const auto link_name = mapped_link_name.empty() ? name : mapped_link_name;
     auto frontend_type = sema_.declaration_type(specifiers, &declarator);
     if (!frontend_type || frontend_type->kind != frontend::TypeKind::Function) {
         error(declarator.location, "invalid function type");
         return;
     }
-    if (const auto symbol = sema_.global_symbol(name);
-        symbol && symbol->kind == frontend::Sema::GlobalSymbol::Kind::Function &&
-        symbol->type && symbol->type->kind == frontend::TypeKind::Function) {
-        frontend_type = symbol->type;
+    if (link_name == name) {
+        if (const auto symbol = sema_.global_symbol(name);
+            symbol && symbol->kind == frontend::Sema::GlobalSymbol::Kind::Function &&
+            symbol->type && symbol->type->kind == frontend::TypeKind::Function) {
+            frontend_type = symbol->type;
+        }
     }
     const auto ir_type = map_function_type(frontend_type);
     if (!ir_type) {
@@ -2776,7 +2899,7 @@ void CIRGen::collect_function(const frontend::AstNode& specifiers,
     }
 
     ir::Function* function = nullptr;
-    const auto existing = functions_.find(name);
+    const auto existing = functions_.find(link_name);
     if (existing != functions_.end()) {
         function = existing->second;
         if (definition && !function->declaration && !function->blocks.empty()) {
@@ -2791,12 +2914,13 @@ void CIRGen::collect_function(const frontend::AstNode& specifiers,
         const bool weak = has_label(specifiers, "inline") ||
                           has_label(specifiers, "constexpr");
         function = module_->add_function(
-            name.starts_with("operator") ? mangle_method("", name) : name, ir_type,
+            name.starts_with("operator") ? mangle_method("", name) : link_name,
+            ir_type,
             weak ? ir::Linkage::Weak
                  : internal ? ir::Linkage::Internal : ir::Linkage::External,
             !definition);
         function->debug_name = name;
-        functions_.emplace(name, function);
+        functions_.emplace(link_name, function);
     }
 
     const auto* function_declarator = find_function_declarator(declarator);

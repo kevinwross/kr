@@ -999,11 +999,13 @@ const krdbg::MemorySpan* find_span(const std::vector<krdbg::MemorySpan>& spans,
 
 } // namespace
 
-// Memory-usage phase 2: the loaded image's sections become code/rodata/data/BSS
+// Memory-usage phase 2: the loaded image's sections become code/rodata/data
 // spans carrying the bytes the loader placed, and the machine's stack and I/O
 // windows follow them. The values are session.kr216's own section table: code
 // runs from the reset vector at 0x0100 to the end of the last .text section at
-// 0x0461, with 0x0260 bytes of sections inside that 0x0361-byte range.
+// 0x0446, with 0x0247 bytes of sections inside that 0x0347-byte range. The
+// zero-initialized storage is part of the data span; no separate BSS row is
+// emitted for this fixture.
 KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     Loaded loaded = load("session.kr216");
     CHECK(loaded.ok);
@@ -1012,15 +1014,15 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     }
     krdbg::IDebugTarget& target = *loaded.program.target;
     const std::vector<krdbg::MemorySpan> spans = target.memory_usage();
-    CHECK_EQ(spans.size(), 6U);
+    CHECK_EQ(spans.size(), 5U);
 
     const krdbg::MemorySpan* code = find_span(spans, "code");
     CHECK(code != nullptr);
     if (code != nullptr) {
         CHECK(code->role == krdbg::MemoryRole::Code);
         CHECK_EQ(code->base, 0x0100U);
-        CHECK_EQ(code->reserved, 0x0361U);
-        CHECK_EQ(code->used, 0x0260U);
+        CHECK_EQ(code->reserved, 0x0347U);
+        CHECK_EQ(code->used, 0x0247U);
         CHECK(code->used_known);
     }
 
@@ -1028,7 +1030,7 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(rodata != nullptr);
     if (rodata != nullptr) {
         CHECK(rodata->role == krdbg::MemoryRole::Data);
-        CHECK_EQ(rodata->base, 0x0462U);
+        CHECK_EQ(rodata->base, 0x0448U);
         CHECK_EQ(rodata->reserved, 4U);
         CHECK_EQ(rodata->used, 4U);
         CHECK(rodata->used_known);
@@ -1038,21 +1040,14 @@ KRDBG_TEST(kr216_adapter_reports_memory_spans_from_the_loaded_image) {
     CHECK(data != nullptr);
     if (data != nullptr) {
         CHECK_EQ(data->role, krdbg::MemoryRole::Data);
-        CHECK_EQ(data->base, 0x0466U);
-        CHECK_EQ(data->reserved, 2U);
-        CHECK_EQ(data->used, 2U);
+        CHECK_EQ(data->base, 0x044CU);
+        CHECK_EQ(data->reserved, 6U);
+        CHECK_EQ(data->used, 6U);
         CHECK(data->used_known);
     }
 
-    const krdbg::MemorySpan* bss = find_span(spans, "bss");
-    CHECK(bss != nullptr);
-    if (bss != nullptr) {
-        CHECK_EQ(bss->role, krdbg::MemoryRole::Data);
-        CHECK_EQ(bss->base, 0x0468U);
-        CHECK_EQ(bss->reserved, 4U);
-        CHECK_EQ(bss->used, 4U);
-        CHECK(bss->used_known);
-    }
+    // Zero-initialized storage is inside the data span for this image.
+    CHECK(find_span(spans, "bss") == nullptr);
 
     // The stack window is the machine's, and a freshly loaded image has the
     // reset SP at its top: an empty stack, not an unmeasured one.

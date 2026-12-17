@@ -1,6 +1,6 @@
 # C++ front-end gaps found by examples/KRlibcpp.cpp
 
-**Status:** current state, 2026-12-17. This is a list of constructs the compiler
+**Status:** current state, 2026-12-17. Task-199 closed gap 1 (runtime-bound `new T[n]`) and gap 3 (class/dependent `T()` value-init, plus pointer/array/function/enum/cv/reference/void typedef casts and typedef shadowing); member-function pointers, constexpr classes/methods, overloaded constexpr functions and pointer-identity constant expressions landed in the same program. This is a list of constructs the compiler
 rejects or mishandles today, each with a reproducer and the diagnostic it
 produces, so they can be fixed deliberately rather than rediscovered. It is not
 a plan and it claims nothing about when each will be closed.
@@ -21,9 +21,9 @@ called out.
 
 | # | Construct | Diagnostic | Status |
 |---|---|---|---|
-| 1 | `new T[n]` with a runtime `n` | `variable length arrays are not supported` | gap |
+| 1 | `new T[n]` with a runtime `n` | `variable length arrays are not supported` | **fixed** (task-199; runtime count/OOM path, `new T[n]()`) |
 | 2 | `throw <scalar>` | `throw requires a class type` | **deliberate**, tested |
-| 3 | Zero-argument functional cast `T()` | `parenthesized initializer takes exactly one value` for a dependent type; `constructor-initialized class has no constructor` for a concrete struct | scalar type names plus pointer/array/function/enum/cv/reference/void typedef casts **fixed**; class/dependent gap |
+| 3 | Zero-argument functional cast `T()` | `parenthesized initializer takes exactly one value` for a dependent type; `constructor-initialized class has no constructor` for a concrete struct | **fixed** (task-199; class/dependent `T()` value-init; class template scalars) |
 | 4 | Initialising or assigning a record from an overloaded-operator result | `expression is not an lvalue`, then `IR verifier: ... getelementptr has an invalid base or result` | **fixed**, see below |
 
 ---

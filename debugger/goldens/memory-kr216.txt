@@ -1,7 +1,6 @@
 MEMORY
-code  260/361
+code  247/347
 rodata  4/4
-data  2/2
-bss  4/4
+data  6/6
 stack  0/FDF0 peak ?
 mmio  ?/80

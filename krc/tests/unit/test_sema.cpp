@@ -1868,3 +1868,323 @@ int main() { return 0; }
     CHECK(analyze_cpp("static_assert(\"abc\" == \"def\", \"distinct addresses\");\n")
               .had_errors);
 }
+
+TEST_CASE("Sema folds pointer identity and checks scalar functional casts") {
+    const auto valid = R"SRC(
+static int first = 1;
+static int second = 2;
+typedef int* P;
+struct Convertible {
+    int value;
+    operator int() const { return value; }
+};
+typedef int (*Fn)(int);
+int add_one(int x) { return x + 1; }
+struct Functor {
+    int operator()(int x) const { return x + 1; }
+};
+int call_with_default(Fn Fn, int y = Fn(1)) { return y; }
+int catch_shadow() {
+    Functor thrown;
+    try {
+        throw thrown;
+    } catch (Functor T) {
+        return T(1);
+    }
+    return 0;
+}
+int convert_runtime() {
+    Convertible value = {7};
+    int number = int(value);
+    return number == 7 ? 0 : 1;
+}
+static_assert("abc" == "abc", "same string literal");
+static_assert("abc" != "def", "distinct string literals");
+static_assert(&first == &first, "same object");
+static_assert(&first != &second, "distinct objects");
+static_assert(&"abc"[0] == "abc", "string element address");
+static_assert((int*)5 == (int*)5, "same integer pointer");
+static_assert((int*)5 != (int*)6, "distinct integer pointers");
+static_assert(P(5) != nullptr, "functional integer-to-pointer cast");
+static_assert(P("x") != nullptr, "functional string-to-pointer cast");
+static_assert(bool("abc"), "bool accepts a pointer");
+void (*void_function_pointer)(int);
+int main() {
+    int x = 0;
+    void(x = 3);
+    void();
+    void(x = 4), 0;
+    return x == 4 ? 0 : 1;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+    CHECK_FALSE(
+        analyze_cpp("struct S { int x; operator int() const { return x; } };\n"
+                    "int main() { S s = {3}; int x = int(s); return x == 3 ? 0 : 1; }\n")
+            .had_errors);
+    CHECK_FALSE(analyze_cpp("int main() { int* p = 0; bool b = bool(p); return b; }\n")
+                    .had_errors);
+
+    // Pointer-to-scalar and record-to-scalar functional casts are stricter than
+    // C-style casts: only bool may take a pointer, and only a conversion
+    // operator may take a record to a scalar.
+    CHECK(analyze_cpp("int main() { int* p = 0; int x = int(p); return x; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("int main() { int* p = 0; double d = double(p); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct S { int x; };\n"
+                      "int main() { S s = {1}; int x = int(s); return x; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct S { int x; };\n"
+                      "int main() { S s = {1}; bool b = bool(s); return b; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("typedef int* P;\n"
+                      "int main() { P p = P(2.5); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct S { int x; }; typedef int* P;\n"
+                      "int main() { S s = {1}; P p = P(s); return 0; }\n")
+              .had_errors);
+    // Relational pointer comparisons are not constant expressions, and
+    // distinct objects are not equal addresses.
+    CHECK(analyze_cpp("static int a, b;\n"
+                      "static_assert(&a < &b, \"not constant\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static int a, b;\n"
+                      "static_assert(&a == &b, \"distinct objects\");\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema allows run-time array bounds only in new expressions") {
+    const auto valid = R"SRC(
+struct S { int x; };
+int main() {
+    int n = 4;
+    int* p = new int[n];
+    delete[] p;
+    int* pz = new int[n]();
+    delete[] pz;
+    int* q = new int[4]();
+    delete[] q;
+    S* records = new S[n]();
+    delete[] records;
+    return 0;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+    CHECK(analyze_cpp("int main() { int n = 4; int values[n]; return 0; }\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema folds constexpr class construction and methods") {
+    const auto valid = R"SRC(
+struct P {
+    int x;
+    int y;
+    constexpr P(int a, int b) : x(a), y(b) {}
+    constexpr P() : x(3), y(4) {}
+    constexpr int sum() const { int total = x + y; return total; }
+    constexpr int scaled(int k) const { return k * sum(); }
+    constexpr int magnitude() const { if (x < 0) return -x; return x; }
+    constexpr P twice() const { return P(x * 2, y * 2); }
+    int plain() const { return x + y; }
+};
+struct Delegate {
+    int x;
+    constexpr Delegate(int a) : x(a) {}
+    constexpr Delegate() : Delegate(7) {}
+};
+struct FromBody {
+    int x;
+    constexpr FromBody(int a) { x = a * 2; }
+};
+struct Aggregate {
+    int x;
+    int y;
+};
+struct WithDefault {
+    int x = 5;
+    int y;
+};
+struct Brace {
+    int x;
+    int y;
+};
+constexpr P p(1, 2);
+constexpr P q = P(5, 6);
+constexpr WithDefault defaulted;
+constexpr WithDefault defaulted_braced{};
+constexpr Brace braced{2, 3};
+constexpr P braced_constructor{4, 5};
+constexpr int local_sum() {
+    P local(4, 5);
+    return local.sum();
+}
+static_assert(p.sum() == 3, "constexpr object method");
+static_assert(q.sum() == 11, "constexpr object from temporary");
+static_assert(P().sum() == 7, "default constructor");
+static_assert(P(2, 3).scaled(4) == 20, "method calling method");
+static_assert(P(-4, 0).magnitude() == 4, "conditional method");
+static_assert(P(1, 2).x == 1, "field access on temporary");
+static_assert(FromBody(3).x == 6, "constructor body assignment");
+static_assert(P(2, 3).twice().x == 4, "method returning a record");
+static_assert(Delegate().x == 7, "delegating constructor");
+static_assert(Aggregate().x == 0, "aggregate value-initialisation");
+static_assert(Aggregate().y == 0, "aggregate value-init second field");
+static_assert(WithDefault().x == 5, "default member initializer");
+static_assert(WithDefault().y == 0, "default member initializer tail");
+static_assert(defaulted.x == 5 && defaulted.y == 0,
+              "constexpr default member initializers");
+static_assert(defaulted_braced.x == 5, "braced default construction");
+static_assert(braced.x == 2 && braced.y == 3, "aggregate list initialisation");
+static_assert(braced_constructor.sum() == 9, "constructor list initialisation");
+static_assert(local_sum() == 9, "local constexpr object");
+int main() { P r(7, 8); return r.sum() == 15 ? 0 : 1; }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+
+    // A method or constructor that is not constexpr cannot be used in a
+    // constant expression.
+    CHECK(analyze_cpp("struct P { int x; P(int a) : x(a) {} int get() const { return x; } };\n"
+                      "static_assert(P(1).get() == 1, \"not constexpr\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct P { int x; P(int a) : x(a) {} };\n"
+                      "static_assert(P(1).x == 1, \"not constexpr constructor\");\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema resolves member-function pointers and their calls") {
+    const auto valid = R"SRC(
+struct C {
+    int add(int x) { return x + 1; }
+    int twice(int x) { return x * 2; }
+    static int helper(int x) { return x + 3; }
+};
+struct D : C {};
+typedef int (C::*PMF)(int);
+constexpr PMF constant_pointer = &C::add;
+static_assert(&C::add == &C::add, "same member function address");
+static_assert(&C::add != &C::twice, "distinct member function addresses");
+static_assert(&C::add != nullptr, "member function address is non-null");
+static_assert(constant_pointer != nullptr, "constexpr member pointer");
+static_assert(&C::helper == &C::helper, "static member function address");
+int main() {
+    auto static_pointer = &C::helper;
+    auto inherited_static_pointer = &D::helper;
+    if (static_pointer(1) != 4 || inherited_static_pointer(2) != 5) return 5;
+    C c;
+    C* cp = &c;
+    PMF p = &C::add;
+    auto q = &C::add;
+    int (C::*r)(int) = &C::add;
+    PMF null_pointer = nullptr;
+    if (p == nullptr || !q) return 1;
+    if (p != r || null_pointer != nullptr) return 2;
+    D d;
+    auto base = &D::add;
+    C* base_object = &d;
+    return ((c.*p)(1) == 2 && (cp->*q)(2) == 3 &&
+            (c.*r)(3) == 4 && (d.*base)(4) == 5 &&
+            (base_object->*base)(5) == 6) ? 0 : 3;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+
+    CHECK(analyze_cpp("struct V { virtual int f(int x) { return x; } };\n"
+                      "int main() { auto p = &V::f; return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int x; };\n"
+                      "int main() { int C::*p = &C::x; return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int f(int x) { return x; } int f(double x) { return 0; } };\n"
+                      "int main() { C c; auto p = &C::f; return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int f(int x) { return x; } };\n"
+                      "int main() { C c; int* p = 0; return (c.*p)(1); }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int f(int x) { return x; } };\n"
+                      "struct X { int f(int x) { return x; } };\n"
+                      "int main() { C c; X x; auto p = &C::f; return (x.*p)(1); }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int f(int x) { return x; } };\n"
+                      "int main() { C c; auto p = &C::f; return (c.*p)(); }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct C { int f(int x) { return x; } };\n"
+                      "int main() { auto p = &C::missing; return 0; }\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema resolves overloaded constexpr free functions") {
+    const auto valid = R"SRC(
+constexpr int pick(int x) { return x; }
+constexpr double pick(double x) { return x + 0.5; }
+constexpr int pick(int x, int y) { return x + y; }
+constexpr double choose(int x) { return x; }
+constexpr int choose(double x) { return 7; }
+static_assert(pick(2) == 2, "int overload");
+static_assert(pick(2.0) == 2.5, "double overload");
+static_assert(pick(2, 3) == 5, "two-argument overload");
+static_assert(choose(1) == 1, "int chooses double return");
+static_assert(choose(1.0) == 7, "double chooses int return");
+int runtime_calls() {
+    return pick(4) + pick(2, 3) + (pick(2.0) == 2.5 ? 0 : 1);
+}
+int main() { return runtime_calls() == 9 ? 0 : 1; }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+
+    CHECK(analyze_cpp("constexpr int dup(int x) { return x; }\n"
+                      "constexpr int dup(int y) { return y; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr int one(int x) { return x; }\n"
+                      "constexpr int one(long x) { return 0; }\n"
+                      "int main() { return one(\"text\"); }\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr int amb(int x) { return x; }\n"
+                      "constexpr int amb(long x) { return 0; }\n"
+                      "int main() { return amb(1.0); }\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr int amb(int x) { return x; }\n"
+                      "constexpr int amb(long x) { return 0; }\n"
+                      "static_assert(amb(1.0) == 0, \"ambiguous constant call\");\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema keeps a bit-field width separate from its default initializer") {
+    const auto source = [](int expected_size) {
+        return std::string(
+                   "struct D {\n"
+                   "    unsigned a : 3 = 5;\n"
+                   "    unsigned b : 5 = 17;\n"
+                   "    int x = 42;\n"
+                   "};\n"
+                   "static_assert(sizeof(D) == ") +
+               std::to_string(expected_size) +
+               ", \"packed layout\");\n"
+               "int main() { D d; return d.a == 5 && d.b == 17 && d.x == 42 ? 0 : 1; }\n";
+    };
+    CHECK_FALSE(analyze_cpp(source(8), krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(source(8), krc::target::TargetId::Kr232).had_errors);
+    CHECK_FALSE(analyze_cpp(source(4), krc::target::TargetId::Kr216).had_errors);
+    // A wrong expected size must make the same assertion fail.
+    CHECK(analyze_cpp(source(12), krc::target::TargetId::Kr32).had_errors);
+}

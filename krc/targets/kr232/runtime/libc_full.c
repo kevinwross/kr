@@ -376,10 +376,18 @@ static void print_text(const char *text, int width, int precision,
     }
 }
 
+/* True when the double's sign bit is set. `value < 0.0` is false for -0.0, so
+ * the sign display needs the bit itself; double words are little-endian on
+ * KR232 and the high word carries the sign. */
+static int double_is_negative(double value) {
+    unsigned short *words = (unsigned short *)&value;
+    return (words[3] & 0x8000u) != 0;
+}
+
 static void print_fixed(double value, int precision, int trim) {
-    if (value < 0.0) {
+    if (value < 0.0 || (value == 0.0 && double_is_negative(value))) {
         emit_char('-');
-        value = -value;
+        value = 0.0 - value;
     }
     if (precision > 15) {
         precision = 15;
@@ -477,9 +485,9 @@ static void print_float_formatted(double value, int precision, int width,
 }
 
 static void print_exponent(double value, int precision) {
-    if (value < 0.0) {
+    if (value < 0.0 || (value == 0.0 && double_is_negative(value))) {
         emit_char('-');
-        value = -value;
+        value = 0.0 - value;
     }
     int exponent = 0;
     if (value != 0.0) {
@@ -789,8 +797,10 @@ int vsnprintf(char *destination, unsigned int size, const char *format,
 
 /* The family heap (krc/targets/common/runtime/heap.inc): 8-byte-aligned request
    blocks over the linker's __heap_start..__heap_end region. The base tracks the
-   end of the loaded image, so it is inside kernel RAM below the kernel stack at
-   0x08000000, not at a fixed address. */
+   end of the loaded image, so it is inside kernel RAM below the 64 KiB kernel
+   stack reservation, not at a fixed address. `free` is O(1) through the
+   physical-predecessor pointer and the free flag, and `realloc` grows or shrinks
+   in place when the adjacent free space allows. */
 #define KRC_HEAP_ALIGNMENT 8u
 #define KRC_HEAP_SIZE_TYPE unsigned int
 #define KRC_HEAP_START_SYMBOL __heap_start

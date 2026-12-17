@@ -1172,6 +1172,20 @@ bool link_objects_impl(std::span<const KroObject> objects, const LinkOptions& op
     if (narrow) {
         stack_top = 0xF000;
         stack_limit = 0xE000;
+    } else if (objects.front().target_id == 5) {
+        // KR232: the stack grows down from the top of the image's RAM window and
+        // the heap grows up from the end of the image, so the 64 KiB below the
+        // stack top is reserved for the stack and the heap stops at its limit.
+        // A kernel image starts at reset SP 0x08000000 (top of kernel RAM); a
+        // user image is linked at 0x08000000 and runs on a user stack the kernel
+        // places at the top of the 128 MiB user RAM window.
+        if (options.base == 0x08000000) {
+            stack_top = 0x10000000;
+            stack_limit = stack_top - 0x10000;
+        } else {
+            stack_top = 0x08000000;
+            stack_limit = stack_top - 0x10000;
+        }
     }
     const std::pair<std::string, std::uint64_t> synthetic[] = {
         {"__heap_start", heap_start},

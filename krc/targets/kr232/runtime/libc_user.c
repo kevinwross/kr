@@ -20,6 +20,18 @@ extern int __krc_sleep(unsigned long milliseconds);
 
 #include "../../common/runtime/memory.inc"
 
+/* The family heap in user mode. The linker places a user image at 0x08000000
+   and its heap between the end of the image and the 64 KiB user stack
+   reservation below the top of user RAM (0x10000000); `__heap_start` and
+   `__heap_end` carry those bounds, so the allocator never reaches kernel RAM or
+   the user stack. `calloc` clears through the SYS 6 memory hypercall above 32
+   bytes, exactly as the kernel-mode runtimes do. */
+#define KRC_HEAP_ALIGNMENT 8u
+#define KRC_HEAP_SIZE_TYPE unsigned int
+#define KRC_HEAP_START_SYMBOL __heap_start
+#define KRC_HEAP_END_SYMBOL __heap_end
+#include "../../common/runtime/heap.inc"
+
 int putchar_(int ch) {
     char byte = (char)ch;
     (void)__kr232_syscall(KR232_CALL_WRITE, (int)&byte, 1, 0);

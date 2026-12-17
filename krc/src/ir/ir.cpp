@@ -58,7 +58,16 @@ std::uint64_t storage_alignment(TypePtr type, std::uint32_t pointer_bits) {
         return std::max<std::uint64_t>(1, pointer_bits / 8);
     case TypeKind::Array:
         return storage_alignment(type->element, pointer_bits);
-    case TypeKind::Struct:
+    case TypeKind::Struct: {
+        if (!type->field_offsets.empty() && type->explicit_alignment != 0) {
+            return type->explicit_alignment;
+        }
+        std::uint64_t alignment = 1;
+        for (const auto& field : type->fields) {
+            alignment = std::max(alignment, storage_alignment(field, pointer_bits));
+        }
+        return alignment;
+    }
     case TypeKind::Union: {
         std::uint64_t alignment = 1;
         for (const auto& field : type->fields) {
@@ -87,6 +96,9 @@ std::uint64_t storage_bytes(TypePtr type, std::uint32_t pointer_bits) {
     case TypeKind::Array:
         return type->count * storage_bytes(type->element, pointer_bits);
     case TypeKind::Struct: {
+        if (!type->field_offsets.empty()) {
+            return type->explicit_size;
+        }
         std::uint64_t size = 0;
         std::uint64_t alignment = 1;
         for (const auto& field : type->fields) {
@@ -428,6 +440,22 @@ bool TypeContext::complete_struct(TypePtr type, std::vector<TypePtr> fields,
     return true;
 }
 
+bool TypeContext::set_explicit_layout(TypePtr type,
+                                      std::vector<std::uint32_t> field_offsets,
+                                      std::uint32_t size,
+                                      std::uint32_t alignment) {
+    if (!type || type->kind != TypeKind::Struct ||
+        type->fields.size() != field_offsets.size() || size == 0 ||
+        alignment == 0) {
+        return false;
+    }
+    auto* mutable_type = const_cast<Type*>(type);
+    mutable_type->field_offsets = std::move(field_offsets);
+    mutable_type->explicit_size = size;
+    mutable_type->explicit_alignment = alignment;
+    return true;
+}
+
 TypePtr TypeContext::union_type(std::string name, std::vector<TypePtr> fields,
                                 std::vector<std::string> field_names) {
     if (!name.empty()) {
@@ -499,7 +527,10 @@ bool same_type(TypePtr left, TypePtr right) {
                 return false;
             }
         }
-        return left->packed == right->packed;
+        return left->packed == right->packed &&
+               left->field_offsets == right->field_offsets &&
+               left->explicit_size == right->explicit_size &&
+               left->explicit_alignment == right->explicit_alignment;
     case TypeKind::Function:
         if (left->variadic != right->variadic ||
             left->unprototyped != right->unprototyped ||

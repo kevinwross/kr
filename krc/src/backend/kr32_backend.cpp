@@ -724,6 +724,9 @@ std::uint64_t Kr32Backend::size_of(ir::TypePtr type, std::string& error) const {
     case ir::TypeKind::Array:
         return size_of(type->element, error) * type->count;
     case ir::TypeKind::Struct: {
+        if (type->has_explicit_layout()) {
+            return type->explicit_size;
+        }
         std::uint64_t offset = 0;
         std::uint64_t alignment = 1;
         for (const auto field : type->fields) {
@@ -762,7 +765,16 @@ std::uint64_t Kr32Backend::align_of(ir::TypePtr type) const {
         return profile_.pointer_bits / 8;
     case ir::TypeKind::Array:
         return align_of(type->element);
-    case ir::TypeKind::Struct:
+    case ir::TypeKind::Struct: {
+        if (type->has_explicit_layout() && type->explicit_alignment != 0) {
+            return type->explicit_alignment;
+        }
+        std::uint64_t alignment = 1;
+        for (const auto field : type->fields) {
+            alignment = std::max(alignment, align_of(field));
+        }
+        return alignment;
+    }
     case ir::TypeKind::Union: {
         std::uint64_t alignment = 1;
         for (const auto field : type->fields) {
@@ -809,17 +821,22 @@ std::optional<std::int32_t> Kr32Backend::constant_gep_offset(
             }
             std::uint64_t offset = 0;
             if (current->kind == ir::TypeKind::Struct) {
-                for (std::int64_t field = 0; field < constant->value; ++field) {
+                if (current->has_explicit_layout()) {
+                    offset = current->field_offsets[static_cast<std::size_t>(
+                        constant->value)];
+                } else {
+                    for (std::int64_t field = 0; field < constant->value; ++field) {
+                        const auto field_alignment = align_of(
+                            current->fields[static_cast<std::size_t>(field)]);
+                        offset = (offset + field_alignment - 1) / field_alignment *
+                                 field_alignment;
+                        offset += size_of(current->fields[static_cast<std::size_t>(field)],
+                                          error);
+                    }
                     const auto field_alignment = align_of(
-                        current->fields[static_cast<std::size_t>(field)]);
-                    offset = (offset + field_alignment - 1) / field_alignment *
-                             field_alignment;
-                    offset += size_of(current->fields[static_cast<std::size_t>(field)],
-                                      error);
+                        current->fields[static_cast<std::size_t>(constant->value)]);
+                    offset = (offset + field_alignment - 1) / field_alignment * field_alignment;
                 }
-                const auto field_alignment = align_of(
-                    current->fields[static_cast<std::size_t>(constant->value)]);
-                offset = (offset + field_alignment - 1) / field_alignment * field_alignment;
             }
             if (!error.empty()) {
                 return std::nullopt;
@@ -1727,18 +1744,24 @@ void Kr32Backend::add_debug_type(ir::TypePtr type) const {
         std::uint64_t offset = 0;
         for (std::size_t index = 0; index < type->fields.size(); ++index) {
             const auto& field = type->fields[index];
-            const auto alignment = align_of(field);
-            offset = round_up(offset, alignment);
             std::string field_error;
             const auto field_size = size_of(field, field_error);
             if (!field_error.empty()) {
                 continue;
             }
+            std::uint64_t member_offset = offset;
+            if (type->has_explicit_layout()) {
+                member_offset = type->field_offsets[index];
+            } else {
+                const auto alignment = align_of(field);
+                offset = round_up(offset, alignment);
+                member_offset = offset;
+            }
             const auto field_name = index < type->field_names.size()
                                         ? type->field_names[index]
                                         : std::to_string(index);
-            debug_info_ += "M " + name + " " + field_name + " " + std::to_string(offset) +
-                           " " + [&] {
+            debug_info_ += "M " + name + " " + field_name + " " +
+                           std::to_string(member_offset) + " " + [&] {
                                auto field_type = type_to_string(field);
                                field_type.erase(std::remove(field_type.begin(), field_type.end(),
                                                             '%'),
@@ -1748,7 +1771,9 @@ void Kr32Backend::add_debug_type(ir::TypePtr type) const {
                            }() + " " + std::to_string(field_size) +
                            std::string(1, '\0');
             add_debug_type(field);
-            offset += field_size;
+            if (!type->has_explicit_layout()) {
+                offset += field_size;
+            }
         }
     } else if (type->kind == ir::TypeKind::Array) {
         add_debug_type(type->element);
@@ -5729,19 +5754,26 @@ void Kr32Backend::emit_instruction(std::string& out, const ir::Function& functio
                 }
                 std::uint64_t offset = 0;
                 if (current->kind == ir::TypeKind::Struct) {
-                    std::uint64_t alignment = 1;
-                    for (std::int64_t field = 0; field < constant->value; ++field) {
-                        const auto field_alignment =
-                            align_of(current->fields[static_cast<std::size_t>(field)]);
-                        alignment = std::max(alignment, field_alignment);
+                    if (current->has_explicit_layout()) {
+                        offset = current->field_offsets[static_cast<std::size_t>(
+                            constant->value)];
+                    } else {
+                        std::uint64_t alignment = 1;
+                        for (std::int64_t field = 0; field < constant->value; ++field) {
+                            const auto field_alignment = align_of(
+                                current->fields[static_cast<std::size_t>(field)]);
+                            alignment = std::max(alignment, field_alignment);
+                            offset = (offset + field_alignment - 1) / field_alignment *
+                                     field_alignment;
+                            offset += size_of(
+                                current->fields[static_cast<std::size_t>(field)],
+                                error);
+                        }
+                        const auto field_alignment = align_of(
+                            current->fields[static_cast<std::size_t>(constant->value)]);
                         offset = (offset + field_alignment - 1) / field_alignment *
                                  field_alignment;
-                        offset += size_of(current->fields[static_cast<std::size_t>(field)],
-                                          error);
                     }
-                    const auto field_alignment =
-                        align_of(current->fields[static_cast<std::size_t>(constant->value)]);
-                    offset = (offset + field_alignment - 1) / field_alignment * field_alignment;
                 }
                 if (!error.empty()) {
                     out += "        HALT ; " + error + "\n";

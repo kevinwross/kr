@@ -126,6 +126,31 @@ public:
         const auto found = expression_types_.find(&expression);
         return found == expression_types_.end() ? nullptr : found->second;
     }
+    struct MemberAddressTarget {
+        std::string class_name;
+        std::string method_name;
+        bool is_const = false;
+        // A static member function address is an ordinary function pointer,
+        // not a member pointer; no object is prepended at the call.
+        bool is_static = false;
+    };
+    // The class/method an `&Class::method` node resolved to, for IR generation.
+    [[nodiscard]] std::optional<MemberAddressTarget> member_address_target(
+        const AstNode& expression) const {
+        const auto found = member_address_targets_.find(&expression);
+        return found == member_address_targets_.end()
+                   ? std::nullopt
+                   : std::optional<MemberAddressTarget>(found->second);
+    }
+    // The symbol a function definition is emitted under. Overloaded constexpr
+    // free functions get distinct link names; every other definition keeps its
+    // source name.
+    [[nodiscard]] std::string function_link_name(
+        const AstNode& definition) const {
+        const auto found = function_link_names_.find(&definition);
+        return found == function_link_names_.end() ? definition.text
+                                                   : found->second;
+    }
     [[nodiscard]] TypePtr typeid_operand_type(const AstNode& expression) const {
         const auto found = typeid_operands_.find(&expression);
         return found == typeid_operands_.end() ? nullptr : found->second;
@@ -197,6 +222,8 @@ private:
         EnumTag,
     };
 
+    struct RecordConstant;
+
     struct Symbol {
         SymbolKind kind = SymbolKind::Variable;
         std::string name;
@@ -210,6 +237,21 @@ private:
         std::uint32_t constant_float_bits = 64;
         bool is_pointer_constant = false;
         bool pointer_is_nonnull = false;
+        bool is_record_constant = false;
+        std::shared_ptr<RecordConstant> record_constant = nullptr;
+        bool is_constexpr_function = false;
+    };
+
+    // One overload of a constexpr free function. `link_name` is the symbol the
+    // definition is emitted under; `defined` distinguishes a definition from a
+    // declaration when a redefinition is diagnosed.
+    struct FunctionOverload {
+        TypePtr type;
+        std::string link_name;
+        bool defined = false;
+        bool is_constexpr = false;
+        const AstNode* definition = nullptr;
+        SourceLocation location;
     };
 
     struct Scope {
@@ -428,7 +470,12 @@ private:
     struct ConstantValue {
         bool is_floating = false;
         bool is_pointer = false;
+        bool is_record = false;
         bool pointer_nonnull = false;
+        std::shared_ptr<RecordConstant> record_value;
+        // Identity of a known address constant (object, element, function or
+        // string literal). Empty when non-null but not a known object.
+        std::string pointer_key;
         long long integer = 0;
         double real = 0.0;
         std::uint32_t float_bits = 64;
@@ -440,14 +487,49 @@ private:
             return is_floating ? real != 0.0 : integer != 0;
         }
     };
+    // The fields of a constexpr class value. Defined after ConstantValue so a
+    // field can itself be a record, floating value or address constant.
+    struct RecordConstant {
+        TypePtr type;
+        std::vector<std::pair<std::string, ConstantValue>> fields;
+    };
     [[nodiscard]] bool evaluate_constant_value(const AstNode& expression,
                                                ConstantValue& value);
+    [[nodiscard]] bool resolve_member_address(const AstNode& expression,
+                                              TypePtr& result);
+    [[nodiscard]] bool evaluate_record_constructor(
+        const TypePtr& record_type, const std::vector<const AstNode*>& arguments,
+        ConstantValue& value);
+    [[nodiscard]] bool evaluate_constexpr_function(
+        const AstNode& definition, const std::vector<const AstNode*>& arguments,
+        ConstantValue& value);
+    [[nodiscard]] bool evaluate_record_method(const AstNode& member,
+                                              const AstNode& arguments,
+                                              const ConstantValue& object,
+                                              ConstantValue& value);
+    [[nodiscard]] ConstantValue zero_constant_for(TypePtr type);
+    [[nodiscard]] ConstantValue* find_record_field(ConstantValue& record,
+                                                   std::string_view name);
+    [[nodiscard]] TypePtr record_type_for_name(std::string_view name);
+    [[nodiscard]] const AstNode* find_method_definition(
+        const RecordInfo& record, std::string_view name, std::size_t arity,
+        bool& is_constexpr) const;
     [[nodiscard]] bool evaluate_constant(const AstNode& expression, long long& value);
     [[nodiscard]] bool convert_constant_value(ConstantValue& value, TypePtr target);
     [[nodiscard]] bool evaluate_constexpr_body(const AstNode& statement,
                                                ConstantValue& value);
-    std::unordered_map<std::string, const AstNode*> constexpr_functions_;
+    std::unordered_map<std::string, std::vector<const AstNode*>>
+        constexpr_functions_;
+    std::unordered_map<std::string, std::vector<FunctionOverload>>
+        function_overloads_;
+    std::unordered_map<const AstNode*, std::string> function_link_names_;
     std::unordered_map<std::string, ConstantValue> constant_locals_;
+    // Fields of the constexpr object whose constructor or method body is being
+    // evaluated; unqualified member names resolve here.
+    RecordConstant* active_record_ = nullptr;
+    // Inside `new T[n]` the array bound may be a run-time value; lowering reads
+    // the same bound from the TypeName's ArrayDeclarator.
+    bool allow_runtime_array_bound_ = false;
     std::size_t constant_depth_ = 0;
     bool auto_return_active_ = false;
     TypePtr auto_return_type_;
@@ -511,6 +593,7 @@ private:
     std::unordered_map<const AstNode*, std::string> call_targets_;
     // The overload each member call resolved to, keyed by the call node.
     std::unordered_map<const AstNode*, MemberCallSelection> member_call_selections_;
+    std::unordered_map<const AstNode*, MemberAddressTarget> member_address_targets_;
     // Instantiated names, so a repeated call reuses one definition.
     std::unordered_set<std::string> instantiated_names_;
     // Keeps each instantiated definition alive for the lifetime of Sema.

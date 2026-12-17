@@ -47,6 +47,11 @@ std::uint32_t type_align(const ir::Type* type) {
             return type_align(type->element);
         case ir::TypeKind::Struct:
         case ir::TypeKind::Union: {
+            if (type->kind == ir::TypeKind::Struct &&
+                type->has_explicit_layout() &&
+                type->explicit_alignment != 0u) {
+                return type->explicit_alignment;
+            }
             if (type->packed) {
                 return 1;
             }
@@ -84,6 +89,10 @@ std::uint32_t type_bytes(const ir::Type* type) {
             return type_bytes(type->element) * static_cast<std::uint32_t>(type->count);
         case ir::TypeKind::Struct:
         case ir::TypeKind::Union: {
+            if (type->kind == ir::TypeKind::Struct &&
+                type->has_explicit_layout()) {
+                return type->explicit_size;
+            }
             // Fields take their natural offsets; a packed record pads nothing. A
             // three-char record is three bytes, which the ABI's size-exact copy
             // depends on.
@@ -112,6 +121,9 @@ std::string debug_type_name(const ir::TypePtr& type) {
 }
 // The byte offset of a record's field, which is what a member index means.
 std::uint32_t field_offset(const ir::Type* record, std::size_t index) {
+    if (record->has_explicit_layout() && index < record->field_offsets.size()) {
+        return record->field_offsets[index];
+    }
     std::uint32_t bytes = 0;
     for (std::size_t i = 0; i < record->fields.size(); ++i) {
         const ir::Type* field = record->fields[i];
@@ -5109,10 +5121,13 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     // The base is the instruction immediately before the
                     // chain, so its no-home result still sits in R6 when the
                     // store runs. The source must not overwrite R6: it is a
-                    // constant, has its own home, or is the base itself.
+                    // constant, has its own home outside R6, or is the base
+                    // itself.
                     const ir::Value* value = instruction->operands[0];
+                    const auto value_home = allocated_home(value);
                     if (constant_register(value) != nullptr || value == base ||
-                        allocated_home(value).has_value()) {
+                        (value_home.has_value() &&
+                         *value_home != kValueReg)) {
                         mode = DirectStoreMode::Scratch;
                         foldable = true;
                     }
@@ -5386,8 +5401,12 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                         }
                         const auto folded = folded_geps.find(instruction.get());
                         const bool is_folded = folded != folded_geps.end();
+                        // A folded store computes its full address into R3. R3 is
+                        // not a value-home colour, constant register, or frame
+                        // scratch, so the intervening value formation and its
+                        // far-frame scratch accesses cannot clobber the address.
                         const unsigned destination =
-                            is_folded ? kAddressReg : kValueReg;
+                            is_folded ? kSecondReg : kValueReg;
                         if (instruction->operands.empty()) {
                             error = "kr232 backend: getelementptr without a base";
                             return std::nullopt;
@@ -5706,9 +5725,20 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                             "kr232 backend: folded store base lost its home";
                                         return std::nullopt;
                                     }
+                                    // A value materialization can use R6/R7 as
+                                    // scratch (or a home). Preserve a base home
+                                    // in those registers in R3 before forming
+                                    // the source, and store through R3.
+                                    unsigned address_reg = home->second;
+                                    if (address_reg == kValueReg ||
+                                        address_reg == kAddressReg) {
+                                        out << "  mov r" << kSecondReg
+                                            << ", r" << address_reg << "\n";
+                                        address_reg = kSecondReg;
+                                    }
                                     materialize_source();
                                     address = "[r" +
-                                              std::to_string(home->second) +
+                                              std::to_string(address_reg) +
                                               displacement_suffix(offset) + "]";
                                     break;
                                 }
@@ -5734,6 +5764,12 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                                       std::to_string(-frame_disp) +
                                                       "]";
                                     } else {
+                                        if (source == "r7") {
+                                            out << "  mov r" << kSecondReg
+                                                << ", r7\n";
+                                            source = "r" +
+                                                     std::to_string(kSecondReg);
+                                        }
                                         materialize(base, kAddressReg);
                                         address = "[r7" +
                                                   displacement_suffix(offset) +
@@ -5753,11 +5789,12 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                         source = "r" + std::to_string(*home);
                                     } else {
                                         // The map restricts this mode to a
-                                        // source that does not write R6; R7 is
-                                        // free for a defensive fallback.
-                                        materialize(value, kAddressReg);
+                                        // source that does not write R6; form
+                                        // a defensive fallback in R3, which
+                                        // no frame scratch uses.
+                                        materialize(value, kSecondReg);
                                         source = "r" +
-                                                 std::to_string(kAddressReg);
+                                                 std::to_string(kSecondReg);
                                     }
                                     address = "[r" +
                                               std::to_string(kValueReg) +
@@ -5766,6 +5803,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 }
                                 case DirectStoreMode::Stable: {
                                     materialize_source();
+                                    // A source home can be R6 or R7, the same
+                                    // registers used to materialize the address.
+                                    // Move an R7 source to R3; use R3 as the
+                                    // address for an R6 source.
+                                    const bool source_in_r6 = source == "r6";
+                                    if (source == "r7") {
+                                        out << "  mov r" << kSecondReg
+                                            << ", r7\n";
+                                        source = "r" +
+                                                 std::to_string(kSecondReg);
+                                    }
                                     const auto* stable_alloca =
                                         dynamic_cast<const ir::Instruction*>(
                                             base);
@@ -5777,16 +5825,38 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                         // turn an interior word into a direct
                                         // slot the escaping pointer's alias
                                         // analysis does not cover.
-                                        out << "  lea r" << kAddressReg
-                                            << ", [r13-"
-                                            << alloca_offset(*stable_alloca)
-                                            << "]\n";
+                                        if (source_in_r6) {
+                                            out << "  lea r" << kSecondReg
+                                                << ", [r13-"
+                                                << alloca_offset(*stable_alloca)
+                                                << "]\n";
+                                            address = "[r" +
+                                                      std::to_string(kSecondReg) +
+                                                      displacement_suffix(offset) +
+                                                      "]";
+                                        } else {
+                                            out << "  lea r" << kAddressReg
+                                                << ", [r13-"
+                                                << alloca_offset(*stable_alloca)
+                                                << "]\n";
+                                            address = "[r" +
+                                                      std::to_string(kAddressReg) +
+                                                      displacement_suffix(offset) +
+                                                      "]";
+                                        }
+                                    } else if (source_in_r6) {
+                                        materialize(base, kSecondReg);
+                                        address = "[r" +
+                                                  std::to_string(kSecondReg) +
+                                                  displacement_suffix(offset) +
+                                                  "]";
                                     } else {
                                         materialize(base, kAddressReg);
+                                        address = "[r" +
+                                                  std::to_string(kAddressReg) +
+                                                  displacement_suffix(offset) +
+                                                  "]";
                                     }
-                                    address = "[r" +
-                                              std::to_string(kAddressReg) +
-                                              displacement_suffix(offset) + "]";
                                     break;
                                 }
                             }
@@ -5804,6 +5874,16 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 layout.registers.find(base);
                             if (allocated_base != layout.registers.end()) {
                                 const unsigned base_reg = allocated_base->second;
+                                // The base home is the address; source
+                                // materialization can overwrite R6/R7, so copy a
+                                // base living there into R3 first.
+                                unsigned address_reg = base_reg;
+                                if (address_reg == kValueReg ||
+                                    address_reg == kAddressReg) {
+                                    out << "  mov r" << kSecondReg << ", r"
+                                        << address_reg << "\n";
+                                    address_reg = kSecondReg;
+                                }
                                 const ir::Value* value = instruction->operands[0];
                                 std::string source;
                                 if (const char* constant = constant_register(value)) {
@@ -5827,7 +5907,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                                           ? "stb"
                                                           : (bytes == 2 ? "sth" : "st");
                                 std::string address_operand =
-                                    "[r" + std::to_string(base_reg);
+                                    "[r" + std::to_string(address_reg);
                                 if (offset > 0) {
                                     address_operand += "+" + std::to_string(offset);
                                 } else if (offset < 0) {
@@ -5838,6 +5918,11 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                     << ", " << source << "\n";
                                 break;
                             }
+                            // The folded GEP already computed its full address
+                            // into R3 when it was emitted. The source may use
+                            // R6/R7, and a far frame access can use R6/R7 as
+                            // scratch, but nothing in this store sequence writes
+                            // R3, so the address survives.
                             std::string source;
                             if (const char* constant =
                                     constant_register(instruction->operands[0])) {
@@ -5852,7 +5937,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             const auto mnemonic = bytes == 1
                                                       ? "stb"
                                                       : (bytes == 2 ? "sth" : "st");
-                            out << "  " << mnemonic << " [r" << kAddressReg
+                            out << "  " << mnemonic << " [r" << kSecondReg
                                 << "], " << source << "\n";
                             break;
                         }
@@ -5870,7 +5955,46 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                             materialize(instruction->operands[0], kValueReg);
                             source = "r" + std::to_string(kValueReg);
                         }
-                        const std::string address = address_of(instruction->operands[1]);
+                        std::string address;
+                        if (source == "r6") {
+                            // Keep the address out of R7's neighbourhood: a
+                            // spilled address or alloca address materialized in
+                            // R7 can use R6 as its far-frame scratch. Form it in
+                            // R3, which no scratch in this sequence writes.
+                            const auto* address_instruction =
+                                dynamic_cast<const ir::Instruction*>(
+                                    instruction->operands[1]);
+                            if (address_instruction != nullptr &&
+                                address_instruction->opcode ==
+                                    ir::Opcode::Alloca &&
+                                slot_of.count(address_instruction) != 0) {
+                                const auto offset =
+                                    alloca_offset(*address_instruction);
+                                if (offset > 128u) {
+                                    out << "  mov r" << kSecondReg
+                                        << ", r13\n";
+                                    out << "  sub r" << kSecondReg << ", #"
+                                        << offset << "\n";
+                                    address =
+                                        "[r" + std::to_string(kSecondReg) + "]";
+                                } else {
+                                    address =
+                                        "[r13-" + std::to_string(offset) + "]";
+                                }
+                            } else {
+                                materialize(instruction->operands[1],
+                                            kSecondReg);
+                                address =
+                                    "[r" + std::to_string(kSecondReg) + "]";
+                            }
+                        } else {
+                            if (source == "r7") {
+                                // The address materialization below uses R7.
+                                out << "  mov r" << kSecondReg << ", r7\n";
+                                source = "r" + std::to_string(kSecondReg);
+                            }
+                            address = address_of(instruction->operands[1]);
+                        }
                         if (bytes == 1) {
                             out << "  stb " << address << ", " << source << "\n";
                         } else if (bytes == 2) {

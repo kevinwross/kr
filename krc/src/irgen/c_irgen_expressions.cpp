@@ -423,6 +423,198 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
     }
     if (expression.text == "&") {
         const auto& operand = *expression.children.front();
+        // `&Class::method` names a member function's address. Non-static methods
+        // are ordinary functions taking the object as their first parameter, so
+        // their address is a pointer to that signature. A static method is an
+        // ordinary function pointer in the language but its IR definition still
+        // carries the hidden object parameter; synthesize a small no-object thunk
+        // so calls through the pointer pass only the explicit arguments.
+        if (const auto target = sema_.member_address_target(expression)) {
+            const auto find_method =
+                [&](std::string_view class_name,
+                    std::string_view method_name) -> ir::Function* {
+                auto methods =
+                    class_methods_.find(std::string(class_name));
+                if (methods != class_methods_.end()) {
+                    const auto direct =
+                        methods->second.find(std::string(method_name));
+                    if (direct != methods->second.end() && direct->second) {
+                        return direct->second;
+                    }
+                    const auto prefix = std::string(method_name) + "#";
+                    for (const auto& [key, function] : methods->second) {
+                        if (function && key.starts_with(prefix)) {
+                            return function;
+                        }
+                    }
+                }
+                for (auto type = sema_.type_named(class_name);
+                     type && type->kind == frontend::TypeKind::Record &&
+                     type->record;
+                     type = type->record->base) {
+                    auto base = class_methods_.find(type->record->tag);
+                    if (base == class_methods_.end()) {
+                        continue;
+                    }
+                    const auto direct =
+                        base->second.find(std::string(method_name));
+                    if (direct != base->second.end() && direct->second) {
+                        return direct->second;
+                    }
+                    const auto prefix = std::string(method_name) + "#";
+                    for (const auto& [key, function] : base->second) {
+                        if (function && key.starts_with(prefix)) {
+                            return function;
+                        }
+                    }
+                }
+                return nullptr;
+            };
+            auto* method = find_method(target->class_name, target->method_name);
+            if (!method || !method->type ||
+                method->type->kind != ir::TypeKind::Function) {
+                error(expression.location,
+                      "member function '" + target->class_name + "::" +
+                          target->method_name + "' has no IR definition");
+                return {};
+            }
+            const auto expected_frontend =
+                sema_.cached_expression_type(expression);
+            ir::TypePtr expected_pointer =
+                expected_frontend ? map_type(expected_frontend) : nullptr;
+            if (expected_pointer &&
+                expected_pointer->kind == ir::TypeKind::Function) {
+                expected_pointer =
+                    module_->types().pointer_type(expected_pointer);
+            }
+            const bool is_static =
+                target->is_static || static_methods_.contains(method);
+            if (is_static) {
+                const auto sanitize = [](std::string_view text) {
+                    std::string result;
+                    for (const auto character : text) {
+                        result.push_back(
+                            std::isalnum(static_cast<unsigned char>(character))
+                                ? character
+                                : '_');
+                    }
+                    return result;
+                };
+                const auto thunk_name =
+                    "__krc_static_member_address_" +
+                    sanitize(target->class_name) + "_" +
+                    sanitize(target->method_name);
+                auto* thunk = lookup_function(thunk_name);
+                ir::TypePtr thunk_pointer = nullptr;
+                if (thunk) {
+                    thunk_pointer = module_->types().pointer_type(thunk->type);
+                } else {
+                    ir::TypePtr thunk_type =
+                        expected_pointer &&
+                                expected_pointer->kind ==
+                                    ir::TypeKind::Pointer &&
+                                expected_pointer->element &&
+                                expected_pointer->element->kind ==
+                                    ir::TypeKind::Function
+                            ? expected_pointer->element
+                            : nullptr;
+                    if (!thunk_type) {
+                        std::vector<ir::TypePtr> parameters;
+                        for (std::size_t index = 1;
+                             index < method->type->parameters.size();
+                             ++index) {
+                            parameters.push_back(
+                                method->type->parameters[index]);
+                        }
+                        thunk_type = module_->types().function_type(
+                            method->type->return_type, std::move(parameters),
+                            method->type->variadic, false,
+                            method->type->is_noexcept);
+                    }
+                    thunk_pointer = module_->types().pointer_type(thunk_type);
+                    thunk = module_->add_function(
+                        thunk_name, thunk_type, ir::Linkage::Internal, false);
+                    thunk->debug_name =
+                        target->class_name + "::" + target->method_name;
+                    for (std::size_t index = 0;
+                         index < thunk_type->parameters.size(); ++index) {
+                        const auto name =
+                            index + 1 < method->parameters.size()
+                                ? method->parameters[index + 1]->name
+                                : "parameter" + std::to_string(index);
+                        thunk->add_parameter(thunk_type->parameters[index],
+                                             name);
+                    }
+                    const auto previous_function = current_function_;
+                    const auto previous_class = current_class_;
+                    const auto previous_destructor = in_destructor_;
+                    const auto previous_constructor = in_constructor_;
+                    const auto previous_static_method = in_static_method_;
+                    auto* previous_block = builder_.insert_block();
+                    current_function_ = thunk;
+                    current_class_ = nullptr;
+                    in_destructor_ = false;
+                    in_constructor_ = false;
+                    in_static_method_ = false;
+                    begin_synthesized_body(thunk);
+                    auto* entry = thunk->add_block("entry");
+                    builder_.reset_value_names();
+                    builder_.set_insert_point(entry);
+                    std::vector<ir::Value*> call_arguments;
+                    call_arguments.push_back(module_->constant_null(
+                        method->type->parameters[0]));
+                    for (std::size_t index = 0;
+                         index < thunk_type->parameters.size(); ++index) {
+                        ir::Value* argument = thunk->parameters[index].get();
+                        if (index + 1 < method->type->parameters.size()) {
+                            argument = promote(
+                                argument, thunk_type->parameters[index],
+                                method->type->parameters[index + 1]);
+                        }
+                        call_arguments.push_back(argument);
+                    }
+                    if (thunk_type->return_type &&
+                        ir::is_void(thunk_type->return_type)) {
+                        create_call_instruction(method,
+                                                std::move(call_arguments),
+                                                nullptr,
+                                                "static.member.address.call");
+                        builder_.create_ret(nullptr);
+                    } else {
+                        auto* result = create_call_instruction(
+                            method, std::move(call_arguments),
+                            thunk_type->return_type,
+                            "static.member.address.call");
+                        builder_.create_ret(result);
+                    }
+                    end_synthesized_body();
+                    current_function_ = previous_function;
+                    current_class_ = previous_class;
+                    in_destructor_ = previous_destructor;
+                    in_constructor_ = previous_constructor;
+                    in_static_method_ = previous_static_method;
+                    builder_.set_insert_point(previous_block);
+                    functions_[thunk_name] = thunk;
+                }
+                auto* address = builder_.create(
+                    ir::Opcode::BitCast, thunk_pointer, {thunk},
+                    "member.address");
+                return {address, thunk_pointer};
+            }
+            auto* pointer_type = expected_pointer &&
+                                         expected_pointer->kind ==
+                                             ir::TypeKind::Pointer &&
+                                         expected_pointer->element &&
+                                         expected_pointer->element->kind ==
+                                             ir::TypeKind::Function
+                                     ? expected_pointer
+                                     : module_->types().pointer_type(
+                                           method->type);
+            auto* address = builder_.create(
+                ir::Opcode::BitCast, pointer_type, {method},
+                "member.address");
+            return {address, pointer_type};
+        }
         // `&function` names the function's address, like function decay; there
         // is no object address for emit_lvalue to produce. Resolve it through
         // the same path as a bare function identifier so `Fn(&f)`,
@@ -560,6 +752,19 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         }
         const bool type_is_array = mapped_type->kind == ir::TypeKind::Array;
         const auto type = type_is_array ? mapped_type->element : mapped_type;
+        // The allocation cookie and element count travel in the target's size
+        // type; an element count that cannot fit there is refused before the
+        // allocation instead of wrapping the requested byte size.
+        const auto size_bits = size_type()->bits;
+        const std::uint64_t size_limit =
+            size_bits >= 32 ? 0xFFFFFFFFull
+                            : ((std::uint64_t{1} << size_bits) - 1);
+        const std::uint64_t element_bytes =
+            static_cast<std::uint64_t>(ir_size_of(type));
+        const std::uint64_t max_count =
+            size_limit > 4 && element_bytes > 0
+                ? (size_limit - 4) / element_bytes
+                : 0;
         auto* malloc_function = functions_.find("malloc") != functions_.end()
                                     ? functions_["malloc"]
                                     : nullptr;
@@ -594,9 +799,77 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
             (expression.children.size() > 1 && expression.children[1] &&
              !has_argument_list);
         ir::Value* count_value = nullptr;
+        // A run-time element count is read from the new-expression's array
+        // declarator, validated in a 32-bit width before narrowing to the
+        // target's size type, and failure (oversized or out of memory) yields a
+        // null result instead of storing a cookie through a null allocation.
+        bool runtime_bound = false;
+        ir::Value* too_large = nullptr;
+        ir::Value* new_result_slot = nullptr;
+        const auto new_pointer_type = module_->types().pointer_type(type);
+        ir::BasicBlock* new_allocate_block = nullptr;
+        ir::BasicBlock* new_body_block = nullptr;
+        ir::BasicBlock* new_done_block = nullptr;
         if (type_is_array) {
-            count_value = module_->constant_int(
-                size_type(), static_cast<std::int64_t>(mapped_type->count));
+            if (frontend_type && frontend_type->array_has_count) {
+                if (static_cast<std::uint64_t>(mapped_type->count) > max_count) {
+                    auto* pointer_type = module_->types().pointer_type(type);
+                    return {module_->constant_null(pointer_type), pointer_type};
+                }
+                count_value = module_->constant_int(
+                    size_type(), static_cast<std::int64_t>(mapped_type->count));
+            } else {
+                const frontend::AstNode* bound = nullptr;
+                if (expression.children.front() &&
+                    expression.children.front()->children.size() > 1) {
+                    const auto* declarator =
+                        expression.children.front()->children[1].get();
+                    if (declarator &&
+                        declarator->kind ==
+                            frontend::AstKind::ArrayDeclarator &&
+                        declarator->children.size() > 1) {
+                        bound = declarator->children[1].get();
+                    }
+                }
+                if (!bound) {
+                    // `new T[]{...}` deduces its element count from the braced
+                    // initializer list; there is no run-time bound expression.
+                    if (array_initializer != nullptr) {
+                        const auto deduced = static_cast<std::uint64_t>(
+                            array_initializer->children.size());
+                        if (deduced > max_count) {
+                            auto* pointer_type =
+                                module_->types().pointer_type(type);
+                            return {module_->constant_null(pointer_type),
+                                    pointer_type};
+                        }
+                        count_value = module_->constant_int(
+                            size_type(),
+                            static_cast<std::int64_t>(deduced));
+                    } else {
+                        error(expression.location,
+                              "new array expression has no element count");
+                        return {};
+                    }
+                } else {
+                    runtime_bound = true;
+                    auto count = emit_expression(*bound);
+                    if (!count.value) {
+                        return {};
+                    }
+                    const auto wide_type =
+                        module_->types().int_type(32, false);
+                    auto* wide_count =
+                        promote(count.value, count.type, wide_type);
+                    too_large = builder_.create_icmp(
+                        ir::ICmpPredicate::Ugt, wide_count,
+                        module_->constant_int(
+                            wide_type, static_cast<std::int64_t>(max_count)),
+                        "new.too.large");
+                    count_value =
+                        promote(count.value, count.type, size_type());
+                }
+            }
         }
         std::vector<const frontend::AstNode*> constructor_arguments;
         if (has_argument_list) {
@@ -607,8 +880,20 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         ir::Value* size = module_->constant_int(size_type(), ir_size_of(type));
         if (array) {
             if (!count_value) {
-                auto count = emit_expression(*expression.children[1]);
-                count_value = promote(count.value, count.type, size_type());
+                if (expression.children.size() > 1 && expression.children[1] &&
+                    expression.children[1]->kind !=
+                        frontend::AstKind::ExpressionStatement) {
+                    auto count = emit_expression(*expression.children[1]);
+                    if (!count.value) {
+                        return {};
+                    }
+                    count_value =
+                        promote(count.value, count.type, size_type());
+                } else {
+                    error(expression.location,
+                          "new array expression has no element count");
+                    return {};
+                }
             }
             size = builder_.create_add(
                 builder_.create_mul(module_->constant_int(size_type(),
@@ -616,10 +901,32 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                                     count_value, "new.size"),
                 module_->constant_int(size_type(), 4), "new.cookie.size");
         }
+        if (runtime_bound) {
+            new_result_slot =
+                builder_.create_alloca(new_pointer_type, 0, "new.result");
+            builder_.create_store(
+                module_->constant_null(new_pointer_type), new_result_slot);
+            new_allocate_block =
+                current_function_->add_block("new.allocate");
+            new_body_block =
+                current_function_->add_block("new.runtime.body");
+            new_done_block =
+                current_function_->add_block("new.runtime.done");
+            emit_conditional_branch(too_large, new_done_block,
+                                    new_allocate_block);
+            builder_.set_insert_point(new_allocate_block);
+        }
         auto* call = create_call_instruction(malloc_function, {size},
                                           module_->types().pointer_type(
                                               module_->types().void_type()),
                                           "new.raw");
+        if (runtime_bound) {
+            auto* is_null = builder_.create_icmp(
+                ir::ICmpPredicate::Eq, call,
+                module_->constant_null(call->type), "new.isnull");
+            emit_conditional_branch(is_null, new_done_block, new_body_block);
+            builder_.set_insert_point(new_body_block);
+        }
         auto* raw = builder_.create(
             ir::Opcode::BitCast, module_->types().pointer_type(module_->types().int_type(8)),
             {call}, "new.raw.bytes");
@@ -814,9 +1121,10 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                         if (member.default_initializer &&
                             !member.default_initializer->children.empty() &&
                             member.default_initializer->children.front()) {
-                            emit_initializer(
-                                *member.default_initializer->children.front(),
-                                field, type->fields[position]);
+                            emit_member_initializer(
+                                field, type->fields[position], *record->second,
+                                member_index,
+                                *member.default_initializer->children.front());
                             continue;
                         }
                         if (member.type &&
@@ -971,6 +1279,14 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
                     emit_defaults(pointer);
                 }
             }
+        }
+        if (runtime_bound) {
+            builder_.create_store(pointer, new_result_slot);
+            builder_.create_br(new_done_block);
+            builder_.set_insert_point(new_done_block);
+            auto* result = builder_.create_load(
+                new_pointer_type, new_result_slot, false, 0, "new.result");
+            return {result, new_pointer_type};
         }
         return {pointer, pointer->type};
     }
@@ -4187,17 +4503,35 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     builder_.create_alloca(type, 0, "temporary.record");
                 if (!constructor) {
                     // A class with no declared constructor is still constructible: an
-                    // implicit default constructor zero-initialises it, exactly as a
-                    // declared local of this type is initialised. Requiring a declared
-                    // constructor made `One().value()` an error for a class with
-                    // nothing wrong with it. A call passing arguments that match no
-                    // constructor stays an error.
+                    // implicit default constructor initialises it, exactly as a
+                    // declared local of this type is initialised. Default member
+                    // initializers, a base or virtual dispatch need the synthesized
+                    // constructor; a trivial aggregate is zero-initialised. A call
+                    // passing arguments that match no constructor stays an error.
                     if (!argument_nodes.empty()) {
                         error(expression.location,
                               "constructor-initialized class has no constructor");
                         return {};
                     }
-                    emit_zero_initializer(storage, type);
+                    ir::Function* default_constructor = nullptr;
+                    if (select_constructor(record->second->tag, 0, 0) == nullptr) {
+                        default_constructor =
+                            ensure_default_constructor(record->second);
+                    }
+                    if (default_constructor) {
+                        auto* self = storage;
+                        if (self->type !=
+                            default_constructor->type->parameters[0]) {
+                            self = builder_.create(
+                                ir::Opcode::BitCast,
+                                default_constructor->type->parameters[0],
+                                {self}, "temporary.this");
+                        }
+                        create_call_instruction(default_constructor, {self},
+                                                nullptr, "temporary.ctor");
+                    } else {
+                        emit_zero_initializer(storage, type);
+                    }
                     auto* initialized = builder_.create_load(
                         type, storage, false, 0, "temporary.value");
                     return {initialized, type};
@@ -4839,8 +5173,16 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
     // A direct callee is resolved before its expression is lowered: the
     // expression form would emit a function-pointer bitcast the call does not
     // use, and a tile intrinsic must not reference the symbol it replaces.
+    const auto* call_callee = expression.children[0].get();
+    const bool member_pointer_call =
+        call_callee->kind == frontend::AstKind::BinaryExpression &&
+        (call_callee->text == ".*" || call_callee->text == "->*") &&
+        (call_callee->labels.empty() ||
+         call_callee->labels.front() == "member-pointer");
+    ir::Value* member_object_value = nullptr;
     ir::Function* direct_function = nullptr;
-    if (expression.children[0]->kind == frontend::AstKind::Identifier) {
+    if (!member_pointer_call &&
+        expression.children[0]->kind == frontend::AstKind::Identifier) {
         // A template callee with a non-int deduction resolved to an
         // instantiated definition at analysis time (ADR 0031).
         const auto target = sema_.call_target(expression);
@@ -4855,7 +5197,31 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         }
     }
     Expression callee;
-    if (direct_function) {
+    if (member_pointer_call) {
+        if (call_callee->children.size() < 2 || !call_callee->children[0] ||
+            !call_callee->children[1]) {
+            return {};
+        }
+        if (call_callee->text == ".*") {
+            auto object = emit_lvalue(*call_callee->children[0]);
+            if (!object.value) {
+                error(expression.location,
+                      "member pointer call requires an object");
+                return {};
+            }
+            member_object_value = object.value;
+        } else {
+            auto object = emit_expression(*call_callee->children[0]);
+            if (!object.value || !object.type ||
+                object.type->kind != ir::TypeKind::Pointer) {
+                error(expression.location,
+                      "member pointer arrow call requires a pointer");
+                return {};
+            }
+            member_object_value = object.value;
+        }
+        callee = emit_expression(*call_callee->children[1]);
+    } else if (direct_function) {
         callee = {direct_function, direct_function->type};
     } else {
         callee = emit_expression(*expression.children[0]);
@@ -4871,6 +5237,24 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         error(expression.location, "called object is not a function");
         return {};
     }
+    if (member_pointer_call) {
+        if (function_type->parameters.empty() ||
+            !function_type->parameters.front() ||
+            function_type->parameters.front()->kind !=
+                ir::TypeKind::Pointer) {
+            error(expression.location,
+                  "member pointer has no object parameter");
+            return {};
+        }
+        auto* object_parameter = function_type->parameters.front();
+        if (!member_object_value->type ||
+            !ir::same_type(member_object_value->type, object_parameter)) {
+            member_object_value = builder_.create(
+                ir::Opcode::BitCast, object_parameter, {member_object_value},
+                "member.object");
+        }
+    }
+    const std::size_t parameter_offset = member_pointer_call ? 1u : 0u;
     std::vector<ir::Value*> arguments;
     const auto& argument_nodes = expression.children[1]->children;
     const auto convert_record_argument =
@@ -5029,12 +5413,14 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
             }
         } else {
             const auto parameter_type =
-                index < function_type->parameters.size()
-                    ? function_type->parameters[index]
+                index + parameter_offset < function_type->parameters.size()
+                    ? function_type->parameters[index + parameter_offset]
                     : nullptr;
             argument = emit_by_value_argument(
                 *argument_nodes[index],
-                frontend_parameter_type(metadata_function, index), parameter_type);
+                frontend_parameter_type(metadata_function,
+                                        index + parameter_offset),
+                parameter_type);
         }
         if (!argument.value) {
             return {};
@@ -5042,8 +5428,9 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
         if (reference_parameter && argument.value->type) {
             argument.type = argument.value->type;
         }
-        if (index < function_type->parameters.size()) {
-            const auto parameter_type = function_type->parameters[index];
+        if (index + parameter_offset < function_type->parameters.size()) {
+            const auto parameter_type =
+                function_type->parameters[index + parameter_offset];
             // A reference parameter already holds the address its caller wants
             // to pass on; loading the referent and copying it would duplicate a
             // whole object for every call.
@@ -5067,11 +5454,13 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
             // A by-value aggregate parameter arrives here already converted to
             // the pointer to its parameter object (ADR 0066); every other
             // parameter takes the ordinary conversion and promotion.
-            argument = convert_record_argument(argument, *argument_nodes[index],
-                                               function_type->parameters[index]);
-            argument.value = promote(argument.value, argument.type,
-                                     function_type->parameters[index]);
-            argument.type = function_type->parameters[index];
+            argument = convert_record_argument(
+                argument, *argument_nodes[index],
+                function_type->parameters[index + parameter_offset]);
+            argument.value = promote(
+                argument.value, argument.type,
+                function_type->parameters[index + parameter_offset]);
+            argument.type = function_type->parameters[index + parameter_offset];
         } else if (ir::is_integer(argument.type) &&
                    argument.type->bits < profile_.int_bits) {
             const auto promoted = module_->types().int_type(profile_.int_bits, true);
@@ -5092,7 +5481,33 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                 if (index >= defaults->second.size() || !defaults->second[index]) {
                     break;
                 }
+                // A default argument is evaluated at the call site, but may name
+                // the function's earlier parameters (`int call(Fn Fn, int y =
+                // Fn(1))`). Bind those parameters to the already-emitted argument
+                // values in a temporary scope so the default sees the callee's
+                // parameters, not the caller's locals or the typedef they shadow.
+                push_scope();
+                for (std::size_t parameter = 0; parameter < index; ++parameter) {
+                    if (parameter >= arguments.size() ||
+                        parameter >= direct_function->parameters.size()) {
+                        break;
+                    }
+                    const auto& parameter_name =
+                        direct_function->parameters[parameter]->name;
+                    if (parameter_name.empty()) {
+                        continue;
+                    }
+                    auto* slot = builder_.create_alloca(
+                        function_type->parameters[parameter], 0,
+                        parameter_name + ".default.arg");
+                    builder_.create_store(arguments[parameter], slot);
+                    declare_local(parameter_name,
+                                  LocalBinding{slot,
+                                               function_type->parameters[parameter],
+                                               nullptr});
+                }
                 auto value = emit_expression(*defaults->second[index]);
+                pop_scope();
                 if (!value.value) {
                     break;
                 }
@@ -5100,6 +5515,9 @@ CIRGen::Expression CIRGen::emit_call(const frontend::AstNode& expression) {
                     promote(value.value, value.type, function_type->parameters[index]));
             }
         }
+    }
+    if (member_pointer_call && member_object_value != nullptr) {
+        arguments.insert(arguments.begin(), member_object_value);
     }
     auto* call = create_call_instruction(callee.value, arguments, function_type->return_type,
                                       "call");
@@ -7204,6 +7622,9 @@ std::uint64_t CIRGen::ir_size_of(ir::TypePtr type) const {
     case ir::TypeKind::Array:
         return ir_size_of(type->element) * type->count;
     case ir::TypeKind::Struct: {
+        if (type->has_explicit_layout()) {
+            return type->explicit_size;
+        }
         // A field is aligned by its own alignment, not by a fixed four bytes. The
         // fixed value is a KR32-shaped guess: it made `struct { char a, b, c; }`
         // twelve bytes when Sema lays it out as three, so `sizeof(<expression>)`
@@ -7244,7 +7665,16 @@ std::uint64_t CIRGen::ir_align_of(ir::TypePtr type) const {
         return profile_.pointer_bits / 8;
     case ir::TypeKind::Array:
         return ir_align_of(type->element);
-    case ir::TypeKind::Struct:
+    case ir::TypeKind::Struct: {
+        if (type->has_explicit_layout() && type->explicit_alignment != 0) {
+            return type->explicit_alignment;
+        }
+        std::uint64_t alignment = 1;
+        for (const auto& field : type->fields) {
+            alignment = std::max(alignment, ir_align_of(field));
+        }
+        return alignment;
+    }
     case ir::TypeKind::Union: {
         std::uint64_t alignment = 1;
         for (const auto& field : type->fields) {

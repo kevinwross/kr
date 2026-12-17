@@ -10,3 +10,5 @@ Portable C runtime pieces shared by the KR targets:
   absorption, plus `_heapwalk` and the `calloc` threshold that clears blocks over
   32 bytes with `memset`. The including runtime defines `KRC_HEAP_ALIGNMENT`,
   `KRC_HEAP_SIZE_TYPE` and the linker `__heap_start`/`__heap_end` bounds.
+
+Heap redesign (ADR 0083, 2026-12-17): `heap.inc` now uses an unordered doubly-linked free list with a physical-predecessor pointer, O(1) `free` with immediate coalescing, in-place `realloc`, and the same lowest-address first-fit block/split rules; moving compaction is not performed (documented safe design).

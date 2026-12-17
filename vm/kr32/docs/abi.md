@@ -705,3 +705,19 @@ revision-1 intent until a later pass checks them against krc.
 | --- | --- | --- |
 | 1.0 | 2026-11-02 | Approved. |
 | 1.0a | 2026-11-27 | Corrected to the krc-emitted ABI: alignment and `long long`, argument assignment, symbol names, vtable/RTTI layout, exception landing pads; removed the deleted `abi.h`, `tests/cxx`, and `cpp-plan.md` references. |
+
+## Heap redesign update (2026-12-17; ADR 0083)
+
+The shared heap (`krc/targets/common/runtime/heap.inc`) now keeps an unordered
+doubly-linked free list plus a physical-predecessor pointer in each allocated
+block: `free` is **O(1)** with immediate coalescing and top absorption, `malloc`
+remains lowest-address first-fit **O(n)** over free blocks, and `realloc` grows
+into the top/free successor or shrinks in place (otherwise allocate-copy-free).
+Moving compaction is not performed: live block addresses may be held anywhere in
+C, so immediate coalescing, top reclamation and in-place realloc are the safe
+design; external fragmentation can still refuse a request. The block layout,
+alignment, first-fit outcomes, `_heapwalk` fields and `_heapwalk`'s
+non-validating walk are unchanged. KR232 kernel images reserve a 64 KiB stack
+guard band (`__heap_end = __stack_limit = 0x07FF0000`, `__stack_top =
+0x08000000`); KR232 user images now include an allocator over
+`__heap_start..__heap_end = 0x0FFF0000` with `__stack_top = 0x10000000`.

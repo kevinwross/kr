@@ -71,18 +71,24 @@ fi
 echo "$$" > "$lock"
 
 # build/ is excluded at every depth: the root build directory and the components'
-# own standalone build directories are host output, not inputs. .git/ and scratch
-# logs are excluded too; everything else is a build input, so it is copied even
-# when a component would not look at it (the tests read the fixture trees).
+# own standalone build directories are host output, not inputs. .git is excluded
+# as a directory or as a worktree's pointer file (`.git` is a file in a linked
+# worktree, and a copied pointer would make the mirror claim to be a working
+# tree), and scratch logs are excluded too; everything else is a build input, so
+# it is copied even when a component would not look at it (the tests read the
+# fixture trees).
 # --checksum --no-times: compare content, and stamp transferred files with the
 # current time, so a refreshed file can never look older than the object built
 # from its previous version.
 echo "kr-mirror: $source_root -> $mirror"
 rsync -a --checksum --no-times --delete \
-    --exclude 'build/' --exclude 'bin/' --exclude '.git/' --exclude '.tmp/' --exclude '*.tmp' \
+    --exclude 'build/' --exclude 'bin/' --exclude '.git' --exclude '.tmp/' --exclude '*.tmp' \
     "$source_root"/ "$mirror"/
 
-# The source's bin/ holds Windows executables; the mirror's bin/ is Linux build output.
-rm -rf "$mirror/bin"
+# The mirror is never a working tree: the source's bin/ holds Windows
+# executables (the mirror's bin/ is Linux build output), and a stale .git pointer
+# copied before the exclude change is removed so the mirror cannot half-resolve
+# git state. Gates export the source checkout's GIT_DIR/GIT_WORK_TREE instead.
+rm -rf "$mirror/bin" "$mirror/.git"
 
 echo "kr-mirror: refreshed (lock held by $$)"

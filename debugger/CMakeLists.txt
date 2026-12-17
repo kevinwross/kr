@@ -538,11 +538,11 @@ if(KRDBG_BUILD_TESTS)
     # Memory-usage phase 3: the real adapters' spans reach the State summary.
     # `--dump memory` prints the summary's exact text, and each golden records
     # the fixture's own section, stack-window and device values. The
-    # zero-initialized storage differs by machine: the kr216 backend emits a
-    # `.bss` section, while the kr32 backend places zero-initialized globals in
-    # `.data` and the kr232 assembler has no `.bss` directive. Only the kr216
-    # fixture therefore carries a bss row; the others report their data span
-    # rather than inventing an empty section.
+    # zero-initialized storage differs by machine: the kr32 backend places
+    # zero-initialized globals in `.data`, the kr232 assembler has no `.bss`
+    # directive, and the current kr216 fixture's zero-initialized storage is part
+    # of its data span. The fixtures report their data span rather than inventing
+    # an empty section.
     if(KRDBG_KR32_ADAPTER AND KRDBG_KR216_ADAPTER AND KRDBG_KR232_ADAPTER)
         add_test(NAME krdbg_kr32_memory_dump
             COMMAND ${CMAKE_COMMAND}

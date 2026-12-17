@@ -713,11 +713,15 @@ Known limits:
   (including `""`) and `&` of globals/functions are non-null pointers, pointer
   casts preserve nullness, and `static_assert(bool("abc"))`,
   `static_assert("abc")`, address-of-function and null comparisons fold.
-  Runtime `&function`, `Fn(&f)`, `(&f)()` and function-pointer globals are
-  supported. Limitations: distinct non-null pointer comparisons are not folded,
-  `constexpr` class construction/methods and overloaded constexpr functions are
-  absent, and member-function pointers (`&Class::method`) remain unsupported.
-  `1e400` is accepted as floating infinity at compile time (no hang).
+  Runtime `&function`, `Fn(&f)`, `(&f)()`, function-pointer globals and
+  non-virtual single-inheritance member-function pointers (`&Class::method`,
+  `.*`/`->*`) are supported. `constexpr` class construction/methods, `constexpr`
+  objects and overloaded constexpr free functions (same TU) are evaluated;
+  runtime-bound `new T[n]`, `new T[n]()` and class/dependent `T()` value-init
+  work. Limitations: virtual/data-member pointers, multiple-inheritance
+  adjustments, out-of-line constexpr methods, constexpr arrays and distinct
+  non-null pointer comparisons remain; `1e400` is accepted as floating infinity
+  at compile time (no hang).
 - A bare `return;` in a void function does not run the destructors of the
   function's local objects or by-value parameters; `return expression;` and a
   trailing exit do. Keep an owning function to one exit until that is fixed.

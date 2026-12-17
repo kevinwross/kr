@@ -453,6 +453,17 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DEXPECT_EXIT=0
                     -DEXPECT_TRANSCRIPT=sleep ok
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # The user-mode allocator: libc_user.c's shared family heap over the
+        # user image's __heap_start..__heap_end; prints "user heap ok".
+        add_test(NAME kr232_kernel_user_heap
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-heap.kr232
+                    -DEXPECT_EXIT=0
+                    -DEXPECT_TRANSCRIPT=user heap ok
+                    -DMAX_STEPS=1000000
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
         # The kernel-mode blitter: an image without the kernel programs page 11
         # directly, so this checks the graphics byte mover without the
         # user/kernel boundary.

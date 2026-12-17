@@ -284,7 +284,8 @@ bool Lexer::lex_punctuator(std::vector<Token>& tokens) {
 
     if ((first == '<' && second == '<' && third == '=') ||
         (first == '>' && second == '>' && third == '=') ||
-        (first == '.' && second == '.' && third == '.')) {
+        (first == '.' && second == '.' && third == '.') ||
+        (first == '-' && second == '>' && third == '*')) {
         position_ += 3;
         tokens.push_back(make_token(TokenKind::Punctuator, start, 3));
         return true;
@@ -294,7 +295,8 @@ bool Lexer::lex_punctuator(std::vector<Token>& tokens) {
     if (two == "->" || two == "++" || two == "--" || two == "<<" || two == ">>" ||
         two == "<=" || two == ">=" || two == "==" || two == "!=" || two == "&&" ||
         two == "||" || two == "*=" || two == "/=" || two == "%=" || two == "+=" ||
-        two == "-=" || two == "&=" || two == "|=" || two == "^=" || two == "##") {
+        two == "-=" || two == "&=" || two == "|=" || two == "^=" || two == "##" ||
+        two == ".*") {
         position_ += 2;
         tokens.push_back(make_token(TokenKind::Punctuator, start, 2));
         return true;

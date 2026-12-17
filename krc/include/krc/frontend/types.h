@@ -54,6 +54,7 @@ struct RecordMethod {
     std::string name;
     TypePtr type;
     bool is_virtual = false;
+    bool is_static = false;
     bool is_pure = false;
     bool is_deleted = false;
     // An explicitly defaulted special member (`= default`). A copy assignment
@@ -62,6 +63,7 @@ struct RecordMethod {
     // assignment whose definition lives in another translation unit.
     bool is_defaulted = false;
     bool is_const = false;
+    bool is_constexpr = false;
     bool is_override = false;
     bool is_final = false;
     SourceLocation location;
@@ -106,6 +108,12 @@ struct Type {
     bool is_atomic = false;
     bool is_reference = false;
     bool is_rvalue_reference = false;
+    // A pointer to a non-static member function. The represented value is an
+    // ordinary function pointer whose first parameter is the class object, so
+    // IR generation and the backends need no separate calling convention.
+    bool is_member_pointer = false;
+    std::shared_ptr<RecordInfo> member_class;
+    std::int64_t member_adjustment = 0;
 
     std::string name;
 

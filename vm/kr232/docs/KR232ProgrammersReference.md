@@ -806,52 +806,52 @@ The C runtime is not implicit and has three shapes (§3.2):
   `getcwd`/`chdir`/`stat`/`unlink`/`rename`/`truncate`, `sleep`, and
   `__krc_dynamic_cast`. It is a kernel-mode library: its host access is `SYS`.
 - **User runtime** (`libc_user.c` + `syscall.s`): `putchar_`, `puts_`, `sleep`,
-  `kr232_exit` and the memory functions, all over `SYSCALL`; no stdio, no
-  allocator and no file API.
+  `kr232_exit`, the memory functions over `SYSCALL`, and the shared family
+  allocator (`malloc`/`calloc`/`realloc`/`free`/`_heapwalk`, via `heap.inc`);
+  no stdio or file API.
 
 In `libc_full.c`, `malloc`/`calloc`/`realloc`/`free` are the shared family heap
-(`krc/targets/common/runtime/heap.inc`, also used by KR32 and KR216) over the
-linker's `__heap_start`..`__heap_end`. For a kernel-mode image `__heap_start` is
-the end of the loaded image, aligned to 4 bytes by the linker, and `__heap_end`
-is `0x08000000`, the top of kernel RAM. The allocator rounds its first block up
-to 8 bytes, so up to four bytes at the start of the region are padding. Requests
-round up to 8 bytes over an eight-byte `{size, next}` block header. The free list
-is a single linked list kept in address order: `malloc` is first-fit and splits
-a free block when the remainder can hold another header plus one aligned
-payload, with the remainder becoming a free block at the split address; `free`
-inserts by address, merges a physically adjacent free predecessor and successor,
-and returns a merged block that reaches the bump cursor to the top of the heap.
-There is no previous pointer, footer or boundary tag, so `free` is O(n) in the
-number of free blocks, and the heap is not compacted, so external fragmentation
-can still refuse a request. `calloc` zeroes its block, using the family `memset`
-hypercall above 32 bytes and the byte loop at or below it, and refuses a 32-bit
-`count * size` overflow. `realloc` allocates a new block, copies the smaller of
-the old recorded size and the new request, frees the old block, and returns null
-without freeing the original when the new block cannot be obtained.
-`realloc(pointer, 0)` allocates a zero-size block, frees the old block and
-returns the new non-null pointer.
+(`krc/targets/common/runtime/heap.inc`, ADR 0083) over the linker's
+`__heap_start`..`__heap_end`. The block layout is unchanged: an eight-byte
+`{size, next}` header and eight-byte requests on KR32/KR232 (four-byte header and
+two-byte requests on KR216). For a kernel-mode image `__heap_start` is the loaded
+image end aligned to 4 bytes, `__stack_limit` and `__heap_end` are `0x07FF0000`,
+and `__stack_top` is `0x08000000`: the 64 KiB between them is reserved for the
+kernel stack, so the heap cannot enter it. The allocator rounds its first block
+up to 8 bytes; up to four bytes at the start of the region are padding.
+
+`malloc` remains lowest-address first-fit and splits a free block when the
+remainder holds a header plus an aligned payload; the scan is O(n) over the free
+list. The free list is now unordered and doubly linked (the second link is the
+first payload word of a free block); every allocated block records its free
+physical predecessor, so `free` is O(1): it reads the predecessor, probes the
+physical successor at `header + header_size + size`, unlinks and merges, and
+returns a block reaching the top cursor to the top. `realloc` grows into the top
+or a free successor and shrinks in place with a split remainder; otherwise it
+allocates, copies the smaller of the old recorded size and the new request, and
+frees the old block (`realloc(pointer, 0)` keeps the non-null zero-size
+replacement; a failed realloc leaves the original intact). Moving compaction is
+not performed: live block addresses may be held anywhere in C, so the safe
+design is immediate coalescing, top reclamation, in-place realloc and
+lowest-address reuse; external fragmentation can still refuse a request.
+`calloc` zeroes its block via the family `memset` hypercall above 32 bytes and
+refuses a 32-bit `count * size` overflow.
 
 `<stdlib.h>` declares `struct heap_info` and `int _heapwalk(struct heap_info *)`
-on every target, and `libc_full.c` provides it. It fills `heap_start` and
-`heap_limit` from `__heap_start`/`__heap_end`, `total_bytes` with their
-difference, `top_bytes` with the unallocated region from the bump cursor (or the
-aligned start before the first allocation) to `heap_limit`, and the free-list
-fields `free_blocks`, `free_bytes` (sum of free payload sizes), `smallest_free`,
-`largest_free` and `average_free` (integer mean). The free-list fields count only
-blocks on the list; a block merged into the top cursor leaves the list and
-appears in `top_bytes` instead. All free fields are 0 when the list is empty.
-Because the linker aligns `__heap_start` to 4 bytes while the first block is
-aligned to 8, the empty-heap `top_bytes` can be up to four less than
-`total_bytes`. `_heapwalk` returns 0, or -1 for a null pointer; it walks the list
-without validating it.
+on every target, and `libc_full.c` provides it. The fields are unchanged:
+`heap_start`/`heap_limit` from `__heap_start`/`__heap_end`, `total_bytes`,
+`top_bytes` for the unallocated top region, and `free_blocks`, `free_bytes`,
+`smallest_free`, `largest_free`, `average_free` for blocks on the (now unordered)
+free list; a block merged into the top cursor appears in `top_bytes` instead.
+`_heapwalk` returns 0, or -1 for a null pointer; it walks the list without
+validating it.
 
-The heap and the kernel stack share kernel RAM: the heap grows up from the image
-end to `0x08000000` while the kernel stack grows down from `0x08000000`, with no
-guard band, so a large heap and a deep stack can meet. `libc_full.c` is a
-kernel-mode library (its host access is `SYS`). A user image linked at
-`0x08000000` has its image end at or above `__heap_end = 0x08000000`, so its heap
-is empty; the user runtime has no allocator at all. The minimal runtime has no
-allocator.
+A user image linked at `0x08000000` has `__heap_start` at its image end aligned
+to 4 bytes, `__heap_end = __stack_limit = 0x0FFF0000` and `__stack_top =
+0x10000000`, giving it a large user RAM heap below its 64 KiB stack guard band.
+`libc_user.c` includes the shared allocator (`malloc`/`calloc`/`realloc`/`free`/
+`_heapwalk`) and clears blocks through SYS 6; the minimal runtime (`libc.c`)
+still has no allocator.
 
 `void sleep(unsigned long milliseconds)` in `<stdlib.h>` is a krc extension: the
 unit is milliseconds, not the POSIX seconds of `<unistd.h>`'s `sleep` (which is
@@ -3494,17 +3494,17 @@ ISA's deferred list is §16 of [kr232-isa.md](../kr232-isa.md), and the ABI's is
   main translation unit's `__krc_init_globals`/`__krc_destroy_globals`; a global
   constructor in another translation unit is not run automatically. Keep static
   construction in the `main` unit or initialise explicitly.
-- **The user runtime has no stdio or allocator.** `libc_user.c` has
-  `putchar_`, `puts_`, `sleep` and memory functions only; a user program cannot
-  link `printf`/`malloc` from the current runtime. `libc_full.c` is kernel-mode
-  only because it uses `SYS`.
-- **The full-runtime heap shares kernel RAM with the stack.** It runs from the
-  loaded image end (`__heap_start`, aligned to 4 bytes) to
-  `__heap_end = 0x08000000`, the top of kernel RAM from which the kernel stack
-  grows down; there is no guard band, so a large heap and a deep stack can meet,
-  and the heap is not compacted. A user image linked at `0x08000000` has its
-  image end at or above `__heap_end`, so its heap is empty; the user runtime has
-  no allocator.
+- **The user runtime has no stdio or file API, but now has an allocator.**
+  `libc_user.c` has `putchar_`, `puts_`, `sleep`, the memory functions and the
+  shared family allocator (`malloc`/`calloc`/`realloc`/`free`/`_heapwalk`);
+  `printf` and files remain kernel/full-runtime only.
+- **The kernel heap has a 64 KiB stack guard band and user images have a large
+  heap.** Kernel images reserve `0x07FF0000`..`0x08000000` for the kernel stack
+  (`__stack_top = 0x08000000`), so the heap ends at `0x07FF0000`; user images get
+  `__heap_start` at their image end through `__heap_end = __stack_limit =
+  0x0FFF0000` with `__stack_top = 0x10000000`. `free` is O(1), `malloc` remains
+  O(n) lowest-address first-fit, `realloc` grows/shrinks in place, and moving
+  compaction is not performed (ADR 0083).
 - **`dynamic_cast` needs the full runtime.** The minimal runtime (`libc.c`)
   lacks `__krc_dynamic_cast`; a `dynamic_cast` against it fails at link.
 - **Exceptions need `eh.s` and a far-call link.** A throwing program linked

@@ -984,16 +984,40 @@ struct FILE *__krc_stdin_stream(void) {
  * saturate at KRC_PRINTF_FIELD_LIMIT -- the largest positive 16-bit int -- so a
  * long digit run cannot wrap the field to a small width; `*` widths fold
  * INT_MIN through unsigned arithmetic instead of negating it. The conversions
- * are %%, %c, %s, %d/%i, %u, %o, %x/%X, %p and %f, with l/ll lengths and the
- * - 0 + space # flags. Forms still outside the subset -- %e/%E/%g/%G/%a/%A/%F,
- * %n, and length modifiers other than l/ll -- print their whole specifier
- * literally.
+ * are %%, %c, %s, %d/%i, %u, %o, %x/%X, %p, %f/%F and %n, with l/ll lengths
+ * and the - 0 + space # flags; %F spells infinity and NaN in upper case.
+ * snprintf/sprintf/vsnprintf/vsprintf share the same formatter through
+ * emit_char. Forms still outside the subset -- %e/%E/%g/%G/%a/%A and length
+ * modifiers other than l/ll -- print their whole specifier literally. %n
+ * stores through int, long or long long for the plain, l and ll lengths; the
+ * h/hh/z/j/t-qualified forms are outside the subset and print literally.
  */
+/* The formatting engine writes through emit_char so the same conversions serve
+ * printf (display) and snprintf/sprintf (a caller buffer). Only one output sink
+ * is active at a time; KR216 is single-threaded and the runtime is not
+ * reentrant. format_limit is the number of payload bytes the sink may take,
+ * excluding the terminator. */
+static char *format_buffer;
+static char format_discard;
+static unsigned int format_limit;
+static unsigned int format_count;
+
+static void emit_char(int character) {
+    if (format_buffer == 0) {
+        putchar(character);
+        return;
+    }
+    if (format_count < format_limit) {
+        format_buffer[format_count] = (char)character;
+    }
+    format_count++;
+}
 #define KRC_PRINTF_FIELD_LIMIT 32767u
 /* %f prints at most this many fractional digits. The fixed-point conversion
  * below multiplies the 53-bit significand by 5^precision in 16-bit limbs;
- * 5^15 (30,517,578,125) fits the four-limb values used here, and 15 is also
- * the cap the family print_fixed applies. */
+ * 5^15 (30,517,578,125) fits the three-limb powers in five_power_table and the
+ * four-limb significand, and 15 is also the cap the family print_fixed
+ * applies. */
 #define KRC_PRINTF_FLOAT_PRECISION_LIMIT 15u
 
 #define KRC_PRINT_LEFT 0x01u
@@ -1001,6 +1025,8 @@ struct FILE *__krc_stdin_stream(void) {
 #define KRC_PRINT_PLUS 0x04u
 #define KRC_PRINT_SPACE 0x08u
 #define KRC_PRINT_ALT 0x10u
+/* Internal only: %F selects the upper-case infinity and NaN spellings. */
+#define KRC_PRINT_UPPER 0x20u
 
 static char hex_digit(unsigned int digit, int uppercase) {
     if (digit < 10) {
@@ -1136,37 +1162,37 @@ static unsigned int emit_field(const char *digits, unsigned int count,
     if ((flags & KRC_PRINT_LEFT) == 0 &&
         ((flags & KRC_PRINT_ZERO) == 0 || precision_set)) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
     if (sign != 0) {
-        putchar(sign);
+        emit_char(sign);
         written++;
     }
     if (prefix_kind != 0) {
-        putchar('0');
-        putchar(prefix_kind == 1 ? 'x' : 'X');
+        emit_char('0');
+        emit_char(prefix_kind == 1 ? 'x' : 'X');
         written += 2;
     }
     if ((flags & KRC_PRINT_LEFT) == 0 &&
         (flags & KRC_PRINT_ZERO) != 0 && precision_set == 0) {
         for (index = 0; index < padding; index++) {
-            putchar('0');
+            emit_char('0');
             written++;
         }
     }
     for (index = 0; index < zeros; index++) {
-        putchar('0');
+        emit_char('0');
         written++;
     }
     while (count > 0) {
-        putchar(digits[--count]);
+        emit_char(digits[--count]);
         written++;
     }
     if ((flags & KRC_PRINT_LEFT) != 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
@@ -1200,17 +1226,17 @@ static unsigned int emit_text(const char *text, unsigned int flags,
     }
     if ((flags & KRC_PRINT_LEFT) == 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
     for (index = 0; index < length; index++) {
-        putchar(text[index]);
+        emit_char(text[index]);
         written++;
     }
     if ((flags & KRC_PRINT_LEFT) != 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
@@ -1224,15 +1250,15 @@ static unsigned int emit_character(int character, unsigned int flags,
     unsigned int index = 0;
     if ((flags & KRC_PRINT_LEFT) == 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
-    putchar(character);
+    emit_char(character);
     written++;
     if ((flags & KRC_PRINT_LEFT) != 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
@@ -1244,6 +1270,8 @@ static unsigned int emit_character(int character, unsigned int flags,
  * .str.0 symbol, and a function-local static would add a colliding guard. */
 static const char infinity_text[] = {'i', 'n', 'f', 0};
 static const char not_a_number_text[] = {'n', 'a', 'n', 0};
+static const char uppercase_infinity_text[] = {'I', 'N', 'F', 0};
+static const char uppercase_not_a_number_text[] = {'N', 'A', 'N', 0};
 
 /* Emit a three-character infinity or NaN with the sign and width rules for
  * floating conversions; the 0 flag is ignored, so padding is always spaces. */
@@ -1267,21 +1295,21 @@ static unsigned int emit_special(const char *text, int negative,
     }
     if ((flags & KRC_PRINT_LEFT) == 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
     if (sign != 0) {
-        putchar(sign);
+        emit_char(sign);
         written++;
     }
     for (index = 0; index < 3u; index++) {
-        putchar(text[index]);
+        emit_char(text[index]);
         written++;
     }
     if ((flags & KRC_PRINT_LEFT) != 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
@@ -1329,70 +1357,60 @@ static unsigned int emit_float_field(const char *digits, unsigned int count,
     }
     if ((flags & KRC_PRINT_LEFT) == 0 && zero_pad == 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
     if (sign != 0) {
-        putchar(sign);
+        emit_char(sign);
         written++;
     }
     if (zero_pad) {
         for (index = 0; index < padding; index++) {
-            putchar('0');
+            emit_char('0');
             written++;
         }
     }
     if (count > precision) {
         for (index = count; index > precision; index--) {
-            putchar(digits[index - 1]);
+            emit_char(digits[index - 1]);
             written++;
         }
     } else {
-        putchar('0');
+        emit_char('0');
         written++;
     }
     if (point != 0) {
-        putchar('.');
+        emit_char('.');
         written++;
     }
     if (precision > 0) {
         for (index = 0; index < leading_frac_zeros; index++) {
-            putchar('0');
+            emit_char('0');
             written++;
         }
         const unsigned int fractional =
             count > precision ? precision : count;
         for (index = fractional; index > 0; index--) {
-            putchar(digits[index - 1]);
+            emit_char(digits[index - 1]);
             written++;
         }
     }
     if ((flags & KRC_PRINT_LEFT) != 0) {
         for (index = 0; index < padding; index++) {
-            putchar(' ');
+            emit_char(' ');
             written++;
         }
     }
     return written;
 }
 
-/* Scratch state for %f. The buffers are file-scope because a 1.4 KiB stack
- * frame is wasteful on a 64 KiB machine; printf is not reentrant. */
-static unsigned int float_words[4];
-static unsigned int float_magnitude_words[4];
-static unsigned int float_mantissa[4];
-static unsigned int float_five_power[4];
-static unsigned int float_product[9];
-static unsigned int float_scaled[80];
-static char float_decimal[340];
 
 /* Multiply two 16-bit values, add a 16-bit addend, and split the 32-bit result
- * into its low and high words. This lives in a small function of its own
- * because KR216's current 32-bit multiply lowering stores the high word from R7
- * while the frame-store helper uses R7 as the address scratch once the
- * destination is above SP+127: a 32-bit multiply whose result lands high in a
- * large frame loses its high word. The helper keeps that result near SP. */
+ * into its low and high words. The helper is kept for code size, not for
+ * correctness: the 32-bit multiply lowering is correct since G-237, but
+ * inlining the two call sites made emit_float 594 bytes larger (a net +398
+ * bytes after dropping this 196-byte helper) in the startrek image. */
 static unsigned int multiply_add_16(unsigned int left, unsigned int right,
                                     unsigned int addend,
                                     unsigned int *high) {
@@ -1400,6 +1418,19 @@ static unsigned int multiply_add_16(unsigned int left, unsigned int right,
     *high = (unsigned int)(result >> 16);
     return (unsigned int)(result & 0xFFFFu);
 }
+
+/* 5^p for p = 0..15, three little-endian 16-bit limbs each. The table is 96
+ * bytes of data; computing the power in a loop measured 276 bytes larger in
+ * the startrek image because the loop's 32-bit carry chain costs more code
+ * than the table. */
+static const unsigned int five_power_table[48] = {
+    1u, 0u, 0u, 5u, 0u, 0u, 25u, 0u,
+    0u, 125u, 0u, 0u, 625u, 0u, 0u, 3125u,
+    0u, 0u, 15625u, 0u, 0u, 12589u, 1u, 0u,
+    62945u, 5u, 0u, 52581u, 29u, 0u, 761u, 149u,
+    0u, 3805u, 745u, 0u, 19025u, 3725u, 0u, 29589u,
+    18626u, 0u, 16873u, 27596u, 1u, 18829u, 6909u, 7u,
+};
 
 /*
  * Fixed-point %f. The double is decomposed into its 53-bit significand m and
@@ -1414,30 +1445,42 @@ static unsigned int multiply_add_16(unsigned int left, unsigned int right,
  * value is the correctly rounded decimal expansion of the binary double, not a
  * double-arithmetic approximation, for every finite magnitude and precision up
  * to KRC_PRINTF_FLOAT_PRECISION_LIMIT. Infinity and NaN are read from the
- * exponent bits before any arithmetic. All 32-bit multiplications live in the
- * small multiply_add_16 helper above; see its comment for why the frame
- * position matters on this backend.
+ * exponent bits before any arithmetic.
+ *
+ * The working buffers are local to this function rather than file-scope .bss:
+ * a program that uses printf but never calls %f should not carry 550 bytes of
+ * image data, and startrek's 64 KiB layout has no room for it. The buffers use
+ * about 1.4 KiB of stack only while %f runs.
  */
 static unsigned int emit_float(double value, unsigned int flags,
                                unsigned int width, unsigned int precision,
                                int precision_set) {
+    unsigned int float_mantissa[4];
+    unsigned int float_product[9];
+    unsigned int float_scaled[80];
+    char float_decimal[340];
     unsigned int *source = (unsigned int *)&value;
-    int i = 0;
-    while (i < 4) {
-        float_words[i] = source[i];
-        i++;
-    }
-    const int negative = (float_words[3] >> 15) & 1;
-    const unsigned int exponent = (float_words[3] >> 4) & 0x7FFu;
-    const unsigned int mantissa_bits =
-        float_words[0] | float_words[1] | float_words[2] |
-        (float_words[3] & 0xFu);
+    const unsigned int word0 = source[0];
+    const unsigned int word1 = source[1];
+    const unsigned int word2 = source[2];
+    const unsigned int word3 = source[3];
+    const int negative = (word3 >> 15) & 1;
+    const unsigned int exponent = (word3 >> 4) & 0x7FFu;
+    const unsigned int mantissa_bits = word0 | word1 | word2 | (word3 & 0xFu);
     if (exponent == 0x7FFu) {
         /* An if/else, not a ternary: KR216's conditional lowering mis-types
            an array-valued select, and the two spellings are arrays. */
-        const char *text = infinity_text;
+        const char *text;
         if (mantissa_bits != 0) {
             text = not_a_number_text;
+            if ((flags & KRC_PRINT_UPPER) != 0) {
+                text = uppercase_not_a_number_text;
+            }
+        } else {
+            text = infinity_text;
+            if ((flags & KRC_PRINT_UPPER) != 0) {
+                text = uppercase_infinity_text;
+            }
         }
         return emit_special(text, negative, flags, width);
     }
@@ -1447,18 +1490,10 @@ static unsigned int emit_float(double value, unsigned int flags,
     if (precision > KRC_PRINTF_FLOAT_PRECISION_LIMIT) {
         precision = KRC_PRINTF_FLOAT_PRECISION_LIMIT;
     }
-
-    const double magnitude = negative ? 0.0 - value : value;
-    unsigned int *magnitude_source = (unsigned int *)&magnitude;
-    i = 0;
-    while (i < 4) {
-        float_magnitude_words[i] = magnitude_source[i];
-        i++;
-    }
-    float_mantissa[0] = float_magnitude_words[0];
-    float_mantissa[1] = float_magnitude_words[1];
-    float_mantissa[2] = float_magnitude_words[2];
-    float_mantissa[3] = float_magnitude_words[3] & 0xFu;
+    float_mantissa[0] = word0;
+    float_mantissa[1] = word1;
+    float_mantissa[2] = word2;
+    float_mantissa[3] = word3 & 0xFu;
     int binary_exponent;
     if (exponent == 0) {
         binary_exponent = -1074;
@@ -1466,31 +1501,16 @@ static unsigned int emit_float(double value, unsigned int flags,
         float_mantissa[3] |= 0x10u;
         binary_exponent = (int)exponent - 1075;
     }
+    int i;
 
-    float_five_power[0] = 1u;
-    float_five_power[1] = 0u;
-    float_five_power[2] = 0u;
-    float_five_power[3] = 0u;
-    for (i = 0; i < (int)precision; i++) {
-        unsigned int carry = 0;
-        for (int limb = 0; limb < 4; limb++) {
-            unsigned int high = 0;
-            const unsigned int low = multiply_add_16(
-                float_five_power[limb], 5u, carry, &high);
-            float_five_power[limb] = low;
-            carry = high;
-        }
-    }
+    memset(float_product, 0, sizeof float_product);
 
-    for (i = 0; i < 9; i++) {
-        float_product[i] = 0u;
-    }
     for (i = 0; i < 4; i++) {
         unsigned int carry = 0;
-        for (int limb = 0; limb < 4; limb++) {
+        for (int limb = 0; limb < 3; limb++) {
             unsigned int high = 0;
             const unsigned int low = multiply_add_16(
-                float_mantissa[i], float_five_power[limb],
+                float_mantissa[i], five_power_table[precision * 3 + limb],
                 float_product[i + limb], &high);
             unsigned int sum = low + carry;
             if (sum < low) {
@@ -1499,7 +1519,7 @@ static unsigned int emit_float(double value, unsigned int flags,
             float_product[i + limb] = sum;
             carry = high;
         }
-        int carry_index = i + 4;
+        int carry_index = i + 3;
         while (carry != 0 && carry_index < 9) {
             const unsigned int sum = float_product[carry_index] + carry;
             carry = sum < float_product[carry_index] ? 1u : 0u;
@@ -1508,9 +1528,8 @@ static unsigned int emit_float(double value, unsigned int flags,
         }
     }
 
-    for (i = 0; i < 80; i++) {
-        float_scaled[i] = 0u;
-    }
+    memset(float_scaled, 0, sizeof float_scaled);
+
     const int shift = binary_exponent + (int)precision;
     if (shift >= 0) {
         const int word_shift = shift / 16;
@@ -1608,14 +1627,27 @@ static unsigned int emit_float(double value, unsigned int flags,
     return emit_float_field(float_decimal, digit_count, negative, flags, width,
                             precision, (flags & KRC_PRINT_ALT) != 0);
 }
-int printf(const char *format, ...) {
-    va_list arguments;
-    va_start(arguments, format);
+/* Store a %n count at the width selected by the l/ll length modifier. The
+ * helper keeps the 32- and 64-bit stores out of the large format_output frame. */
+static void store_count(void *target, int long_count, unsigned int written) {
+    if (target == 0) {
+        return;
+    }
+    if (long_count >= 2) {
+        *(long long *)target = (long long)written;
+    } else if (long_count == 1) {
+        *(long *)target = (long)written;
+    } else {
+        *(int *)target = (int)written;
+    }
+}
+
+static int format_output(const char *format, va_list arguments) {
     unsigned int written = 0;
     int index = 0;
     while (format[index] != 0) {
         if (format[index] != '%') {
-            putchar(format[index]);
+            emit_char(format[index]);
             written++;
             index++;
             continue;
@@ -1704,7 +1736,7 @@ int printf(const char *format, ...) {
         const char conversion = format[index];
         char digits[24];
         if (conversion == '%') {
-            putchar('%');
+            emit_char('%');
             written++;
             index++;
             continue;
@@ -1720,9 +1752,15 @@ int printf(const char *format, ...) {
             index++;
             continue;
         }
-        if (conversion == 'f') {
-            written += emit_float(va_arg(arguments, double), flags, width,
-                                  precision, precision_set);
+        if (conversion == 'f' || conversion == 'F') {
+            written += emit_float(va_arg(arguments, double),
+                                  flags | (conversion == 'F' ? KRC_PRINT_UPPER : 0u),
+                                  width, precision, precision_set);
+            index++;
+            continue;
+        }
+        if (conversion == 'n') {
+            store_count(va_arg(arguments, void *), long_count, written);
             index++;
             continue;
         }
@@ -1869,19 +1907,88 @@ int printf(const char *format, ...) {
         }
         if (conversion == 0) {
             for (int literal = spec_start; literal < index; literal++) {
-                putchar(format[literal]);
+                emit_char(format[literal]);
                 written++;
             }
             break;
         }
         for (int literal = spec_start; literal <= index; literal++) {
-            putchar(format[literal]);
+            emit_char(format[literal]);
             written++;
         }
         index++;
     }
-    va_end(arguments);
     return (int)written;
+}
+
+/* Write through the formatting engine into a caller buffer. A bounded sink
+ * (snprintf/vsnprintf) stores at most size-1 payload bytes and always
+ * terminates when size is nonzero; an unbounded sink (sprintf/vsprintf) uses
+ * the whole 64 KiB address space as its limit. The return value is always the
+ * length the format would have produced, as C requires. */
+static int format_into(char *buffer, unsigned int size, int bounded,
+                       const char *format, va_list arguments) {
+    char *saved_buffer = format_buffer;
+    unsigned int saved_limit = format_limit;
+    unsigned int saved_count = format_count;
+    const unsigned int limit =
+        bounded ? (size > 0u ? size - 1u : 0u) : 0xFFFFu;
+    /* A zero-sized snprintf still consumes the format and counts the would-be
+     * output; point the sink at a one-byte discard slot with a zero limit so
+     * emit_char stays on the buffered path without writing. */
+    if (bounded && size == 0u) {
+        format_buffer = &format_discard;
+    } else {
+        format_buffer = buffer;
+    }
+    format_limit = limit;
+    format_count = 0;
+    const int written = format_output(format, arguments);
+    const unsigned int count = format_count;
+    format_buffer = saved_buffer;
+    format_limit = saved_limit;
+    format_count = saved_count;
+    if (bounded) {
+        if (size > 0u) {
+            buffer[count < limit ? count : limit] = 0;
+        }
+    } else if (count < limit) {
+        buffer[count] = 0;
+    }
+    return written;
+}
+
+int vsnprintf(char *buffer, unsigned int size, const char *format,
+              va_list arguments) {
+    return format_into(buffer, size, 1, format, arguments);
+}
+
+int vsprintf(char *buffer, const char *format, va_list arguments) {
+    return format_into(buffer, 0u, 0, format, arguments);
+}
+
+int snprintf(char *buffer, unsigned int size, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    const int written = format_into(buffer, size, 1, format, arguments);
+    va_end(arguments);
+    return written;
+}
+
+int sprintf(char *buffer, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    const int written = format_into(buffer, 0u, 0, format, arguments);
+    va_end(arguments);
+    return written;
+}
+
+int printf(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    const int written = format_output(format, arguments);
+    va_end(arguments);
+    return written;
 }
 
 /*

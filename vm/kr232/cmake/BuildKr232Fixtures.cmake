@@ -129,6 +129,14 @@ link("user-sleep.kr232" --base=0x08000000 --entry=_start
      "${OUT}/user-sleep.o" "${OUT}/crt0_user.o" "${OUT}/syscall.o"
      "${OUT}/libc_user.o")
 
+# The user-mode allocator: libc_user.c's shared family heap over the user
+# image's __heap_start..__heap_end (image tail up to the 64 KiB user stack
+# reservation below 0x10000000). Prints "user heap ok" and returns 0.
+compile("${OUT}/user-heap.o" "${fixtures}/user-heap.c")
+link("user-heap.kr232" --base=0x08000000 --entry=_start
+     "${OUT}/user-heap.o" "${OUT}/crt0_user.o" "${OUT}/syscall.o"
+     "${OUT}/libc_user.o")
+
 # A kernel-mode image has no kernel to SYSCALL. The blitter row programs page 11
 # directly (a graphics device test); the memory row reaches SYS 6 through the
 # kernel-mode runtime's trampoline, with the machine validating the request.

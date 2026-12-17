@@ -2775,3 +2775,129 @@ TEST_CASE("kr216 does not insert an edge fixup on a conditional predecessor") {
     CHECK(join_prefix.find("    LD R3, [SP+0]\n") != std::string::npos);
     CHECK(join_prefix.find("    LD R2, [SP+2]\n") != std::string::npos);
 }
+
+// --- Far frame addressing: reuse and flag preservation ----------------------
+//
+// A slot past byte 127 is reached through a scratch register. Outside a wide
+// carry chain the emitter uses the MOV/LD/ADD spelling, which the reuse pass
+// shares across consecutive accesses; inside a multi-word add/sub the carry in C
+// must survive between words, so those accesses use LEA and the incoming-borrow
+// path uses the a + ~b form. These cases pin both halves.
+
+TEST_CASE("kr216 reuses a far frame base across consecutive far loads") {
+    const auto reused = krc::backend::reuse_frame_addresses(
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R7, SP\n"
+        "    LD R6, #160\n"
+        "    ADD R7, R6\n"
+        "    LD R2, [R7]\n"
+        "    MOV R7, SP\n"
+        "    LD R6, #162\n"
+        "    ADD R7, R6\n"
+        "    LD R3, [R7]\n"
+        "    RET\n");
+    // The second setup becomes a delta on the first base, so the far run pays
+    // one four-byte LEA-equivalent setup plus a three-byte add instead of a full
+    // LEA per access.
+    CHECK(reused.find("    ADD R7, #2\n") != std::string::npos);
+    CHECK(reused.find("LD R6, #162") == std::string::npos);
+    CHECK(reused.find("    LD R2, [R7]\n") != std::string::npos);
+    CHECK(reused.find("    LD R3, [R7]\n") != std::string::npos);
+}
+
+TEST_CASE("kr216 keeps a wide subtraction's carry across far frame slots") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i64 = module.types().int_type(64);
+    auto* function = module.add_function(
+        "far_sub", module.types().function_type(i64, {i64}), Linkage::External);
+    auto* x = function->add_parameter(i64, "x");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    Value* chained = x;
+    for (int step = 0; step < 16; ++step) {
+        chained = builder.create_add(
+            chained, module.constant_int(i64, 1), "step" + std::to_string(step));
+    }
+    auto* difference = builder.create_sub(chained, x, "difference");
+    builder.create_ret(difference);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    INFO(assembly);
+    // The 16 wide adds push the subtraction's four result words past byte 127.
+    // The low-word store sits between the SUB that sets C and the borrow branch
+    // that reads it, so it must be flag-preserving LEA, never MOV/LD/ADD.
+    const auto borrow_branch = assembly.find("    BCC .Lsub.borrow.");
+    REQUIRE(borrow_branch != std::string::npos);
+    const auto low_sub = assembly.rfind("    SUB R2,", borrow_branch);
+    REQUIRE(low_sub != std::string::npos);
+    const auto gap = assembly.substr(low_sub, borrow_branch - low_sub);
+    CHECK(gap.find("    LEA R7, [SP+") != std::string::npos);
+    CHECK(gap.find("ADD R7") == std::string::npos);
+    CHECK(gap.find("LD R7, #") == std::string::npos);
+    // Incoming borrow: a - b - 1 is a + ~b, whose ADD leaves C = (a > b), the
+    // no-borrow bit the next word reads.
+    const auto borrow_label = assembly.find("\n.Lsub.borrow.");
+    REQUIRE(borrow_label != std::string::npos);
+    const auto borrow_done = assembly.find("\n.Lsub.done.", borrow_label);
+    REQUIRE(borrow_done != std::string::npos);
+    const auto borrow_body =
+        assembly.substr(borrow_label, borrow_done + 1 - borrow_label);
+    CHECK(borrow_body.find("    NOT R3\n    ADD R2, R3\n") != std::string::npos);
+    // The return reads the far result outside the carry chain, so it uses the
+    // reuse-friendly form (a shared LEA base with ADD deltas) instead of one
+    // LEA per word.
+    CHECK(assembly.find("    ADD R7, #2\n") != std::string::npos);
+}
+
+TEST_CASE("kr216 reuses a far frame base across consecutive far stores") {
+    const auto reused = krc::backend::reuse_frame_addresses(
+        ".text.probe\n"
+        "probe:\n"
+        "    MOV R7, SP\n"
+        "    LD R6, #160\n"
+        "    ADD R7, R6\n"
+        "    ST [R7], R2\n"
+        "    MOV R7, SP\n"
+        "    LD R6, #162\n"
+        "    ADD R7, R6\n"
+        "    ST [R7], R3\n"
+        "    RET\n");
+    CHECK(reused.find("    ADD R7, #2\n") != std::string::npos);
+    CHECK(reused.find("LD R6, #162") == std::string::npos);
+    CHECK(reused.find("    ST [R7], R2\n") != std::string::npos);
+    CHECK(reused.find("    ST [R7], R3\n") != std::string::npos);
+}
+
+TEST_CASE("kr216 stores a far 32-bit multiply high word without clobbering R7") {
+    Module module(krc::target::TargetId::Kr216);
+    const auto i64 = module.types().int_type(64);
+    const auto i32 = module.types().int_type(32);
+    auto* function = module.add_function(
+        "far_mul",
+        module.types().function_type(i32, {i64, i32, i32}), Linkage::External);
+    auto* x = function->add_parameter(i64, "x");
+    auto* left = function->add_parameter(i32, "left");
+    auto* right = function->add_parameter(i32, "right");
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    Value* chained = x;
+    for (int step = 0; step < 16; ++step) {
+        chained = builder.create_add(
+            chained, module.constant_int(i64, 1), "step" + std::to_string(step));
+    }
+    auto* product = builder.create_mul(left, right, "product");
+    builder.create_ret(product);
+
+    const auto assembly =
+        emit_assembly(module, krc::backend::OptimizationLevel::O2);
+    INFO(assembly);
+    // The product slot is past byte 127. Its high word lives in R7, so the far
+    // store must address the slot through R6 and store R7's value; a store that
+    // used R7 as its own address scratch would write the address instead.
+    CHECK(assembly.find("    LEA R6, [SP+") != std::string::npos);
+    CHECK(assembly.find("    ST [R6], R7\n") != std::string::npos);
+}

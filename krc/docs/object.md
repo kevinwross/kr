@@ -223,3 +223,19 @@ and the section-GC alternative are in `docs/runtime-splitting-feasibility.md`.
 lines, and both parse `--base`/layout addresses with the same decimal-or-`0x`
 grammar. For the same inputs, image bytes, layout addresses and size reports
 match.
+
+## Heap redesign update (2026-12-17; ADR 0083)
+
+The shared heap (`krc/targets/common/runtime/heap.inc`) now keeps an unordered
+doubly-linked free list plus a physical-predecessor pointer in each allocated
+block: `free` is **O(1)** with immediate coalescing and top absorption, `malloc`
+remains lowest-address first-fit **O(n)** over free blocks, and `realloc` grows
+into the top/free successor or shrinks in place (otherwise allocate-copy-free).
+Moving compaction is not performed: live block addresses may be held anywhere in
+C, so immediate coalescing, top reclamation and in-place realloc are the safe
+design; external fragmentation can still refuse a request. The block layout,
+alignment, first-fit outcomes, `_heapwalk` fields and `_heapwalk`'s
+non-validating walk are unchanged. KR232 kernel images reserve a 64 KiB stack
+guard band (`__heap_end = __stack_limit = 0x07FF0000`, `__stack_top =
+0x08000000`); KR232 user images now include an allocator over
+`__heap_start..__heap_end = 0x0FFF0000` with `__stack_top = 0x10000000`.

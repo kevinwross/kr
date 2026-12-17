@@ -45,6 +45,10 @@ std::uint32_t type_alignment(const ir::TypePtr& type) {
         return type_alignment(type->element);
     case ir::TypeKind::Struct:
     case ir::TypeKind::Union: {
+        if (type->kind == ir::TypeKind::Struct &&
+            type->has_explicit_layout() && type->explicit_alignment != 0) {
+            return type->explicit_alignment;
+        }
         std::uint32_t alignment = 1;
         for (const auto& field : type->fields) {
             alignment = std::max(alignment, type_alignment(field));
@@ -74,6 +78,9 @@ std::uint32_t type_size(const ir::TypePtr& type) {
     case ir::TypeKind::Array:
         return type_size(type->element) * static_cast<std::uint32_t>(type->count);
     case ir::TypeKind::Struct: {
+        if (type->has_explicit_layout()) {
+            return type->explicit_size;
+        }
         std::uint32_t size = 0;
         std::uint32_t alignment = 1;
         for (const auto& field : type->fields) {
@@ -99,6 +106,24 @@ std::uint32_t type_size(const ir::TypePtr& type) {
 bool is_aggregate(const ir::TypePtr& type) {
     return type && (type->kind == ir::TypeKind::Struct ||
                     type->kind == ir::TypeKind::Union);
+}
+
+// A record whose Sema layout needed explicit offsets (G-244 legacy bit-field
+// shapes), or an array/record containing one. Only these get byte-exact odd
+// copy tails; every other record keeps the historical word-granular loops.
+bool has_explicit_record_layout(const ir::TypePtr& type) {
+    if (!type) return false;
+    if (type->has_explicit_layout()) return true;
+    if (type->kind == ir::TypeKind::Array) {
+        return has_explicit_record_layout(type->element);
+    }
+    if (type->kind == ir::TypeKind::Struct ||
+        type->kind == ir::TypeKind::Union) {
+        for (const auto& field : type->fields) {
+            if (has_explicit_record_layout(field)) return true;
+        }
+    }
+    return false;
 }
 
 bool is_wide(const ir::TypePtr& type) {
@@ -127,6 +152,10 @@ bool returns_aggregate(const ir::Function& function) {
 // preceding fields' sizes alone puts a field that follows a narrower one at the
 // wrong byte on a padded layout.
 std::uint32_t field_offset(const ir::TypePtr& record, std::size_t index) {
+    if (record->has_explicit_layout() &&
+        index < record->field_offsets.size()) {
+        return record->field_offsets[index];
+    }
     std::uint32_t offset = 0;
     for (std::size_t field = 0; field < index; ++field) {
         offset = round_up(offset, type_alignment(record->fields[field]));
@@ -1227,16 +1256,27 @@ void Kr216Backend::add_debug_type(ir::TypePtr type) const {
         std::uint32_t offset = 0;
         for (std::size_t index = 0; index < type->fields.size(); ++index) {
             const auto& field = type->fields[index];
-            offset = round_up(offset, type_alignment(field));
             const auto field_size = type_size(field);
+            std::uint32_t member_offset = offset;
+            if (type->has_explicit_layout()) {
+                member_offset = index < type->field_offsets.size()
+                                    ? type->field_offsets[index]
+                                    : offset;
+            } else {
+                offset = round_up(offset, type_alignment(field));
+                member_offset = offset;
+            }
             const auto field_name = index < type->field_names.size()
                                         ? type->field_names[index]
                                         : std::to_string(index);
             debug_info_ += "M " + name + " " + field_name + " " +
-                           std::to_string(offset) + " " + debug_type_name(field) +
-                           " " + std::to_string(field_size) + std::string(1, '\0');
+                           std::to_string(member_offset) + " " +
+                           debug_type_name(field) + " " +
+                           std::to_string(field_size) + std::string(1, '\0');
             add_debug_type(field);
-            offset += field_size;
+            if (!type->has_explicit_layout()) {
+                offset += field_size;
+            }
         }
     } else if (type->kind == ir::TypeKind::Array) {
         add_debug_type(type->element);
@@ -1323,6 +1363,18 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             out += "    LD " + scratch + ", #" + std::to_string(offset) + "\n";
             out += "    ADD " + scratch + ", SP\n";
             out += "    ST [" + scratch + "], " + std::string(reg) + "\n";
+        }
+    };
+    // Byte-granular frame store for an odd explicit-layout record's tail.
+    const auto frame_store_byte = [&](std::uint32_t offset, std::string_view reg) {
+        if (offset <= 127) {
+            out += "    STB [SP+" + std::to_string(offset) + "], " +
+                   std::string(reg) + "\n";
+        } else {
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    LD " + scratch + ", #" + std::to_string(offset) + "\n";
+            out += "    ADD " + scratch + ", SP\n";
+            out += "    STB [" + scratch + "], " + std::string(reg) + "\n";
         }
     };
     const auto load_address = [&](const ir::Value* value, std::string_view reg,
@@ -1450,6 +1502,12 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         if (bits == 1) return "R1";
         return nullptr;
     };
+    // True while the emitted sequence must keep the flags left by a wide add/sub
+    // word: the next word's ADDC/SUBB or borrow branch reads C, so an address
+    // setup in between must not write it. Outside such a chain the MOV/LD/ADD
+    // form is preferred because `reuse_frame_addresses` recognises and shares it
+    // across consecutive far accesses; LEA is reserved for the flag-live case.
+    bool preserve_flags = false;
     const auto load_word_at = [&](const ir::Value* value, std::string_view reg,
                                   std::uint32_t word_index, std::uint32_t adjust = 0) {
         if (!value) {
@@ -1500,7 +1558,16 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         if (offset <= 127) {
             out += "    LD " + std::string(reg) + ", [SP+" + std::to_string(offset) +
                    "]\n";
+        } else if (preserve_flags) {
+            // LEA leaves the flags alone, so a far-word load between the low
+            // word of a wide add/sub and the carry it hands to the next word
+            // does not erase that carry.
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    LEA " + scratch + ", [SP+" + std::to_string(offset) + "]\n";
+            out += "    LD " + std::string(reg) + ", [" + scratch + "]\n";
         } else {
+            // The MOV/LD/ADD spelling is the one reuse_frame_addresses shares
+            // across a run of far loads.
             const std::string scratch = reg == "R7" ? "R6" : "R7";
             out += "    MOV " + scratch + ", SP\n";
             add_immediate(scratch, static_cast<std::int32_t>(offset));
@@ -1562,16 +1629,25 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         if (offset <= 127) {
             out += "    ST [SP+" + std::to_string(offset) + "], " + std::string(reg) +
                    "\n";
-        } else {
-            // A far store needs one address scratch that is not the value
-            // register. The high word of a 32-bit multiply lives in R7, so a
-            // low-word store must not use R7 as its address scratch. R6 and R7
-            // are the two scratch registers; the one that is not the value
-            // addresses the slot and preserves the value being stored.
+        } else if (preserve_flags) {
+            // LEA leaves the flags alone: a wide subtraction stores its low
+            // word before the borrow branch that reads the SUB carry.
             const std::string scratch = reg == "R7" ? "R6" : "R7";
-            out += "    LD " + scratch + ", #" + std::to_string(offset) + "\n";
-            out += "    ADD " + scratch + ", SP\n";
+            out += "    LEA " + scratch + ", [SP+" + std::to_string(offset) + "]\n";
             out += "    ST [" + scratch + "], " + std::string(reg) + "\n";
+        } else if (reg == "R6" || reg == "R7") {
+            // A far store of R7 (the high word of a 32-bit multiply) or of R6
+            // needs an address scratch that is not the value register.
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    LEA " + scratch + ", [SP+" + std::to_string(offset) + "]\n";
+            out += "    ST [" + scratch + "], " + std::string(reg) + "\n";
+        } else {
+            // The MOV/LD/ADD spelling is the one reuse_frame_addresses shares
+            // across a run of far stores; R6 holds the displacement here and the
+            // value is R2-R5, so neither is overwritten.
+            out += "    MOV R7, SP\n";
+            add_immediate("R7", static_cast<std::int32_t>(offset));
+            out += "    ST [R7], " + std::string(reg) + "\n";
         }
     };
     const auto store_word = [&](const ir::Instruction& instruction, std::string_view reg,
@@ -1592,12 +1668,27 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
         store_word_at(instruction, "R2", word, adjust);
     };
     const auto copy_from_pointer = [&](std::string_view pointer, std::uint32_t destination,
-                                       std::uint32_t size) {
+                                       std::uint32_t size, bool byte_exact) {
         // R0 and R1 are the architectural constants, not scratch registers; using
         // them here discarded every copied word.
-        for (std::uint32_t offset = 0; offset < size; offset += kSlotSize) {
-            out += "    LD R6, [" + std::string(pointer) + "+" + std::to_string(offset) + "]\n";
+        if (!byte_exact) {
+            for (std::uint32_t offset = 0; offset < size; offset += kSlotSize) {
+                out += "    LD R6, [" + std::string(pointer) + "+" + std::to_string(offset) + "]\n";
+                frame_store(destination + offset, "R6");
+            }
+            return;
+        }
+        for (std::uint32_t offset = 0; offset + kSlotSize <= size;
+             offset += kSlotSize) {
+            out += "    LD R6, [" + std::string(pointer) + "+" +
+                   std::to_string(offset) + "]\n";
             frame_store(destination + offset, "R6");
+        }
+        if ((size % kSlotSize) != 0) {
+            const auto tail = size - 1;
+            out += "    LDBU R6, [" + std::string(pointer) + "+" +
+                   std::to_string(tail) + "]\n";
+            frame_store_byte(destination + tail, "R6");
         }
     };
 
@@ -1651,7 +1742,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             const auto base = 4u + 2u * argument.first_stack_word;
             out += "    LD R7, [FP+" + std::to_string(base) + "]\n";
             if (argument.aggregate) {
-                copy_from_pointer("R7", destination, type_size(argument.value->type));
+                const auto copy_size = type_size(argument.value->type);
+                copy_from_pointer(
+                    "R7", destination, copy_size,
+                    (copy_size % 2 != 0) &&
+                        has_explicit_record_layout(argument.value->type));
             } else {
                 for (std::uint32_t word = 0; word < argument.words; ++word) {
                     out += "    LD R7, [FP+" + std::to_string(base + 2 * word) + "]\n";
@@ -1662,7 +1757,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             const auto first = static_cast<std::uint32_t>(2 + argument.first_register);
             if (argument.aggregate) {
                 out += "    MOV R7, R" + std::to_string(first) + "\n";
-                copy_from_pointer("R7", destination, type_size(argument.value->type));
+                const auto copy_size = type_size(argument.value->type);
+                copy_from_pointer(
+                    "R7", destination, copy_size,
+                    (copy_size % 2 != 0) &&
+                        has_explicit_record_layout(argument.value->type));
             } else {
                 for (std::uint32_t word = 0; word < argument.words; ++word) {
                     frame_store(destination + 2 * word,
@@ -1787,9 +1886,15 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             }
             case ir::Opcode::Load: {
                 const auto size = type_size(instruction->type);
+                const bool byte_exact_tail =
+                    size > 1 && (size % 2 != 0) &&
+                    has_explicit_record_layout(instruction->type);
                 if (is_aggregate(instruction->type)) {
                     load_word(instruction->operands[0], "R7");
-                    copy_from_pointer("R7", slot(instruction.get()), size);
+                    copy_from_pointer(
+                        "R7", slot(instruction.get()), size,
+                        (size % 2 != 0) &&
+                            has_explicit_record_layout(instruction->type));
                     break;
                 }
                 const auto* address_instruction =
@@ -1818,7 +1923,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         out += "    LD R2, " +
                                memory_operand("R3", base_offset) + "\n";
                         store_word(*instruction, "R2");
-                        for (std::uint32_t offset = 2; offset < size; offset += 2) {
+                        for (std::uint32_t offset = 2;
+                             byte_exact_tail ? offset + 2 <= size : offset < size;
+                             offset += 2) {
                             out += "    LD R2, " +
                                    memory_operand("R3", base_offset + offset) +
                                    "\n";
@@ -1827,6 +1934,13 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                             } else {
                                 frame_store(slot(instruction.get()) + offset, "R2");
                             }
+                        }
+                        if (byte_exact_tail) {
+                            const auto tail = size - 1;
+                            out += "    LDBU R6, " +
+                                   memory_operand("R3", base_offset + tail) +
+                                   "\n";
+                            frame_store_byte(slot(instruction.get()) + tail, "R6");
                         }
                     }
                     break;
@@ -1840,13 +1954,20 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 } else {
                     out += "    LD R2, [R3]\n";
                     store_word(*instruction, "R2");
-                    for (std::uint32_t offset = 2; offset < size; offset += 2) {
+                    for (std::uint32_t offset = 2;
+                         byte_exact_tail ? offset + 2 <= size : offset < size;
+                         offset += 2) {
                         out += "    LD R2, [R3+" + std::to_string(offset) + "]\n";
                         if (offset == 2) {
                             store_word(*instruction, "R2", true);
                         } else {
                             frame_store(slot(instruction.get()) + offset, "R2");
                         }
+                    }
+                    if (byte_exact_tail) {
+                        const auto tail = size - 1;
+                        out += "    LDBU R6, [R3+" + std::to_string(tail) + "]\n";
+                        frame_store_byte(slot(instruction.get()) + tail, "R6");
                     }
                 }
                 break;
@@ -1926,10 +2047,22 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                 }
                 if (is_aggregate(instruction->operands[0] ? instruction->operands[0]->type
                                                           : nullptr)) {
+                    const auto source_type = instruction->operands[0]->type;
                     const auto source = slot(instruction->operands[0]);
-                    for (std::uint32_t offset = 0; offset < size; offset += kSlotSize) {
+                    const bool byte_exact_tail =
+                        (size % 2 != 0) &&
+                        has_explicit_record_layout(source_type);
+                    for (std::uint32_t offset = 0;
+                         byte_exact_tail ? offset + 2 <= size : offset < size;
+                         offset += kSlotSize) {
                         out += "    LD R6, [SP+" + std::to_string(source + offset) + "]\n";
                         out += "    ST " + r3_address(offset) + ", R6\n";
+                    }
+                    if (byte_exact_tail) {
+                        const auto tail = size - 1;
+                        out += "    LD R6, [SP+" +
+                               std::to_string(source + tail) + "]\n";
+                        out += "    STB " + r3_address(tail) + ", R6\n";
                     }
                     break;
                 }
@@ -2040,6 +2173,15 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         break;
                     }
                 }
+                // A multi-word add/sub keeps its carry in C between words, so
+                // any far frame access in between must preserve the flags. The
+                // word-wise AND/OR/XOR in this case have no cross-word carry and
+                // keep the reuse-friendly form.
+                const bool carry_chain =
+                    (instruction->opcode == ir::Opcode::Add ||
+                     instruction->opcode == ir::Opcode::Sub) &&
+                    words > 1;
+                if (carry_chain) preserve_flags = true;
                 for (std::uint32_t word = 0; word < words; ++word) {
                     if (instruction->opcode == ir::Opcode::Sub && word != 0) {
                         const auto suffix = "." + function.name + "." +
@@ -2056,10 +2198,14 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         out += "    BRA " + done_label + "\n";
                         out += borrow_label + ":\n";
                         load_word_at(instruction->operands[0], "R2", word);
-                        out += "    SUB R2, " +
-                               alu_second_operand(instruction->operands[1], word) +
-                               "\n";
-                        out += "    SUB R2, R1\n";
+                        // a - b - 1 is a + ~b modulo 2^16, and the carry out
+                        // of that ADD is (a > b): the no-borrow bit the next
+                        // word reads. Subtracting 1 with SUB instead takes C
+                        // from the wrapped difference, which reports a borrow
+                        // only when a == b and misses a < b.
+                        load_word_at(instruction->operands[1], "R3", word);
+                        out += "    NOT R3\n";
+                        out += "    ADD R2, R3\n";
                         out += done_label + ":\n";
                     } else {
                         load_word_at(instruction->operands[0], "R2", word);
@@ -2070,6 +2216,7 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     }
                     store_word_at(*instruction, "R2", word);
                 }
+                preserve_flags = false;
                 break;
             }
             case ir::Opcode::Mul:
@@ -5695,9 +5842,10 @@ std::string fold_frame_addresses(std::string_view assembly) {
         return true;
     };
     // The flags written by the setup are dead when no flag consumer runs before
-    // the next flag writer. Control flow ends the scan as dead: this backend
-    // emits every flag consumer immediately after the instruction that sets the
-    // flags it reads, so flags never cross an expansion or a block boundary.
+    // the next flag writer. Control flow ends the scan as dead: the backend emits
+    // a flag consumer before any instruction that rewrites the flags (a wide
+    // add/sub can keep a flag-preserving LEA or store between them), so flags
+    // never cross a block boundary.
     const auto flags_dead_after = [&](std::size_t from) {
         for (std::size_t at = next_instruction(from + 1); at < lines.size();
              at = next_instruction(at + 1)) {

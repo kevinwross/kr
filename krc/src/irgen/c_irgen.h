@@ -151,6 +151,18 @@ private:
     void emit_compound(const frontend::AstNode& compound);
     void emit_initializer(const frontend::AstNode& initializer, ir::Value* address,
                           ir::TypePtr type, bool is_volatile = false);
+    // The bit offset of member `index` inside its allocation unit: the sum of
+    // earlier positive-width bit-fields sharing Sema's base byte offset. A union
+    // member (including a bit-field) starts at bit zero.
+    [[nodiscard]] std::uint32_t bitfield_member_bit_offset(
+        const frontend::RecordInfo& record, std::size_t index) const;
+    // Initializes one member through its field address with the same rules as
+    // aggregate initialization: a bit-field member writes only its width/bits
+    // instead of storing the whole declared type over its neighbours.
+    void emit_member_initializer(ir::Value* address, ir::TypePtr type,
+                                 const frontend::RecordInfo& record,
+                                 std::size_t index,
+                                 const frontend::AstNode& initializer);
     // Whether a value of `type` has a floating-point scalar anywhere in it: the
     // scalar itself, an array element, or a record member. Such a constant
     // initializer is emitted as a target-width byte image rather than being
@@ -162,11 +174,6 @@ private:
     // one-byte storage type, so a constant bool aggregate is an ordinary byte
     // image (ADR 0082).
     [[nodiscard]] bool type_holds_bool(ir::TypePtr type) const;
-    // True when `type` or a nested member is a record with a bit-field. Such a
-    // record's IR type is a byte coverage array of Sema's packed size, so a
-    // constant initializer is data rather than a run-time store (which only the
-    // translation unit defining `main` would execute).
-    [[nodiscard]] bool type_contains_bitfield(ir::TypePtr type) const;
     // Evaluates a compile-time floating-point expression through Sema's typed
     // constant evaluator: literals, integer constants converted to floating,
     // arithmetic, comparisons, conditionals, casts and target-width rounding.

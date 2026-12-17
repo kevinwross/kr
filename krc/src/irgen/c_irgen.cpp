@@ -118,6 +118,42 @@ bool type_contains_pointer(const ir::TypePtr& type) {
     }
 }
 
+// The frontend-aware pointer check for a constant data image. A record with
+// bit-fields may have a byte-coverage IR type whose fields hide its members,
+// and a union's coverage field hides every member, so asking the mapped IR
+// type alone would miss a pointer inside. References need a relocation too.
+bool frontend_type_contains_pointer(const frontend::TypePtr& type) {
+    if (!type) {
+        return false;
+    }
+    if (type->is_reference || type->is_rvalue_reference) {
+        return true;
+    }
+    switch (type->kind) {
+    case frontend::TypeKind::Pointer:
+        return true;
+    case frontend::TypeKind::Array:
+        return frontend_type_contains_pointer(type->element);
+    case frontend::TypeKind::Record: {
+        if (!type->record) {
+            return false;
+        }
+        if (type->record->base &&
+            frontend_type_contains_pointer(type->record->base)) {
+            return true;
+        }
+        for (const auto& member : type->record->members) {
+            if (frontend_type_contains_pointer(member.type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    default:
+        return false;
+    }
+}
+
 }  // namespace
 
 void CIRGen::generate_function(const frontend::AstNode& definition,
@@ -133,7 +169,10 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
     const auto name = declarator_name(*declarator);
     ir::Function* function = method_function;
     if (!function) {
-        const auto found = functions_.find(name);
+        const auto mapped_link_name = sema_.function_link_name(definition);
+        const auto lookup_name =
+            mapped_link_name.empty() ? name : mapped_link_name;
+        const auto found = functions_.find(lookup_name);
         if (found == functions_.end()) {
             return;
         }
@@ -331,7 +370,9 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                                      nullptr, "ctor.base.default");
             }
         }
-        for (const auto& member : current_class_->members) {
+        for (std::size_t member_index = 0;
+             member_index < current_class_->members.size(); ++member_index) {
+            const auto& member = current_class_->members[member_index];
             if (explicit_member_initializers.contains(member.name)) {
                 continue;
             }
@@ -342,9 +383,10 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                 if (!address.value || !address.type) {
                     continue;
                 }
-                emit_initializer(
-                    *member.default_initializer->children.front(),
-                    address.value, address.type);
+                emit_member_initializer(
+                    address.value, address.type, *current_class_,
+                    member_index,
+                    *member.default_initializer->children.front());
                 continue;
             }
             // Only a class-type member needs a constructor call here. Emitting
@@ -756,7 +798,12 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
                 continue;
             }
             if (argument_nodes.empty() || !argument_nodes.front()) {
-                emit_zero_initializer(address.value, address.type);
+                if (address.bit_field) {
+                    static_cast<void>(write_bitfield(
+                        address, module_->constant_int(address.type, 0)));
+                } else {
+                    emit_zero_initializer(address.value, address.type);
+                }
                 continue;
             }
             const frontend::RecordMember* member_info = nullptr;
@@ -786,8 +833,12 @@ void CIRGen::generate_function(const frontend::AstNode& definition,
             if (!value.value) {
                 continue;
             }
-            builder_.create_store(
-                promote(value.value, value.type, address.type), address.value);
+            auto* converted = promote(value.value, value.type, address.type);
+            if (address.bit_field) {
+                static_cast<void>(write_bitfield(address, converted));
+            } else {
+                builder_.create_store(converted, address.value);
+            }
         }
     }
 
@@ -1902,6 +1953,38 @@ void CIRGen::emit_cleanup_sequence(const std::vector<LocalCleanup>& cleanups) {
                                  "dtor.call");
             continue;
         }
+        // Small constant arrays unroll their destructor calls. Besides being
+        // cheaper than a loop for the common two/three-element case, this keeps
+        // the element addresses constant-index GEPs, which every target backend
+        // (including KR216) can lower without a dynamic index.
+        if (cleanup.count <= 16 && cleanup.address->type &&
+            cleanup.address->type->kind == ir::TypeKind::Pointer &&
+            cleanup.address->type->element &&
+            cleanup.address->type->element->kind == ir::TypeKind::Array) {
+            const auto array_type = cleanup.address->type->element;
+            for (std::uint64_t element_position = 0;
+                 element_position < cleanup.count; ++element_position) {
+                auto* zero = module_->constant_int(int_type(), 0);
+                auto* element_index = module_->constant_int(
+                    int_type(),
+                    static_cast<std::int64_t>(element_position));
+                auto* element = builder_.create_gep(
+                    array_type, cleanup.address, {zero, element_index}, false,
+                    "dtor.element");
+                element->type = module_->types().pointer_type(cleanup.element);
+                auto* address = element;
+                if (address->type !=
+                    cleanup.destructor->type->parameters[0]) {
+                    address = builder_.create(
+                        ir::Opcode::BitCast,
+                        cleanup.destructor->type->parameters[0], {address},
+                        "dtor.this");
+                }
+                create_call_instruction(cleanup.destructor, {address}, nullptr,
+                                        "dtor.call");
+            }
+            continue;
+        }
         auto* index_slot = builder_.create_alloca(int_type(), 0, "dtor.index");
         builder_.create_store(module_->constant_int(int_type(), 0), index_slot);
         auto* condition = current_function_->add_block("dtor.cond");
@@ -2469,22 +2552,27 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 "__static_" + std::to_string(id) + "_" + name, type, false, 0);
             bool initialized_at_runtime = false;
             // A block-scope static whose type holds a floating-point scalar or a
-            // _Bool aggregate takes the same byte-image path as a file-scope one
-            // (ADR 0072, ADR 0082): the object carries the target-width IEEE bit
-            // pattern and its one-byte bool values with no guard or run-time
-            // store. A scalar bool keeps the scalar constant form the file-scope
-            // path uses. A type that names a pointer is excluded because a byte
-            // image carries no relocation. An initializer with a non-constant
-            // part falls through to the guarded store below, which also covers a
-            // floating or bool static whose initializer is not a constant at all.
-            const bool bool_aggregate =
-                type_holds_bool(type) && type->kind != ir::TypeKind::Integer;
-            const bool bitfield_aggregate = type_contains_bitfield(type);
+            // Every pointer-free static aggregate whose initializer folds, and
+            // every floating scalar, becomes its byte image, with no guard or
+            // run-time store: structs, arrays, unions and nested aggregates of
+            // integers, bools, floats and bit-fields. A non-floating scalar
+            // keeps its scalar constant form below. Pointers (including
+            // references and members hidden by a union/bit-field coverage type)
+            // are excluded because a byte image carries no relocation; those
+            // keep the guarded store below, as does an initializer with a
+            // non-constant part.
+            global_frontend_types_[global] = frontend_type;
+            const bool pointer_initializer =
+                frontend_type_contains_pointer(frontend_type) ||
+                type_contains_pointer(type);
+            const bool aggregate_image =
+                type->kind == ir::TypeKind::Struct ||
+                type->kind == ir::TypeKind::Array ||
+                type->kind == ir::TypeKind::Union;
             bool initialized_by_data = false;
             if (init->children.size() > 1 && init->children[1] &&
-                (type_holds_float(type) || bool_aggregate ||
-                 bitfield_aggregate) &&
-                !type_contains_pointer(type)) {
+                !pointer_initializer &&
+                (type_holds_float(type) || aggregate_image)) {
                 std::vector<std::uint8_t> image(ir_size_of(type), 0);
                 if (fold_constant_initializer(*init->children[1], type, 0,
                                               image)) {
@@ -2700,7 +2788,7 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                 const auto record = ir_records_.find(type->element);
                 if (record != ir_records_.end() && record->second) {
                     auto* constructor =
-                        select_constructor(record->second->tag, 0);
+                        ensure_default_constructor(record->second);
                     if (constructor) {
                         auto* guard = module_->add_global(
                             "__static_array_guard_" + std::to_string(id),
@@ -2947,8 +3035,10 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             type->count > 0 && init->children.size() <= 1) {
             const auto record = ir_records_.find(type->element);
             if (record != ir_records_.end() && record->second) {
-                auto* constructor =
-                    select_constructor(record->second->tag, 0, 0);
+                // A record whose default member initializers, base or virtual
+                // dispatch need construction has a synthesized default
+                // constructor; every array element must run it.
+                auto* constructor = ensure_default_constructor(record->second);
                 if (constructor) {
                     for (std::uint64_t element_position = 0;
                          element_position < type->count;
@@ -2965,12 +3055,6 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                         create_call_instruction(constructor, {element}, nullptr,
                                              "array.constructor");
                     }
-                }
-                auto* destructor = ensure_member_destructor(record->second);
-                if (destructor) {
-                    local_cleanups_.push_back(
-                        {address, destructor, type->count, type->element});
-                    note_scope_cleanup();
                 }
             }
         }
@@ -3036,7 +3120,12 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             // `int x(7)` initializes a scalar directly from the single value in
             // the parenthesis.
             const auto& scalar_arguments = init->children[1]->children;
-            if (scalar_arguments.size() == 1 && scalar_arguments.front()) {
+            if (scalar_arguments.empty()) {
+                // `T x = T();` value-initialises the scalar: zero for arithmetic
+                // and bool, null for a pointer. The parser represents the empty
+                // functional cast as an empty ExpressionStatement initializer.
+                emit_zero_initializer(address, type);
+            } else if (scalar_arguments.size() == 1 && scalar_arguments.front()) {
                 auto value = emit_expression(*scalar_arguments.front());
                 if (value.value) {
                     value.value = promote(value.value, value.type, type);
@@ -3139,6 +3228,25 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                         builder_.create_store(value.value, address);
                         continue;
                     }
+                }
+                if (record != ir_records_.end() && argument_nodes.empty()) {
+                    // `S s = S();` value-initialises the object. A class with a
+                    // default constructor (declared or synthesized for bases,
+                    // virtual dispatch or default member initializers) runs it; a
+                    // trivial aggregate is zero-initialised.
+                    ir::Function* default_constructor =
+                        select_constructor(record->second->tag, 0, 0);
+                    if (!default_constructor) {
+                        default_constructor =
+                            ensure_default_constructor(record->second);
+                    }
+                    if (default_constructor) {
+                        create_call_instruction(default_constructor, {address},
+                                                nullptr, "value.init.ctor");
+                    } else {
+                        emit_zero_initializer(address, type);
+                    }
+                    continue;
                 }
                 if (record != ir_records_.end() && !argument_nodes.empty()) {
                     for (std::size_t field_position = 0;
@@ -3429,9 +3537,10 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                         if (member.default_initializer &&
                             !member.default_initializer->children.empty() &&
                             member.default_initializer->children.front()) {
-                            emit_initializer(
-                                *member.default_initializer->children.front(),
-                                field, type->fields[position]);
+                            emit_member_initializer(
+                                field, type->fields[position], *level,
+                                member_index,
+                                *member.default_initializer->children.front());
                             continue;
                         }
                         if (member.type &&
@@ -3522,6 +3631,22 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
                     note_scope_cleanup();
                 }
             }
+        } else if (type && type->kind == ir::TypeKind::Array &&
+                   type->element &&
+                   type->element->kind == ir::TypeKind::Struct &&
+                   type->count > 0) {
+            // Register the array's destructor cleanup after initialization,
+            // whichever initializer form ran: a default-constructed array and an
+            // array initialized from a brace list both own every element.
+            const auto record = ir_records_.find(type->element);
+            if (record != ir_records_.end() && record->second) {
+                if (ir::Function* cleanup =
+                        ensure_member_destructor(record->second)) {
+                    local_cleanups_.push_back(
+                        {address, cleanup, type->count, type->element});
+                    note_scope_cleanup();
+                }
+            }
         }
     }
 }
@@ -3592,33 +3717,6 @@ bool CIRGen::type_holds_bool(ir::TypePtr type) const {
     default:
         return false;
     }
-}
-
-bool CIRGen::type_contains_bitfield(ir::TypePtr type) const {
-    if (!type) {
-        return false;
-    }
-    if (type->kind == ir::TypeKind::Array) {
-        return type_contains_bitfield(type->element);
-    }
-    if (type->kind == ir::TypeKind::Struct ||
-        type->kind == ir::TypeKind::Union) {
-        const auto record = ir_records_.find(type);
-        if (record != ir_records_.end() && record->second &&
-            std::any_of(record->second->members.begin(),
-                        record->second->members.end(),
-                        [](const frontend::RecordMember& member) {
-                            return member.bit_field;
-                        })) {
-            return true;
-        }
-        for (const auto& field : type->fields) {
-            if (type_contains_bitfield(field)) {
-                return true;
-            }
-        }
-    }
-    return false;
 }
 
 std::optional<double> CIRGen::evaluate_float_constant(
@@ -3974,7 +4072,7 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             }
             const auto offsets = sema_.record_member_offsets(record);
             for (const auto& member : record.members) {
-                if (member.default_initializer || member.alignment > 0) {
+                if (member.default_initializer) {
                     return false;
                 }
             }
@@ -4065,16 +4163,24 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
                 return false;
             }
         }
-        // The same layout `ir_size_of` reports: a field is rounded to its own
-        // alignment and the offsets are cumulative.
+        // The same layout `ir_size_of` reports: explicit offsets when Sema had to
+        // override natural layout (explicit member alignment), otherwise a field
+        // is rounded to its own alignment and the offsets are cumulative.
         std::vector<std::uint64_t> field_offsets(type->fields.size(), 0);
-        std::uint64_t position = 0;
-        for (std::size_t index = 0; index < type->fields.size(); ++index) {
-            const auto field_alignment = ir_align_of(type->fields[index]);
-            position = (position + field_alignment - 1) / field_alignment *
-                       field_alignment;
-            field_offsets[index] = position;
-            position += ir_size_of(type->fields[index]);
+        if (type->has_explicit_layout() &&
+            type->field_offsets.size() == type->fields.size()) {
+            for (std::size_t index = 0; index < type->fields.size(); ++index) {
+                field_offsets[index] = type->field_offsets[index];
+            }
+        } else {
+            std::uint64_t position = 0;
+            for (std::size_t index = 0; index < type->fields.size(); ++index) {
+                const auto field_alignment = ir_align_of(type->fields[index]);
+                position = (position + field_alignment - 1) / field_alignment *
+                           field_alignment;
+                field_offsets[index] = position;
+                position += ir_size_of(type->fields[index]);
+            }
         }
         const auto member_index = [&](std::string_view name) -> std::size_t {
             for (std::size_t index = 0; index < record.members.size(); ++index) {
@@ -4128,24 +4234,28 @@ bool CIRGen::emit_constant_global_initializer(const frontend::AstNode& initializ
     if (!global || !global->element_type) {
         return false;
     }
-    // A global whose type holds a floating-point scalar, a _Bool or a bit-field
-    // is emitted as the byte image of that type: a bool occupies one byte in IR
-    // (ADR 0082), and a bit-field record's IR type is a byte coverage array of
-    // Sema's packed size. A type that names a pointer keeps the run-time path,
-    // because a byte image carries no relocation. An initializer with a
-    // non-constant part answers false and keeps the store.
-    if ((type_holds_float(global->element_type) ||
-         type_holds_bool(global->element_type) ||
-         type_contains_bitfield(global->element_type)) &&
-        !type_contains_pointer(global->element_type)) {
+    // Any pointer-free aggregate or scalar initializer that folds becomes the
+    // byte image of its type: integer/float/bool scalars, structs, arrays,
+    // unions and nested aggregates, including bit-field records (a _Bool is one
+    // byte, ADR 0082). A type that names a pointer or reference keeps the
+    // run-time path, because a byte image carries no relocation. The check is
+    // frontend-aware: a union's or a bit-field coverage type's IR fields hide
+    // their members, so an IR-only walk would miss a pointer inside. An
+    // initializer with a non-constant part answers false and keeps the store.
+    const auto frontend_type = global_frontend_types_.find(global);
+    const bool pointer_image =
+        type_contains_pointer(global->element_type) ||
+        (frontend_type != global_frontend_types_.end() &&
+         frontend_type->second &&
+         frontend_type_contains_pointer(frontend_type->second));
+    if (!pointer_image) {
         std::vector<std::uint8_t> image(ir_size_of(global->element_type), 0);
-        if (!fold_constant_initializer(initializer, global->element_type, 0,
-                                       image)) {
-            return false;
+        if (fold_constant_initializer(initializer, global->element_type, 0,
+                                      image)) {
+            global->initializer = module_->constant_data_array(
+                global->element_type, std::move(image));
+            return true;
         }
-        global->initializer = module_->constant_data_array(
-            global->element_type, std::move(image));
-        return true;
     }
     if (global->element_type->kind != ir::TypeKind::Array) {
         return false;
@@ -4477,6 +4587,29 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                 }
                 return;
             }
+            if (init_record && initializer.children.empty()) {
+                // `T t = {};` value-initialises the object: run the declared or
+                // synthesized default constructor (default member initializers,
+                // bases, virtual dispatch and user constructors), or zero a
+                // trivial aggregate.
+                ir::Function* default_constructor =
+                    ensure_default_constructor(init_record);
+                if (default_constructor) {
+                    auto* self = address;
+                    if (self->type !=
+                        default_constructor->type->parameters[0]) {
+                        self = builder_.create(
+                            ir::Opcode::BitCast,
+                            default_constructor->type->parameters[0], {self},
+                            "init.this");
+                    }
+                    create_call_instruction(default_constructor, {self},
+                                            nullptr, "init.ctor");
+                } else {
+                    emit_zero_initializer(address, type);
+                }
+                return;
+            }
             const auto store_member =
                 [&](ir::Value* base, ir::TypePtr struct_type,
                     std::size_t index, const frontend::AstNode& value) {
@@ -4684,6 +4817,7 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             if (designated) {
                 emit_zero_initializer(address, type);
             }
+            std::vector<bool> initialized(type->count, false);
             std::size_t positional = 0;
             for (const auto& element : initializer.children) {
                 if (!element) {
@@ -4705,10 +4839,50 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                     value = element->children.back().get();
                 }
                 if (index < type->count && value) {
+                    initialized[index] = true;
                     auto* member = member_address(address, type, index, type->element);
                     emit_initializer(*value, member, type->element);
                 }
                 ++positional;
+            }
+            // An omitted record element is value-initialised: run its default
+            // constructor when it needs one (default member initializers, bases,
+            // virtual dispatch or a user constructor), otherwise zero it. This is
+            // what `T a[N] = {};` and partial brace lists must do.
+            if (type->element->kind == ir::TypeKind::Struct) {
+                const auto record = ir_records_.find(type->element);
+                for (std::size_t index = 0; index < type->count; ++index) {
+                    if (initialized[index]) {
+                        continue;
+                    }
+                    auto* zero = module_->constant_int(int_type(), 0);
+                    auto* element_index = module_->constant_int(
+                        int_type(), static_cast<std::int64_t>(index));
+                    auto* element = builder_.create_gep(
+                        type, address, {zero, element_index}, false,
+                        "array.default");
+                    element->type =
+                        module_->types().pointer_type(type->element);
+                    ir::Function* constructor = nullptr;
+                    if (record != ir_records_.end() && record->second) {
+                        constructor =
+                            ensure_default_constructor(record->second);
+                    }
+                    if (constructor) {
+                        auto* self = element;
+                        if (self->type !=
+                            constructor->type->parameters[0]) {
+                            self = builder_.create(
+                                ir::Opcode::BitCast,
+                                constructor->type->parameters[0], {self},
+                                "array.default.this");
+                        }
+                        create_call_instruction(constructor, {self}, nullptr,
+                                                "array.default.ctor");
+                    } else {
+                        emit_zero_initializer(element, type->element);
+                    }
+                }
             }
             return;
         }
@@ -4720,6 +4894,50 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
     if (converted) {
         builder_.create_store(converted, address, is_volatile, 0);
     }
+}
+
+std::uint32_t CIRGen::bitfield_member_bit_offset(
+    const frontend::RecordInfo& record, std::size_t index) const {
+    if (record.is_union || index >= record.members.size()) {
+        return 0;
+    }
+    const auto offsets = sema_.record_member_offsets(record);
+    std::uint32_t bit_offset = 0;
+    for (std::size_t previous = 0; previous < index; ++previous) {
+        if (record.members[previous].bit_field &&
+            offsets[previous] == offsets[index] &&
+            record.members[previous].bit_width > 0) {
+            bit_offset += record.members[previous].bit_width;
+        }
+    }
+    return bit_offset;
+}
+
+void CIRGen::emit_member_initializer(ir::Value* address, ir::TypePtr type,
+                                     const frontend::RecordInfo& record,
+                                     std::size_t index,
+                                     const frontend::AstNode& initializer) {
+    if (!address || !type) {
+        return;
+    }
+    if (index >= record.members.size() ||
+        !record.members[index].bit_field ||
+        record.members[index].bit_width == 0) {
+        emit_initializer(initializer, address, type);
+        return;
+    }
+    auto value = emit_expression(initializer);
+    if (!value.value) {
+        return;
+    }
+    Expression field;
+    field.value = address;
+    field.type = type;
+    field.bit_field = true;
+    field.bit_offset = bitfield_member_bit_offset(record, index);
+    field.bit_width = record.members[index].bit_width;
+    static_cast<void>(
+        write_bitfield(field, promote(value.value, value.type, type)));
 }
 
 void CIRGen::emit_zero_initializer(ir::Value* address, ir::TypePtr type) {
