@@ -226,8 +226,8 @@ Still open or explicitly not closed:
   blocks the Batch 1 Windows gate.
 
 Evidence of closure: Phase 1 (Batch 3 + release/hygiene) passed the clean
-Windows gate at `69f697b` (1552/1552) and Phase 4 full Windows Debug is
-1584/1584 before its gate; canonical Windows refreshed. The last completed ARM64 run is 426cce7 (BitWhiz: debug/clang/release
+Windows gate at `69f697b` (1552/1552) and Phase 4 passed the clean Windows gate
+at `d2063ab` (1584/1584 Debug and Release; canonical Windows refreshed). The last completed ARM64 run is 426cce7 (BitWhiz: debug/clang/release
 1498/1498 PASS; sanitize tests 1496/1496 PASS, stale sanitize `kr232_` assertion
 corrected; ARM64 suspended, not host-gated at 69f697b). Prior ARM64 evidence is 1472
 default / 1470 sanitize rows at `93ecebf`, with Bitscratch's Clang 14 sanitize

@@ -495,6 +495,37 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-17T08:55:00-08:00 — Windows gate for Phase 4 (compiler edges + release EOL determinism)
+Revision: d2063ab
+
+windows-msvc-debug    PASS 1584/1584
+windows-msvc-release  PASS 1584/1584
+canonical Windows     PASS (bin, bin/debug at d2063ab)
+canonical Linux       not run (Windows-only; Linux x64 remains deferred)
+ARM64                 excluded (suspended after the 426cce7 BitWhiz run)
+
+Rows: krc_ 1324, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 42, kr32_ 59, krdbg_ 46,
+other 4; 1584 default / 1582 sanitize. ARM64 tables 1581 / 1579 (krdbg_ 43),
+not host-gated while suspended. Last completed ARM64 run remains 426cce7
+(debug/clang/release 1498/1498 PASS; sanitize tests 1496/1496 with the then-stale
+kr232_ assertion corrected; no rerun per suspension).
+What Phase 4 adds (tasks 188, 193; integration plus 192/194):
+- Frontend: constexpr floating parameters/returns and constexpr double/float;
+  pointer/array/function/enum/cv/reference/void typedef functional casts,
+  zero-arg pointer/enum T(), void(x), typedef shadowing; address constants and
+  runtime &function; 1e400 IRGen hang fixed.
+- IRGen/backend: packed bit-field IR layout/initializers, union bit zero, C++
+  bit-field methods, non-foldable float data images in non-main TUs, exact
+  narrow initialized globals; G-243..G-246 residuals recorded.
+- Release: LF-normalized installed text assets + pack fold + verifier assertion;
+  LF/CRLF worktrees produce identical 162-file archives (d9d56ebd...), G-247
+  fixed; -BuildDir verifier no longer edits canonical bin.
+- Rows +32 (krc_ 1324; link 649, run 409); full Windows Debug 1584/1584.
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at d2063ab;
+logs `build/gate-x64/20261217T085027Z/`.
+Final restage of C:\kr from the normalized archive follows this gate.
+## Gate verification
+
 2026-12-17T07:21:00-08:00 — Windows gate for Phase 1 (Batch 3 + release/hygiene)
 Revision: 69f697b
 
