@@ -11,8 +11,8 @@ toolchain collections.
 | `gate-windows.ps1` | Windows host gate: doctor, configure, build, test, row-count assertion. `-SkipCollect` leaves the canonical collection to the caller. |
 | `gate-linux.sh` | Linux host gate; from a `/mnt` checkout it refreshes and re-executes from the ext4 mirror. `--no-collect` leaves the canonical collection to the caller. |
 | `assert-rows.sh` | Assert a preset's ctest row counts against `row-counts.tsv`. |
-| `release.ps1` / `release.sh` | Deterministic release archive, `SHA256SUMS` and install tree. |
-| `verify-release.ps1` / `verify-release.sh` | Build the archive twice, compare it byte for byte, then run it unpacked. |
+| `release.ps1` / `release.sh` | Deterministic release archive, `SHA256SUMS` and install tree. Both fold installed/packed text to LF; the Linux script takes `--build-dir`/`--out-dir` so verification never fills `bin/`. |
+| `verify-release.ps1` / `verify-release.sh` | Build the archive twice, compare it byte for byte, then run it unpacked. Both snapshot canonical `bin/` and assert LF text assets; neither may change the collection. |
 | `parity.ps1` | Compiler byte-parity harness over the frozen corpus. |
 | `kr-mirror.sh` | Refresh `~/mirrors/<repo>` for a Linux build; one mirror, one writer. |
 | `measure-code-size.py` | Measure code size against `code-size-baselines.tsv`. |

@@ -495,6 +495,32 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-17T06:09:00-08:00 — Linux x64 gate for the P0–P2 + heap/C++ program
+Revision: caa9fd5 (clean worktree at e72afef; final docs/tooling tip 2cf909f)
+Host: WSL Ubuntu-26.04 on this host (32 cores, GCC 15.2.0, Clang 21.1.8, CMake 4.2.3)
+
+linux-gcc-debug    PASS 1685/1685
+linux-clang-debug  PASS 1685/1685
+linux-sanitize     PASS 1683/1683
+linux-gcc-release  PASS 1685/1685
+canonical Linux    PASS (bin, bin/debug at e72afef; 5 executables + 87 sysroot files each)
+
+Row assertions all found==want: krc_ 1424, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43
+(41 sanitize), kr32_ 59, krdbg_ 46, other 4. Logs:
+`build/gate-linux-x64/e72afef/` (mirror same path).
+Linux `verify-release.sh` PASS at e72afef: two byte-identical builds,
+`kr-0.2.0-linux-x64.zip` 162 files, 11,964,778 bytes, SHA-256
+`b6d09094c3d02aba745f561aa7d2a14e4ae82be99033c022b09881615d74d4fe`;
+134 text assets canonical LF; canonical `bin/` unchanged (186 files); VMs
+surface 2, debuggers, guest exit 42. Linux archive evidence under
+`build/gate-linux-x64/e72afef/archive/`; not published to `build/releases`
+(Windows-only release hold).
+
+ARM64: final four-row run on BitWhiz at e72afef is in flight; evidence recorded
+below when complete.
+
+## Gate verification
+
 2026-12-17T06:03:00-08:00 — Windows gate for the P0–P2 + heap/C++ program
 Revision: caa9fd5
 

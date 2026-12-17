@@ -36,9 +36,10 @@ the target directories) and lists what is not staged.
 - Game fixtures are read from `krc/tests/fixtures/games/` in the repository;
   the short startrek transcript is written under `<root>/examples/build/`.
 - Windows PowerShell; the stager, matrix, audit, SDK and DAP scripts are
-  PowerShell. The Python/`sh` Linux counterparts (`runtime/build.sh`, a kros
-  shell script, `verify-release.sh`'s SDK step) remain follow-ups while Linux
-  and ARM64 host builds are deferred.
+  PowerShell. The Linux release/verify mirror is active (`scripts/release.sh`,
+  `scripts/verify-release.sh`: `--build-dir`/`--out-dir`, pack LF fold, canonical
+  snapshot guard, LF assertion); the trial stager/matrix/audit/SDK/DAP remain
+  Windows-only. `runtime/build.sh` and a kros shell script remain follow-ups.
 
 ## Relationship to the release scripts
 

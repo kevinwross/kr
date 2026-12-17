@@ -171,7 +171,7 @@ checkout's 195-file `bin/` snapshot was identical before/after
 `b35f3e0` archive; 55 text files differ only by EOL (main working tree CRLF vs
 the worktree's tracked LF) and 13 binaries/stamps by revision/build root — see
 `build/release-trial/task-192-report.md` and `task192-archive-compare.md`.
-`release.sh`/`verify-release.sh` still need the same guard when Linux resumes.
+`release.sh`/`verify-release.sh` got the Linux guard in task-201 (see below).
 
 ### Archive EOL determinism (task-194)
 
@@ -202,7 +202,7 @@ b35f3e0 main-checkout archive the other differences are 56 EOL-only files and 9
 final-newline additions. `C:\kr` still carries the pre-fix b35f3e0 payload (CRLF
 installed text), so it needs a re-stage from a normalized archive for exact
 payload parity (EOL-only; functional behaviour unchanged) — left untouched here.
-`release.sh`/`verify-release.sh` remain deferred (Linux). Full record:
+`release.sh`/`verify-release.sh` are now active on Linux (task-201: `--build-dir`/`--out-dir`, pack LF fold, canonical snapshot guard, LF assertion). Full record:
 `build/release-trial/task-194-report.md`, logs `verify-eol-lf.log` /
 `verify-eol-crlf.log`, archives `archive-eol-lf/` / `archive-eol-crlf/`.
 

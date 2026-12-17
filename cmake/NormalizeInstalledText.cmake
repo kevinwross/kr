@@ -15,7 +15,7 @@
 # extensionless C++ headers) and the text assets under share/krcm/**. The
 # CMake-generated package files under lib/cmake/** are not folded here: they are
 # written by CMake itself (CRLF on Windows) and are already independent of the
-# checkout's EOL state; release.ps1 folds them to LF at pack time so every text
+# checkout's EOL state; release.ps1/release.sh fold them to LF at pack time so every text
 # entry in the archive is LF. Re-normalizing docs is harmless.
 #
 # file(CONFIGURE ... NEWLINE_STYLE UNIX) writes the bytes as-is, including LF on

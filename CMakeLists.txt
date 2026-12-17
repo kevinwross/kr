@@ -155,7 +155,7 @@ install(SCRIPT "${CMAKE_BINARY_DIR}/InstallDocs.cmake" COMPONENT docs)
 # re-normalizing is harmless). Binary assets (.kro, .ttf, host
 # executables/archives) are skipped. CMake-generated package files under
 # lib/cmake keep CMake's own output here (CRLF on Windows, already independent
-# of checkout EOL) and release.ps1 folds them to LF while packing the archive.
+# of checkout EOL) and release.ps1/release.sh fold them to LF while packing the archive.
 # This runs after all component installs; it is part of a full install.
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallTextAssets.cmake.in"
