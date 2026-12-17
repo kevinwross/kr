@@ -2,15 +2,15 @@
 
 Tooling lives in `scripts/release-trial/`; evidence and rehearsal trees live in
 `build/release-trial/` (ignored build output). Status 2026-12-17: **restaged at
-`a620387` from the normalized LF archive** (clean tip: Phase 4 gate at
-`d2063ab`, 1584/1584 Debug+Release; `a620387` is the docs-only gate record).
-`C:\kr` carries tools reporting `a620387`; the previous `b35f3e0` tree is
-backed up at `C:\kr-backup-20261217-0105` (the `41bf64f` tree remains at
-`C:\kr-backup-20261216-2342`). The runbook below is both the procedure and the
-record; the `b35f3e0` and `a620387` runs are recorded near the end. G-248
-(staged-tree canonical LF) is implemented and rehearsed at `e72afef`; the final
-archive/restage at the final tip awaits the lead's go after the Linux/ARM64
-gates.
+`d930188` from the normalized LF archive** (clean final tip; Windows gate at
+`caa9fd5`, 1685/1685; `e72afef`, `2cf909f` and `d930188` are docs/scripts/CMake-
+docs-only after it; Linux x64 and ARM64 final gates rerun at `d930188`).
+`C:\kr` carries tools reporting `d930188`, and its staged text is canonical LF
+(G-248 closed). Backups: previous `a620387` tree at
+`C:\kr-backup-20261217-0635`; `b35f3e0` at `C:\kr-backup-20261217-0105`;
+`41bf64f` at `C:\kr-backup-20261216-2342`. The runbook below is both the
+procedure and the record; the `b35f3e0`, `a620387` and `d930188` runs are
+recorded near the end.
 
 ## What the restage includes
 
@@ -237,6 +237,12 @@ touched during preparation. Full evidence:
 `examples-matrix-g248.md`, `kdbg-audit-g248.md`, `sdk-probe-g248.log`,
 `dap-probe-g248.log`.
 
+G-248 is closed by the final `d930188` restage (below): `stage: normalized 47
+text file(s) to canonical LF (301 text files checked; generated examples/build
+excluded)` and `check-tree-lf: 301 text file(s) are canonical LF` after the
+probes; `C:\kr` is fully canonical LF outside binaries and generated
+`examples/build`.
+
 ## Final normalized restage (`a620387`, 2026-12-17)
 
 - **Verify from the clean main checkout**: `scripts/verify-release.ps1 -Keep` →
@@ -269,6 +275,47 @@ touched during preparation. Full evidence:
   `runtime/` and example sources (staged from the main CRLF working tree) and
   the three `share/krc/sysroot/kr32/lib/*.s` stubs copied by `runtime/build.ps1`
   remain CRLF; this does not affect the archive contract or the probes.
+
+## Final restage at `d930188` (normalized archive, G-248 closed, 2026-12-17)
+
+- **Verify from the clean main checkout at `d930188`**:
+  `scripts/verify-release.ps1 -Keep` → PASS (`verify-release-d930188.log`).
+  Install folded 58 source text files (main CRLF state), pack folded 9; two
+  builds byte-identical: `kr-0.2.0-windows-x64.zip`, 162 files, 14,615,792
+  bytes, SHA-256
+  `b76ea907fb2c17401b882bfa1b00e52cb9edc02298c4a5da47c3c2d4bf7d3143`;
+  `installed text assets are LF (134 file(s) checked)`;
+  `verify-release: canonical bin/ unchanged (195 file(s))`; main `bin/` snapshot
+  identical before/after (`task203-final-canonical-before/after.txt`),
+  `refresh-canonical-bins.ps1 -Check -Configuration Release
+  -AllowStaleRevision` PASS (revision `caa9fd5`; `d930188` changes no code since
+  the gate). VMs/debuggers/guest exit 42/SDK flat+sdk pass.
+- **Publish**: `build/releases/` replaced with the normalized archive and
+  matching `SHA256SUMS` (`b76ea907…`); copy at
+  `build/release-trial/archive-d930188/`. Windows-only: no Linux archive is
+  published here; `linux-x64` reports its own hash separately.
+- **Backup + stage**: old `C:\kr` (`a620387`, 520 files) →
+  `C:\kr-backup-20261217-0635`; staged from
+  `build/release-verify/unpack/kr-0.2.0-windows-x64` at `d930188` via
+  `stage.ps1 -Force` (`stage-final.log`). `C:\kr\bin\krc.exe` reports
+  `d930188`; 520 files (164 generated under `examples/build/`; 356 shipped); 18
+  flat portable, 5 pending (4 + README), `kr32/` 5, `kr232/` 9, no `kr216/`;
+  12 docs; 4 fonts; 18 KR32OS images + KR232 kernel. `stage: normalized 47 text
+  file(s) to canonical LF (301 text files checked; generated examples/build
+  excluded)`; `check-tree-lf: 301 text file(s) are canonical LF` after the
+  probes (G-248 closed). Binaries untouched (`kernel.sym`, `.kro`, `krc.exe`).
+- **Probes against `C:\kr`**: matrix 18/18 expected + all games on all 3
+  (`examples-matrix-d930188.md`); KDBG 57 images / 317 sources / 0 missing / 0
+  outside / 1 no-KDBG (`kdbg-audit-d930188.md`); SDK PASS with
+  `KRC_SYSROOT=C:/kr/share/krc/sysroot` and
+  `KRC_FONTS=C:/kr/share/krcm/presenter/fonts` (`sdk-probe-d930188.log`); DAP 23
+  checks (`dap-probe-d930188.log`). KR216 `types.c`/`floats.c` print
+  `6.25`/`10.5625` and `-20.142857`; startrek's short transcript is present.
+- Residuals: canonical Release remains `caa9fd5` (no code after the gate;
+  `d930188` is docs/CMake-docs/scripts); Linux `.sh` mirror is task-201's
+  separate work (no trial `.sh` staging; `linux-x64` publishes no archive in
+  `build/releases`); ARM64 is independent on BitWhiz; the archive hash remains
+  revision/build-root dependent (13 files).
 
 ## Rollback
 

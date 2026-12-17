@@ -66,7 +66,9 @@ and the three sysroot stubs (`crt0.s`, `fileio.s`, `eh.s`) are copied as LF by
 `templates/runtime-build.ps1` so a standalone runtime rebuild from a CRLF
 checkout cannot reintroduce CRLF. Binary assets (`.exe`, `.lib`, `.kro`,
 `.kr32`, `.sym`, `.meta`, `.bin`, `.ttf`, ...) and generated `examples/build`
-output are skipped; `check-tree-lf.ps1` verifies the result.
+output are skipped; `check-tree-lf.ps1` verifies the result. G-248 is closed by
+the `d930188` restage: `check-tree-lf` reports 301 text files canonical LF in
+`C:\kr` after the probes.
 
 ## Evidence
 
@@ -77,5 +79,6 @@ clean-tip archive (`archive-clean/`), the final-restage logs
 (`verify-eol-lf.log`, `verify-eol-crlf.log`, `archive-eol-lf/`,
 `archive-eol-crlf/`), the G-248 rehearsal (`stage-g248-rehearsal.log`, `*-g248.*`,
 `g248-check/`), and the logs named per rehearsal. `RESTAGE.md` records the
-restages at `b35f3e0` and `a620387` (the normalized archive), the verifier/EOL
-hardening runs, and the G-248 staged-tree normalization.
+restages at `b35f3e0`, `a620387` and `d930188` (the final normalized archive,
+`b76ea907…`, G-248 closed), the verifier/EOL hardening runs, and the G-248
+staged-tree normalization.
