@@ -65,4 +65,5 @@ clean-tip archive (`archive-clean/`), the final-restage logs
 (`verify-release-final.log`, `stage-trial.log`, `*-trial.*`), the EOL proof
 (`verify-eol-lf.log`, `verify-eol-crlf.log`, `archive-eol-lf/`,
 `archive-eol-crlf/`), and the logs named per rehearsal. `RESTAGE.md` records
-the final restage at `b35f3e0` and the verifier/EOL hardening runs.
+the restages at `b35f3e0` and `a620387` (the normalized archive) and the
+verifier/EOL hardening runs.

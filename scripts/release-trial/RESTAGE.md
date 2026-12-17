@@ -1,13 +1,13 @@
 # Trial restage runbook (`C:\kr`)
 
 Tooling lives in `scripts/release-trial/`; evidence and rehearsal trees live in
-`build/release-trial/` (ignored build output). Status 2026-12-16: **restaged at
-`b35f3e0`** (clean tip with Phase 1 Batch 3, G-235/KR216 runtime, the startrek
-short promotion and the release/hygiene work; Windows gate at `69f697b`,
-1552/1552 Debug+Release). `C:\kr` carries tools reporting `b35f3e0`; the
-previous tree (tools `41bf64f`) is backed up at `C:\kr-backup-20261216-2342`.
-The runbook below is both the procedure and the record of that run; a future
-restage repeats the same sequence after the next gate.
+`build/release-trial/` (ignored build output). Status 2026-12-17: **restaged at
+`a620387` from the normalized LF archive** (clean tip: Phase 4 gate at
+`d2063ab`, 1584/1584 Debug+Release; `a620387` is the docs-only gate record).
+`C:\kr` carries tools reporting `a620387`; the previous `b35f3e0` tree is
+backed up at `C:\kr-backup-20261217-0105` (the `41bf64f` tree remains at
+`C:\kr-backup-20261216-2342`). The runbook below is both the procedure and the
+record; the `b35f3e0` and `a620387` runs are recorded near the end.
 
 ## What the restage includes
 
@@ -202,6 +202,39 @@ payload parity (EOL-only; functional behaviour unchanged) — left untouched her
 `release.sh`/`verify-release.sh` remain deferred (Linux). Full record:
 `build/release-trial/task-194-report.md`, logs `verify-eol-lf.log` /
 `verify-eol-crlf.log`, archives `archive-eol-lf/` / `archive-eol-crlf/`.
+
+## Final normalized restage (`a620387`, 2026-12-17)
+
+- **Verify from the clean main checkout**: `scripts/verify-release.ps1 -Keep` →
+  PASS. Install folded 58 text files (main CRLF state), pack folded 9; LF
+  assertion `installed text assets are LF (134 file(s) checked)`; two builds
+  byte-identical `kr-0.2.0-windows-x64.zip` (162 files, SHA-256
+  `2e3cab5fe4501ecc1471f0c36f93eeddc6df069922e3ab11f0315320a276d3fd`);
+  `verify-release: canonical bin/ unchanged (195 file(s))`; main `bin/` snapshot
+  identical before/after (`task195-canonical-before/after.txt`),
+  `refresh-canonical-bins.ps1 -Check -Configuration Release
+  -AllowStaleRevision` PASS (revision `d2063ab`). VMs/debuggers/guest exit 42/SDK
+  flat+sdk pass. Log: `build/release-trial/verify-release-a620387.log`.
+- **Publish**: `build/releases/` replaced with the normalized archive and
+  matching `SHA256SUMS` (`2e3cab5f…`); copy at
+  `build/release-trial/archive-a620387/`.
+- **Backup + stage**: old `C:\kr` (`b35f3e0`, 520 files) → `C:\kr-backup-20261217-0105`;
+  staged from `build/release-verify/unpack/kr-0.2.0-windows-x64` at `a620387`
+  via `scripts/release-trial/stage.ps1 -Force`. `C:\kr\bin\krc.exe` reports
+  `a620387`; 520 files (164 generated under `examples/build/`); 18 flat
+  portable, 4 pending, `kr32/` 5, `kr232/` 9, no `kr216/`; 12 LF-normalized
+  docs; fonts; 18 KR32OS images + KR232 kernel. Log:
+  `build/release-trial/stage-trial2.log`.
+- **Probes against `C:\kr`**: matrix 18/18 expected + all games match on all 3
+  (`examples-matrix-a620387.md`); KDBG 57 images / 303 sources / 0 missing / 0
+  outside / 1 no-KDBG (`kdbg-audit-a620387.md`); SDK PASS with
+  `KRC_SYSROOT=C:/kr/share/krc/sysroot` (`sdk-probe-a620387.log`); DAP 23
+  checks (`dap-probe-a620387.log`). KR216 `types.c`/`floats.c` print
+  `6.25`/`10.5625` and `-20.142857`; startrek's short transcript is present.
+- Trial-tree text note: the archive's installed payload is all-LF; `C:\kr`'s
+  `runtime/` and example sources (staged from the main CRLF working tree) and
+  the three `share/krc/sysroot/kr32/lib/*.s` stubs copied by `runtime/build.ps1`
+  remain CRLF; this does not affect the archive contract or the probes.
 
 ## Rollback
 
