@@ -495,8 +495,27 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
-2026-12-17T06:09:00-08:00 — Linux x64 gate for the P0–P2 + heap/C++ program
-Revision: caa9fd5 (clean worktree at e72afef; final docs/tooling tip 2cf909f)
+2026-12-17T06:58:00-08:00 — Final Windows gate for the P0–P2 + heap/C++ program
+Revision: 966b7d6 (code d930188; docs/restage records after it)
+
+windows-msvc-debug    PASS 1685/1685
+windows-msvc-release  PASS 1685/1685
+canonical Windows     PASS (bin, bin/debug at 966b7d6)
+canonical Linux       PASS (d930188, 186 files; see Linux gate record)
+ARM64                 excluded from this Windows gate; BitWhiz final run at
+                      d930188 is in flight (evidence recorded when complete)
+
+Why the final tip moved past the earlier `caa9fd5` gate: the CMake 3.31.6
+`docs_install_links` escape fix (`d930188`) and G-248/final-restage docs
+(`2cf909f`, `0085c75`, `966b7d6`) are docs/CMake-script only; the clean gate was
+rerun at `966b7d6` and passed. A gate attempt at `d930188` was correctly refused
+because release-trial updated two tracked docs while it ran; those docs are
+committed here. Logs: `build/gate-x64/20261217T144924Z/`.
+
+## Gate verification
+
+2026-12-17T06:53:00-08:00 — Linux x64 gate for the P0–P2 + heap/C++ program
+Revision: d930188 (clean detached worktree; final docs tip 966b7d6)
 Host: WSL Ubuntu-26.04 on this host (32 cores, GCC 15.2.0, Clang 21.1.8, CMake 4.2.3)
 
 linux-gcc-debug    PASS 1685/1685
@@ -507,13 +526,14 @@ canonical Linux    PASS (bin, bin/debug at e72afef; 5 executables + 87 sysroot f
 
 Row assertions all found==want: krc_ 1424, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43
 (41 sanitize), kr32_ 59, krdbg_ 46, other 4. Logs:
-`build/gate-linux-x64/e72afef/` (mirror same path).
-Linux `verify-release.sh` PASS at e72afef: two byte-identical builds,
-`kr-0.2.0-linux-x64.zip` 162 files, 11,964,778 bytes, SHA-256
-`b6d09094c3d02aba745f561aa7d2a14e4ae82be99033c022b09881615d74d4fe`;
+`build/gate-linux-x64/d930188/` (mirror same path); first pass at
+`e72afef` passed identically before the CMake 3.31 docs fix.
+Linux `verify-release.sh` PASS at d930188: two byte-identical builds,
+`kr-0.2.0-linux-x64.zip` 162 files, 11,964,782 bytes, SHA-256
+`d095067416786b61906fd695c8909c34b336c345316658e8d51ff9570fa89ae4`;
 134 text assets canonical LF; canonical `bin/` unchanged (186 files); VMs
 surface 2, debuggers, guest exit 42. Linux archive evidence under
-`build/gate-linux-x64/e72afef/archive/`; not published to `build/releases`
+`build/gate-linux-x64/d930188/archive/`; not published to `build/releases`
 (Windows-only release hold).
 
 ARM64: final four-row run on BitWhiz at e72afef is in flight; evidence recorded
