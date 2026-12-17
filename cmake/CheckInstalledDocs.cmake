@@ -95,7 +95,7 @@ if(_shipped_link EQUAL -1)
     message(FATAL_ERROR
         "KrcKrldUserGuide.md: the shipped-document link was not flattened to a basename")
 endif()
-string(FIND "${_guide}" "object.md (source tree: \`krc/docs/object.md\`)" _source_ref)
+string(FIND "${_guide}" "object.md (source tree: `krc/docs/object.md`)" _source_ref)
 if(_source_ref EQUAL -1)
     message(FATAL_ERROR
         "KrcKrldUserGuide.md: the non-shipped link was not flattened to a source-tree reference")

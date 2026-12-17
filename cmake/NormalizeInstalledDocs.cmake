@@ -104,7 +104,7 @@ function(_kr_rewrite_doc_links relative content out_var)
                 set(_replacement "${_label} (source tree)")
             else()
                 set(_replacement
-                    "${_label} (source tree: \`${_resolved}${_anchor}\`)")
+                    "${_label} (source tree: `${_resolved}${_anchor}`)")
             endif()
         endif()
         string(REPLACE "${_link}" "${_replacement}" content "${content}")
