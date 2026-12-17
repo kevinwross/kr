@@ -43,8 +43,12 @@ the target directories) and lists what is not staged.
 `SHA256SUMS`; `scripts/verify-release.ps1` / `.sh` build it twice, compare,
 unpack and exercise the unpacked archive (VMs, debugger, guest, and on Windows
 the `krc`/`krcm` SDK consumer in flat and `sdk/` layouts). Those scripts are
-tracked under `scripts/` and are not part of this directory. The trial payload
-can be the unpacked archive from `verify-release.ps1 -Keep`; see `RESTAGE.md`.
+tracked under `scripts/` and are not part of this directory. On Windows,
+`release.ps1 -BuildDir` configures `KR_BIN_COLLECT=OFF` and `verify-release.ps1`
+snapshots canonical `bin/` before, during and after the run and fails if it
+changes, so archive verification never edits the collections (task-192). The
+trial payload can be the unpacked archive from `verify-release.ps1 -Keep`; see
+`RESTAGE.md`.
 
 ## Evidence
 

@@ -141,16 +141,34 @@ still exit 0.
   `build/release-trial/sdk-probe-trial.log`.
 - **DAP probe**: 23 checks, PASS — `build/release-trial/dap-probe-trial.log`.
 - **Canonical collection**: the verifier's `-BuildDir` builds (default
-  `KR_BIN_COLLECT=ON`) copied `krc.exe`/`krld.exe` into `bin/`; the Release
-  collection was restored from the gate build tree (`build/windows-msvc-release`,
-  revision `69f697b`) with `refresh-canonical-bins.ps1 -Configuration Release
-  -SkipBuild -BuildDir build\windows-msvc-release -Revision
-  69f697b3cc6dd1b4fcfe50dc21b6a02f791a64a9`; all five executable hashes match
+  `KR_BIN_COLLECT=ON` at the time) copied `krc.exe`/`krld.exe` into `bin/`; the
+  Release collection was restored from the gate build tree
+  (`build/windows-msvc-release`, revision `69f697b`) with
+  `refresh-canonical-bins.ps1 -Configuration Release -SkipBuild -BuildDir
+  build\windows-msvc-release -Revision 69f697b3cc6dd1b4fcfe50dc21b6a02f791a64a9`;
+  all five executable hashes match
   `build/release-trial/canonical-release-before-verify.txt`, and
-  `-Check -Configuration Release -AllowStaleRevision` passes. Follow-up:
-  configure `-BuildDir` builds with `-DKR_BIN_COLLECT=OFF` (or refresh after the
-  verifier) so verification never edits `bin/`. Details and residuals:
-  `build/release-trial/trial-report.md`.
+  `-Check -Configuration Release -AllowStaleRevision` passes. **Fixed in
+  task-192** (below). Details and residuals: `build/release-trial/trial-report.md`.
+
+### Verifier hardening (task-192)
+
+`scripts/release.ps1 -BuildDir` now configures with `-DKR_BIN_COLLECT=OFF`, and
+`scripts/verify-release.ps1` snapshots `bin/` (every file, including `.revision`,
+sysroot and `bin/debug`) before the builds, after both builds and at the end;
+any change fails the run. Exercised from a clean worktree at `fba69b6` with the
+fix applied: `verify-release.ps1 -Keep` → **PASS**, two builds byte-identical
+(`kr-0.2.0-windows-x64.zip`, 162 files, SHA-256
+`bcef8897ef5776887b7ad8a474e5a3c29e300f14e1109a241a2f75f245b9058f`),
+`verify-release: canonical bin/ absent before and after` (the worktree had no
+`bin/`; configure cache showed `KR_BIN_COLLECT:BOOL=OFF`), and the main
+checkout's 195-file `bin/` snapshot was identical before/after
+(`refresh-canonical-bins.ps1 -Check -Configuration Release
+-AllowStaleRevision` PASS). The archive has the same 162-entry set as the
+`b35f3e0` archive; 55 text files differ only by EOL (main working tree CRLF vs
+the worktree's tracked LF) and 13 binaries/stamps by revision/build root — see
+`build/release-trial/task-192-report.md` and `task192-archive-compare.md`.
+`release.sh`/`verify-release.sh` still need the same guard when Linux resumes.
 
 ## Rollback
 

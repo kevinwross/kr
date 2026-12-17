@@ -15,6 +15,11 @@
         consumer from the flat archive prefix and from the release layout's
         sdk/ subtree, where share/ sits one level above the package prefix.
 
+    The verifier never edits the checkout's canonical bin/ collections: the two
+    temporary release builds configure KR_BIN_COLLECT=OFF (release.ps1 -BuildDir),
+    and bin/ is snapshotted before and after and must be identical; a change
+    fails the run.
+
     Archives are build output and are never committed (Q13).
 
 .PARAMETER Version
@@ -33,6 +38,30 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 
+# Fingerprint of a canonical collection: every file under it (executables,
+# sysroot and the .revision stamp) with its SHA-256, or an explicit absent
+# marker. Used to prove the temporary builds and the verification steps leave
+# the checkout's bin/ and bin/debug/ exactly as they were.
+function Get-CanonicalSnapshot {
+    param([string]$Root, [string]$Relative)
+    $path = Join-Path $Root $Relative
+    if (-not (Test-Path -LiteralPath $path)) {
+        return [pscustomobject]@{
+            Exists = $false; Files = 0; Fingerprint = "absent:$Relative"
+        }
+    }
+    $entries = @(Get-ChildItem -LiteralPath $path -Recurse -File -Force |
+        Sort-Object FullName | ForEach-Object {
+            $rel = [System.IO.Path]::GetRelativePath($Root, $_.FullName).Replace('\', '/')
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$rel $hash"
+        })
+    return [pscustomobject]@{
+        Exists = $true; Files = $entries.Count
+        Fingerprint = "present:$Relative`n" + ($entries -join "`n")
+    }
+}
+
 $platform = 'windows-x64'
 # Absolute paths: CMAKE_PREFIX_PATH and the consumer build directories are
 # resolved by CMake, not by this shell, and a relative prefix would not resolve
@@ -46,6 +75,7 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 # without changing behaviour; the archive's relocatability is proved separately
 # below by removing the build tree before the unpacked tools are exercised.
 $tree = Join-Path $work 'tree'
+$canonicalBefore = Get-CanonicalSnapshot -Root $root -Relative 'bin'
 foreach ($pass in @('first', 'second')) {
     if (Test-Path $tree) { Remove-Item -Recurse -Force $tree }
     $out = Join-Path $work $pass
@@ -56,6 +86,21 @@ foreach ($pass in @('first', 'second')) {
 }
 $first = Join-Path $work 'first'
 $second = Join-Path $work 'second'
+
+# The two builds are temporary (-BuildDir, KR_BIN_COLLECT=OFF); canonical bin/
+# must be exactly as it was before they started.
+$canonicalAfterBuilds = Get-CanonicalSnapshot -Root $root -Relative 'bin'
+if ($canonicalAfterBuilds.Fingerprint -ne $canonicalBefore.Fingerprint) {
+    throw ("verify-release: the temporary Release builds changed canonical bin/ " +
+        "(before: $($canonicalBefore.Files) file(s), after: $($canonicalAfterBuilds.Files) file(s)); " +
+        'temporary builds must configure KR_BIN_COLLECT=OFF and never collect into bin/')
+}
+$canonicalState = if ($canonicalBefore.Exists) {
+    "unchanged ($($canonicalBefore.Files) file(s))"
+} else {
+    'absent before and after'
+}
+Write-Host "verify-release: canonical bin/ $canonicalState"
 
 $zipName = (Get-ChildItem -Path $first -Filter '*.zip' | Select-Object -First 1).Name
 $firstZip = Join-Path $first $zipName
@@ -202,6 +247,12 @@ foreach ($case in $layoutCases) {
         throw "verify-release: the SDK consumer failed for the $($case.Name) with status $LASTEXITCODE`: $sdkRun"
     }
     Write-Host "verify-release: CMake packages resolved and linked from the $($case.Name)"
+}
+
+# The whole run, not only its builds, must leave the canonical collections alone.
+$canonicalEnd = Get-CanonicalSnapshot -Root $root -Relative 'bin'
+if ($canonicalEnd.Fingerprint -ne $canonicalBefore.Fingerprint) {
+    throw 'verify-release: a verification step changed canonical bin/'
 }
 
 if (-not $Keep) {

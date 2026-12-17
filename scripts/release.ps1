@@ -26,7 +26,10 @@
 
 .PARAMETER BuildDir
     Configure and build this directory directly instead of a preset. Used by
-    verify-release to build two independent trees.
+    verify-release to build two independent trees. The configure sets
+    KR_BIN_COLLECT=OFF, so a temporary build never copies its executables or
+    sysroot into the checkout's canonical bin/ collections (bin/ is only
+    collected by the presets' normal kr_bin target or refresh-canonical-bins).
 
 .PARAMETER OutDir
     Where the archive and SHA256SUMS are written. Default build/releases.
@@ -68,7 +71,11 @@ if (-not $BuildDir) {
     & cmake --build --preset $Preset
     if ($LASTEXITCODE -ne 0) { throw "release: build failed for $Preset" }
 } else {
-    & cmake -S $root -B $BuildDir -G 'Visual Studio 18 2026' -A x64
+    # A temporary build root (verify-release builds two of them) must not touch
+    # the checkout's canonical collections: the root kr_bin target is what
+    # fills <repo>/bin and <repo>/bin/debug, and it is part of ALL unless
+    # KR_BIN_COLLECT is off. The gate's normal preset builds keep the default.
+    & cmake -S $root -B $BuildDir -G 'Visual Studio 18 2026' -A x64 -DKR_BIN_COLLECT=OFF
     if ($LASTEXITCODE -ne 0) { throw "release: configure failed for $BuildDir" }
     & cmake --build $BuildDir --config $configuration
     if ($LASTEXITCODE -ne 0) { throw "release: build failed for $BuildDir" }
