@@ -20,6 +20,7 @@ the target directories) and lists what is not staged.
 | `dap-probe.ps1` | Drives `debugger/tests/check_dap.cmake` against `<root>\bin\kr32.exe dbg --dap` with the matrix's `examples/build/kr32/members.kr32`: breakpoint at `examples/members.cpp`, `main` frame, `list` local, source served. Work output: `build/release-trial/dap-probe-<tag>`. |
 | `make-worktree-crlf.ps1` | Converts a worktree's tracked text to the main checkout's CRLF EOL state (path list from the reference repo's `git ls-files --eol`), so the release archive can be tested for EOL independence at one revision and one build root. |
 | `compare-archives.ps1` | Extracts two release archives and compares their relative file sets and SHA-256 values; writes a Markdown difference list. |
+| `check-tree-lf.ps1` | Checks that a staged trial tree's non-binary text (excluding the generated `examples/build` output) is canonical LF; evidence for G-248. |
 | `promotion-list.md` | Source→destination promotion list, pending set, target directories, what is not staged. |
 | `RESTAGE.md` | Restage runbook: preconditions, final-tip archive/verify, backup, stager, matrix, KDBG audit, SDK probe, DAP probe, rollback. |
 
@@ -57,6 +58,15 @@ missing final LF. The archive is therefore identical whether the checkout
 carries CRLF or LF text (task-194). The trial payload can be the unpacked
 archive from `verify-release.ps1 -Keep`; see `RESTAGE.md`.
 
+`stage.ps1` also normalizes the staged tree itself to canonical LF (G-248): the
+staged `runtime/`, `kros/` and example sources, `LICENSE`/`VERSION` and the KR32
+`.s` stubs copied into the sysroot are folded after the runtime/kernel builds,
+and the three sysroot stubs (`crt0.s`, `fileio.s`, `eh.s`) are copied as LF by
+`templates/runtime-build.ps1` so a standalone runtime rebuild from a CRLF
+checkout cannot reintroduce CRLF. Binary assets (`.exe`, `.lib`, `.kro`,
+`.kr32`, `.sym`, `.meta`, `.bin`, `.ttf`, ...) and generated `examples/build`
+output are skipped; `check-tree-lf.ps1` verifies the result.
+
 ## Evidence
 
 `build/release-trial/trial-report.md` is the trial report; the directory also
@@ -64,6 +74,7 @@ holds the rehearsal trees (`candidate/`, `promo-test/`, `tooling-check/`), the
 clean-tip archive (`archive-clean/`), the final-restage logs
 (`verify-release-final.log`, `stage-trial.log`, `*-trial.*`), the EOL proof
 (`verify-eol-lf.log`, `verify-eol-crlf.log`, `archive-eol-lf/`,
-`archive-eol-crlf/`), and the logs named per rehearsal. `RESTAGE.md` records
-the restages at `b35f3e0` and `a620387` (the normalized archive) and the
-verifier/EOL hardening runs.
+`archive-eol-crlf/`), the G-248 rehearsal (`stage-g248-rehearsal.log`, `*-g248.*`,
+`g248-check/`), and the logs named per rehearsal. `RESTAGE.md` records the
+restages at `b35f3e0` and `a620387` (the normalized archive), the verifier/EOL
+hardening runs, and the G-248 staged-tree normalization.

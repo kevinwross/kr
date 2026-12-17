@@ -7,7 +7,10 @@ Tooling lives in `scripts/release-trial/`; evidence and rehearsal trees live in
 `C:\kr` carries tools reporting `a620387`; the previous `b35f3e0` tree is
 backed up at `C:\kr-backup-20261217-0105` (the `41bf64f` tree remains at
 `C:\kr-backup-20261216-2342`). The runbook below is both the procedure and the
-record; the `b35f3e0` and `a620387` runs are recorded near the end.
+record; the `b35f3e0` and `a620387` runs are recorded near the end. G-248
+(staged-tree canonical LF) is implemented and rehearsed at `e72afef`; the final
+archive/restage at the final tip awaits the lead's go after the Linux/ARM64
+gates.
 
 ## What the restage includes
 
@@ -202,6 +205,37 @@ payload parity (EOL-only; functional behaviour unchanged) — left untouched her
 `release.sh`/`verify-release.sh` remain deferred (Linux). Full record:
 `build/release-trial/task-194-report.md`, logs `verify-eol-lf.log` /
 `verify-eol-crlf.log`, archives `archive-eol-lf/` / `archive-eol-crlf/`.
+
+### Staged-tree canonical LF (G-248)
+
+`stage.ps1` runs `Normalize-StagedTree` after the runtime and kernel builds:
+every non-binary file outside the generated `examples/build/` output is folded
+to LF + final LF — staged `runtime/`, `kros/` and example sources,
+`LICENSE`/`VERSION`, READMEs, `kros/kr32/images/kernel.map` and the KR32 sysroot
+stubs. Binary assets are skipped by extension (`.exe`, `.lib`, `.kro`, `.kr32`,
+`.kr216`, `.kr232`, `.bin`, `.meta`, `.sym`, `.ttf`, ...); the stage fails if any
+non-binary text is left non-canonical. `templates/runtime-build.ps1` copies the
+four KR32 stubs (`crt0.s`, `fileio.s`, `eh.s`, `display_call.s`) into the
+sysroot as LF, so a standalone runtime rebuild from a CRLF checkout cannot
+reintroduce CRLF. `scripts/release-trial/check-tree-lf.ps1 -Root <tree>`
+verifies a staged tree independently.
+
+Rehearsal at `e72afef` from the main CRLF checkout (scratch build
+`build/release-trial/prep-tree` + `prep-out`; archive `646f55d4…`, 162 files;
+staged tree `build/release-trial/g248-check`): `stage: normalized 56 text
+file(s) to canonical LF (301 text files checked; generated examples/build
+excluded)`; `check-tree-lf: 301 text file(s) are canonical LF`; repo sources
+that are CRLF (`krc/targets/kr32/runtime/crt0.s` CR=38,
+`krc/examples/blackjack.cpp` CR=385, `LICENSE` CR=21) are LF in the tree and the
+sysroot `crt0.s`/`eh.s`/`fileio.s` stubs are CR=0, while binaries stay untouched
+(`kernel.sym` CR=414, `libkrcrt.kro` CR=275, `krc.exe` CR=6497). Canonical
+`bin/` unchanged (195 files). Probes on the rehearsal tree: matrix 18/18
+expected + games; KDBG 57 images / 317 sources / 0 missing / 0 outside / 1
+no-KDBG; SDK and DAP (23 checks) pass. `build/releases/` and `C:\kr` were not
+touched during preparation. Full evidence:
+`build/release-trial/stage-g248-rehearsal.log`, `*-g248.*`,
+`examples-matrix-g248.md`, `kdbg-audit-g248.md`, `sdk-probe-g248.log`,
+`dap-probe-g248.log`.
 
 ## Final normalized restage (`a620387`, 2026-12-17)
 

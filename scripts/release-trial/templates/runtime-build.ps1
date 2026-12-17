@@ -13,6 +13,17 @@ function Krc([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "krc $($Arguments -join ' ') failed with exit $LASTEXITCODE" }
 }
 function Out-Dir([string]$Path) { New-Item -ItemType Directory -Force -Path $Path | Out-Null }
+# G-248: the KR32 assembly stubs are copied into the sysroot as canonical LF
+# (LF line endings, final LF) so a standalone runtime rebuild from a CRLF
+# checkout never reintroduces CRLF into the staged tree. stage.ps1 also folds
+# the whole tree at the end; this keeps the copy path itself correct.
+function Copy-TextLf([string]$From, [string]$To) {
+    $latin1 = [System.Text.Encoding]::Latin1
+    $text = $latin1.GetString([System.IO.File]::ReadAllBytes($From))
+    $text = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+    if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { $text += "`n" }
+    [System.IO.File]::WriteAllBytes($To, $latin1.GetBytes($text))
+}
 $srcRoot = $Root
 $common = @(('--source-root=' + $srcRoot), ('--sysroot=' + $sysroot))
 
@@ -22,7 +33,7 @@ Out-Dir $kr32lib
 Krc (@('--target=kr32','-c') + $common + @((Join-Path $Root 'runtime\kr32\libc.c'),'-o',(Join-Path $kr32lib 'libkrcrt.kro')))
 Krc (@('--target=kr32','-c') + $common + @((Join-Path $Root 'runtime\kr32\display.c'),'-o',(Join-Path $kr32lib 'display.kro')))
 foreach ($stub in @('crt0.s','fileio.s','eh.s','display_call.s')) {
-    Copy-Item (Join-Path $Root "runtime\kr32\$stub") (Join-Path $kr32lib $stub) -Force
+    Copy-TextLf (Join-Path $Root "runtime\kr32\$stub") (Join-Path $kr32lib $stub)
 }
 
 # KR216: prebuilt runtime objects; the toolchain also keeps the sources in the sysroot.

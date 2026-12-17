@@ -35,6 +35,54 @@ function Copy-Tree([string]$From, [string]$To) {
 }
 function Fail([string]$Message) { throw "stage: $Message" }
 
+# G-248: the staged tree is canonical LF like the release archive. The repo
+# checkout may be CRLF (main with core.autocrlf=true), so the staged sources,
+# runtime/, examples, kros/, LICENSE/VERSION and the KR32 .s stubs copied into
+# the sysroot are folded here to LF + a final LF (binary assets are skipped by
+# extension; generated examples/build output is not part of the staged tree).
+# Returns the count folded, the text count checked, and any file left
+# non-canonical (a non-zero Bad list fails the stage).
+function Normalize-StagedTree {
+    param([string]$Root)
+    $binaryExtensions = @(
+        '.a', '.bin', '.dll', '.exe', '.gif', '.ico', '.jpg', '.kro', '.kr32',
+        '.kr216', '.kr232', '.lib', '.meta', '.o', '.obj', '.otf', '.pdb',
+        '.png', '.ppm', '.so', '.sym', '.ttc', '.ttf', '.wav', '.woff',
+        '.woff2', '.zip')
+    $latin1 = [System.Text.Encoding]::Latin1
+    $folded = 0
+    $checked = 0
+    $bad = @()
+    foreach ($file in (Get-ChildItem -LiteralPath $Root -Recurse -File -Force)) {
+        $rel = [System.IO.Path]::GetRelativePath($Root, $file.FullName).Replace('\', '/')
+        if ($rel.StartsWith('examples/build/', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($binaryExtensions -contains $file.Extension.ToLowerInvariant()) { continue }
+        $checked++
+        $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+        $hasCr = [Array]::IndexOf($bytes, [byte]13) -ge 0
+        $needsFinalLf = ($bytes.Length -gt 0 -and $bytes[$bytes.Length - 1] -ne 10)
+        if (-not $hasCr -and -not $needsFinalLf) { continue }
+        $text = $latin1.GetString($bytes)
+        $text = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+        if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { $text += "`n" }
+        [System.IO.File]::WriteAllBytes($file.FullName, $latin1.GetBytes($text))
+        $folded++
+    }
+    # Verify the result: nothing non-binary outside examples/build may carry a
+    # CR or lack the final LF.
+    foreach ($file in (Get-ChildItem -LiteralPath $Root -Recurse -File -Force)) {
+        $rel = [System.IO.Path]::GetRelativePath($Root, $file.FullName).Replace('\', '/')
+        if ($rel.StartsWith('examples/build/', [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($binaryExtensions -contains $file.Extension.ToLowerInvariant()) { continue }
+        $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+        if ([Array]::IndexOf($bytes, [byte]13) -ge 0 -or
+            ($bytes.Length -gt 0 -and $bytes[$bytes.Length - 1] -ne 10)) {
+            $bad += $rel
+        }
+    }
+    return [pscustomobject]@{ Folded = $folded; Checked = $checked; Bad = $bad }
+}
+
 # --- safety and preconditions -------------------------------------------------
 if ($kr -eq $repo -or $repo.StartsWith($kr + [System.IO.Path]::DirectorySeparatorChar) -or
     $kr -eq [System.IO.Path]::GetPathRoot($kr).TrimEnd('\')) {
@@ -217,5 +265,12 @@ if (-not $SkipKrosBuild) {
     } finally { Pop-Location }
     Remove-Item -Force $kernelObject -ErrorAction SilentlyContinue
 }
+
+# --- canonical LF for the staged tree (G-248) --------------------------------
+$normalized = Normalize-StagedTree -Root $kr
+if ($normalized.Bad.Count -gt 0) {
+    Fail ("staged tree still has non-canonical text: " + (($normalized.Bad | Select-Object -First 5) -join ', '))
+}
+Write-Host "stage: normalized $($normalized.Folded) text file(s) to canonical LF ($($normalized.Checked) text files checked; generated examples/build excluded)"
 
 Write-Host "stage: staged $kr from $Prefix at $Revision"
