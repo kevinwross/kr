@@ -495,6 +495,33 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-17T06:03:00-08:00 — Windows gate for the P0–P2 + heap/C++ program
+Revision: caa9fd5
+
+windows-msvc-debug    PASS 1685/1685
+windows-msvc-release  PASS 1685/1685
+canonical Windows     PASS (bin, bin/debug at caa9fd5)
+canonical Linux       not run in this gate (Linux x64 four-row run follows on WSL)
+ARM64                 not run in this gate (final four-row run follows on BitWhiz)
+
+Rows: krc_ 1424, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43, kr32_ 59, krdbg_ 46,
+other 4; 1685 default / 1683 sanitize. ARM64 tables 1682 default / 1680 sanitize
+(krdbg_ 43, kr232_ 41 in sanitize), not host-gated yet.
+What this program adds: P0 G-243/G-244 (task-196), G-242 (task-197), G-249
+(task-204), G-250 (task-207); P1/P2 G-240/G-241 (task-198), C++ completeness
+G-245/G-246 and cxx gaps (task-199); task-205 residual KR232/KR216 record fixes;
+task-206 KR232 printf-zero investigation (stopgap reverted after task-207).
+P3 heap redesign (task-200, ADR 0083) and the Linux .sh mirror (task-201) are
+in this tip. Rows +101 (krc_ 1324->1424, kr232_ 42->43). Debugger fixtures
+regenerated and KR232 breakpoint/variables goldens + KR216 span expectations
+updated. Full Windows Debug 1685/1685 before the gate.
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at caa9fd5;
+logs `build/gate-x64/20261217T135241Z/`.
+
+Linux x64 (WSL) and ARM64 (BitWhiz) final four-row runs are dispatched at this
+tip; their evidence and the final trial restage are recorded below when complete.
+## Gate verification
+
 2026-12-17T08:55:00-08:00 — Windows gate for Phase 4 (compiler edges + release EOL determinism)
 Revision: d2063ab
 
