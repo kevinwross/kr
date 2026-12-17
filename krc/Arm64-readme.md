@@ -19,8 +19,8 @@ Last verification before the deferral:
 Post-deferral target work (KR216 free-list heap `6ce40df`; sub-word cast fix and
 fixture refresh `963aacb`/`8e35a97`) was verified on Windows only; Linux x64 and
 their row-count tables now expect 1500 default / 1498 sanitize (ARM64 1498 /
-1496). Batch 2 is verified on Windows; its clean gate is recorded in
-`krc/implementation.md`. Windows-only builds remain in force: ARM64 is
+1496). Batch 2 passed the clean Windows gate at `234dd12` (1500/1500
+Debug and Release). Windows-only builds remain in force: ARM64 is
 unavailable away from the machines; the last ARM64 evidence is at
 `93ecebf`/`fae2874` (Bitsmack four rows; Bitscratch debug/release and Clang 14
 sanitize build). Linux x64 host builds remain deferred.

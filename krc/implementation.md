@@ -495,6 +495,41 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-17T05:12:00-08:00 — Windows gate for Batch 2 (examples, KR216 runtime, kernel SYSCALL ABI)
+Revision: 234dd12
+
+windows-msvc-debug    PASS 1500/1500
+windows-msvc-release  PASS 1500/1500
+canonical Windows     PASS (bin, bin/debug at 234dd12)
+canonical Linux       not run (Windows-only until further notice; Linux x64 deferred)
+ARM64                 not run (machines unavailable away from home; last evidence
+                      93ecebf/fae2874: 1472 default / 1470 sanitize). ARM64 tables
+                      now read 1498 default / 1496 sanitize but are not host-gated.
+
+Rows: krc_ 1247, kr232_ 41; 1500 default / 1498 sanitize.
+What Batch 2 adds (tasks 179, 180; integration 181):
+- KR32 `containers.cpp`: outgoing-argument layout now includes `Opcode::Invoke`;
+  variadic printf outgoing area no longer overlaps a live std::string; exit 42.
+- KR232 `virtual.cpp`: indirect calls capture f64/f32 from F0; exit 42 with
+  `area_x100=625`.
+- KR216 runtime: strdup/strcat plus strncpy/strncat/strchr/strrchr/strstr/
+  memcmp/memchr/strtok; printf flags/width/precision/`*` with 16-bit saturation
+  and trailing-`%` guard; focused `kr216_runtime_strings_printf` row; binarytree/
+  strings link and run; blackjack/tictactoe pass; startrek damage table fixed.
+- KR232 kernel.s saves/restores R8-R10 around every handled SYSCALL via a shared
+  `syscall_return`; direct-SYSCALL fixture `user-syscall-regs.s` + row
+  `kr232_kernel_syscall_regs`; ABI/docs/comments, debugger kernel fixture and
+  memory-span expectations updated. Probe before fix exited 1; after fix 42.
+- Rows +10 (kernel ABI 1, Batch 2 9); full Windows Debug 1500/1500. Fixture
+  drift/goldens green.
+- Gaps: G-233 fixed (kernel R8-R10), G-234 open (startrek long transcript scrolls
+  off the default 30-row page on KR216/KR232; short script and grid-shim pass),
+  G-235 open (KR216 printf %f/%o/%X/%p unsupported). Trial C:\\kr was not
+  re-staged; pending examples are marked ready for promotion at the next restage.
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at 234dd12;
+logs `build/gate-x64/20261217T050734Z/`.
+## Gate verification
+
 2026-12-16T11:05:00-08:00 — Windows gate for Batch 1 (bitfield increment/unary, floating compound RHS, promotion completeness)
 Revision: 9000d54
 
