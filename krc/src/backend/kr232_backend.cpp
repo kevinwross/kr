@@ -3744,10 +3744,20 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             } else if (const auto* integer =
                            dynamic_cast<const ir::ConstantInt*>(global->initializer)) {
                 const auto bits = static_cast<std::uint64_t>(integer->value);
-                out << "  .word " << (bits & 0xFFFFFFFFu) << "\n";
-                if (global->element_type && global->element_type->kind == ir::TypeKind::Integer &&
-                    global->element_type->bits > 32) {
-                    out << "  .word " << ((bits >> 32) & 0xFFFFFFFFu) << "\n";
+                // Emit exactly the declared width: a word per full four-byte
+                // chunk and one byte per remainder byte. An initialized i8/i16
+                // global used to consume a whole word and shift every following
+                // object away from the layout its size and alignment describe.
+                const std::uint32_t size =
+                    global->element_type ? type_bytes(global->element_type) : 4u;
+                std::uint32_t offset = 0;
+                for (; offset + 4u <= size; offset += 4u) {
+                    out << "  .word "
+                        << ((bits >> (offset * 8u)) & 0xFFFFFFFFu) << "\n";
+                }
+                for (; offset < size; ++offset) {
+                    out << "  .byte "
+                        << ((bits >> (offset * 8u)) & 0xFFu) << "\n";
                 }
             } else {
                 // A global with no initialiser still occupies its whole type. One

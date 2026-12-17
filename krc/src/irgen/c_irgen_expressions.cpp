@@ -422,7 +422,24 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
         return {};
     }
     if (expression.text == "&") {
-        auto address = emit_lvalue(*expression.children.front());
+        const auto& operand = *expression.children.front();
+        // `&function` names the function's address, like function decay; there
+        // is no object address for emit_lvalue to produce. Resolve it through
+        // the same path as a bare function identifier so `Fn(&f)`,
+        // `bool(&f)` and function-pointer initializers work in executed code.
+        if (operand.kind == frontend::AstKind::Identifier) {
+            bool is_function = lookup_function(operand.text) != nullptr;
+            if (!is_function) {
+                const auto symbol = sema_.global_symbol(operand.text);
+                is_function =
+                    symbol &&
+                    symbol->kind == frontend::Sema::GlobalSymbol::Kind::Function;
+            }
+            if (is_function) {
+                return emit_expression(operand);
+            }
+        }
+        auto address = emit_lvalue(operand);
         if (!address.value) {
             return {};
         }
@@ -5201,11 +5218,15 @@ CIRGen::Expression CIRGen::emit_member_lvalue(const frontend::AstNode& expressio
         result.is_atomic = member.type->is_atomic;
         if (member.bit_field && member.bit_width > 0) {
             std::uint32_t bit_offset = 0;
-            for (std::size_t index = 0; index < field_index; ++index) {
-                if (record.members[index].bit_field &&
-                    offsets[index] == offsets[field_index] &&
-                    record.members[index].bit_width > 0) {
-                    bit_offset += record.members[index].bit_width;
+            // In a union every member (including a bit-field) starts at offset
+            // zero's bit zero; summing earlier widths is a struct layout rule.
+            if (!record.is_union) {
+                for (std::size_t index = 0; index < field_index; ++index) {
+                    if (record.members[index].bit_field &&
+                        offsets[index] == offsets[field_index] &&
+                        record.members[index].bit_width > 0) {
+                        bit_offset += record.members[index].bit_width;
+                    }
                 }
             }
             result.bit_field = true;
@@ -5291,6 +5312,22 @@ CIRGen::Expression CIRGen::emit_implicit_member_lvalue(std::string_view name) {
     Expression result{address, field_type};
     result.reference_member = owner->members[index].type->is_reference;
     result.is_atomic = owner->members[index].type->is_atomic;
+    const auto& implicit = owner->members[index];
+    if (implicit.bit_field && implicit.bit_width > 0) {
+        std::uint32_t bit_offset = 0;
+        if (!owner->is_union) {
+            for (std::size_t previous = 0; previous < index; ++previous) {
+                if (owner->members[previous].bit_field &&
+                    offsets[previous] == offsets[index] &&
+                    owner->members[previous].bit_width > 0) {
+                    bit_offset += owner->members[previous].bit_width;
+                }
+            }
+        }
+        result.bit_field = true;
+        result.bit_offset = bit_offset;
+        result.bit_width = implicit.bit_width;
+    }
     return result;
 }
 
@@ -5639,6 +5676,24 @@ CIRGen::Expression CIRGen::emit_implicit_member(std::string_view name,
     auto address = emit_implicit_member_lvalue(name);
     if (!address.value || !address.type) {
         return {};
+    }
+    if (address.bit_field) {
+        if (address.is_atomic) {
+            error(location, "'_Atomic' cannot be applied to a bit-field");
+            return {};
+        }
+        if (!address.value->type || !address.value->type->element) {
+            error(location, "bit-field has no storage type");
+            return {};
+        }
+        // Implicit member access uses the same width/sign metadata as `this->a`
+        // and `object.a`: read the storage unit and shift by the field's bit
+        // offset instead of loading the whole unit.
+        auto* value = read_bitfield(address);
+        Expression result{value, address.type};
+        result.bit_field_value = true;
+        result.bit_width = address.bit_width;
+        return result;
     }
     if (address.type->kind == ir::TypeKind::Array) {
         auto* zero = module_->constant_int(int_type(), 0);

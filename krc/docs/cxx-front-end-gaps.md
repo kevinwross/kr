@@ -1,6 +1,6 @@
 # C++ front-end gaps found by examples/KRlibcpp.cpp
 
-**Status:** current state, 2026-12-15. This is a list of constructs the compiler
+**Status:** current state, 2026-12-17. This is a list of constructs the compiler
 rejects or mishandles today, each with a reproducer and the diagnostic it
 produces, so they can be fixed deliberately rather than rediscovered. It is not
 a plan and it claims nothing about when each will be closed.
@@ -23,7 +23,7 @@ called out.
 |---|---|---|---|
 | 1 | `new T[n]` with a runtime `n` | `variable length arrays are not supported` | gap |
 | 2 | `throw <scalar>` | `throw requires a class type` | **deliberate**, tested |
-| 3 | Zero-argument functional cast `T()` | `parenthesized initializer takes exactly one value` for a dependent type; `constructor-initialized class has no constructor` for a concrete struct | scalar type names **fixed**, class/dependent gap |
+| 3 | Zero-argument functional cast `T()` | `parenthesized initializer takes exactly one value` for a dependent type; `constructor-initialized class has no constructor` for a concrete struct | scalar type names plus pointer/array/function/enum/cv/reference/void typedef casts **fixed**; class/dependent gap |
 | 4 | Initialising or assigning a record from an overloaded-operator result | `expression is not an lvalue`, then `IR verifier: ... getelementptr has an invalid base or result` | **fixed**, see below |
 
 ---

@@ -79,10 +79,17 @@ private:
     [[nodiscard]] bool paren_is_initializer(const AstNode& specifiers,
                                             std::size_t offset) const;
     [[nodiscard]] bool is_typedef_name(std::string_view name) const;
-    // Whether the token at `offset` starts a scalar type name that can head a
-    // C++ functional cast: a single-token simple-type-specifier keyword, or a
-    // typedef name whose declaration was syntactically a scalar typedef.
-    [[nodiscard]] bool is_scalar_type_name_at(std::size_t offset) const;
+    // Whether the token at `offset` names a type that can head a C++
+    // functional cast: a single-token simple-type-specifier keyword (including
+    // `void`), or a typedef whose unqualified type is a scalar, pointer,
+    // reference, enum, array or function. Class typedefs stay on the
+    // call-expression path so their constructors keep working.
+    [[nodiscard]] bool is_functional_cast_type_name_at(std::size_t offset) const;
+    [[nodiscard]] bool is_shadowed_local(std::string_view name) const;
+    void push_parameter_scope(const AstNode& declarator);
+    [[nodiscard]] std::unique_ptr<AstNode> parse_function_body(
+        const AstNode& declarator);
+    void record_declared_names(const AstNode& declaration);
     // Whether the `(` at `offset` opens a pointer/pointer-to-function/array
     // declarator (`(*)(int)`, `(*)[4]`) rather than a functional-cast operand
     // (`int(*p)`). Used to tell a C-style cast from a parenthesised functional
@@ -111,7 +118,16 @@ private:
     std::size_t position_ = 0;
     std::unordered_set<std::string> typedef_names_;
     std::unordered_set<std::string> scalar_typedef_names_;
+    // Pointer/reference/enum/void typedefs that head a functional cast, and
+    // array/function typedefs whose functional cast is invalid but must still
+    // parse as a cast so analysis can diagnose it.
+    std::unordered_set<std::string> cast_typedef_names_;
+    std::unordered_set<std::string> invalid_cast_typedef_names_;
     std::unordered_set<std::string> class_names_;
+    // Names declared by non-typedef declarations in the scopes currently being
+    // parsed. A local variable or parameter hides a typedef of the same name,
+    // so `T(x)` is a call through that object rather than a functional cast.
+    std::vector<std::unordered_set<std::string>> local_scopes_;
     std::string current_class_name_;
     bool specifiers_have_typedef_ = false;
     bool cxx_mode_ = false;

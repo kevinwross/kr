@@ -13,7 +13,11 @@
         it and prints its output;
       * the installed krc/krcm CMake packages configure, build and link a
         consumer from the flat archive prefix and from the release layout's
-        sdk/ subtree, where share/ sits one level above the package prefix.
+        sdk/ subtree, where share/ sits one level above the package prefix;
+      * the unpacked archive's installed text assets are canonical LF: no CR
+        bytes and a final LF. The install folds source text and the pack folds
+        generated CMake files, so the archive does not depend on the checkout's
+        EOL state.
 
     The verifier never edits the checkout's canonical bin/ collections: the two
     temporary release builds configure KR_BIN_COLLECT=OFF (release.ps1 -BuildDir),
@@ -60,6 +64,37 @@ function Get-CanonicalSnapshot {
         Exists = $true; Files = $entries.Count
         Fingerprint = "present:$Relative`n" + ($entries -join "`n")
     }
+}
+
+# Fails when an installed text asset in the unpacked archive is not canonical LF
+# (no CR bytes, and a final LF for a non-empty file). Binary assets are skipped
+# by extension; the install folds source text and the pack folds generated CMake
+# files, so a CR or a missing final LF here means the payload depends on the
+# checkout's EOL state or the normalizers were bypassed.
+function Assert-LfTextAssets {
+    param([string]$Root)
+    $binaryExtensions = @(
+        '.a', '.bin', '.dll', '.exe', '.gif', '.ico', '.jpg', '.kro', '.lib',
+        '.o', '.obj', '.otf', '.pdb', '.png', '.ppm', '.so', '.ttc', '.ttf',
+        '.wav', '.woff', '.woff2', '.zip')
+    $bad = @()
+    $checked = 0
+    foreach ($file in (Get-ChildItem -LiteralPath $Root -Recurse -File -Force)) {
+        if ($binaryExtensions -contains $file.Extension.ToLowerInvariant()) { continue }
+        $checked++
+        $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+        $rel = [System.IO.Path]::GetRelativePath($Root, $file.FullName).Replace('\', '/')
+        if ([Array]::IndexOf($bytes, [byte]13) -ge 0) {
+            $bad += "$rel (CR byte)"
+        } elseif ($bytes.Length -gt 0 -and $bytes[$bytes.Length - 1] -ne 10) {
+            $bad += "$rel (no final LF)"
+        }
+    }
+    if ($bad.Count -gt 0) {
+        $sample = ($bad | Select-Object -First 5) -join ', '
+        throw "verify-release: $($bad.Count) installed text asset(s) are not canonical LF: $sample"
+    }
+    return $checked
 }
 
 $platform = 'windows-x64'
@@ -122,6 +157,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
 [System.IO.Compression.ZipFile]::ExtractToDirectory($firstZip, $unpack)
 $archiveRoot = Join-Path $unpack ([System.IO.Path]::GetFileNameWithoutExtension($zipName))
 if (-not (Test-Path $archiveRoot)) { throw 'verify-release: archive has no top-level directory' }
+$lfTextCount = Assert-LfTextAssets -Root $archiveRoot
+Write-Host "verify-release: installed text assets are LF ($lfTextCount file(s) checked)"
 $bin = Join-Path $archiveRoot 'bin'
 $sysroot = Join-Path $archiveRoot 'share/krc/sysroot'
 

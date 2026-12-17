@@ -36,32 +36,6 @@ std::string destructor_scope_name(const ir::Function& destructor) {
     return destructor.debug_name.empty() ? destructor.name : destructor.debug_name;
 }
 
-// Whether a front-end type kind is an integer type for the purpose of reading a
-// cast constant: a cast to one of these truncates, so its value is not the
-// floating operand's value.
-bool is_integer_type_kind(frontend::TypeKind kind) {
-    switch (kind) {
-    case frontend::TypeKind::Bool:
-    case frontend::TypeKind::Char:
-    case frontend::TypeKind::Short:
-    case frontend::TypeKind::Int:
-    case frontend::TypeKind::Long:
-    case frontend::TypeKind::LongLong:
-    case frontend::TypeKind::Enum:
-        return true;
-    case frontend::TypeKind::Void:
-    case frontend::TypeKind::Float:
-    case frontend::TypeKind::Double:
-    case frontend::TypeKind::LongDouble:
-    case frontend::TypeKind::Pointer:
-    case frontend::TypeKind::Array:
-    case frontend::TypeKind::Function:
-    case frontend::TypeKind::Record:
-        return false;
-    }
-    return false;
-}
-
 // A union's IR type is one byte-coverage field, so its member types are only in
 // the frontend record. These ask the source type whether an object can hold a
 // bool or floating scalar anywhere inside it; a pointer member does not recurse
@@ -2505,9 +2479,11 @@ void CIRGen::emit_declaration(const frontend::AstNode& declaration) {
             // floating or bool static whose initializer is not a constant at all.
             const bool bool_aggregate =
                 type_holds_bool(type) && type->kind != ir::TypeKind::Integer;
+            const bool bitfield_aggregate = type_contains_bitfield(type);
             bool initialized_by_data = false;
             if (init->children.size() > 1 && init->children[1] &&
-                (type_holds_float(type) || bool_aggregate) &&
+                (type_holds_float(type) || bool_aggregate ||
+                 bitfield_aggregate) &&
                 !type_contains_pointer(type)) {
                 std::vector<std::uint8_t> image(ir_size_of(type), 0);
                 if (fold_constant_initializer(*init->children[1], type, 0,
@@ -3618,85 +3594,46 @@ bool CIRGen::type_holds_bool(ir::TypePtr type) const {
     }
 }
 
+bool CIRGen::type_contains_bitfield(ir::TypePtr type) const {
+    if (!type) {
+        return false;
+    }
+    if (type->kind == ir::TypeKind::Array) {
+        return type_contains_bitfield(type->element);
+    }
+    if (type->kind == ir::TypeKind::Struct ||
+        type->kind == ir::TypeKind::Union) {
+        const auto record = ir_records_.find(type);
+        if (record != ir_records_.end() && record->second &&
+            std::any_of(record->second->members.begin(),
+                        record->second->members.end(),
+                        [](const frontend::RecordMember& member) {
+                            return member.bit_field;
+                        })) {
+            return true;
+        }
+        for (const auto& field : type->fields) {
+            if (type_contains_bitfield(field)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::optional<double> CIRGen::evaluate_float_constant(
     const frontend::AstNode& expression) {
-    switch (expression.kind) {
-    case frontend::AstKind::FloatLiteral: {
-        // The lexer keeps the source spelling, including a `f`/`l` suffix that
-        // `std::stod` does not consume, so the suffix is removed first.
-        std::string text = expression.text;
-        if (!text.empty()) {
-            const char last = text.back();
-            if (last == 'f' || last == 'F' || last == 'l' || last == 'L') {
-                text.pop_back();
-            }
-        }
-        try {
-            std::size_t consumed = 0;
-            const double value = std::stod(text, &consumed);
-            if (consumed == 0) {
-                return std::nullopt;
-            }
-            return value;
-        } catch (const std::exception&) {
-            return std::nullopt;
-        }
-    }
-    case frontend::AstKind::IntegerLiteral:
-    case frontend::AstKind::CharLiteral: {
-        long long value = 0;
-        if (!sema_.evaluate_constant_expression(expression, value)) {
-            return std::nullopt;
-        }
-        return static_cast<double>(value);
-    }
-    case frontend::AstKind::UnaryExpression: {
-        if (expression.children.empty() || !expression.children.front()) {
-            return std::nullopt;
-        }
-        if (expression.text == "+") {
-            return evaluate_float_constant(*expression.children.front());
-        }
-        if (expression.text != "-") {
-            return std::nullopt;
-        }
-        const auto value =
-            evaluate_float_constant(*expression.children.front());
-        if (!value) {
-            return std::nullopt;
-        }
-        // Negating the double bits keeps -0.0 distinct from 0.0, which the
-        // target stores as different words.
-        return -*value;
-    }
-    case frontend::AstKind::CastExpression: {
-        if (expression.children.size() < 2 || !expression.children.back()) {
-            return std::nullopt;
-        }
-        const auto cast_type = sema_.cached_expression_type(expression);
-        if (cast_type && is_integer_type_kind(cast_type->kind)) {
-            long long value = 0;
-            if (!sema_.evaluate_constant_expression(expression, value)) {
-                return std::nullopt;
-            }
-            return static_cast<double>(value);
-        }
-        const auto value =
-            evaluate_float_constant(*expression.children.back());
-        if (!value) {
-            return std::nullopt;
-        }
-        // A cast to the narrower floating type rounds at the cast width before
-        // the value is widened again by the enclosing initializer.
-        if (cast_type && cast_type->kind == frontend::TypeKind::Float &&
-            profile_.float_bits == 32) {
-            return static_cast<double>(static_cast<float>(*value));
-        }
-        return value;
-    }
-    default:
+    // Sema owns the typed constant evaluator: it folds floating arithmetic,
+    // comparisons, conditionals, casts and target-width rounding, and parses an
+    // out-of-range literal as IEEE infinity. Reusing it keeps a constant data
+    // image identical to the value a static_assert or an executable expression
+    // sees, and lets 1e400 reach the object instead of hanging or falling back
+    // to a runtime initializer that a non-main translation unit never runs.
+    double value = 0.0;
+    if (!sema_.evaluate_float_constant(expression, value)) {
         return std::nullopt;
     }
+    return value;
 }
 
 bool CIRGen::fold_scalar_to_integer(const frontend::AstNode& expression,
@@ -3953,7 +3890,7 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
             return false;
         }
         const frontend::RecordInfo& record = *found->second;
-        if (record_has_bit_field(record) || record_has_constructor(record)) {
+        if (record_has_constructor(record)) {
             return false;
         }
         if (record.is_union) {
@@ -3992,9 +3929,130 @@ bool CIRGen::fold_constant_initializer(const frontend::AstNode& initializer,
                 !record.members[index].type) {
                 return false;
             }
-            const auto member_type = map_type(record.members[index].type);
-            return member_type &&
-                   fold_constant_initializer(*value, member_type, offset, bytes);
+            const auto& member = record.members[index];
+            const auto member_type = map_type(member.type);
+            if (!member_type) {
+                return false;
+            }
+            if (member.bit_field) {
+                if (member.bit_width == 0 || ir_size_of(member_type) == 0 ||
+                    offset * 8 + member.bit_width > bytes.size() * 8) {
+                    return false;
+                }
+                std::int64_t integer = 0;
+                if (!fold_scalar_to_integer(*value, member_type, integer)) {
+                    return false;
+                }
+                for (std::uint32_t bit = 0; bit < member.bit_width; ++bit) {
+                    if ((static_cast<std::uint64_t>(integer) >> bit) & 1u) {
+                        const std::uint64_t bit_index = offset * 8 + bit;
+                        bytes[bit_index / 8] |=
+                            static_cast<std::uint8_t>(1u << (bit_index % 8));
+                    }
+                }
+                return true;
+            }
+            return fold_constant_initializer(*value, member_type, offset,
+                                             bytes);
+        }
+        if (record_has_bit_field(record)) {
+            // Pack each bit-field into the byte image at Sema's packed offsets:
+            // the IR type is a byte coverage array of Sema's size and alignment,
+            // so a constant bit-field record is data rather than a run-time
+            // initializer that a non-main translation unit would never execute.
+            const bool has_special_member = std::any_of(
+                record.methods.begin(), record.methods.end(),
+                [&](const frontend::RecordMethod& method) {
+                    return method.name.starts_with("~") ||
+                           method.name == record.tag ||
+                           method.name.starts_with(record.tag + "#");
+                });
+            if (record.base || record.polymorphic || has_special_member ||
+                ir_size_of(type) == 0 ||
+                offset + ir_size_of(type) > bytes.size()) {
+                return false;
+            }
+            const auto offsets = sema_.record_member_offsets(record);
+            for (const auto& member : record.members) {
+                if (member.default_initializer || member.alignment > 0) {
+                    return false;
+                }
+            }
+            const auto member_index = [&](std::string_view name) -> std::size_t {
+                for (std::size_t index = 0; index < record.members.size(); ++index) {
+                    if (record.members[index].name == name) {
+                        return index;
+                    }
+                }
+                return record.members.size();
+            };
+            std::size_t positional = 0;
+            for (const auto& element : node->children) {
+                if (!element) {
+                    continue;
+                }
+                std::size_t index = positional;
+                const frontend::AstNode* value = element.get();
+                if (element->kind == frontend::AstKind::DesignatedInitializer) {
+                    if (element->children.size() != 2 ||
+                        element->children.front()->kind !=
+                            frontend::AstKind::Identifier) {
+                        return false;
+                    }
+                    index = member_index(element->children.front()->text);
+                    value = element->children.back().get();
+                    if (index >= record.members.size()) {
+                        return false;
+                    }
+                }
+                ++positional;
+                if (!value || index >= record.members.size()) {
+                    continue;
+                }
+                const auto& member = record.members[index];
+                if (!member.type) {
+                    continue;
+                }
+                if (member.bit_field) {
+                    if (member.bit_width == 0) {
+                        continue;
+                    }
+                    const auto member_type = map_type(member.type);
+                    std::int64_t integer = 0;
+                    if (!member_type ||
+                        !fold_scalar_to_integer(*value, member_type, integer)) {
+                        return false;
+                    }
+                    std::uint32_t bit_offset = 0;
+                    for (std::size_t previous = 0; previous < index; ++previous) {
+                        if (record.members[previous].bit_field &&
+                            offsets[previous] == offsets[index] &&
+                            record.members[previous].bit_width > 0) {
+                            bit_offset += record.members[previous].bit_width;
+                        }
+                    }
+                    const std::uint64_t first_bit =
+                        offsets[index] * 8 + bit_offset;
+                    if (first_bit + member.bit_width > ir_size_of(type) * 8) {
+                        return false;
+                    }
+                    for (std::uint32_t bit = 0; bit < member.bit_width; ++bit) {
+                        if ((static_cast<std::uint64_t>(integer) >> bit) & 1u) {
+                            const std::uint64_t bit_index = first_bit + bit;
+                            bytes[offset + bit_index / 8] |=
+                                static_cast<std::uint8_t>(1u << (bit_index % 8));
+                        }
+                    }
+                } else {
+                    const auto member_type = map_type(member.type);
+                    if (!member_type ||
+                        !fold_constant_initializer(*value, member_type,
+                                                   offset + offsets[index], bytes)) {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
         // A base subobject puts fields in front of the members, and a member
         // default initialiser is written by the constructor path this image
@@ -4070,14 +4128,15 @@ bool CIRGen::emit_constant_global_initializer(const frontend::AstNode& initializ
     if (!global || !global->element_type) {
         return false;
     }
-    // A global whose type holds a floating-point scalar or a _Bool is emitted as
-    // the byte image of that type: a bool occupies one byte in IR (ADR 0082), so
-    // a bool aggregate is an ordinary byte image and its elements are written
-    // with C's truth conversion. A type that names a pointer keeps the run-time
-    // path, because a byte image carries no relocation. An initializer with a
+    // A global whose type holds a floating-point scalar, a _Bool or a bit-field
+    // is emitted as the byte image of that type: a bool occupies one byte in IR
+    // (ADR 0082), and a bit-field record's IR type is a byte coverage array of
+    // Sema's packed size. A type that names a pointer keeps the run-time path,
+    // because a byte image carries no relocation. An initializer with a
     // non-constant part answers false and keeps the store.
     if ((type_holds_float(global->element_type) ||
-         type_holds_bool(global->element_type)) &&
+         type_holds_bool(global->element_type) ||
+         type_contains_bitfield(global->element_type)) &&
         !type_contains_pointer(global->element_type)) {
         std::vector<std::uint8_t> image(ir_size_of(global->element_type), 0);
         if (!fold_constant_initializer(initializer, global->element_type, 0,
@@ -4312,12 +4371,39 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
         }
     }
     if (initializer.kind == frontend::AstKind::InitializerList) {
-        const auto member_address = [&](ir::TypePtr aggregate, std::size_t index,
+        const auto member_address = [&](ir::Value* base, ir::TypePtr aggregate,
+                                        std::size_t index,
                                         ir::TypePtr member_type) {
+            // A bit-field record's IR layout is a byte coverage array (or, for
+            // a shape that keeps the legacy field layout, still only Sema knows
+            // the packed member offsets). Address every member through Sema's
+            // byte offset so initializer stores land where member reads look.
+            const auto record = ir_records_.find(aggregate);
+            if (record != ir_records_.end() && record->second &&
+                std::any_of(record->second->members.begin(),
+                            record->second->members.end(),
+                            [](const frontend::RecordMember& member) {
+                                return member.bit_field;
+                            })) {
+                const auto offsets = sema_.record_member_offsets(*record->second);
+                if (index < offsets.size()) {
+                    auto* byte_type = module_->types().int_type(8, false);
+                    auto* byte_pointer = builder_.create(
+                        ir::Opcode::BitCast,
+                        module_->types().pointer_type(byte_type), {base},
+                        "init.member.byte");
+                    auto* offset = module_->constant_int(
+                        int_type(), static_cast<std::int64_t>(offsets[index]));
+                    auto* member = builder_.create_gep(
+                        byte_type, byte_pointer, {offset}, false, "init.member");
+                    member->type = module_->types().pointer_type(member_type);
+                    return member;
+                }
+            }
             auto* zero = module_->constant_int(int_type(), 0);
             auto* member_index = module_->constant_int(int_type(),
                                                        static_cast<std::int64_t>(index));
-            auto* member = builder_.create_gep(aggregate, address, {zero, member_index},
+            auto* member = builder_.create_gep(aggregate, base, {zero, member_index},
                                                false, "init.member");
             member->type = module_->types().pointer_type(member_type);
             return member;
@@ -4353,8 +4439,8 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                 }
                 if (value != nullptr && index < init_record->members.size() &&
                     init_record->members[index].type) {
-                    const auto member_type =
-                        map_type(init_record->members[index].type);
+                    const auto& selected = init_record->members[index];
+                    const auto member_type = map_type(selected.type);
                     if (member_type) {
                         auto* byte_type = module_->types().int_type(8, false);
                         auto* byte_pointer = builder_.create(
@@ -4366,7 +4452,27 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                             {module_->constant_int(int_type(), 0)}, false,
                             "init.union.member");
                         member->type = module_->types().pointer_type(member_type);
-                        emit_initializer(*value, member, member_type);
+                        if (selected.bit_field && selected.bit_width > 0) {
+                            // A union's bit-field member sets only its own bits
+                            // over the zeroed union image; writing the whole
+                            // declared type would leak sign bits into neighbours.
+                            auto value_expression = emit_expression(*value);
+                            if (!value_expression.value) {
+                                return;
+                            }
+                            Expression bitfield;
+                            bitfield.value = member;
+                            bitfield.type = member_type;
+                            bitfield.bit_field = true;
+                            bitfield.bit_offset = 0;
+                            bitfield.bit_width = selected.bit_width;
+                            static_cast<void>(write_bitfield(
+                                bitfield,
+                                promote(value_expression.value,
+                                        value_expression.type, member_type)));
+                        } else {
+                            emit_initializer(*value, member, member_type);
+                        }
                     }
                 }
                 return;
@@ -4374,11 +4480,29 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
             const auto store_member =
                 [&](ir::Value* base, ir::TypePtr struct_type,
                     std::size_t index, const frontend::AstNode& value) {
-                const auto member_type = struct_type->fields[index];
                 const frontend::RecordInfo* member_record = nullptr;
                 if (const auto found = ir_records_.find(struct_type);
                     found != ir_records_.end()) {
                     member_record = found->second;
+                }
+                const bool bitfield_record =
+                    member_record &&
+                    std::any_of(member_record->members.begin(),
+                                member_record->members.end(),
+                                [](const frontend::RecordMember& member) {
+                                    return member.bit_field;
+                                });
+                ir::TypePtr member_type = nullptr;
+                if (bitfield_record &&
+                    index < member_record->members.size()) {
+                    if (member_record->members[index].type) {
+                        member_type = map_type(member_record->members[index].type);
+                    }
+                } else if (index < struct_type->fields.size()) {
+                    member_type = struct_type->fields[index];
+                }
+                if (!member_type) {
+                    return;
                 }
                 if (member_record && index < member_record->members.size() &&
                     member_record->members[index].bit_field &&
@@ -4425,7 +4549,7 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                     static_cast<void>(write_bitfield(bitfield, converted));
                     return;
                 }
-                auto* member = member_address(struct_type, index, member_type);
+                auto* member = member_address(base, struct_type, index, member_type);
                 emit_initializer(value, member, member_type);
             };
             const bool designated = std::any_of(
@@ -4476,7 +4600,14 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                         if (record == ir_records_.end() || !record->second) {
                             return false;
                         }
-                        std::size_t field_index = target_type->fields.size();
+                        const bool bitfield_record =
+                            std::any_of(record->second->members.begin(),
+                                        record->second->members.end(),
+                                        [](const frontend::RecordMember& member) {
+                                            return member.bit_field;
+                                        });
+                        std::size_t field_index =
+                            record->second->members.size();
                         for (std::size_t index = 0;
                              index < record->second->members.size(); ++index) {
                             if (record->second->members[index].name == designator->text) {
@@ -4484,7 +4615,23 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                                 break;
                             }
                         }
-                        if (field_index >= target_type->fields.size()) {
+                        const std::size_t field_count =
+                            bitfield_record ? record->second->members.size()
+                                            : target_type->fields.size();
+                        if (field_index >= field_count) {
+                            return false;
+                        }
+                        ir::TypePtr field_type;
+                        if (bitfield_record) {
+                            if (!record->second->members[field_index].type) {
+                                return false;
+                            }
+                            field_type = map_type(
+                                record->second->members[field_index].type);
+                        } else {
+                            field_type = target_type->fields[field_index];
+                        }
+                        if (!field_type) {
                             return false;
                         }
                         if (path + 1 == path_count) {
@@ -4492,20 +4639,36 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                                          value);
                             return true;
                         }
-                        auto* zero = module_->constant_int(int_type(), 0);
-                        auto* member_index = module_->constant_int(
-                            int_type(), static_cast<std::int64_t>(field_index));
-                        auto* member = builder_.create_gep(
-                            target_type, target, {zero, member_index}, false,
-                            "init.designated");
-                        member->type = module_->types().pointer_type(
-                            target_type->fields[field_index]);
-                        return apply(member, target_type->fields[field_index], path + 1);
+                        ir::Value* member = nullptr;
+                        if (bitfield_record) {
+                            member = member_address(target, target_type,
+                                                    field_index, field_type);
+                        } else {
+                            auto* zero = module_->constant_int(int_type(), 0);
+                            auto* member_index = module_->constant_int(
+                                int_type(),
+                                static_cast<std::int64_t>(field_index));
+                            member = builder_.create_gep(
+                                target_type, target, {zero, member_index}, false,
+                                "init.designated");
+                            member->type =
+                                module_->types().pointer_type(field_type);
+                        }
+                        return apply(member, field_type, path + 1);
                     };
                     static_cast<void>(apply(address, type, 0));
                     continue;
                 }
-                if (positional < type->fields.size()) {
+                const std::size_t positional_count =
+                    init_record &&
+                            std::any_of(init_record->members.begin(),
+                                        init_record->members.end(),
+                                        [](const frontend::RecordMember& member) {
+                                            return member.bit_field;
+                                        })
+                        ? init_record->members.size()
+                        : type->fields.size();
+                if (positional < positional_count) {
                     store_member(address, type, positional, *element);
                 }
                 ++positional;
@@ -4542,7 +4705,7 @@ void CIRGen::emit_initializer(const frontend::AstNode& initializer, ir::Value* a
                     value = element->children.back().get();
                 }
                 if (index < type->count && value) {
-                    auto* member = member_address(type, index, type->element);
+                    auto* member = member_address(address, type, index, type->element);
                     emit_initializer(*value, member, type->element);
                 }
                 ++positional;
@@ -4891,7 +5054,12 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
         const bool is_float = !expression.text.empty() &&
                               (expression.text.back() == 'f' || expression.text.back() == 'F');
         const auto type = module_->types().float_type(is_float ? 32 : 64);
-        return {module_->constant_float(type, std::stod(expression.text)), type};
+        const auto value = evaluate_float_constant(expression);
+        if (!value) {
+            error(expression.location, "invalid floating literal");
+            return {};
+        }
+        return {module_->constant_float(type, *value), type};
     }
     case frontend::AstKind::CharLiteral: {
         long long value = 0;

@@ -1,0 +1,12 @@
+# Generated from cmake/InstallTextAssets.cmake.in; executed by `cmake --install`
+# after all components (and the docs normalizer) have installed, and folds the
+# installed source text assets to LF in place. Generated CMake package files
+# under lib/cmake are folded at pack time by release.ps1. See
+# cmake/NormalizeInstalledText.cmake for the policy and the binary skips.
+set(KR_TEXT_ROOT "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+set(KR_TEXT_DESTINATIONS
+    "${KR_TEXT_ROOT}/include"
+    "${KR_TEXT_ROOT}/share/krc/sysroot"
+    "${KR_TEXT_ROOT}/share/krcm"
+    "${KR_TEXT_ROOT}/share/doc/kr")
+include("@CMAKE_CURRENT_SOURCE_DIR@/cmake/NormalizeInstalledText.cmake")

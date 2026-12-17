@@ -1383,6 +1383,111 @@ ir::TypePtr CIRGen::map_record(const frontend::RecordInfo& record) {
         }
         return forward;
     }
+    // A bit-field record's IR layout must follow Sema's packed layout: the
+    // sequential field layout below would give every bit-field a whole word,
+    // so `sizeof(array)` and by-value ABI sizes disagreed with `sizeof(type)`,
+    // and an initializer written through the IR field index landed at a
+    // different byte than a member read through Sema's offsets. A plain
+    // integer/pointer-free aggregate with bit-fields is represented as one byte
+    // coverage array of Sema's size and alignment, like a union; every member
+    // is then addressed through Sema's byte offsets. Records with bases,
+    // virtual dispatch, user constructors/destructors, default member
+    // initializers, pointers or atomics keep the old field layout: those shapes
+    // have other field-index consumers (constructors, GC descriptors, virtual
+    // bases) that a coverage field would hide.
+    const bool record_has_bit_field = std::any_of(
+        record.members.begin(), record.members.end(),
+        [](const frontend::RecordMember& member) { return member.bit_field; });
+    // Ordinary member functions are fine: they reach members through Sema's
+    // byte offsets. A user constructor or destructor keeps the old layout,
+    // because its member-initializer and destruction loops walk IR fields.
+    const bool has_special_member = std::any_of(
+        record.methods.begin(), record.methods.end(),
+        [&](const frontend::RecordMethod& method) {
+            return method.name.starts_with("~") || method.name == record.tag ||
+                   method.name.starts_with(record.tag + "#");
+        });
+    if (record_has_bit_field && !record.base && !record.polymorphic &&
+        !has_special_member) {
+        const auto round_up = [](std::uint64_t value, std::uint64_t alignment) {
+            return alignment == 0 ? value
+                                  : (value + alignment - 1) / alignment * alignment;
+        };
+        const auto contains_pointer = [&](const frontend::TypePtr& type,
+                                          auto&& self) -> bool {
+            if (!type) {
+                return false;
+            }
+            switch (type->kind) {
+            case frontend::TypeKind::Pointer:
+                return true;
+            case frontend::TypeKind::Array:
+                return self(type->element, self);
+            case frontend::TypeKind::Record: {
+                if (!type->record) {
+                    return false;
+                }
+                for (const auto& member : type->record->members) {
+                    if (self(member.type, self)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            default:
+                return false;
+            }
+        };
+        std::uint64_t alignment = 1;
+        std::uint64_t size = 0;
+        bool eligible = true;
+        for (const auto& member : record.members) {
+            if (!member.type) {
+                continue;
+            }
+            if (member.default_initializer ||
+                contains_pointer(member.type, contains_pointer) ||
+                member.type->is_atomic || member.alignment > 0) {
+                eligible = false;
+                break;
+            }
+            const auto mapped = map_type(member.type);
+            if (!mapped ||
+                ir_size_of(mapped) != sema_.size_of_type(member.type) ||
+                ir_align_of(mapped) != sema_.align_of_type(member.type)) {
+                eligible = false;
+                break;
+            }
+            alignment = std::max(alignment, sema_.align_of_type(member.type));
+        }
+        if (eligible) {
+            const auto offsets = sema_.record_member_offsets(record);
+            for (std::size_t index = 0; index < record.members.size(); ++index) {
+                if (record.members[index].type) {
+                    size = std::max(size,
+                                    offsets[index] +
+                                        sema_.size_of_type(record.members[index].type));
+                }
+            }
+            alignment = std::max<std::uint64_t>(1, alignment);
+            size = round_up(size, alignment);
+            const bool power_of_two =
+                (alignment & (alignment - 1)) == 0 && alignment <= 8;
+            if (size > 0 && power_of_two) {
+                const auto element = module_->types().int_type(
+                    static_cast<unsigned>(alignment * 8), false);
+                const auto count = std::max<std::uint64_t>(1, size / alignment);
+                fields.push_back(module_->types().array_type(element, count));
+                field_names.push_back("bytes");
+                if (!module_->types().complete_struct(
+                        forward, std::move(fields), std::move(field_names), false)) {
+                    error(frontend::SourceLocation{},
+                          "cannot complete struct type '" + name + "'");
+                }
+                return forward;
+            }
+        }
+    }
     const bool base_polymorphic =
         record.base && record.base->kind == frontend::TypeKind::Record &&
         record.base->record && record.base->record->polymorphic;

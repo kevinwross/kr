@@ -146,6 +146,23 @@ configure_file(
     @ONLY)
 install(SCRIPT "${CMAKE_BINARY_DIR}/InstallDocs.cmake" COMPONENT docs)
 
+# The release archive is built from the installed prefix, while the source
+# checkout may carry legacy CRLF text (`core.autocrlf=true` on the main working
+# tree) or tracked LF text (a fresh worktree). Fold every installed text asset
+# to LF at install time so the archive bytes are identical across checkout EOL
+# states: headers (including the generated version stamp), the sysroot sources,
+# presenter text and docs (docs are link-rewritten and folded above;
+# re-normalizing is harmless). Binary assets (.kro, .ttf, host
+# executables/archives) are skipped. CMake-generated package files under
+# lib/cmake keep CMake's own output here (CRLF on Windows, already independent
+# of checkout EOL) and release.ps1 folds them to LF while packing the archive.
+# This runs after all component installs; it is part of a full install.
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallTextAssets.cmake.in"
+    "${CMAKE_BINARY_DIR}/InstallTextAssets.cmake"
+    @ONLY)
+install(SCRIPT "${CMAKE_BINARY_DIR}/InstallTextAssets.cmake")
+
 # The installed docs are verified as a row: every link resolves to an installed
 # document, both rewrite forms are present, and every file is LF. Only a
 # multi-config generator needs the --config argument at install time.

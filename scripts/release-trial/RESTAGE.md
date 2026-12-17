@@ -170,6 +170,39 @@ the worktree's tracked LF) and 13 binaries/stamps by revision/build root — see
 `build/release-trial/task-192-report.md` and `task192-archive-compare.md`.
 `release.sh`/`verify-release.sh` still need the same guard when Linux resumes.
 
+### Archive EOL determinism (task-194)
+
+Contract: every text entry in the release archive is canonical LF (LF line
+endings, final LF); binary assets are untouched. `cmake/NormalizeInstalledText.cmake`
+(registered by `CMakeLists.txt` as an install script) folds `include/**`,
+`share/krc/sysroot/**`, `share/krcm/**` and `share/doc/kr/**` to LF at install;
+`scripts/release.ps1` folds the generated `lib/cmake/**` files (and any other
+remaining CR/no-final-LF text) byte-exactly at pack; `scripts/verify-release.ps1`
+fails when an unpacked archive text entry has a CR or no final LF. A source file
+without a final newline gains one (9 installed files — the only content change);
+an `@NAME@` pattern in source text fails the install loudly because
+`file(CONFIGURE)` would substitute it.
+
+Proof at `a3b5c4d` in a clean worktree (same revision and build root; only the
+EOL state changed — the main checkout's 1088 CRLF text paths converted to CRLF):
+
+- LF state: verify PASS, two builds byte-identical, archive SHA-256
+  `d9d56ebdfe02e770734b326ccb6f482cc542f32d3ae1f28c3bc9f3b93b7a3493`, install 10 /
+  pack 9 text files folded.
+- CRLF state: verify PASS, two builds byte-identical, **same archive hash**,
+  install 58 / pack 9 folded.
+- CRLF vs LF archives: 162/162 files identical; `installed text assets are LF
+  (134 file(s) checked)` in both; canonical `bin/` untouched.
+
+The hash remains path/revision dependent (13 host binaries/stamps/libs); vs the
+b35f3e0 main-checkout archive the other differences are 56 EOL-only files and 9
+final-newline additions. `C:\kr` still carries the pre-fix b35f3e0 payload (CRLF
+installed text), so it needs a re-stage from a normalized archive for exact
+payload parity (EOL-only; functional behaviour unchanged) — left untouched here.
+`release.sh`/`verify-release.sh` remain deferred (Linux). Full record:
+`build/release-trial/task-194-report.md`, logs `verify-eol-lf.log` /
+`verify-eol-crlf.log`, archives `archive-eol-lf/` / `archive-eol-crlf/`.
+
 ## Rollback
 
 `C:\kr` is replaced wholesale. Keep the backup until the restaged tree passes

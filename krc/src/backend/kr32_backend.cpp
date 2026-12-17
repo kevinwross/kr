@@ -2262,11 +2262,26 @@ std::optional<std::string> Kr32Backend::emit(std::string& error) const {
                    global->initializer->kind == ir::ValueKind::ConstantInt) {
             const auto constant = static_cast<std::uint64_t>(
                 static_cast<const ir::ConstantInt*>(global->initializer)->value);
-            out += "        .word " + std::to_string(static_cast<std::int32_t>(constant & 0xFFFFFFFFu)) +
-                   "\n";
-            if (is_wide(global->element_type)) {
+            // An initialized narrow scalar is exactly its own bytes: emitting a
+            // word for an i8/i16 global made the linker advance four bytes and
+            // wasted/padded the object instead of honouring the declared size
+            // and the `.align` that follows.
+            const auto size = size_of(global->element_type, error);
+            if (!error.empty()) {
+                return std::nullopt;
+            }
+            std::uint32_t offset = 0;
+            for (; offset + 4 <= size; offset += 4) {
                 out += "        .word " +
-                       std::to_string(static_cast<std::int32_t>(constant >> 32)) + "\n";
+                       std::to_string(static_cast<std::int32_t>(
+                           (constant >> (offset * 8)) & 0xFFFFFFFFu)) +
+                       "\n";
+            }
+            for (; offset < size; ++offset) {
+                out += "        .byte " +
+                       std::to_string(static_cast<unsigned>(
+                           (constant >> (offset * 8)) & 0xFF)) +
+                       "\n";
             }
         } else {
             const auto size = size_of(global->element_type, error);

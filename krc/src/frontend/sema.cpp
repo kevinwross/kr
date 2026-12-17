@@ -1934,6 +1934,98 @@ bool Sema::evaluate_constant_expression(const AstNode& expression, long long& va
     return evaluate_constant(expression, value);
 }
 
+bool Sema::evaluate_float_constant(const AstNode& expression, double& value) {
+    ConstantValue constant;
+    if (!evaluate_constant_value(expression, constant) || constant.is_pointer) {
+        return false;
+    }
+    value = constant.is_floating ? constant.real
+                                 : static_cast<double>(constant.integer);
+    return true;
+}
+
+bool Sema::convert_constant_value(ConstantValue& value, TypePtr target) {
+    if (!target) {
+        return false;
+    }
+    if (target->kind == TypeKind::Bool) {
+        const bool truth = value.truthy();
+        value = ConstantValue{};
+        value.integer_type = bool_type_;
+        value.integer = truth ? 1 : 0;
+        return true;
+    }
+    if (is_integer(*target)) {
+        if (value.is_pointer) {
+            return false;
+        }
+        if (value.is_floating) {
+            if (!std::isfinite(value.real)) {
+                return false;
+            }
+            const double truncated = std::trunc(value.real);
+            if (truncated < -9223372036854775808.0 ||
+                truncated >= 9223372036854775808.0) {
+                return false;
+            }
+            value.is_floating = false;
+            value.integer = static_cast<long long>(truncated);
+        }
+        const long long normalized =
+            normalize_integer_value(value.integer, *target);
+        value = ConstantValue{};
+        value.integer_type = target;
+        value.integer = normalized;
+        return true;
+    }
+    if (target->kind == TypeKind::Float || target->kind == TypeKind::Double ||
+        target->kind == TypeKind::LongDouble) {
+        if (value.is_pointer) {
+            return false;
+        }
+        std::uint32_t width = 64;
+        if (target->kind == TypeKind::Float) {
+            width = profile_.float_bits == 0 ? 32 : profile_.float_bits;
+        } else if (target->kind == TypeKind::Double) {
+            width = profile_.double_bits == 0 ? 64 : profile_.double_bits;
+        } else {
+            width = profile_.long_double_bits == 0 ? 64 : profile_.long_double_bits;
+        }
+        ConstantValue converted;
+        converted.is_floating = true;
+        converted.float_bits = width;
+        converted.integer_type = target;
+        if (value.is_floating) {
+            converted.real = round_to_float_width(value.real, width);
+        } else if (width == 32) {
+            converted.real = static_cast<double>(static_cast<float>(value.integer));
+        } else {
+            converted.real = static_cast<double>(value.integer);
+        }
+        value = converted;
+        return true;
+    }
+    if (target->kind == TypeKind::Pointer) {
+        if (value.is_pointer) {
+            value.integer_type = target;
+            return true;
+        }
+        if (value.is_floating) {
+            return false;
+        }
+        const bool nonnull = value.integer != 0;
+        value = ConstantValue{};
+        value.is_pointer = true;
+        value.pointer_nonnull = nonnull;
+        value.integer_type = target;
+        return true;
+    }
+    if (target->is_reference && target->element) {
+        return convert_constant_value(value, target->element);
+    }
+    return false;
+}
+
 namespace {
 
 // The name a template instantiation is mangled with: the source type name, so
@@ -3762,10 +3854,22 @@ void Sema::analyze_declaration(const AstNode& declaration) {
             std::find(specifiers->labels.begin(), specifiers->labels.end(),
                       "constexpr") != specifiers->labels.end() &&
             init->children.size() > 1 && init->children[1]) {
-            long long constant = 0;
-            if (evaluate_constant(*init->children[1], constant)) {
-                symbol.constant_value = constant;
-                symbol.is_constant_value = true;
+            ConstantValue constant;
+            if (evaluate_constant_value(*init->children[1], constant) &&
+                (!type || convert_constant_value(constant, type))) {
+                if (constant.is_pointer) {
+                    symbol.is_pointer_constant = true;
+                    symbol.pointer_is_nonnull = constant.pointer_nonnull;
+                    symbol.is_constant_value = true;
+                } else if (constant.is_floating) {
+                    symbol.is_floating_constant = true;
+                    symbol.constant_real = constant.real;
+                    symbol.constant_float_bits = constant.float_bits;
+                    symbol.is_constant_value = true;
+                } else {
+                    symbol.constant_value = constant.integer;
+                    symbol.is_constant_value = true;
+                }
             }
         }
         declare_ordinary(std::move(symbol));
@@ -6697,6 +6801,34 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         {
             const auto operand_type = analyze_expression(*expression.children[1]);
             const auto target = analyze_type_name(*expression.children[0]);
+            const bool functional = !expression.labels.empty() &&
+                                    expression.labels.front() == "functional-cast";
+            if (target && target->kind == TypeKind::Array) {
+                error(expression.location,
+                      functional ? "functional cast to array type is not allowed"
+                                 : "cast to array type is not allowed");
+            } else if (target && target->kind == TypeKind::Function) {
+                error(expression.location, "invalid cast to function type");
+            } else if (functional && target && operand_type) {
+                // A functional cast uses a direct-initialisation conversion,
+                // unlike a C-style cast: an enum accepts arithmetic operands,
+                // and a pointer accepts an integer or a pointer, not a record
+                // or floating value.
+                const bool arithmetic_operand =
+                    is_integer(*operand_type) ||
+                    operand_type->kind == TypeKind::Float ||
+                    operand_type->kind == TypeKind::Double ||
+                    operand_type->kind == TypeKind::LongDouble;
+                if (target->kind == TypeKind::Enum && !arithmetic_operand) {
+                    error(expression.location, "invalid cast to enum type");
+                } else if (target->kind == TypeKind::Pointer &&
+                           (operand_type->kind == TypeKind::Record ||
+                            operand_type->kind == TypeKind::Float ||
+                            operand_type->kind == TypeKind::Double ||
+                            operand_type->kind == TypeKind::LongDouble)) {
+                    error(expression.location, "invalid cast to pointer type");
+                }
+            }
             if (!expression.labels.empty() &&
                 expression.labels.front() == "dynamic_cast") {
                 if (!rtti_enabled_) {
@@ -6811,14 +6943,14 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
     }
 }
 
-bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
+bool Sema::evaluate_constexpr_body(const AstNode& statement, ConstantValue& value) {
     switch (statement.kind) {
     case AstKind::CompoundStatement:
         for (const auto& child : statement.children) {
             if (!child) {
                 continue;
             }
-            long long result = 0;
+            ConstantValue result;
             if (evaluate_constexpr_body(*child, result)) {
                 value = result;
                 return true;
@@ -6829,7 +6961,16 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
         if (statement.children.empty() || !statement.children.front()) {
             return false;
         }
-        return evaluate_constant(*statement.children.front(), value);
+        return evaluate_constant_value(*statement.children.front(), value);
+    case AstKind::ExpressionStatement:
+        // An expression statement runs for its side effects on constexpr
+        // locals (assignment, increment) and produces no return value.
+        if (!statement.children.empty() && statement.children.front()) {
+            ConstantValue ignored;
+            static_cast<void>(
+                evaluate_constant_value(*statement.children.front(), ignored));
+        }
+        return false;
     case AstKind::IfStatement: {
         if (statement.children.empty() || !statement.children.front()) {
             return false;
@@ -6855,7 +6996,7 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
                 !condition) {
                 break;
             }
-            long long result = 0;
+            ConstantValue result;
             if (evaluate_constexpr_body(*statement.children[1], result)) {
                 value = result;
                 return true;
@@ -6869,7 +7010,7 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
             return false;
         }
         for (int iteration = 0; iteration < 128; ++iteration) {
-            long long result = 0;
+            ConstantValue result;
             if (evaluate_constexpr_body(*statement.children[0], result)) {
                 value = result;
                 return true;
@@ -6884,7 +7025,7 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
     }
     case AstKind::ForStatement: {
         if (!statement.children.empty() && statement.children[0]) {
-            long long ignored = 0;
+            ConstantValue ignored;
             static_cast<void>(
                 evaluate_constexpr_body(*statement.children[0], ignored));
         }
@@ -6897,16 +7038,16 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
                 }
             }
             if (statement.children.size() > 3 && statement.children[3]) {
-                long long result = 0;
+                ConstantValue result;
                 if (evaluate_constexpr_body(*statement.children[3], result)) {
                     value = result;
                     return true;
                 }
             }
             if (statement.children.size() > 2 && statement.children[2]) {
-                long long ignored = 0;
+                ConstantValue ignored;
                 static_cast<void>(
-                    evaluate_constant(*statement.children[2], ignored));
+                    evaluate_constant_value(*statement.children[2], ignored));
             }
         }
         return false;
@@ -6918,10 +7059,27 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
                 init->children.size() < 2 || !init->children[1]) {
                 continue;
             }
-            long long initial = 0;
-            if (evaluate_constant(*init->children[1], initial)) {
-                constant_locals_[init->text] = initial;
+            ConstantValue initial;
+            if (!evaluate_constant_value(*init->children[1], initial)) {
+                continue;
             }
+            TypePtr declared;
+            if (!statement.children.empty() && statement.children.front() &&
+                !init->children.empty() && init->children.front()) {
+                if (const auto recorded =
+                        declarator_types_.find(init->children.front().get());
+                    recorded != declarator_types_.end()) {
+                    declared = recorded->second;
+                }
+                if (!declared) {
+                    declared = declaration_type(*statement.children.front(),
+                                                init->children.front().get());
+                }
+            }
+            if (declared && !convert_constant_value(initial, declared)) {
+                continue;
+            }
+            constant_locals_[init->text] = initial;
         }
         return false;
     }
@@ -7195,7 +7353,8 @@ bool Sema::evaluate_constant_condition(const AstNode& expression, bool& truth) {
 
 bool Sema::evaluate_constant(const AstNode& expression, long long& value) {
     ConstantValue constant;
-    if (!evaluate_constant_value(expression, constant) || constant.is_floating) {
+    if (!evaluate_constant_value(expression, constant) || constant.is_floating ||
+        constant.is_pointer) {
         return false;
     }
     value = constant.integer;
@@ -7246,6 +7405,16 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             static_cast<long long>(parsed.magnitude), *literal.type);
         return true;
     }
+    case AstKind::StringLiteral: {
+        // A string literal decays to the non-null address of its first byte;
+        // that address and its truth value are constant expressions. The empty
+        // string is still an object with a non-null address.
+        value = ConstantValue{};
+        value.is_pointer = true;
+        value.pointer_nonnull = true;
+        value.integer_type = pointer_to(char_type_);
+        return true;
+    }
     case AstKind::CharLiteral: {
         const auto parsed = parse_character_literal(expression.text);
         if (!parsed) {
@@ -7289,15 +7458,26 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         }
         if (const auto local = constant_locals_.find(expression.text);
             local != constant_locals_.end()) {
-            value = ConstantValue{};
-            value.integer_type = int_type_;
-            value.integer = local->second;
+            value = local->second;
             return true;
         }
         if (auto* symbol = lookup_ordinary(expression.text);
             symbol && (symbol->kind == SymbolKind::EnumConstant ||
                        symbol->is_constant_value)) {
             value = ConstantValue{};
+            if (symbol->is_pointer_constant) {
+                value.is_pointer = true;
+                value.pointer_nonnull = symbol->pointer_is_nonnull;
+                value.integer_type = symbol->type;
+                return true;
+            }
+            if (symbol->is_floating_constant) {
+                value.is_floating = true;
+                value.real = symbol->constant_real;
+                value.float_bits = symbol->constant_float_bits;
+                value.integer_type = symbol->type;
+                return true;
+            }
             value.integer_type =
                 symbol->type && is_integer(*symbol->type) ? symbol->type : int_type_;
             value.integer =
@@ -7344,22 +7524,44 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             return false;
         }
         const auto* declarator = definition->children[1].get();
+        const AstNode* function_declarator = nullptr;
+        for (const AstNode* current = declarator; current != nullptr;
+             current = current->children.empty()
+                           ? nullptr
+                           : current->children.front().get()) {
+            if (current->kind == AstKind::FunctionDeclarator) {
+                function_declarator = current;
+            }
+            if (current->kind == AstKind::Declarator) {
+                break;
+            }
+        }
+        if (function_declarator == nullptr) {
+            function_declarator = declarator;
+        }
         std::vector<std::string> parameter_names;
-        for (std::size_t index = 1; index < declarator->children.size(); ++index) {
-            const auto* parameter = declarator->children[index].get();
+        std::vector<TypePtr> parameter_types;
+        for (std::size_t index = 1;
+             index < function_declarator->children.size(); ++index) {
+            const auto* parameter = function_declarator->children[index].get();
             if (parameter && parameter->kind == AstKind::ParameterDeclaration &&
                 parameter->children.size() > 1 && parameter->children[1]) {
                 parameter_names.push_back(declarator_name(*parameter->children[1]));
+                parameter_types.push_back(parameter_type(*parameter));
             }
         }
         const auto& arguments = expression.children[1]->children;
-        std::unordered_map<std::string, long long> values;
+        std::unordered_map<std::string, ConstantValue> values;
         for (std::size_t index = 0; index < arguments.size(); ++index) {
             if (!arguments[index] || index >= parameter_names.size()) {
                 return false;
             }
-            long long argument = 0;
-            if (!evaluate_constant(*arguments[index], argument)) {
+            ConstantValue argument;
+            if (!evaluate_constant_value(*arguments[index], argument)) {
+                return false;
+            }
+            if (index < parameter_types.size() && parameter_types[index] &&
+                !convert_constant_value(argument, parameter_types[index])) {
                 return false;
             }
             values[parameter_names[index]] = argument;
@@ -7367,8 +7569,9 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         const auto saved = std::move(constant_locals_);
         constant_locals_ = std::move(values);
         ++constant_depth_;
-        long long result = 0;
-        const bool evaluated = evaluate_constexpr_body(*definition->children[2], result);
+        ConstantValue result;
+        const bool evaluated =
+            evaluate_constexpr_body(*definition->children[2], result);
         --constant_depth_;
         constant_locals_ = saved;
         if (!evaluated) {
@@ -7377,13 +7580,14 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         TypePtr return_type = int_type_;
         if (const auto found = declarator_types_.find(definition->children[1].get());
             found != declarator_types_.end() && found->second &&
-            found->second->kind == TypeKind::Function && found->second->return_type &&
-            is_integer(*found->second->return_type)) {
+            found->second->kind == TypeKind::Function &&
+            found->second->return_type) {
             return_type = found->second->return_type;
         }
-        value = ConstantValue{};
-        value.integer_type = return_type;
-        value.integer = normalize_integer_value(result, *return_type);
+        if (!convert_constant_value(result, return_type)) {
+            return false;
+        }
+        value = result;
         return true;
     }
     case AstKind::UnaryExpression: {
@@ -7396,10 +7600,26 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             if (local == constant_locals_.end()) {
                 return false;
             }
-            local->second += expression.text == "++" ? 1 : -1;
+            if (local->second.is_floating) {
+                local->second.real += expression.text == "++" ? 1.0 : -1.0;
+                value = local->second;
+                return true;
+            }
+            if (local->second.is_pointer) {
+                return false;
+            }
+            local->second.integer += expression.text == "++" ? 1 : -1;
+            value = local->second;
+            return true;
+        }
+        if (expression.text == "&") {
+            // Taking the address of a string literal, object, member, element
+            // or function is an address constant. It is non-null for every
+            // valid operand; the operand itself need not be a constant value.
             value = ConstantValue{};
-            value.integer_type = int_type_;
-            value.integer = local->second;
+            value.is_pointer = true;
+            value.pointer_nonnull = true;
+            value.integer_type = pointer_to(void_type_);
             return true;
         }
         ConstantValue operand;
@@ -7491,21 +7711,24 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             expression.text != "=") {
             return false;
         }
-        long long result = 0;
-        if (!evaluate_constant(*expression.children[1], result)) {
+        ConstantValue assigned;
+        if (!evaluate_constant_value(*expression.children[1], assigned)) {
             return false;
         }
         TypePtr assigned_type = int_type_;
-        if (auto* symbol = lookup_ordinary(expression.children[0]->text);
-            symbol && symbol->type && is_integer(*symbol->type)) {
+        if (const auto local =
+                constant_locals_.find(expression.children[0]->text);
+            local != constant_locals_.end() && local->second.integer_type) {
+            assigned_type = local->second.integer_type;
+        } else if (auto* symbol = lookup_ordinary(expression.children[0]->text);
+                   symbol && symbol->type) {
             assigned_type = symbol->type;
         }
-        const long long assigned =
-            normalize_integer_value(result, *assigned_type);
+        if (assigned_type && !convert_constant_value(assigned, assigned_type)) {
+            return false;
+        }
         constant_locals_[expression.children[0]->text] = assigned;
-        value = ConstantValue{};
-        value.integer_type = assigned_type;
-        value.integer = assigned;
+        value = assigned;
         return true;
     }
     case AstKind::BinaryExpression: {
@@ -7526,6 +7749,46 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         const bool right_integer =
             !right.is_floating && right.integer_type && is_integer(*right.integer_type);
         const bool typed_integers = left_integer && right_integer;
+        if (left.is_pointer || right.is_pointer) {
+            if (operation == "&&" || operation == "||") {
+                value = ConstantValue{};
+                value.integer_type = int_type_;
+                value.integer = operation == "&&"
+                                    ? (left.truthy() && right.truthy())
+                                    : (left.truthy() || right.truthy());
+                return true;
+            }
+            if (operation != "==" && operation != "!=") {
+                return false;
+            }
+            bool equal = false;
+            if (left.is_pointer && right.is_pointer) {
+                if (left.pointer_nonnull != right.pointer_nonnull) {
+                    equal = false;
+                } else if (!left.pointer_nonnull) {
+                    equal = true;
+                } else {
+                    // Two distinct non-null object addresses: their ordering or
+                    // equality is unspecified, so this is not a constant.
+                    return false;
+                }
+            } else {
+                // A pointer may only be compared with a null pointer constant;
+                // `nullptr` arrives as integer zero, and a non-zero integer is
+                // not a null pointer constant.
+                const ConstantValue& integer = left.is_pointer ? right : left;
+                const ConstantValue& pointer = left.is_pointer ? left : right;
+                if (integer.is_pointer || integer.is_floating ||
+                    integer.integer != 0) {
+                    return false;
+                }
+                equal = !pointer.pointer_nonnull;
+            }
+            value = ConstantValue{};
+            value.integer_type = int_type_;
+            value.integer = (operation == "==") == equal ? 1 : 0;
+            return true;
+        }
         if (operation == "+" || operation == "-" || operation == "*" ||
             operation == "/") {
             if (floating) {
@@ -7914,6 +8177,9 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             return true;
         }
         if (is_integer(*cast_type)) {
+            if (operand.is_pointer) {
+                return false;
+            }
             if (operand.is_floating) {
                 // C 6.3.1.4: a non-finite value or one whose integral part
                 // cannot be represented has undefined behaviour, so it is not a
@@ -7938,6 +8204,9 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
         if (cast_type->kind == TypeKind::Float ||
             cast_type->kind == TypeKind::Double ||
             cast_type->kind == TypeKind::LongDouble) {
+            if (operand.is_pointer) {
+                return false;
+            }
             std::uint32_t width = 64;
             if (cast_type->kind == TypeKind::Float) {
                 width = profile_.float_bits == 0 ? 32 : profile_.float_bits;
@@ -7959,9 +8228,24 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
             }
             return true;
         }
-        // A pointer or non-arithmetic target keeps the operand's integer value
-        // for the null-pointer tests and the historical non-arithmetic casts.
+        // A pointer target keeps an address operand as a pointer constant; an
+        // integer operand becomes a null or non-null pointer for the bool and
+        // null-pointer tests. Non-arithmetic non-pointer targets keep the
+        // operand's integer value for the historical casts.
         if (operand.is_floating) {
+            return false;
+        }
+        if (cast_type->kind == TypeKind::Pointer) {
+            value = operand;
+            if (!value.is_pointer) {
+                value.is_pointer = true;
+                value.pointer_nonnull = value.integer != 0;
+                value.integer = 0;
+            }
+            value.integer_type = cast_type;
+            return true;
+        }
+        if (operand.is_pointer) {
             return false;
         }
         value = operand;

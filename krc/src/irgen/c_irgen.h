@@ -162,11 +162,16 @@ private:
     // one-byte storage type, so a constant bool aggregate is an ordinary byte
     // image (ADR 0082).
     [[nodiscard]] bool type_holds_bool(ir::TypePtr type) const;
-    // Evaluates a compile-time floating-point expression: a floating literal
-    // (with its `f`/`l` suffix), an integer or character constant converted to
-    // the floating type, a unary `+`/`-`, or a cast of one of those. Null when
-    // the expression is not a floating constant, which leaves the initializer on
-    // the run-time path.
+    // True when `type` or a nested member is a record with a bit-field. Such a
+    // record's IR type is a byte coverage array of Sema's packed size, so a
+    // constant initializer is data rather than a run-time store (which only the
+    // translation unit defining `main` would execute).
+    [[nodiscard]] bool type_contains_bitfield(ir::TypePtr type) const;
+    // Evaluates a compile-time floating-point expression through Sema's typed
+    // constant evaluator: literals, integer constants converted to floating,
+    // arithmetic, comparisons, conditionals, casts and target-width rounding.
+    // Null when the expression is not a floating constant, which leaves the
+    // initializer on the run-time path.
     [[nodiscard]] std::optional<double> evaluate_float_constant(
         const frontend::AstNode& expression);
     // Folds a scalar constant initialiser into an integer-typed object with C's

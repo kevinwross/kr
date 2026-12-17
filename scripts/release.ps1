@@ -9,7 +9,12 @@
     kr-<version>-<platform>/ with bin/, include/, lib/ and share/ (the staged
     sysroot, runtime and the contracts). The zip is deterministic: entries are
     sorted and every timestamp is fixed, so two builds of the same source produce
-    the same bytes. Archives are build output and are never committed (Q13).
+    the same bytes. The install folds the installed source text (headers, sysroot
+    sources, presenter text and docs) to LF, and the pack folds the generated
+    CMake package files and any remaining text to canonical LF (LF line endings,
+    final LF), so every text entry in the archive is canonical and the archive
+    bytes do not depend on whether the checkout carries CRLF or LF text.
+    Archives are build output and are never committed (Q13).
 
     The archive is not a substitute for the packages: krcm and krc keep their
     standalone CMake packages, and this tree's consumer rows prove they install
@@ -81,6 +86,40 @@ if (-not $BuildDir) {
     if ($LASTEXITCODE -ne 0) { throw "release: build failed for $BuildDir" }
 }
 
+# Folds the staged payload's text to canonical LF (LF line endings and a final
+# LF). The install normalizes the installed source text (include/**,
+# share/krc/sysroot/**, share/krcm/**, share/doc/kr/**); CMake-generated package
+# files under lib/cmake keep CMake's CRLF on Windows and are folded here,
+# together with any other text that arrived with CR bytes or no final newline.
+# The bytes are read and written verbatim, so @NAME@ patterns (for example
+# @PACKAGE_INIT@ in the generated package-config header comment) are preserved.
+# Binary assets are skipped by extension. This is what makes the archive bytes
+# independent of the checkout's EOL state.
+function Normalize-StagedText {
+    param([string]$Root)
+    $binaryExtensions = @(
+        '.a', '.bin', '.dll', '.exe', '.gif', '.ico', '.jpg', '.kro', '.lib',
+        '.o', '.obj', '.otf', '.pdb', '.png', '.ppm', '.so', '.ttc', '.ttf',
+        '.wav', '.woff', '.woff2', '.zip')
+    $latin1 = [System.Text.Encoding]::Latin1
+    $folded = 0
+    $checked = 0
+    foreach ($file in (Get-ChildItem -LiteralPath $Root -Recurse -File -Force)) {
+        if ($binaryExtensions -contains $file.Extension.ToLowerInvariant()) { continue }
+        $checked++
+        $bytes = [System.IO.File]::ReadAllBytes($file.FullName)
+        $hasCr = [Array]::IndexOf($bytes, [byte]13) -ge 0
+        $needsFinalLf = ($bytes.Length -gt 0 -and $bytes[$bytes.Length - 1] -ne 10)
+        if (-not $hasCr -and -not $needsFinalLf) { continue }
+        $text = $latin1.GetString($bytes)
+        $text = $text.Replace("`r`n", "`n").Replace("`r", "`n")
+        if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) { $text += "`n" }
+        [System.IO.File]::WriteAllBytes($file.FullName, $latin1.GetBytes($text))
+        $folded++
+    }
+    return [pscustomobject]@{ Folded = $folded; Checked = $checked }
+}
+
 $stageRoot = "build/release-stage"
 $prefix = Join-Path $stageRoot "prefix-$Platform"
 if (Test-Path $prefix) { Remove-Item -Recurse -Force $prefix }
@@ -92,6 +131,10 @@ $stage = Join-Path $stageRoot $archiveDir
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item -Recurse (Join-Path $prefix '*') $stage
+$normalized = Normalize-StagedText -Root $stage
+if ($normalized.Folded -gt 0) {
+    Write-Host "release: folded $($normalized.Folded) text file(s) to LF ($($normalized.Checked) text files checked)"
+}
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $zipPath = Join-Path $OutDir "$archiveDir.zip"

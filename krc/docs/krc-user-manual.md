@@ -686,17 +686,38 @@ Known limits:
   before the label — or into a `catch` handler is rejected with a diagnostic
   naming the label, because the transfer would skip the object's construction or
   the catch's start.
-- A scalar functional cast — `bool(x)`, `int(x)`, `double(x)`, a scalar typedef
-  name, and their value-initialising `T()` form — is accepted and applies the
-  normal conversion rules, including the `_Bool`/`bool` truth-test conversion.
-  Multi-word type spellings such as `unsigned long(x)` are not functional-cast
-  syntax; write `static_cast<unsigned long>(x)` or `(unsigned long)x`.
-  Zero-argument functional casts for class and dependent types remain rejected:
-  `T()` for a class or a template parameter, and `T value{}` / `T value = {}`
-  when instantiated for a scalar. In a class template, `new (slot) T()` is
-  accepted but does not value-initialise a scalar `T` (it emits no store).
-  `<vector>`'s value-initialising members (`resize(n)`, `emplace_back()`) zero
-  the slot before default-constructing the element for this reason.
+- Functional casts accept scalar types and scalar/pointer/reference/enum/`void`
+  typedef names (including `using` aliases), pointer-to-array and
+  pointer-to-function typedefs, and value-initialising `T()` for pointer/enum
+  typedefs; `void(x)` evaluates the operand and yields void. Array and function
+  typedef casts parse and are diagnosed (`functional cast to array type is not
+  allowed`, `invalid cast to function type`); pointer casts reject floating and
+  record operands and enum casts require arithmetic operands. Typedef names
+  shadowed by parameters, locals, `for`-init variables, lambdas and constructor
+  member-initialiser parameters are treated as values, and `int T` / `T T`
+  declarators keep the parameter named. Multi-word/cv spellings such as
+  `unsigned long(x)` are not functional-cast syntax; write
+  `static_cast<unsigned long>(x)` or `(unsigned long)x` (a parenthesised comma
+  `int((a,b))` works). Zero-argument functional casts for class and dependent
+  types remain rejected: `T()` for a class or a template parameter, and
+  `T value{}` / `T value = {}` when instantiated for a scalar. In a class
+  template, `new (slot) T()` is accepted but does not value-initialise a scalar
+  `T` (it emits no store). `<vector>`'s value-initialising members (`resize(n)`,
+  `emplace_back()`) zero the slot before default-constructing the element for
+  this reason.
+- `constexpr` functions and variables now carry floating values as well as
+  integers and pointers: floating parameters/returns, local/global
+  `constexpr double`/`float`, conditionals, loops, recursion, assignment and
+  floating `++`/`--` evaluate at compile time (with target-width rounding).
+  Pointer/address constants work in constant expressions: string literals
+  (including `""`) and `&` of globals/functions are non-null pointers, pointer
+  casts preserve nullness, and `static_assert(bool("abc"))`,
+  `static_assert("abc")`, address-of-function and null comparisons fold.
+  Runtime `&function`, `Fn(&f)`, `(&f)()` and function-pointer globals are
+  supported. Limitations: distinct non-null pointer comparisons are not folded,
+  `constexpr` class construction/methods and overloaded constexpr functions are
+  absent, and member-function pointers (`&Class::method`) remain unsupported.
+  `1e400` is accepted as floating infinity at compile time (no hang).
 - A bare `return;` in a void function does not run the destructors of the
   function's local objects or by-value parameters; `return expression;` and a
   trailing exit do. Keep an owning function to one exit until that is fixed.

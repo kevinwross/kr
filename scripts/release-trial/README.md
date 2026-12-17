@@ -18,6 +18,8 @@ the target directories) and lists what is not staged.
 | `kdbg-audit.ps1` | Dumps `--dump-symbols` for every image under `examples/build/` and `kros/` and fails on absolute paths, paths outside `-Root`, or missing files; one image without a `.kdbg` section (`bios.kr32`) is reported as `noKdbg`. |
 | `sdk-probe.ps1` + `sdk-probe/` | Configures, builds and runs a minimal CMake consumer against `-Prefix` (`<tree>\sdk` for the release layout or a flat prefix): checks the exported `krc`/`krcm` targets, that `KRC_SYSROOT`, `KRC_KR32_RUNTIME_DIR` and `KRC_PRESENTER_FONTS_DIR` exist, and links `krcm::display`. Work output: `build/release-trial/sdk-probe-<tag>`. |
 | `dap-probe.ps1` | Drives `debugger/tests/check_dap.cmake` against `<root>\bin\kr32.exe dbg --dap` with the matrix's `examples/build/kr32/members.kr32`: breakpoint at `examples/members.cpp`, `main` frame, `list` local, source served. Work output: `build/release-trial/dap-probe-<tag>`. |
+| `make-worktree-crlf.ps1` | Converts a worktree's tracked text to the main checkout's CRLF EOL state (path list from the reference repo's `git ls-files --eol`), so the release archive can be tested for EOL independence at one revision and one build root. |
+| `compare-archives.ps1` | Extracts two release archives and compares their relative file sets and SHA-256 values; writes a Markdown difference list. |
 | `promotion-list.md` | Source→destination promotion list, pending set, target directories, what is not staged. |
 | `RESTAGE.md` | Restage runbook: preconditions, final-tip archive/verify, backup, stager, matrix, KDBG audit, SDK probe, DAP probe, rollback. |
 
@@ -47,13 +49,20 @@ tracked under `scripts/` and are not part of this directory. On Windows,
 `release.ps1 -BuildDir` configures `KR_BIN_COLLECT=OFF` and `verify-release.ps1`
 snapshots canonical `bin/` before, during and after the run and fails if it
 changes, so archive verification never edits the collections (task-192). The
-trial payload can be the unpacked archive from `verify-release.ps1 -Keep`; see
-`RESTAGE.md`.
+archive's text entries are canonical LF (LF line endings and a final LF): the
+install folds installed source text (`include/**`, `share/krc/sysroot/**`,
+`share/krcm/**`, `share/doc/kr/**`), `release.ps1` folds generated `lib/cmake/**`
+and any remaining text at pack, and `verify-release.ps1` fails on a CR byte or a
+missing final LF. The archive is therefore identical whether the checkout
+carries CRLF or LF text (task-194). The trial payload can be the unpacked
+archive from `verify-release.ps1 -Keep`; see `RESTAGE.md`.
 
 ## Evidence
 
 `build/release-trial/trial-report.md` is the trial report; the directory also
 holds the rehearsal trees (`candidate/`, `promo-test/`, `tooling-check/`), the
 clean-tip archive (`archive-clean/`), the final-restage logs
-(`verify-release-final.log`, `stage-trial.log`, `*-trial.*`), and the logs named
-per rehearsal. `RESTAGE.md` records the final restage at `b35f3e0`.
+(`verify-release-final.log`, `stage-trial.log`, `*-trial.*`), the EOL proof
+(`verify-eol-lf.log`, `verify-eol-crlf.log`, `archive-eol-lf/`,
+`archive-eol-crlf/`), and the logs named per rehearsal. `RESTAGE.md` records
+the final restage at `b35f3e0` and the verifier/EOL hardening runs.

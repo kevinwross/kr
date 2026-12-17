@@ -155,6 +155,12 @@ the host filesystem behind the family SYS surface and behave like kr32.
 | G-240 | KR32/KR232 `printf("%f")` does not display negative zero (even bit-constructed `-0.0` prints `0.000000`), while the sign bits and KR216 display are correct. | task-190 residual; `negative_zero_semantics.c` checks sign bits. | open | Runtime printf display fix; runtime workstream. |
 | G-241 | KR216 printf still leaves `%e`, `%E`, `%g`, `%G`, `%a`, `%A`, `%F`, `%n` and length modifiers other than `l`/`ll` unsupported; no `snprintf`/`sprintf`. | task-185/task-190 residual; `kr216_runtime_strings_printf.c`. | open | Add remaining conversions or document the intentional subset; runtime workstream. |
 | G-242 | A monolithic KR216 fixture with ~50 checks in one function miscompiled INT_MIN boundary checks, while the same expressions split into helper functions pass — likely KR216 large-function codegen pressure. | task-191 residual (`unsigned_shift_folding.c` was split to avoid it). | open | Reproduce a minimal monolithic case and investigate KR216 register/frame pressure; compiler workstream. |
+| G-243 | Non-float, non-bitfield integer aggregate globals in a non-main TU still use `__krc_init_globals` and read zero there (e.g. `struct P {int x; int y;} gp = {11,22};` in a data TU). | task-193 residual; nonfoldable-float and bit-field paths are fixed, this broader constant-image case is not. | open | Extend the constant-image eligibility rule (needs frontend-aware pointer checks); compiler workstream. |
+| G-244 | Legacy bit-field record shapes (base class, virtual dispatch, user ctor/dtor, pointer/atomic members, explicit member alignment or default member initializers) keep the old sequential IR field layout; their IR size/ABI/array stride can still differ from Sema's packed layout. | task-193 residual; plain bit-field records, arrays, unions and C++ methods use the byte-coverage layout. | open | Extend the byte-coverage mapping safely (keep pointers visible to GC/relocations and constructors meaningfully ordered). |
+| G-245 | C++ member-function pointers (`&Class::method`) remain unsupported. | task-193 residual; runtime address-of-function (`&f`, `Fn(&f)`, `(&f)()`) is fixed and covered. | open | Add member-pointer representation/calls; compiler workstream. |
+| G-246 | Frontend constant-expression residuals: distinct non-null pointer comparisons (`&x == &x`, `"abc" == "abc"`) are rejected as nonconstant; scalar functional casts keep the historical permissive conversion rules; `void(x);` at statement start remains a declaration; typedef shadowing is not tracked for default arguments or catch parameters; constexpr class construction/methods and overloaded constexpr functions are unsupported. | task-188 residual list. | open | Extend constant evaluation and functional-cast semantics; compiler workstream. |
+| G-247 | Release archive bytes depended on checkout EOL state: 55 installed headers/sysroot sources were CRLF in the main checkout and LF in a fresh worktree; generated CMake files were CRLF; 9 files lacked a final LF. | task-192/task-194; install now folds source text to LF, pack folds generated CMake files, verifier asserts all non-binary entries LF; LF and CRLF worktrees produced identical 162-file archives (`d9d56ebd...`). | **fixed 2026-12-17** | Archive hash still depends on revision/build root by design; Linux `.sh` mirror fold/assert deferred with Linux x64. |
+
 
 
 
@@ -220,8 +226,8 @@ Still open or explicitly not closed:
   blocks the Batch 1 Windows gate.
 
 Evidence of closure: Phase 1 (Batch 3 + release/hygiene) passed the clean
-Windows gate at `69f697b` (1552/1552 Debug and Release; canonical Windows
-refreshed). The last completed ARM64 run is 426cce7 (BitWhiz: debug/clang/release
+Windows gate at `69f697b` (1552/1552) and Phase 4 full Windows Debug is
+1584/1584 before its gate; canonical Windows refreshed. The last completed ARM64 run is 426cce7 (BitWhiz: debug/clang/release
 1498/1498 PASS; sanitize tests 1496/1496 PASS, stale sanitize `kr232_` assertion
 corrected; ARM64 suspended, not host-gated at 69f697b). Prior ARM64 evidence is 1472
 default / 1470 sanitize rows at `93ecebf`, with Bitscratch's Clang 14 sanitize

@@ -1666,3 +1666,205 @@ int main(void) { return 0; }
     CHECK(analyze("_Static_assert((1ull << 64) == 0, \"64-bit count\"); int main(void) { return 0; }\n",
                   krc::target::TargetId::Kr216).had_errors);
 }
+
+TEST_CASE("Sema folds constexpr functions with floating parameters and returns") {
+    const auto source = R"SRC(
+constexpr double half(double x) { return x / 2.0; }
+constexpr float addf(float a, float b) { return a + b; }
+constexpr double absd(double x) { return x < 0.0 ? -x : x; }
+constexpr int scale(int n, double factor) { return (int)(n * factor); }
+constexpr double pick(bool flag, double when_true, double when_false) {
+    return flag ? when_true : when_false;
+}
+constexpr double d = 2.5;
+constexpr float f = 1.25f;
+constexpr double local(double x) {
+    double y = x * 2.0;
+    constexpr double k = 0.25;
+    return y + k;
+}
+constexpr double loop(int n) {
+    double total = 0.0;
+    for (int i = 0; i < n; ++i) {
+        total = total + 1.25;
+    }
+    return total;
+}
+constexpr double sum(int n) {
+    return n <= 0 ? 0.0 : (double)n + sum(n - 1);
+}
+constexpr double answer() { return 42.0; }
+static_assert(half(4.0) == 2.0, "double parameters and return");
+static_assert(addf(1.5f, 2.25f) == 3.75f, "float parameters and return");
+static_assert(absd(-2.5) == 2.5, "floating conditional");
+static_assert(scale(3, 2.5) == 7, "int and double parameters");
+static_assert(scale(4, 1.5) == 6, "floating to int cast");
+static_assert(pick(true, 1.25, 2.5) == 1.25, "conditional true branch");
+static_assert(pick(false, 1.25, 2.5) == 2.5, "conditional false branch");
+static_assert(d * 2.0 == 5.0, "constexpr double variable");
+static_assert(f * 2.0f == 2.5f, "constexpr float variable");
+static_assert(local(2.0) == 4.25, "constexpr local double");
+static_assert(loop(4) == 5.0, "floating assignment in a constexpr loop");
+static_assert(sum(4) == 10.0, "recursive floating constexpr call");
+static_assert(answer() == 42.0, "zero-argument floating constexpr call");
+int main() { return 0; }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(source, target).had_errors);
+    }
+
+    CHECK(analyze_cpp("constexpr double half(double x) { return x / 2.0; }\n"
+                      "static_assert(half(2.0) == 2.0, \"wrong value\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr double d = 2.5;\n"
+                      "static_assert(d == 2.0, \"wrong constexpr variable\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr double d = 0.0;\n"
+                      "static_assert(1.0 / d > 0.0, \"division by zero\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("constexpr double half(double x);\n"
+                      "static_assert(half(2.0) == 1.0, \"no definition\");\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema resolves pointer, enum and cv typedef functional casts and shadows") {
+    const auto valid = R"SRC(
+typedef int* P;
+typedef enum E { A = 1, B = 2 } E;
+typedef const int CI;
+typedef int (*Fn)(int);
+typedef int (*PA)[3];
+typedef int Arr[3];
+typedef Arr* PArr;
+typedef int F(int);
+typedef F* PF;
+using UP = int*;
+typedef int T;
+int global_array[3];
+static_assert(P(0) == 0, "null pointer cast");
+static_assert(P() == 0, "value-initialised pointer");
+static_assert(UP(0) == 0, "using-alias pointer cast");
+static_assert(PA(&global_array) != 0, "pointer-to-array cast");
+static_assert(PArr(&global_array) != 0, "pointer-to-array typedef alias");
+static_assert((int)E(2) == 2, "enum cast");
+static_assert((int)E() == 0, "value-initialised enum");
+static_assert(CI(3) == 3, "cv-qualified scalar typedef");
+int add(int x) { return x; }
+PF function_pointer_alias = PF(add);
+struct Holder {
+    int value;
+    Holder(Fn Fn) : value(Fn(1)) {}
+};
+int use_member_shadow() {
+    Holder holder(add);
+    return holder.value;
+}
+int call_parameter(int (*T)(int)) { return T(1); }
+int call_local() {
+    int (*T)(int) = add;
+    return T(1);
+}
+int use_parameter_name(int T) { return T + 1; }
+int use_local_name() {
+    int T = 2;
+    return T + 1;
+}
+int restore_after_block() {
+    { int T = 9; }
+    return T(3);
+}
+int restore_after_for() {
+    for (int T = 0; T < 1; ++T) { }
+    return T(4);
+}
+int comma_cast(int a, int b) { return int((a, b)); }
+int main() {
+    int x = 1;
+    int y = (void(x), 2);
+    int z = (void(), 3);
+    Fn call = Fn(&add);
+    return y + z + call(1) + comma_cast(1, 2);
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(valid).had_errors);
+
+    // Array and function typedefs cannot head a functional cast; the cast
+    // parses so analysis reports the reason instead of the IR verifier.
+    CHECK(analyze_cpp("typedef int A[3]; int main() { A a = A(); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("typedef int A[3]; int main() { int x[3]; A a = A(x); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("typedef int F(int); int g(int); int main() { F* f = F(g); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("typedef int A[3]; typedef A B; int main() { B b = B(); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("using UA = int[3]; int main() { UA a = UA(); return 0; }\n")
+              .had_errors);
+    // A functional enum cast takes an arithmetic operand; a pointer functional
+    // cast rejects a floating operand and a record.
+    CHECK(analyze_cpp("typedef enum E { A = 1 } E; int main() { E e = E(\"x\"); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("typedef int* P; int main() { P p = P(2.5); return 0; }\n")
+              .had_errors);
+    CHECK(analyze_cpp("struct S { int x; }; typedef int* P; int main() { S s = {1}; P p = P(s); return 0; }\n")
+              .had_errors);
+    // A comma list is not a non-class functional cast; `(a, b)` is.
+    CHECK(analyze_cpp("typedef int* P; int main() { P p = P(0, 0); return 0; }\n")
+              .had_errors);
+    // Multi-word and cv-qualified spellings do not head a functional cast.
+    CHECK(analyze_cpp("int f(int x) { return long long(x); }\n").had_errors);
+    CHECK(analyze_cpp("int f(int x) { return long double(x); }\n").had_errors);
+    CHECK(analyze_cpp("int f(int x) { return volatile int(x); }\n").had_errors);
+    CHECK(analyze_cpp("int f(int a, int b) { return int(a, b); }\n").had_errors);
+    // A variable named like the typedef is not a type: `T(0)` calls through it
+    // and is rejected when it is not callable.
+    CHECK(analyze_cpp("typedef int T; int f() { int T = 1; return T(0); }\n")
+              .had_errors);
+    CHECK(analyze_cpp("typedef int T; int f(int T) { return T(0); }\n")
+              .had_errors);
+}
+
+TEST_CASE("Sema folds address constants in C++ constant expressions") {
+    const auto valid = R"SRC(
+static int global_value = 1;
+static int global_array[2] = {2, 3};
+int global_function() { return 4; }
+static_assert(bool("abc"), "string literal truth");
+static_assert("abc", "string literal condition");
+static_assert(bool(""), "empty string address is non-null");
+static_assert("" != nullptr, "empty string is not null");
+static_assert("abc" != 0, "string compared with zero");
+static_assert(bool(&global_value), "global address");
+static_assert(&global_value != nullptr, "global address not null");
+static_assert(bool(&global_array), "array address");
+static_assert(&"abc"[0], "string element address");
+static_assert(bool(&global_array[0]), "array element address");
+static_assert(bool(&global_function), "function address");
+static_assert(!bool((int*)0), "null pointer is false");
+static_assert((int*)0 == nullptr, "null equals nullptr");
+static_assert((bool)"abc", "C-style cast of a string to bool");
+constexpr bool address_truth = bool("abc");
+static_assert(address_truth, "constexpr bool from address");
+constexpr int* null_pointer = (int*)0;
+static_assert(!bool(null_pointer), "constexpr null pointer");
+int main() { return 0; }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze_cpp(valid, target).had_errors);
+    }
+
+    CHECK(analyze_cpp("static_assert(!bool(\"abc\"), \"string is non-null\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static_assert(\"abc\" == 0, \"string is non-null\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static_assert((int*)\"abc\" == nullptr, \"non-null\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static_assert(bool((int*)0), \"null is false\");\n")
+              .had_errors);
+    CHECK(analyze_cpp("static_assert(\"abc\" == \"def\", \"distinct addresses\");\n")
+              .had_errors);
+}

@@ -6298,10 +6298,12 @@ int use_wide() { std::atomic<Wide> s(wide_a); Wide e = wide_a; return s.compare_
     CHECK(text.find("@.atomic.mask.1 = constant [12 x i8] "
                     "c\"\\ff\\00\\00\\00\\ff\\00\\00\\00\\ff\\ff\\ff\\ff\"") !=
           std::string::npos);
-    // Flags: five value bits (a:3, b:2) in the first byte; the remaining three
-    // bits of that byte and the rest of the image are padding.
-    CHECK(text.find("@.atomic.mask.2 = constant [8 x i8] "
-                    "c\"\\1f\\00\\00\\00\\00\\00\\00\\00\"") != std::string::npos);
+    // Flags: five value bits (a:3, b:2) in the first byte of one 32-bit
+    // allocation unit; the remaining three bits of that byte and the other
+    // three bytes of the unit are padding. The record's IR layout is Sema's
+    // packed layout (four bytes), not two four-byte fields (eight bytes).
+    CHECK(text.find("@.atomic.mask.2 = constant [4 x i8] "
+                    "c\"\\1f\\00\\00\\00\"") != std::string::npos);
     // Wide: twelve value bytes, four trailing alignment-padding bytes.
     CHECK(text.find("@.atomic.mask.3 = constant [16 x i8] "
                     "c\"\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\ff\\00\\00\\00\\00\"") !=
@@ -6314,6 +6316,8 @@ int use_wide() { std::atomic<Wide> s(wide_a); Wide e = wide_a; return s.compare_
     CHECK(text.find("bitcast ptr<[8 x i8]> @.atomic.mask.0 to ptr<i8>") !=
           std::string::npos);
     CHECK(text.find("bitcast ptr<[12 x i8]> @.atomic.mask.1 to ptr<i8>") !=
+          std::string::npos);
+    CHECK(text.find("bitcast ptr<[4 x i8]> @.atomic.mask.2 to ptr<i8>") !=
           std::string::npos);
     CHECK(text.find("bitcast ptr<[16 x i8]> @.atomic.mask.3 to ptr<i8>") !=
           std::string::npos);

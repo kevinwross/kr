@@ -101,6 +101,13 @@ public:
     [[nodiscard]] std::uint64_t align_of_type(TypePtr type) const;
     [[nodiscard]] bool evaluate_constant_expression(const AstNode& expression,
                                                     long long& value);
+    // Evaluates an arithmetic constant expression to its target-rounded double
+    // value. Used by IRGen to emit non-foldable floating initializers without
+    // duplicating Sema's floating arithmetic, comparisons, casts and constexpr
+    // calls. Integer constants convert to double; pointer constants and
+    // non-constant expressions return false.
+    [[nodiscard]] bool evaluate_float_constant(const AstNode& expression,
+                                               double& value);
     // Evaluates an expression whose value the language contextually converts to
     // bool: `static_assert` in C++ and `if constexpr`. Integer and floating
     // constants are both accepted and tested for nonzero (NaN is true); false
@@ -198,6 +205,11 @@ private:
         bool defined = false;
         long long constant_value = 0;
         bool is_constant_value = false;
+        bool is_floating_constant = false;
+        double constant_real = 0.0;
+        std::uint32_t constant_float_bits = 64;
+        bool is_pointer_constant = false;
+        bool pointer_is_nonnull = false;
     };
 
     struct Scope {
@@ -415,20 +427,27 @@ private:
     // type (a pointer-valued cast or a constexpr body local) falls back to int.
     struct ConstantValue {
         bool is_floating = false;
+        bool is_pointer = false;
+        bool pointer_nonnull = false;
         long long integer = 0;
         double real = 0.0;
         std::uint32_t float_bits = 64;
         TypePtr integer_type;
         [[nodiscard]] bool truthy() const {
+            if (is_pointer) {
+                return pointer_nonnull;
+            }
             return is_floating ? real != 0.0 : integer != 0;
         }
     };
     [[nodiscard]] bool evaluate_constant_value(const AstNode& expression,
                                                ConstantValue& value);
     [[nodiscard]] bool evaluate_constant(const AstNode& expression, long long& value);
-    [[nodiscard]] bool evaluate_constexpr_body(const AstNode& statement, long long& value);
+    [[nodiscard]] bool convert_constant_value(ConstantValue& value, TypePtr target);
+    [[nodiscard]] bool evaluate_constexpr_body(const AstNode& statement,
+                                               ConstantValue& value);
     std::unordered_map<std::string, const AstNode*> constexpr_functions_;
-    std::unordered_map<std::string, long long> constant_locals_;
+    std::unordered_map<std::string, ConstantValue> constant_locals_;
     std::size_t constant_depth_ = 0;
     bool auto_return_active_ = false;
     TypePtr auto_return_type_;

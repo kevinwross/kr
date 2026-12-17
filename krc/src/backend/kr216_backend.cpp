@@ -3352,11 +3352,21 @@ std::optional<std::string> Kr216Backend::emit(std::string& error) const {
             continue;
         }
         if (constant != nullptr) {
-            for (std::uint32_t offset = 0; offset < size; offset += 2) {
+            // Emit exactly the declared object's bytes. Rounding an i8 global up
+            // to one 16-bit word made the next global start two bytes later than
+            // its size and alignment allowed.
+            const auto value = static_cast<std::uint64_t>(constant->value);
+            std::uint32_t offset = 0;
+            for (; offset + 2 <= size; offset += 2) {
                 out += "    .word " +
                        std::to_string(static_cast<std::uint16_t>(
-                           (static_cast<std::uint64_t>(constant->value) >> (offset * 8)) &
-                           0xFFFF)) +
+                           (value >> (offset * 8)) & 0xFFFF)) +
+                       "\n";
+            }
+            if (offset < size) {
+                out += "    .byte " +
+                       std::to_string(static_cast<unsigned>(
+                           (value >> (offset * 8)) & 0xFF)) +
                        "\n";
             }
             continue;
