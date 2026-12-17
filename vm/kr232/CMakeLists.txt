@@ -474,6 +474,16 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DEXPECT_EXIT=0
                     "-DSTDOUT_CONTAINS=memory ok"
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
+        # A user image run without its kernel: SYSCALL reaches vector 9, whose
+        # table word is zero, so the machine stops with the zero handler as PC.
+        # The report must name the missing kernel handler, not just "trap 9".
+        add_test(NAME kr232_syscall_no_handler
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    "-DARGS=vm|${KR232_FIXTURE_DIR}/user-exit42.kr232|--display|null|--max-steps|100000"
+                    -DEXPECT_EXIT=126
+                    "-DSTDERR_CONTAINS=trap 9 (system call) with no kernel handler"
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Cli.cmake)
         # G-019: the one builder is also the one drift check. Every fixture, the
         # kernel included, is rebuilt from source through krc image and compared.
         add_test(NAME kr232_fixture_drift

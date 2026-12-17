@@ -6,7 +6,26 @@
 include("${CMAKE_CURRENT_LIST_DIR}/krcm-targets.cmake")
 
 set(KRC_PRESENTER_BACKEND "@KRC_PRESENTER_BACKEND@")
-set(KRC_PRESENTER_FONTS_DIR "${PACKAGE_PREFIX_DIR}/@KRC_PRESENTER_FONTS_INSTALL_REL@")
+
+# The presenter's bitmap font assets live under share/. A release tree keeps the
+# CMake packages in sdk/ (sdk/include, sdk/lib) with share/ one level above, so
+# resolve the data root from the package prefix or from its parent.
+if(EXISTS "${PACKAGE_PREFIX_DIR}/@KRC_PRESENTER_FONTS_INSTALL_REL@")
+    set(_krcm_data_root "${PACKAGE_PREFIX_DIR}")
+elseif(EXISTS "${PACKAGE_PREFIX_DIR}/../@KRC_PRESENTER_FONTS_INSTALL_REL@")
+    get_filename_component(_krcm_data_root "${PACKAGE_PREFIX_DIR}/.." ABSOLUTE)
+else()
+    set(_krcm_data_root "${PACKAGE_PREFIX_DIR}")
+endif()
+set(KRC_PRESENTER_FONTS_DIR "${_krcm_data_root}/@KRC_PRESENTER_FONTS_INSTALL_REL@")
+unset(_krcm_data_root)
+if(NOT KRC_PRESENTER_BACKEND STREQUAL "null" AND
+   NOT EXISTS "${KRC_PRESENTER_FONTS_DIR}")
+    message(WARNING
+        "krcm was built with the ${KRC_PRESENTER_BACKEND} presenter backend but "
+        "its font assets are not installed at ${KRC_PRESENTER_FONTS_DIR}; "
+        "reinstall the package with share/krcm/presenter/fonts present")
+endif()
 
 # Exactly one platform window backend is compiled into the package. Windows uses
 # the Win32 backend, which ships no SDL2 DLL. A Linux package always carries the

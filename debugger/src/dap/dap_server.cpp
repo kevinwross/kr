@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "krdbg/session.h"
+#include "krdbg/source_text.h"
 
 #if defined(_WIN32)
 #include <fcntl.h>
@@ -1089,7 +1090,9 @@ void Server::Impl::handle_source(const Json& request) {
         return;
     }
     Json body = Json::object();
-    body.set("content", Json::string(*content));
+    // The served text is LF on every host and checkout: the client never sees
+    // the working tree's line endings (source_text.h).
+    body.set("content", Json::string(normalized_source_text(*content)));
     body.set("mimeType", Json::string("text/x-c"));
     write_response(request, body);
 }

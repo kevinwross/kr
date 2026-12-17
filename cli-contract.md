@@ -237,9 +237,11 @@ kr232 has the block device at `0xFFF01000` page 1 and the same sandbox behind SY
 owns stdout: no window opens and the stream is pure protocol, with diagnostics on
 stderr. It is accepted by all three VMs (`<vm> dbg --dap`). The endpoint is the
 same server the `krdbg_demo --dap` harness and the `krdbg_dap_kr32` /
-`krdbg_dap_kr232` CTest rows drive; at this revision `initialize` answers on all
-three VMs and `launch`/`attach` were verified on `kr32`. There is no TCP listener
-and no port option.
+`krdbg_dap_kr232` CTest rows drive, and the shipped spelling has one row per VM
+(`krdbg_dap_kr32_vm`, `krdbg_dap_kr216_vm`, `krdbg_dap_kr232_vm`) covering
+initialize, launch or attach, a line breakpoint, stack/scopes/variables,
+evaluate, source, a step and disconnect. There is no TCP listener and no port
+option.
 
 The debugger is **inside the VM executable**: the VM hosts the same krdbg surface and
 window the standalone demo used, with its own adapter linked. Without `--toolchain` the
@@ -248,8 +250,7 @@ collection, or an installed prefix). The default `--source-root` is the
 collection/prefix root owning the executable (`<repo>/bin`, `<repo>/bin/debug`, or
 an installed prefix), which is also where the LOAD dialog starts; a tree-built
 `krdbg_demo` defaults to the checkout root. The help and schema print
-`--source-root` as `default: cwd`; that label is stale, and the effective default
-is the collection/prefix root. `dbg` is a session, so it also parses the family
+`--source-root` as `default: collection/prefix root`. `dbg` is a session, so it also parses the family
 execution and presentation options (`--display`, `--screenshot`, `--max-steps`,
 `--fs-*`, …), but they are not forwarded to the embedded debugger and have no
 effect on a debug session; the options above are the session controls. `--headless`

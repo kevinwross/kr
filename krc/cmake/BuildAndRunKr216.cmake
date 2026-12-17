@@ -15,6 +15,7 @@
 #           OFF for the explicit no-GC control),
 #           MAP (link map path), EXPECT_MAP / REJECT_MAP (literals the map must
 #           contain / must not contain; a map is written when either is set),
+#           INPUT_FILE (display input file; passed as --display-inputfile),
 #           EXPECT_TRANSCRIPT (a list of substrings the guest's console/display
 #           output must contain; adds --dump display),
 #           MAX_STEPS (default 10000000, the emulator's own default)
@@ -126,6 +127,9 @@ endif()
 # that asserts a transcript asks for it and one that does not leaves the run's
 # output unchanged.
 set(run_args)
+if(DEFINED INPUT_FILE AND NOT INPUT_FILE STREQUAL "")
+    list(APPEND run_args --display-inputfile "${INPUT_FILE}")
+endif()
 if(DEFINED EXPECT_TRANSCRIPT AND NOT EXPECT_TRANSCRIPT STREQUAL "")
     list(APPEND run_args --dump display)
 endif()

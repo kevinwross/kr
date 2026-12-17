@@ -148,9 +148,8 @@ tried as recorded, then beside the image, then under each source root.
   `bin/` pass `--source-root .` from the repo root (or set `dbg.source_roots`); frame
   and `source` paths then become absolute. A tree-built `krdbg_demo` defaults to the
   checkout root. Paths resolve at load; `dbg.source_roots` changes apply on the next
-  load. `(source not found: …)` means add the root and reload. **Known help/schema
-  issue:** `--help` and `--dump-schema` print `--source-root` as `default: cwd`; the
-  effective default is the collection/prefix root above.
+  load. `(source not found: …)` means add the root and reload. `--help` and
+  `--dump-schema` print `--source-root` as `default: collection/prefix root`.
 - **Assembly:** DISASSEMBLY, address breakpoints and instruction stepping work on any
   image. `.s` records: **kr232**'s assembler synthesises a KDBG bridge (lines,
   function/data symbols, `.debug_var`, `.debug_*`; `symbols_asm.kr232`); **kr216**'s
@@ -219,10 +218,9 @@ is read-only. Key values: `cc.optimization`, `dbg.source_roots`, `dbg.stop_at_ma
 `Content-Length` framing; there is no TCP listener or port option. `--dap` owns stdout
 (window/status suppressed; diagnostics on stderr) and is the same `DebugSession` as the
 window. `--help`, `--dump-schema`, `cli-contract.md` §4.8 and [dap.md](dap.md) record
-`--dap` as implemented on all three VMs. At this revision `initialize` answers on
-kr32, kr216 and kr232, and `launch`/`attach` were verified on kr32; the
-`krdbg_dap_kr32` and `krdbg_dap_kr232` CTest rows still drive `krdbg_demo --dap`, so
-there is no dedicated `<vm> dbg --dap` row.
+`--dap` as implemented on all three VMs. `krdbg_dap_kr32_vm`, `krdbg_dap_kr216_vm`
+and `krdbg_dap_kr232_vm` drive the shipped `<vm> dbg --dap` spelling end to end;
+`krdbg_dap_kr32` and `krdbg_dap_kr232` keep driving `krdbg_demo --dap`.
 
 `launch` names `program` (image), `source` (build) or `project` (`.krproj`) plus optional
 `target`, `sourceRoot`, `stopAtEntry` (builds need a toolchain); `attach` uses a
@@ -337,4 +335,5 @@ start the adapter with an image (`kr32.exe dbg debugger\tests\fixtures\kr32\m3.k
 | `unknown option '--project'` (or `--build`, `--set`, `--settings`, `--target`, `--kr232-kernel`) | Harness-only; use `krdbg_demo` or the UI. `<vm> dbg` takes only the options in §2. |
 | `this build has no kr232 adapter` / `bad container magic` / `bad magic, expected K216` | Wrong VM or cross-machine image; use the VM matching the image. |
 | `(source not found: …)` or unresolved line breakpoints | Pass `--source-root <root>` (`--source-root .` from the repo root) or set `dbg.source_roots`, then reload; paths resolve at load. |
+| kr232 stops at PC 0 with `fault: SYSCALL with no kernel handler (vector 9)` | The guest executed `SYSCALL`, but the image's vector-9 handler word is zero (for example a user image run without its kernel). Run it under its kernel or install a vector-9 handler; PC is the zero handler word. |
 | `--screenshot`/`--dump display`/`--display-input` do nothing in `dbg` | Those are `vm`/harness controls, not forwarded by `dbg`. Use `krdbg_demo --headless --screenshot FILE` and `vm … --dump display --display-input …`. |

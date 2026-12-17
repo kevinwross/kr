@@ -6,9 +6,11 @@ Do not add example binaries or generated images to this directory.
 
 ## Games
 
-Three single-file, text-mode games exercise the C++ front end and the KR32
+Three single-file, text-mode games exercise the C++ front end and the guest
 runtime together: containers, classes, recursion, formatted output, integer
-math, and console input. They are KR32 examples; KR16 is not a target.
+math, and console input. The same sources build and run on KR32, KR216 and
+KR232; the CTest rows below build the KR32 game images (and the KR232-specific
+`startrek.kr232.c` variant). KR16 is not a target.
 
 | Source | Game | Controls |
 |---|---|---|
@@ -49,6 +51,13 @@ The `--display-input` string is one command per line. The game's `getchar`
 reads the common DISPLAY line editor; a longer session can be kept in a file
 (`--display-inputfile`) and read by the test harness, which is what the CTest
 rows do.
+
+Startrek's 13-command `tests/fixtures/games/startrek.txt` session scrolls past
+the default 30-row display page on KR216/KR232, so the scripted session there is
+the shorter `com 1 she 100 xxx`, which fits the page and still covers the status
+report, shields and resignation lines. The long transcript remains the KR32
+row; G-234 records the page limit. On KR216/KR232 the two other games use the
+shared fixtures unchanged.
 
 ### Tests
 

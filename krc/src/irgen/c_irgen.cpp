@@ -5130,7 +5130,8 @@ CIRGen::Expression CIRGen::emit_expression(const frontend::AstNode& expression) 
             return {old, address.type};
         }
         if (address.bit_field ||
-            (address.type && ir::is_integer(address.type))) {
+            (address.type && (ir::is_integer(address.type) ||
+                              ir::is_float(address.type)))) {
             auto* old =
                 emit_increment(address, expression.text == "++", true);
             if (!old) {
@@ -5721,7 +5722,22 @@ CIRGen::Expression CIRGen::emit_condition_expression(
     if (!result_type) {
         return {};
     }
-    auto* temporary = builder_.create_alloca(result_type, 0, "cond.tmp");
+    // C11 6.5.15p4: when both operands have arithmetic type, the usual
+    // arithmetic conversions choose the result type. A bit-field operand
+    // promotes by its width before those conversions, so the common type can
+    // be narrower or differently signed than the declared type Sema gave the
+    // conditional (an `unsigned int:3` conditional is an `int` on KR216).
+    // KR216 and KR232 do not lower phi nodes, so the branches meet through a
+    // temporary and the loaded value is converted to the width-promoted common
+    // type afterwards. For the rare unsigned sub-int result type, store through
+    // signed int so negative branch values are not lost before that conversion.
+    auto storage_type = result_type;
+    if (ir::is_integer(result_type) && !result_type->is_signed &&
+        result_type->bits < profile_.int_bits) {
+        storage_type =
+            module_->types().int_type(profile_.int_bits, true);
+    }
+    auto* temporary = builder_.create_alloca(storage_type, 0, "cond.tmp");
     auto* then_block = current_function_->add_block("cond.then");
     auto* else_block = current_function_->add_block("cond.else");
     auto* end_block = current_function_->add_block("cond.end");
@@ -5732,7 +5748,7 @@ CIRGen::Expression CIRGen::emit_condition_expression(
     if (!then_value.value) {
         return {};
     }
-    auto* converted_then = promote(then_value.value, then_value.type, result_type);
+    auto* converted_then = promote(then_value.value, then_value.type, storage_type);
     builder_.create_store(converted_then, temporary);
     emit_branch(end_block);
 
@@ -5741,13 +5757,30 @@ CIRGen::Expression CIRGen::emit_condition_expression(
     if (!else_value.value) {
         return {};
     }
-    auto* converted_else = promote(else_value.value, else_value.type, result_type);
+    auto* converted_else = promote(else_value.value, else_value.type, storage_type);
     builder_.create_store(converted_else, temporary);
     emit_branch(end_block);
 
     builder_.set_insert_point(end_block);
-    return {builder_.create_load(result_type, temporary, false, 0, "cond.load"),
-            result_type};
+    ir::Value* loaded =
+        builder_.create_load(storage_type, temporary, false, 0, "cond.load");
+    ir::TypePtr effective_type = result_type;
+    if (ir::is_integer(then_value.type) && ir::is_integer(else_value.type)) {
+        const auto then_promoted = promoted_operand_type(then_value);
+        const auto else_promoted = promoted_operand_type(else_value);
+        if (then_promoted && else_promoted &&
+            ir::is_integer(then_promoted) && ir::is_integer(else_promoted)) {
+            const auto common =
+                common_integer_type(then_promoted, else_promoted);
+            if (common) {
+                effective_type = common;
+            }
+        }
+    }
+    if (effective_type != storage_type) {
+        loaded = promote(loaded, storage_type, effective_type);
+    }
+    return {loaded, effective_type};
 }
 
 CIRGen::Expression CIRGen::emit_integer_literal(const frontend::AstNode& expression) {
@@ -5794,11 +5827,17 @@ ir::TypePtr CIRGen::type_for_integer_literal(std::string_view text, std::int64_t
     const auto fits = [&](frontend::TypeKind kind, bool candidate_unsigned) {
         const auto bits = width(kind);
         if (bits == 0) return false;
-        if (bits >= 64) return true;
-        const auto maximum =
-            candidate_unsigned
-                ? (static_cast<std::uint64_t>(1) << bits) - 1
-                : (static_cast<std::uint64_t>(1) << (bits - 1)) - 1;
+        // A 64-bit candidate is not automatically a fit: a non-decimal value
+        // above INT64_MAX (e.g. 0xFFFFFFFFFFFFFFFF) only fits the unsigned
+        // candidate. Compare the uint64 magnitude against each type's actual
+        // maximum, matching Sema::integer_literal_type and C11 6.4.4.1.
+        const std::uint64_t maximum =
+            bits >= 64
+                ? (candidate_unsigned ? ~std::uint64_t{0}
+                                      : std::uint64_t{0x7FFFFFFFFFFFFFFFULL})
+                : (candidate_unsigned
+                       ? (std::uint64_t{1} << bits) - 1
+                       : (std::uint64_t{1} << (bits - 1)) - 1);
         return magnitude <= maximum;
     };
     const auto typed = [&](frontend::TypeKind kind, bool unsigned_type) {

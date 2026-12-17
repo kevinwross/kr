@@ -1563,9 +1563,15 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
             out += "    ST [SP+" + std::to_string(offset) + "], " + std::string(reg) +
                    "\n";
         } else {
-            out += "    MOV R7, SP\n";
-            add_immediate("R7", static_cast<std::int32_t>(offset));
-            out += "    ST [R7], " + std::string(reg) + "\n";
+            // A far store needs one address scratch that is not the value
+            // register. The high word of a 32-bit multiply lives in R7, so a
+            // low-word store must not use R7 as its address scratch. R6 and R7
+            // are the two scratch registers; the one that is not the value
+            // addresses the slot and preserves the value being stored.
+            const std::string scratch = reg == "R7" ? "R6" : "R7";
+            out += "    LD " + scratch + ", #" + std::to_string(offset) + "\n";
+            out += "    ADD " + scratch + ", SP\n";
+            out += "    ST [" + scratch + "], " + std::string(reg) + "\n";
         }
     };
     const auto store_word = [&](const ir::Instruction& instruction, std::string_view reg,
@@ -2152,8 +2158,11 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                     out += skip_b + ":\n";
                     out += "    ADD R7, R6\n";
                     out += "    ADD R7, R3\n";
-                    store_word(*instruction, "R2");
+                    // Store the high word first: a far low-word store uses R7
+                    // as its address scratch, so a later high-word store would
+                    // otherwise read the scratch address instead of the product.
                     store_word(*instruction, "R7", true);
+                    store_word(*instruction, "R2");
                     break;
                 }
                 load_word(instruction->operands[0], "R2");
@@ -2290,7 +2299,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         }
                     } else if (instruction->opcode == ir::Opcode::LShr) {
                         if (count < 16) {
-                            out += "    MOV R4, R2\n";
+                            // Cross-word carry comes from the low count bits of
+                            // the high word, not from the low word.
+                            out += "    MOV R4, R3\n";
                             out += "    SHR R2, #" + std::to_string(count) + "\n";
                             out += "    SHL R4, #" + std::to_string(16 - count) + "\n";
                             out += "    OR R2, R4\n";
@@ -2305,7 +2316,9 @@ void Kr216Backend::emit_function(std::string& out, const ir::Function& function,
                         }
                     } else {
                         if (count < 16) {
-                            out += "    MOV R4, R2\n";
+                            // Arithmetic right shift takes the same high-word
+                            // carry; R3 then supplies the sign fill.
+                            out += "    MOV R4, R3\n";
                             out += "    SHR R2, #" + std::to_string(count) + "\n";
                             out += "    SHL R4, #" + std::to_string(16 - count) + "\n";
                             out += "    OR R2, R4\n";

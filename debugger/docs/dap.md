@@ -31,9 +31,11 @@ protocol starts; a DAP `launch` request that names `program`, `source` or
 a source build and a project build load exactly as they do in the GUI. If the
 command line loaded a program, `launch`/`attach` may name none and attach to it.
 
-`krdbg_demo --dap` is what the CTest rows drive. In a VM executable the same
-switch is spelled `<vm> dbg --dap`; the front ends declare and forward it, so the
-shipped spelling works on all three VMs (see [VM `dbg --dap` spelling](#vm-dbg---dap-spelling)
+`krdbg_demo --dap` is driven by the `krdbg_dap_kr32` and `krdbg_dap_kr232` CTest
+rows. In a VM executable the same switch is spelled `<vm> dbg --dap`; the front
+ends declare and forward it, so the shipped spelling works on all three VMs and
+has its own rows (`krdbg_dap_kr32_vm`, `krdbg_dap_kr216_vm`,
+`krdbg_dap_kr232_vm`; see [VM `dbg --dap` spelling](#vm-dbg---dap-spelling)
 below).
 
 ## VS Code
@@ -107,7 +109,7 @@ run-to-main the debugger otherwise does at `configurationDone`.
 | `stackTrace` | Frames from `DebugSession::call_stack` with source, line, column 1 and `instructionPointerReference`. |
 | `scopes` | `Locals`, optionally `Registers` (the selected context's register groups), and `Globals`. |
 | `variables` | Locals/globals as `VariableView` rows, members/arrays expanded through `DebugSession::members`, register values formatted by the target's `RegisterDef`. |
-| `source` | Reads the source file from the path the client sends, then from the configured source roots. Embedded `sourceReference` text is not served (none is ever emitted). |
+| `source` | Reads the source file from the path the client sends, then from the configured source roots. The returned content is LF on every host and checkout (CRLF and lone CR are folded to LF). Embedded `sourceReference` text is not served (none is ever emitted). |
 | `evaluate` | Integer literals (`42`, `-4`, `0x10`, `0b101`), register names (`$pc`, `pc`, `PC`), variable names and member paths (`point.x`, `g_values[0]` is not a path: array elements are exposed by `variables`). |
 | `readMemory` | Reads guest memory at a `memoryReference` and returns base64 data. |
 | `continue` | Runs to a breakpoint, a halt or the 10,000,000-instruction budget. |
@@ -173,11 +175,13 @@ include it), each `vm/krN/src/app.cpp` reads it into
 supported on all three VMs. `--dap` owns stdout in every host, so a VM session
 with `--dap` opens no window and prints no status line.
 
-At this revision `initialize` answers on kr32, kr216 and kr232; `launch`, line
-breakpoints, `continue`, `stackTrace` and `disconnect` were verified on kr32
-(`stopped: entry`, `stopped: breakpoint`, `frame: main 26`). The
-`krdbg_dap_kr32` / `krdbg_dap_kr232` CTest rows still drive `krdbg_demo --dap`;
-there is no dedicated `<vm> dbg --dap` row yet.
+Each VM now has its own CTest row, `krdbg_dap_kr32_vm`, `krdbg_dap_kr216_vm`
+and `krdbg_dap_kr232_vm`, driving the shipped `<vm> dbg --dap` spelling through
+the VM's surface parser and embedded debugger. They cover `initialize`, launch
+(kr232) or attach (kr32, kr216), line breakpoints, breakpoint hit, `stackTrace`,
+scopes/variables, `evaluate`, `source`, a line step and `disconnect`. The older
+`krdbg_dap_kr32` / `krdbg_dap_kr232` rows continue to drive `krdbg_demo --dap`
+and cover the same session through the standalone harness.
 
 ## Tests
 
@@ -193,6 +197,10 @@ there is no dedicated `<vm> dbg --dap` row yet.
   fixture from the `launch` request and runs to a clean halt; the kr32 row
   attaches to a command-line-loaded image. The breakpoint line is found from a
   token in the fixture source at test time, not hard-coded.
+* `krdbg_dap_kr32_vm` / `krdbg_dap_kr216_vm` / `krdbg_dap_kr232_vm` (CTest): the
+  same script with `-DFRONTEND=<vm>` runs the shipped `<vm> dbg --dap` binary
+  instead of krdbg_demo, taking the attach image positionally and isolating
+  settings through `KRDBG_SETTINGS`.
 
 ```powershell
 ctest --test-dir build/team-dap -R "krdbg_dap_kr32|krdbg_dap_kr232|krdbg_unit" --output-on-failure

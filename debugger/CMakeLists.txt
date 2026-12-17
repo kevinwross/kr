@@ -269,9 +269,13 @@ if(KRDBG_BUILD_TESTS)
         endif()
         # P2 kr232 state goldens: a breakpoint set without executing and the
         # settings dialog over a real image. The breakpoint/variables states
-        # render the resolved source path, so the frame hash differs between
-        # Windows and Linux; each platform records its own value (the settings
-        # state has no path-bearing text and stays cross-platform).
+        # render source text read at run time, so each platform keeps its own
+        # file for path/rasterisation differences. The renderer folds CR to LF
+        # (source_text.h), so both files hold the LF-state hash on an LF checkout
+        # and on a legacily checked-out CRLF tree alike; the Linux breakpoint
+        # value was derived from the Windows refresh and is confirmed by the
+        # next Linux gate. The settings state has no path-bearing text and stays
+        # cross-platform.
         #
         # The expected hash is read by `check_frame_hash.cmake` at test time, not
         # with `file(READ)` here: a configure-time read meant an edited `.hash`
@@ -298,6 +302,19 @@ if(KRDBG_BUILD_TESTS)
                     "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/session.kr232|--break-line|5|--no-stop-at-main"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
             set_tests_properties(krdbg_kr232_breakpoint_golden PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+            # The same golden must hold from an LF and a CRLF checkout: the
+            # source renderer folds the line ending, so the frame does not
+            # depend on how the sources were checked out.
+            add_test(NAME krdbg_kr232_source_eol
+                COMMAND ${CMAKE_COMMAND}
+                    -DDEMO=$<TARGET_FILE:krdbg_demo>
+                    -DIMAGE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/session.kr232
+                    -DHASH_FILE=${_kr232_breakpoint_golden}
+                    -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/source-eol
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_source_eol.cmake)
+            set_tests_properties(krdbg_kr232_source_eol PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         endif()
         add_test(NAME krdbg_kr232_settings_golden
@@ -442,6 +459,79 @@ if(KRDBG_BUILD_TESTS)
                 -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dap-kr32
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dap.cmake)
         set_tests_properties(krdbg_dap_kr32 PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+            PASS_REGULAR_EXPRESSION "dap: .* checks passed")
+    endif()
+    # The shipped spelling: `<vm> dbg --dap` through the VM's own surface parser
+    # and embedded debugger. One row per VM, matching the two krdbg_demo rows'
+    # start modes: kr232 launches from the request, kr32 and kr216 attach to the
+    # image on the command line.
+    if(KRDBG_KR232_ADAPTER AND TARGET kr232)
+        add_test(NAME krdbg_dap_kr232_vm
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:kr232>
+                -DFRONTEND=kr232
+                -DMODE=launch
+                -DIMAGE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/symbols_cpp.kr232
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/src/symbols_cpp.cpp
+                -DSOURCE_PATH=debugger/tests/fixtures/kr232/src/symbols_cpp.cpp
+                -DSOURCE_TAIL=debugger/tests/fixtures/kr232/src/symbols_cpp.cpp
+                -DBREAK_TOKEN=counter.stored
+                -DFUNCTION=main
+                -DVARIABLE=counter
+                -DEVAL_LITERAL=42
+                -DSOURCE_TOKEN=Single-file C++ symbol fixture
+                -DRUN_TO_EXIT=ON
+                -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dap-kr232-vm
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dap.cmake)
+        set_tests_properties(krdbg_dap_kr232_vm PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+            PASS_REGULAR_EXPRESSION "dap: .* checks passed")
+    endif()
+    if(KRDBG_KR32_ADAPTER AND TARGET kr32)
+        add_test(NAME krdbg_dap_kr32_vm
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:kr32>
+                -DFRONTEND=kr32
+                -DMODE=attach
+                -DIMAGE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.kr32
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.c
+                -DSOURCE_PATH=debugger/tests/fixtures/kr32/m3.c
+                -DSOURCE_TAIL=debugger/tests/fixtures/kr32/m3.c
+                "-DBREAK_TOKEN=putchar('K')"
+                -DFUNCTION=main
+                -DVARIABLE=total
+                -DEVAL_LITERAL=42
+                -DSOURCE_TOKEN=KR32 integration fixture
+                -DRUN_TO_EXIT=OFF
+                -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dap-kr32-vm
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dap.cmake)
+        set_tests_properties(krdbg_dap_kr32_vm PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
+            PASS_REGULAR_EXPRESSION "dap: .* checks passed")
+    endif()
+    if(KRDBG_KR216_ADAPTER AND TARGET kr216)
+        add_test(NAME krdbg_dap_kr216_vm
+            COMMAND ${CMAKE_COMMAND}
+                -DDEMO=$<TARGET_FILE:kr216>
+                -DFRONTEND=kr216
+                -DMODE=attach
+                -DIMAGE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr216/symbols_cpp.kr216
+                -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr216/src/symbols_cpp.cpp
+                -DSOURCE_PATH=debugger/tests/fixtures/kr216/src/symbols_cpp.cpp
+                -DSOURCE_TAIL=debugger/tests/fixtures/kr216/src/symbols_cpp.cpp
+                "-DBREAK_TOKEN=int next = current + amount;"
+                -DFUNCTION=Counter::bump
+                -DVARIABLE=amount
+                -DEVAL_LITERAL=3
+                "-DSOURCE_TOKEN=kr216 C++ fixture"
+                -DRUN_TO_EXIT=ON
+                -DREPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/..
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/dap-kr216-vm
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_dap.cmake)
+        set_tests_properties(krdbg_dap_kr216_vm PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.."
             PASS_REGULAR_EXPRESSION "dap: .* checks passed")
     endif()

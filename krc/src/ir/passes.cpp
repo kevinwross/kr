@@ -67,6 +67,9 @@ ConstantInt* fold_instruction(Module& module, const Instruction& instruction,
                                        static_cast<std::uint64_t>(*value) & 1u));
     }
     const unsigned bits = static_cast<unsigned>(instruction.type->bits);
+    // Only word-width integer arithmetic is folded here. Narrow i8/i16 values
+    // stay in IR for the backend; their signed/unsigned shift boundaries are
+    // covered by the Sema and runtime fixtures.
     if (bits != 32 && bits != 64) {
         return nullptr;
     }
@@ -134,18 +137,20 @@ ConstantInt* fold_instruction(Module& module, const Instruction& instruction,
         case Opcode::Shl:
             result = unsigned_left << count;
             break;
-        case Opcode::LShr:
-            result = (instruction.type->bits == 64
-                          ? unsigned_left
-                          : static_cast<std::uint64_t>(sign_extend(unsigned_left, 32))) >>
-                     count;
+        case Opcode::LShr: {
+            // A logical right shift zero-extends the left operand's width; the
+            // constant's 64-bit representation may carry sign bits above `bits`.
+            const auto zero_extended =
+                bits >= 64 ? unsigned_left
+                           : (unsigned_left & ((std::uint64_t{1} << bits) - 1));
+            result = zero_extended >> count;
             break;
+        }
         default:
             result = static_cast<std::uint64_t>(
                 static_cast<std::int64_t>(
-                    instruction.type->bits == 64
-                        ? static_cast<std::int64_t>(unsigned_left)
-                        : sign_extend(unsigned_left, 32)) >>
+                    bits >= 64 ? static_cast<std::int64_t>(unsigned_left)
+                               : sign_extend(unsigned_left, bits)) >>
                 count);
             break;
         }

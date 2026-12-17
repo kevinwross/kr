@@ -1,0 +1,7 @@
+# Generated from cmake/InstallDocs.cmake.in; executed by `cmake --install` after
+# the docs component's files are copied, and normalizes the installed copies in
+# place. See cmake/NormalizeInstalledDocs.cmake for the policy.
+set(KR_DOC_ROOT "@CMAKE_CURRENT_SOURCE_DIR@")
+set(KR_DOC_DESTINATION "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/share/doc/kr")
+set(KR_DOC_FILES "@KR_DOC_INSTALL_FILES@")
+include("@CMAKE_CURRENT_SOURCE_DIR@/cmake/NormalizeInstalledDocs.cmake")

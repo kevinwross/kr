@@ -36,10 +36,12 @@ same set under `docs/`.
 Links in the current documents are relative to their place in the source tree.
 Owner specifications under `vm/*/docs`, `krc/docs`, `krcm/docs` and
 `debugger/docs` are source-tree documents; the release tree ships the root
-documents and the five guides/references. A release copy therefore marks links
-into the wider owner set as source-tree references and flattens links between
-shipped documents; the source tree resolves every relative link from these five
-documents.
+documents and the five guides/references. The install step flattens them into
+`share/doc/kr/`: links between shipped documents become basename links, links
+into the wider owner set become `(source tree: path)` references, and every
+installed copy is LF. The source tree keeps its relative links, so every link
+resolves in both places; the `docs_install_links` row checks the installed
+form.
 
 ## Imported component documentation
 

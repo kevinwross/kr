@@ -127,6 +127,9 @@ trace:
 
 - The first line names the vector, its architectural name, the address the access
   failed on, its width and direction. A fetch fault says "fetching an instruction".
+  A `SYSCALL` with no vector-9 handler has no fault address and prints
+  `trap 9 (system call) with no kernel handler`, followed by the zero handler as
+  `pc 0x00000000`.
 - The `pc` line is the instruction that made the access, not the handler the
   machine has moved to. A label needs a symbol table.
 - The stack walks `R13`: `ENTER` stores the caller's FP at `[FP]` and `CALL` left

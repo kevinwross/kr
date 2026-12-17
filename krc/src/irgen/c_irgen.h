@@ -695,10 +695,11 @@ private:
     // The type an integer operand takes after the integer promotions; a value
     // read from a bit-field promotes by its width, not only its declared type.
     [[nodiscard]] ir::TypePtr promoted_operand_type(const Expression& operand) const;
-    // Applies prefix or postfix ++/-- to an integer or bit-field lvalue; returns
-    // the old value for postfix or the updated value for prefix. _Bool and
-    // bit-fields convert the incremented/decremented result back like a
-    // compound assignment.
+    // Applies prefix or postfix ++/-- to an integer, bit-field or floating
+    // lvalue; returns the old value for postfix or the updated value for
+    // prefix. _Bool and bit-fields convert the incremented/decremented result
+    // back like a compound assignment; floating lvalues add/subtract 1.0 in
+    // their own type.
     [[nodiscard]] ir::Value* emit_increment(const Expression& address,
                                             bool increment, bool postfix);
     // Reads a bit-field from its storage unit and sign-extends a signed field

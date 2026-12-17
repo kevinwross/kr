@@ -682,8 +682,17 @@ private:
                 stop.message = "halted with status " + std::to_string(result.status);
                 break;
             case kr232::Stop::Trapped:
+                // Trapped means the vector-table word was zero, so nothing ran
+                // and PC is that zero handler. A bare "trap 9" with PC 0 does
+                // not say what the guest did or why it stopped; name the
+                // missing handler instead.
                 stop.kind = StopKind::Fault;
-                stop.message = "trap " + std::to_string(result.vector);
+                if (result.vector == 9) {
+                    stop.message = "SYSCALL with no kernel handler (vector 9)";
+                } else {
+                    stop.message =
+                        "trap " + std::to_string(result.vector) + " with no handler";
+                }
                 break;
         }
         return stop;

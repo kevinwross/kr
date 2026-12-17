@@ -62,9 +62,8 @@ with the one-line 125 diagnostic.
 that owns the executable: `<repo>/bin`, `<repo>/bin/debug`, or an installed
 prefix (`bin/` beside `share/krc/sysroot`). A tree-built `krdbg_demo` defaults to
 the checkout root. `--source-root <dir>` overrides it; it selects where recorded
-paths resolve and does not rewrite them. Help and `--dump-schema` still print
-`default: cwd` for `--source-root`; that label is stale, and the effective
-default is the collection/prefix root above.
+paths resolve and does not rewrite them. Help and `--dump-schema` print
+`--source-root` as `default: collection/prefix root`.
 
 Exit policy for the debugger path (add to cli-contract §5): window closed by the user
 or `--frames` reached → 0; unreadable image / failed build / failed load → 125; a

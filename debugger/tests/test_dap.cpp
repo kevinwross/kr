@@ -360,6 +360,12 @@ KRDBG_TEST(dap_source_serves_a_configured_root) {
         std::ofstream file(root / "unit.c");
         file << "int unit_source_marker = 1;\n";
     }
+    {
+        // A CRLF checkout must serve the same text as an LF one: the response
+        // folds CR to LF instead of exposing the working tree's line endings.
+        std::ofstream file(root / "crlf.c", std::ios::binary);
+        file << "int crlf_marker = 2;\r\nsecond line\r\n";
+    }
     if (!std::filesystem::exists(root / "unit.c", code)) {
         std::fprintf(stderr, "dap_source_serves_a_configured_root: cannot write %s\n",
                      (root / "unit.c").string().c_str());
@@ -369,10 +375,15 @@ KRDBG_TEST(dap_source_serves_a_configured_root) {
     transcript += request(
         2, "source",
         "{\"source\":{\"path\":\"unit.c\"},\"sourceReference\":0}");
-    transcript += request(3, "disconnect", "{\"terminateDebuggee\":false}");
+    transcript += request(
+        3, "source",
+        "{\"source\":{\"path\":\"crlf.c\"},\"sourceReference\":0}");
+    transcript += request(4, "disconnect", "{\"terminateDebuggee\":false}");
     const Outcome outcome = run_server(scene, config, transcript);
     CHECK_EQ(outcome.status, 0);
     CHECK(has(outcome.output, "unit_source_marker"));
+    CHECK(has(outcome.output, "crlf_marker = 2;\\nsecond line\\n"));
+    CHECK(!has(outcome.output, "crlf_marker = 2;\\r"));
     std::filesystem::remove_all(root, code);
 }
 

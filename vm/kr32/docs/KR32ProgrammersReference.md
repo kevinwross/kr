@@ -465,8 +465,7 @@ kr32: dbg takes an image or --load, not both
 the collection/prefix root owning the executable (`bin/`, `bin/debug/`, or an
 installed prefix with `bin/` beside `share/krc/sysroot/`); a tree-built
 `krdbg_demo` defaults to the checkout root. `--source-root` overrides it. Help
-and `--dump-schema` still print `default: cwd` for `--source-root`; that label is
-stale.
+and `--dump-schema` print `--source-root` as `default: collection/prefix root`.
 
 A debug session's exit status is 0 for a normal session (window closed,
 `--frames` reached, DAP disconnect), and 125 for an unreadable image, a failed

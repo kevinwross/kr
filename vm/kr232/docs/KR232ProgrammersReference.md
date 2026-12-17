@@ -36,9 +36,12 @@ Paths are relative to this file in the repository (`vm/kr232/docs/`). The
 release tree ships the release documents — the root `README.md`, `migration.md`,
 `cli-contract.md` and `gaps.md`, `docs/dbg-command.md`, and the five guides and
 references, including this one — in its `docs/` directory; the archive installs
-the same set under `share/doc/kr/`. Links into `vm/`, `krc/docs/`, `krcm/docs/`
-and `debugger/docs/` name owner specifications in the source tree and are not
-shipped with the release. `krc/docs/` and `debugger/docs/` were imported with
+the same set under `share/doc/kr/`. That install is flat and is normalized at
+install time: a link between installed documents names the target's installed
+basename, and a link into `vm/`, `krc/docs/`, `krcm/docs/` or `debugger/docs/`
+becomes a `(source tree: \`path\`)` reference. The installed copies are LF on
+every host; the source-tree links here stay resolves-in-tree links.
+`krc/docs/` and `debugger/docs/` were imported with
 their components: `krc/docs/KrcKrldUserGuide.md` and
 `debugger/docs/KRDbgUserGuide.md` are current, `debugger/docs/dap.md` owns the
 DAP endpoint, and the rest is history. Where imported history disagrees with the
@@ -427,7 +430,9 @@ The `sp=` value is the interrupted stack pointer read from the trap frame's
 fifth word. The report names the access (`fetching an instruction`, or
 `reading`/`writing` and the width) when the machine recorded a memory fault; a
 `SYSCALL` with no handler has no fault address and prints the zero handler as
-`pc 0x00000000`. Stack frames are the `[FP]`/`[FP+4]` chain, bounded to 16
+`pc 0x00000000`: its first line reads `trap 9 (system call) with no kernel
+handler`. The debugger reports the same stop as `fault: SYSCALL with no kernel
+handler (vector 9)` and leaves PC at the zero handler word. Stack frames are the `[FP]`/`[FP+4]` chain, bounded to 16
 frames, aligned, in RAM and strictly rising; a broken chain prints
 `(unwindable at 0x...)` or the raw frame words.
 
@@ -1192,8 +1197,11 @@ the `BRK` instruction's address (the handler adds 1 to the saved word before
 next instruction.
 
 The handler is the word at `0x00000100 + 4 * vector`. If that word is zero the
-trap is unhandled: the core stops and the CLI reports it (exit `126`). If it is
-non-zero the core continues at the handler and the CLI does not report the trap.
+trap is unhandled: the core stops with PC set to that zero word, and the CLI
+reports it (exit `126`) and the debugger stops with a message naming the
+unhandled trap (`trap N with no handler`, or `SYSCALL with no kernel handler
+(vector 9)` for vector 9). If it is non-zero the core continues at the handler
+and the CLI does not report the trap.
 A handler that uses `F0`–`F3` saves them itself; the hardware frame does not. If
 the frame push or the handler-word read fails, the core halts; there is no
 double-fault path, and the runner reports `halted status 0` because no guest
@@ -1471,7 +1479,8 @@ RAM and must be linked with `--base=0x08000000`.
 `--user` can be used with any kernel image loaded as the primary image; the
 fixture `kernel.kr232` is the reference kernel. Running a user image alone (no
 kernel) reaches no handler for its `SYSCALL` and stops with `trap 9 (system
-call)`.
+call) with no kernel handler`; the debugger reports `fault: SYSCALL with no
+kernel handler (vector 9)` at PC 0.
 
 ---
 
@@ -2297,9 +2306,8 @@ source.cpp` looks beside itself for `krc`/`krld` and `share/krc/sysroot` and
 resolves recorded paths from the collection root. A build-tree executable outside
 a collection (`build/<preset>/vm/kr232/...`) has no such prefix beside it; pass
 `--toolchain <collection-or-prefix>` to load a source with it. `--toolchain` and
-`--source-root` override the defaults; the help and schema still print the
-`--source-root` default as `cwd`, a stale label (the effective default is the
-collection/prefix root listed above). An image and `--load` together are refused
+`--source-root` override the defaults; help and `--dump-schema` print the
+`--source-root` default as `collection/prefix root`. An image and `--load` together are refused
 (`kr232: dbg takes an image or --load, not both`, exit `125`).
 
 The debugger's headless smoke form is:

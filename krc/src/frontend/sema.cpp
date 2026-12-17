@@ -596,25 +596,12 @@ TypePtr Sema::usual_arithmetic(TypePtr left, TypePtr right) const {
     if (left->kind == TypeKind::Float || right->kind == TypeKind::Float) {
         return float_type_;
     }
-    const auto left_type = promote(left);
-    const auto right_type = promote(right);
-    const int left_rank = rank(*left_type);
-    const int right_rank = rank(*right_type);
-    const bool use_unsigned = left_type->is_unsigned || right_type->is_unsigned;
-    const int result_rank = std::max(left_rank, right_rank);
-    switch (result_rank) {
-    case 1:
-    case 2:
-    case 3:
-    case 4:
-        return make_builtin(TypeKind::Int, use_unsigned);
-    case 5:
-        return make_builtin(TypeKind::Long, use_unsigned);
-    case 6:
-        return make_builtin(TypeKind::LongLong, use_unsigned);
-    default:
-        return int_type_;
+    if (is_integer(*left) && is_integer(*right)) {
+        // One definition of the integer usual arithmetic conversions for both
+        // expression typing and constant evaluation (C11 6.3.1.8).
+        return integer_common_type(left, right);
     }
+    return int_type_;
 }
 
 void Sema::push_scope(bool catch_scope) {
@@ -4385,20 +4372,44 @@ TypePtr Sema::analyze_type_name_uncached(const AstNode& type_name) {
                         return symbol->type ? symbol->type : int_type_;
                     }
                     return int_type_;
-                case AstKind::IntegerLiteral:
-                    return std::find(node.labels.begin(), node.labels.end(),
-                                     "bool-literal") != node.labels.end()
-                               ? bool_type_
-                               : int_type_;
+                case AstKind::IntegerLiteral: {
+                    const auto literal = integer_literal_type(node);
+                    if (literal.too_large) {
+                        report_integer_literal_too_large(node);
+                    }
+                    return literal.type ? literal.type : int_type_;
+                }
                 case AstKind::FloatLiteral:
                     return double_type_;
                 case AstKind::CastExpression:
                     return node.children.empty() || !node.children.front()
                                ? int_type_
                                : analyze_type_name(*node.children.front());
+                case AstKind::UnaryExpression: {
+                    if (const auto type = argument_type(node)) {
+                        return type;
+                    }
+                    if (!node.children.empty() && node.children.front()) {
+                        return infer_decltype(*node.children.front());
+                    }
+                    return int_type_;
+                }
                 case AstKind::BinaryExpression: {
                     if (node.children.size() < 2) {
                         return int_type_;
+                    }
+                    const auto& operation = node.text;
+                    // `decltype` observes the same arithmetic, bitwise and shift
+                    // result types the expression analysis computes. Comparisons
+                    // and logical operators keep the historical branch type.
+                    const bool comparison =
+                        operation == "==" || operation == "!=" ||
+                        operation == "<" || operation == ">" ||
+                        operation == "<=" || operation == ">=";
+                    if (!comparison && operation != "&&" && operation != "||") {
+                        if (const auto type = argument_type(node)) {
+                            return type;
+                        }
                     }
                     const auto left = infer_decltype(*node.children[0]);
                     const auto right = infer_decltype(*node.children[1]);
@@ -4412,6 +4423,24 @@ TypePtr Sema::analyze_type_name_uncached(const AstNode& type_name) {
                     }
                     return left ? left : int_type_;
                 }
+                case AstKind::ConditionalExpression:
+                    if (const auto type = argument_type(node)) {
+                        return type;
+                    }
+                    return int_type_;
+                case AstKind::MemberExpression:
+                    // `decltype` names the declared member type, not the
+                    // value-promoted bit-field type an argument contributes.
+                    if (const auto type = member_access_type(node, nullptr)) {
+                        return type;
+                    }
+                    return int_type_;
+                case AstKind::SubscriptExpression:
+                case AstKind::CommaExpression:
+                    if (const auto type = argument_type(node)) {
+                        return type;
+                    }
+                    return int_type_;
                 default:
                     return int_type_;
                 }
@@ -4685,8 +4714,10 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter) co
         }
         return std::nullopt;
     }
-    if (from->kind == TypeKind::Enum) {
-        return is_integer(*to) ? std::optional<int>(2) : std::nullopt;
+    // An enum converts only to an integer target here; preserve the historical
+    // rejection of enum-to-floating conversions in this ranking.
+    if (from->kind == TypeKind::Enum && !is_integer(*to)) {
+        return std::nullopt;
     }
     if (!is_arithmetic(*from)) {
         return std::nullopt;
@@ -4694,45 +4725,22 @@ std::optional<int> Sema::conversion_rank(TypePtr argument, TypePtr parameter) co
     if (same_declared_type(from, to)) {
         return 0;
     }
-    const auto kind_rank = [](TypeKind kind) {
-        switch (kind) {
-        case TypeKind::Bool:
-            return 0;
-        case TypeKind::Char:
-            return 1;
-        case TypeKind::Short:
-            return 2;
-        case TypeKind::Int:
-            return 3;
-        case TypeKind::Long:
-            return 4;
-        case TypeKind::LongLong:
-            return 5;
-        case TypeKind::Float:
-            return 6;
-        case TypeKind::Double:
-            return 7;
-        case TypeKind::LongDouble:
-            return 8;
-        default:
-            return 9;
-        }
-    };
     if (to->kind == TypeKind::Bool) {
         return 2;
     }
-    // An integral promotion (a rank below int widening to int) and a
-    // floating-point promotion beat a general conversion.
-    if (is_integer(*from) && is_integer(*to) &&
-        kind_rank(from->kind) < kind_rank(TypeKind::Int) &&
-        kind_rank(to->kind) >= kind_rank(TypeKind::Int)) {
-        return 1;
+    // An integral promotion is a promotion only when the destination is the
+    // promoted type C11 6.3.1.1 gives this target: unsigned short promotes to
+    // unsigned int on KR216 and to int on the 32-bit-int targets, so converting
+    // it to the other int type is a general conversion, not a promotion.
+    if (is_integer(*from) && is_integer(*to)) {
+        const auto promoted = promote(from);
+        if (promoted && same_declared_type(promoted, to)) {
+            return 1;
+        }
+        return 2;
     }
     if (from->kind == TypeKind::Float && to->kind == TypeKind::Double) {
         return 1;
-    }
-    if (is_integer(*from) && is_integer(*to)) {
-        return 2;
     }
     const auto is_floating = [](const Type& type) {
         return type.kind == TypeKind::Float || type.kind == TypeKind::Double ||
@@ -4940,6 +4948,20 @@ TypePtr Sema::member_access_type(const AstNode& expression,
     return nullptr;
 }
 
+TypePtr Sema::effective_value_type(const AstNode& expression,
+                                   TypePtr analyzed_type) {
+    if (!analyzed_type || !is_integer(*analyzed_type) ||
+        expression.kind != AstKind::MemberExpression) {
+        return analyzed_type;
+    }
+    std::uint32_t bit_width = 0;
+    const auto member_type = member_access_type(expression, &bit_width);
+    if (!member_type || bit_width == 0) {
+        return analyzed_type;
+    }
+    return promote_integer_for_width(member_type, bit_width);
+}
+
 TypePtr Sema::argument_type(const AstNode& argument) {
     switch (argument.kind) {
     case AstKind::IntegerLiteral:
@@ -4995,19 +5017,10 @@ TypePtr Sema::argument_type(const AstNode& argument) {
         if (argument.text == "+" || argument.text == "-" || argument.text == "~") {
             // C11 6.5.3.3 applies the integer promotions to the operand before
             // the operator, so the result type is the promoted operand type
-            // (target-dependent for unsigned short on KR216). A bit-field's
-            // promotion depends on its width, which the declared type alone
-            // does not carry.
-            const auto* operand = argument.children.front().get();
-            if (operand->kind == AstKind::MemberExpression) {
-                std::uint32_t bit_width = 0;
-                const auto member_type = member_access_type(*operand, &bit_width);
-                if (!member_type) {
-                    return nullptr;
-                }
-                return promote_integer_for_width(member_type, bit_width);
-            }
-            const auto inner = argument_type(*operand);
+            // (target-dependent for unsigned short on KR216, and width-based
+            // for a bit-field). argument_type resolves the operand's value type
+            // for member, binary and conditional expressions as well.
+            const auto inner = argument_type(*argument.children.front());
             return inner ? promote(inner) : nullptr;
         }
         if (argument.text == "!") {
@@ -5015,6 +5028,133 @@ TypePtr Sema::argument_type(const AstNode& argument) {
         }
         return nullptr;
     }
+    case AstKind::MemberExpression: {
+        // A member argument has its declared type, except a bit-field: its
+        // width decides the integer promotion, like a unary operand. The
+        // declared type alone cannot carry that width into conversion ranking.
+        std::uint32_t bit_width = 0;
+        const auto member_type = member_access_type(argument, &bit_width);
+        if (!member_type) {
+            return nullptr;
+        }
+        return bit_width > 0 ? promote_integer_for_width(member_type, bit_width)
+                             : member_type;
+    }
+    case AstKind::BinaryExpression: {
+        if (argument.children.size() < 2 || !argument.children[0] ||
+            !argument.children[1]) {
+            return nullptr;
+        }
+        const auto& operation = argument.text;
+        const auto left = argument_type(*argument.children[0]);
+        const auto right = argument_type(*argument.children[1]);
+        if (operation == ",") {
+            return right;
+        }
+        const bool comparison = operation == "==" || operation == "!=" ||
+                                operation == "<" || operation == ">" ||
+                                operation == "<=" || operation == ">=";
+        if (comparison || operation == "&&" || operation == "||") {
+            // A record may overload the operator with a non-scalar result; only
+            // the built-in scalar operators have a known result type here.
+            if ((left && left->kind == TypeKind::Record) ||
+                (right && right->kind == TypeKind::Record)) {
+                return nullptr;
+            }
+            return int_type_;
+        }
+        if (!left || !right) {
+            return nullptr;
+        }
+        if (operation == "+") {
+            if (const auto pointer = decay(left);
+                pointer && pointer->kind == TypeKind::Pointer) {
+                return pointer;
+            }
+            if (const auto pointer = decay(right);
+                pointer && pointer->kind == TypeKind::Pointer) {
+                return pointer;
+            }
+            if (is_arithmetic(*left) && is_arithmetic(*right)) {
+                return usual_arithmetic(left, right);
+            }
+            return nullptr;
+        }
+        if (operation == "-") {
+            if (is_pointer(*left) && is_pointer(*right)) {
+                return ptrdiff_type_;
+            }
+            if (const auto pointer = decay(left);
+                pointer && pointer->kind == TypeKind::Pointer) {
+                return pointer;
+            }
+            if (is_arithmetic(*left) && is_arithmetic(*right)) {
+                return usual_arithmetic(left, right);
+            }
+            return nullptr;
+        }
+        if (operation == "<<" || operation == ">>") {
+            if (!is_integer(*left) || !is_integer(*right)) {
+                return nullptr;
+            }
+            return promote(left);
+        }
+        if (operation == "*" || operation == "/") {
+            if (!is_arithmetic(*left) || !is_arithmetic(*right)) {
+                return nullptr;
+            }
+            return usual_arithmetic(left, right);
+        }
+        if (operation == "%" || operation == "&" || operation == "|" ||
+            operation == "^") {
+            if (!is_integer(*left) || !is_integer(*right)) {
+                return nullptr;
+            }
+            return usual_arithmetic(left, right);
+        }
+        return nullptr;
+    }
+    case AstKind::ConditionalExpression: {
+        if (argument.children.size() < 3 || !argument.children[1] ||
+            !argument.children[2]) {
+            return nullptr;
+        }
+        const auto when_true = argument_type(*argument.children[1]);
+        const auto when_false = argument_type(*argument.children[2]);
+        if (!when_true || !when_false) {
+            return nullptr;
+        }
+        if (is_arithmetic(*when_true) && is_arithmetic(*when_false)) {
+            return usual_arithmetic(when_true, when_false);
+        }
+        if (when_true->kind == TypeKind::Void &&
+            when_false->kind == TypeKind::Void) {
+            return void_type_;
+        }
+        if (same_declared_type(when_true, when_false)) {
+            return when_true;
+        }
+        // Conditional pointer operands: `void*` wins with an object pointer,
+        // and identical pointee types keep the pointer.
+        if (when_true->kind == TypeKind::Pointer &&
+            when_false->kind == TypeKind::Pointer) {
+            if (when_true->element && when_true->element->kind == TypeKind::Void) {
+                return when_true;
+            }
+            if (when_false->element && when_false->element->kind == TypeKind::Void) {
+                return when_false;
+            }
+            if (when_true->element && when_false->element &&
+                same_declared_type(when_true->element, when_false->element)) {
+                return when_true;
+            }
+        }
+        return nullptr;
+    }
+    case AstKind::CommaExpression:
+        return argument.children.size() >= 2 && argument.children[1]
+                   ? argument_type(*argument.children[1])
+                   : nullptr;
     case AstKind::SubscriptExpression: {
         if (argument.children.empty() || !argument.children.front()) {
             return nullptr;
@@ -5229,7 +5369,12 @@ bool Sema::analyze_member_call(const AstNode& call, const AstNode& member,
     const bool receiver_const = base->is_const;
     std::vector<TypePtr> argument_types;
     for (const auto& argument : call.children[1]->children) {
-        argument_types.push_back(argument ? analyze_expression(*argument) : nullptr);
+        if (!argument) {
+            argument_types.push_back(nullptr);
+            continue;
+        }
+        const auto type = analyze_expression(*argument);
+        argument_types.push_back(effective_value_type(*argument, type));
     }
     bool ambiguous = false;
     const RecordMethod* selected = rank_member_overloads(
@@ -5641,8 +5786,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
     case AstKind::IntegerLiteral: {
         const auto literal = integer_literal_type(expression);
         if (literal.too_large) {
-            error(expression.location,
-                  "integer constant is too large for its type");
+            report_integer_literal_too_large(expression);
         }
         return literal.type;
     }
@@ -5854,14 +5998,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             // The operand of +, - and ~ is integer-promoted; a bit-field's
             // promotion is decided by its width, not just its declared type.
             const auto* operand_node = expression.children.front().get();
-            if (operand_node->kind == AstKind::MemberExpression) {
-                std::uint32_t bit_width = 0;
-                const auto member_type = member_access_type(*operand_node, &bit_width);
-                if (member_type && bit_width > 0) {
-                    return promote_integer_for_width(member_type, bit_width);
-                }
-            }
-            return promote(operand);
+            return promote(effective_value_type(*operand_node, operand));
         }
         return operand;
     }
@@ -5922,6 +6059,11 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             operation == "<=" || operation == ">=") {
             return int_type_;
         }
+        // A bit-field operand contributes its width-promoted value type to
+        // arithmetic, bitwise and shift typing, matching unary and argument
+        // typing and the constant evaluator.
+        left = effective_value_type(*expression.children[0], left);
+        right = effective_value_type(*expression.children[1], right);
         if (operation == "+") {
             // `array + n` has pointer type, not element type: decay first, because
             // is_pointer answers false for an Array and the arithmetic fallback then
@@ -5947,10 +6089,11 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
             }
             return usual_arithmetic(left, right);
         }
-        if (operation == "<<" || operation == ">>" || operation == "&" ||
-            operation == "|" || operation == "^" || operation == "%") {
+        if (operation == "<<" || operation == ">>") {
             return promote(left);
         }
+        // `%`, the bitwise operators and the remaining arithmetic operators
+        // all apply the usual arithmetic conversions to both operands.
         return usual_arithmetic(left, right);
     }
     case AstKind::AssignmentExpression: {
@@ -6094,6 +6237,11 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         analyze_expression(*expression.children[0]);
         auto when_true = analyze_expression(*expression.children[1]);
         auto when_false = analyze_expression(*expression.children[2]);
+        // A bit-field branch contributes its width-promoted value type before
+        // the conditional's usual arithmetic conversions; a class template's
+        // body and lowered code then see the same result type Sema recorded.
+        when_true = effective_value_type(*expression.children[1], when_true);
+        when_false = effective_value_type(*expression.children[2], when_false);
         // Code generation needs the operator's own type: the branches may be
         // names it cannot infer, and re-analysis is impossible once the
         // function's scopes are gone.
@@ -6334,9 +6482,16 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         }
 
         std::vector<TypePtr> argument_types;
+        // Member overload ranking uses the value type a direct bit-field member
+        // contributes (width-promoted); template deduction and arity checks keep
+        // the analysed expression type.
+        std::vector<TypePtr> member_ranking_types;
         for (const auto& argument : expression.children[1]->children) {
             if (argument) {
-                argument_types.push_back(analyze_expression(*argument));
+                const auto type = analyze_expression(*argument);
+                argument_types.push_back(type);
+                member_ranking_types.push_back(
+                    effective_value_type(*argument, type));
             }
         }
         // An unqualified call to a name the defining class declares more than
@@ -6346,7 +6501,7 @@ TypePtr Sema::analyze_expression(const AstNode& expression) {
         if (member_owning != nullptr && member_candidates.size() > 1) {
             bool member_ambiguous = false;
             const RecordMethod* selected = rank_member_overloads(
-                member_candidates, current_member_is_const_, argument_types,
+                member_candidates, current_member_is_const_, member_ranking_types,
                 member_ambiguous);
             if (selected != nullptr) {
                 if (member_ambiguous) {
@@ -6775,7 +6930,9 @@ bool Sema::evaluate_constexpr_body(const AstNode& statement, long long& value) {
     }
 }
 
-std::optional<long long> Sema::parse_integer_literal(std::string_view text) const {
+Sema::ParsedIntegerLiteral Sema::parse_integer_literal(
+    std::string_view text) const {
+    ParsedIntegerLiteral result;
     while (!text.empty()) {
         const char last = text.back();
         if (last == 'u' || last == 'U' || last == 'l' || last == 'L') {
@@ -6785,7 +6942,7 @@ std::optional<long long> Sema::parse_integer_literal(std::string_view text) cons
         }
     }
     if (text.empty()) {
-        return std::nullopt;
+        return result;
     }
     int base = 10;
     std::size_t index = 0;
@@ -6796,8 +6953,9 @@ std::optional<long long> Sema::parse_integer_literal(std::string_view text) cons
         base = 8;
         index = 1;
     }
-    unsigned long long value = 0;
+    std::uint64_t magnitude = 0;
     bool saw_digit = false;
+    bool overflow = false;
     for (; index < text.size(); ++index) {
         const char c = text[index];
         unsigned digit = 0;
@@ -6808,18 +6966,28 @@ std::optional<long long> Sema::parse_integer_literal(std::string_view text) cons
         } else if (c >= 'A' && c <= 'F') {
             digit = static_cast<unsigned>(c - 'A' + 10);
         } else {
-            return std::nullopt;
+            return ParsedIntegerLiteral{};
         }
         if (digit >= static_cast<unsigned>(base)) {
-            return std::nullopt;
+            return ParsedIntegerLiteral{};
         }
-        value = value * static_cast<unsigned>(base) + digit;
+        if (!overflow) {
+            const auto limit = std::numeric_limits<std::uint64_t>::max();
+            if (magnitude > (limit - digit) / static_cast<unsigned>(base)) {
+                overflow = true;
+            } else {
+                magnitude = magnitude * static_cast<unsigned>(base) + digit;
+            }
+        }
         saw_digit = true;
     }
     if (!saw_digit) {
-        return std::nullopt;
+        return ParsedIntegerLiteral{};
     }
-    return static_cast<long long>(value);
+    result.magnitude = magnitude;
+    result.overflow = overflow;
+    result.valid = true;
+    return result;
 }
 
 Sema::IntegerLiteralType Sema::integer_literal_type(
@@ -6861,19 +7029,27 @@ Sema::IntegerLiteralType Sema::integer_literal_type(
         }
     };
     const auto parsed = parse_integer_literal(expression.text);
-    if (!parsed) {
+    if (!parsed.valid) {
         return result;
     }
     const auto fits = [&](TypeKind candidate, bool candidate_unsigned) -> bool {
+        if (parsed.overflow) {
+            return false;
+        }
         const auto bits = width_of(candidate);
-        if (bits == 0 || bits >= 64) {
-            return bits >= 64;
+        if (bits == 0) {
+            return false;
         }
         const auto maximum =
             candidate_unsigned
-                ? (static_cast<std::int64_t>(1) << bits) - 1
-                : (static_cast<std::int64_t>(1) << (bits - 1)) - 1;
-        return *parsed <= maximum;
+                ? (bits >= 64
+                       ? std::numeric_limits<std::uint64_t>::max()
+                       : (std::uint64_t{1} << bits) - 1)
+                : (bits >= 64
+                       ? static_cast<std::uint64_t>(
+                             std::numeric_limits<std::int64_t>::max())
+                       : (std::uint64_t{1} << (bits - 1)) - 1);
+        return parsed.magnitude <= maximum;
     };
     const bool prefixed_base =
         expression.text.size() > 1 && expression.text.front() == '0';
@@ -6897,8 +7073,19 @@ Sema::IntegerLiteralType Sema::integer_literal_type(
         }
     }
     result.too_large = true;
+    // No candidate type holds the value and the diagnostic fails the translation
+    // unit. Keep the widest conceptual unsigned type so later folding keeps the
+    // magnitude's low bits instead of introducing a narrower bogus value; it is
+    // error recovery only and never reaches code generation.
     result.type = make_builtin(TypeKind::LongLong, true);
     return result;
+}
+
+void Sema::report_integer_literal_too_large(const AstNode& expression) {
+    if (!reported_literal_overflows_.insert(&expression).second) {
+        return;
+    }
+    error(expression.location, "integer constant is too large for its type");
 }
 
 std::optional<long long> Sema::parse_character_literal(std::string_view text) const {
@@ -7043,16 +7230,20 @@ bool Sema::evaluate_constant_value(const AstNode& expression, ConstantValue& val
     switch (expression.kind) {
     case AstKind::IntegerLiteral: {
         const auto parsed = parse_integer_literal(expression.text);
-        if (!parsed) {
+        if (!parsed.valid) {
             return false;
         }
         const auto literal = integer_literal_type(expression);
         if (!literal.type) {
             return false;
         }
+        if (literal.too_large) {
+            report_integer_literal_too_large(expression);
+        }
         value = ConstantValue{};
         value.integer_type = literal.type;
-        value.integer = normalize_integer_value(*parsed, *literal.type);
+        value.integer = normalize_integer_value(
+            static_cast<long long>(parsed.magnitude), *literal.type);
         return true;
     }
     case AstKind::CharLiteral: {

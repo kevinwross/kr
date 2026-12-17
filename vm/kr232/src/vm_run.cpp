@@ -566,6 +566,12 @@ krcm::app::Stop run_image(const RunOptions& options, const krcm::app::RunContext
         if (result.stop == kr232::Stop::Trapped) {
             const kr232::Machine::Fault& fault = machine.fault();
             std::fprintf(stderr, "trap %u (%s)", result.vector, vector_name(result.vector));
+            // A SYSCALL with no vector-9 handler has no fault address, so the
+            // report would otherwise be only "trap 9" plus the zero handler as
+            // PC; say what is missing instead.
+            if (result.vector == 9) {
+                std::fprintf(stderr, " with no kernel handler");
+            }
             if (fault.valid && fault.fetch) {
                 std::fprintf(stderr, " at 0x%08x while fetching an instruction\n", fault.address);
             } else if (fault.valid) {

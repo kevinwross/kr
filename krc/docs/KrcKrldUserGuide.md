@@ -35,8 +35,11 @@ Paths: repository tools `bin/` (or `bin/debug/`), sysroot `bin/share/krc/sysroot
 `krc/targets/<target>/runtime/`, build stage `build/<preset>/krc/stage/sysroot/`. An installed
 prefix has `<prefix>/bin/`, `<prefix>/share/krc/sysroot/`, `<prefix>/include/`, `<prefix>/lib/`;
 the 0.2.0 release script packs it (`bin`, `include`, `lib`, `share/krc/sysroot`, `share/doc/kr`,
-`share/krcm`). The proposed next-release layout (`kr/`) adds `examples/`, `runtime/<target>/`,
-`kros/`, `sdk/{include,lib}` and `prebuilt/`; it is a trial, so do not assume it for 0.2.0. Build
+`share/krcm`). The proposed next-release layout (`kr/`) moves the host SDK into `sdk/{include,lib}`
+with `share/` one level above it, and adds `examples/`, `runtime/<target>/` and `kros/`; it is a
+trial, so do not assume it for 0.2.0. The installed `krc-config.cmake` and `krcm-config.cmake`
+resolve `KRC_SYSROOT` and `KRC_PRESENTER_FONTS_DIR` from the package prefix or its parent, so
+`CMAKE_PREFIX_PATH=<root>/sdk` works from that layout and a normal flat prefix still works. Build
 details: [README.md](../../README.md) and [migration.md](../../migration.md).
 [kr-build-instructions.md](kr-build-instructions.md) is the imported six-tree guide;
 it is historical where it names sibling checkouts.
@@ -45,8 +48,12 @@ Sysroot: `include/` (shared headers and `<krc/display.h>`, `<krc/host.h>`, `<krc
 `<target>/include/` (generated `bits/*` and target headers). Runtime: `kr32/lib/` (`libkrcrt.kro`,
 `display.kro`, `.s` stubs `crt0.s`, `display_call.s`, `fileio.s`, `eh.s`), `kr216/lib/` (`crt0.s`,
 `syscalls.s`, `eh.s`, `libc.c`, `display.c`), `kr232/lib/` (narrow `*.kro` packages, `crt0.s`,
-`debug-runtime/{libc_full.c,fileio_full.s,eh.s,far/*.kro}`); the proposed layout adds `prebuilt/*.kro`
-for kr216 and kr232. These are freestanding target libraries, not a host libc.
+`debug-runtime/{libc_full.c,fileio_full.s,eh.s,far/*.kro}`). The trial release layout keeps the
+runtime sources in `runtime/<target>/` and builds `prebuilt/*.kro` for kr216 and
+`debug-runtime/prebuilt/*.kro` for kr232 from them with `runtime/build.ps1`; those prebuilt objects
+are what the shipped example recipes link, while the toolchain's build chain compiles the sysroot
+source copies. See *Prebuilt objects* in §6 and the trial `runtime/README.md` for the contract.
+These are freestanding target libraries, not a host libc.
 
 No sysroot environment variable: pass `--sysroot DIR`/`--sysroot=DIR`; `krc` searches
 `<sysroot>/include` then `<sysroot>/<target>/include` after any `-I`. An installed prefix (and the
@@ -145,8 +152,8 @@ physical paths.
 
 `krld` and `krc image` share the linker and options (`--help` lists all; `--entry` defaults to
 `_start`, `--base` to `0x10000`/`0x200`/`0x200` for kr32/kr216/kr232, `--gc-sections` is opt-in,
-`--sym` is a KR32 sidecar). The effective KR216 default is `0x200` even though `krld --help`
-still prints `0x100`; `krc image --help` says "the target's load address". Inputs are KRO objects,
+`--sym` is a KR32 sidecar). `krld --help` names the default as `0x200` for kr216 and kr232;
+`krc image --help` says "the target's load address". Inputs are KRO objects,
 `.s` or `ar` archives; mixed target IDs fail.
 **`krc image` vs `krld`:** `krc image` defaults `--target=kr32`
 (selecting `.s` assembly, the appended extension and the `-o` suffix check) and supports `-l`;
@@ -209,11 +216,20 @@ $far = Get-ChildItem "$dbg\far\*.kro" | ForEach-Object { $_.FullName }
   throwing program adds `eh.s` compiled wide (`krc -c --target=kr232 --far-calls --sysroot=$sysroot
   "$dbg\eh.s" -o eh.kro`). Without it: `undefined symbol '__cxa_throw'`.
 
-**Prebuilt objects.** KR32 is prebuilt in the sysroot; the proposed next-release trial also stages
-`kr216/lib/prebuilt/*.kro` and `kr232/lib/debug-runtime/prebuilt/*.kro`, linked like the source
-recipes (KR232: program wide + prebuilt `crt0`/`libc_full`/`fileio_full`/`eh` + far packages). If
-`prebuilt/` is absent use the source recipes. Run with `<vm> vm IMAGE --display null --max-steps N`;
-`--dump display` shows KR216/KR232 stdio; `dis`/`size` inspect an image.
+**Prebuilt objects.** The trial release layout ships the runtime sources under `runtime/` and the
+prebuilt objects under `share/krc/sysroot`: `kr216/lib/prebuilt/*.kro` and
+`kr232/lib/debug-runtime/prebuilt/*.kro` beside the narrow/far packages, linked like the source
+recipes (KR232: program wide + prebuilt `crt0`/`libc_full`/`fileio_full`/`eh` + far packages).
+`runtime/build.ps1` rebuilds those objects from `runtime/` with `--source-root=<release root>`, so
+their debug records name `runtime/<target>/...`; the example recipes in `examples/README.md` link
+them. The generic toolchain build chain does not consume the prebuilt objects: it compiles the
+runtime sources kept in `share/krc/sysroot` (the link's `--source-root` remaps those records to
+`share/krc/sysroot/...`), and KR32 links its prebuilt `libkrcrt.kro`/`display.kro` with the
+assembly stubs assembled at link. Both paths are supported and resolve from the release root; after
+a runtime source change rebuild the prebuilt objects and the toolchain's source compile sees the
+same change. If `prebuilt/` is absent use the source recipes. Run with
+`<vm> vm IMAGE --display null --max-steps N`; `--dump display` shows KR216/KR232 stdio; `dis`/`size`
+inspect an image.
 
 ## 7. CMake and SDK consumers
 

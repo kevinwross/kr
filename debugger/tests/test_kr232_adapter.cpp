@@ -1051,6 +1051,27 @@ KRDBG_TEST(kr232_adapter_steps_a_kernel_program_through_a_syscall) {
     CHECK(!view.mnemonic.empty());
 }
 
+KRDBG_TEST(kr232_adapter_unhandled_syscall_reports_no_kernel_handler) {
+    // A user program started without its kernel reaches no vector-9 handler.
+    // The machine stops with the zero handler as PC; the stop message must name
+    // the missing kernel handler rather than leave an anonymous "trap 9" at
+    // PC 0 for the user to decode.
+    const std::string root = std::string(KRDBG_SOURCE_ROOT) + "/tests/fixtures/kr232/";
+    krdbg::kr232adapter::LoadedProgram loaded;
+    std::string error;
+    const bool ok = krdbg::kr232adapter::load_image(root + "userprint.kr232", {}, loaded,
+                                                    error);
+    CHECK(ok);
+    if (!ok || loaded.target == nullptr) {
+        return;
+    }
+    const krdbg::StopResult stopped = loaded.target->run(1000000);
+    CHECK(stopped.kind == krdbg::StopKind::Fault);
+    CHECK_EQ(stopped.message,
+             std::string("SYSCALL with no kernel handler (vector 9)"));
+    CHECK_EQ(loaded.target->pc(), std::uint64_t{0});
+}
+
 KRDBG_TEST(kr232_adapter_reset_restores_the_kernel_and_user_pair) {
     const std::string root = std::string(KRDBG_SOURCE_ROOT) + "/tests/fixtures/kr232/";
     krdbg::kr232adapter::LoadedProgram loaded;

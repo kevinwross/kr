@@ -936,3 +936,733 @@ int main() {
     CHECK(analyze_cpp(bitfield_pick2_16, krc::target::TargetId::Kr32).had_errors);
     CHECK(analyze_cpp(bitfield_pick2_16, krc::target::TargetId::Kr232).had_errors);
 }
+
+TEST_CASE("Sema types mixed signed/unsigned binary expressions with exact conversions") {
+    // KR216: unsigned int is 16 bits, so unsigned int + long is signed long.
+    // On KR32/KR232 the same expression is unsigned long and selects the
+    // deleted overload. `%`, `&`, `|` and `^` also use the common type; typing
+    // them as promote(left) selected the deleted unsigned-int overload on KR32.
+    const auto long_typed = R"SRC(
+struct Probe {
+    int pick(long) { return 1; }
+    int pick(unsigned long) = delete;
+};
+struct Shift {
+    int pick(unsigned int) { return 2; }
+    int pick(long) = delete;
+};
+int main() {
+    unsigned int u = 0x8000;
+    long l = 1;
+    Probe p;
+    Shift s;
+    int total = 0;
+    total += p.pick(u + l);
+    total += p.pick(u - l);
+    total += p.pick(u * l);
+    total += p.pick(u / l);
+    total += p.pick(u % l);
+    total += p.pick(u & l);
+    total += p.pick(u | l);
+    total += p.pick(u ^ l);
+    total += p.pick(1 ? u : l);
+    total += s.pick(u << l);
+    total += s.pick(u >> l);
+    return total;
+}
+)SRC";
+    CHECK_FALSE(
+        analyze_cpp(long_typed, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(long_typed, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(long_typed, krc::target::TargetId::Kr232).had_errors);
+
+    const auto ulong_typed = R"SRC(
+struct Probe {
+    int pick(unsigned long) { return 1; }
+    int pick(long) = delete;
+    int pick(unsigned int) = delete;
+};
+struct Shift {
+    int pick(unsigned int) { return 2; }
+    int pick(long) = delete;
+};
+int main() {
+    unsigned int u = 0x8000;
+    long l = 1;
+    Probe p;
+    Shift s;
+    int total = 0;
+    total += p.pick(u + l);
+    total += p.pick(u - l);
+    total += p.pick(u * l);
+    total += p.pick(u / l);
+    total += p.pick(u % l);
+    total += p.pick(u & l);
+    total += p.pick(u | l);
+    total += p.pick(u ^ l);
+    total += p.pick(1 ? u : l);
+    total += s.pick(u << l);
+    total += s.pick(u >> l);
+    return total;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(ulong_typed, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(ulong_typed, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(ulong_typed, krc::target::TargetId::Kr216).had_errors);
+
+    // KR32/KR216: long long represents every unsigned int value, so the same
+    // operands produce signed long long, not unsigned long long.
+    const auto llong_typed = R"SRC(
+struct Probe {
+    int pick(long long) { return 1; }
+    int pick(unsigned long long) = delete;
+};
+int main() {
+    unsigned int u = 0x8000;
+    long long ll = 1;
+    Probe p;
+    return p.pick(u + ll) + p.pick(u - ll) + p.pick(u * ll) +
+           p.pick(u / ll) + p.pick(u % ll) + p.pick(u & ll) +
+           p.pick(u | ll) + p.pick(u ^ ll) + p.pick(1 ? u : ll);
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(llong_typed, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(llong_typed, krc::target::TargetId::Kr216).had_errors);
+
+    const auto ullong_probe = R"SRC(
+struct Probe {
+    int pick(unsigned long long) { return 1; }
+    int pick(long long) = delete;
+};
+int main() {
+    unsigned int u = 0x8000;
+    long long ll = 1;
+    Probe p;
+    return p.pick(u + ll) + p.pick(1 ? u : ll);
+}
+)SRC";
+    CHECK(analyze_cpp(ullong_probe, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(ullong_probe, krc::target::TargetId::Kr216).had_errors);
+
+    // `decltype` observes the same exact result types: signed long on KR216,
+    // unsigned long on KR32/KR232, for binary, conditional and unary-over-binary
+    // expressions.
+    const auto decltype_mixed = R"SRC(
+struct Pick {
+    int which;
+    Pick(long) : which(1) {}
+    Pick(unsigned long) = delete;
+};
+int main() {
+    unsigned int u = 0x8000;
+    long l = 1;
+    decltype(u + l) sum = 0;
+    decltype(1 ? u : l) choice = 0;
+    decltype(~(u + l)) complement = 0;
+    decltype(u & l) mask = 0;
+    Pick a(sum);
+    Pick b(choice);
+    Pick c(complement);
+    Pick d(mask);
+    return a.which + b.which + c.which + d.which;
+}
+)SRC";
+    CHECK_FALSE(
+        analyze_cpp(decltype_mixed, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(decltype_mixed, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(decltype_mixed, krc::target::TargetId::Kr232).had_errors);
+}
+
+TEST_CASE("Sema argument_type promotes unary over binary and conditional expressions") {
+    // unsigned short promotes to int on KR32/KR232 and to unsigned int on KR216.
+    // Every expression below has that target-dependent result type, whether it
+    // is a binary or conditional expression under unary +, -, ~, or a direct
+    // constructor argument.
+    const auto pick_short = R"SRC(
+struct Pick {
+    int which;
+    Pick(int) : which(1) {}
+    Pick(unsigned int) = delete;
+};
+struct B3 { unsigned int ub : 3; };
+struct B16 { unsigned int ub : 16; };
+int main() {
+    unsigned short us = 0x8000;
+    B3 b3; b3.ub = 5;
+    B16 b16; b16.ub = 5;
+    Pick a(~(us + 0));
+    Pick b(+(us * 2));
+    Pick c(-(1 ? us : (unsigned short)1));
+    Pick d(us + 0);
+    Pick e(1 ? us : (unsigned short)1);
+    Pick f(~(us >> 1));
+    Pick g(~(b3.ub + 1));
+    Pick h(~(1 ? b3.ub : b3.ub));
+    Pick i(~(b16.ub + 1));
+    Pick j(b16.ub);
+    return a.which + b.which + c.which + d.which + e.which + f.which +
+           g.which + h.which + i.which + j.which;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(pick_short, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(pick_short, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(pick_short, krc::target::TargetId::Kr216).had_errors);
+
+    const auto pick2_short = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(2) {}
+};
+struct B16 { unsigned int ub : 16; };
+int main() {
+    unsigned short us = 0x8000;
+    B16 b16; b16.ub = 5;
+    Pick2 a(~(us + 0));
+    Pick2 b(+(us * 2));
+    Pick2 c(-(1 ? us : (unsigned short)1));
+    Pick2 d(us + 0);
+    Pick2 e(1 ? us : (unsigned short)1);
+    Pick2 f(~(us >> 1));
+    Pick2 g(~(b16.ub + 1));
+    Pick2 h(b16.ub);
+    return a.which + b.which + c.which + d.which + e.which + f.which +
+           g.which + h.which;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(pick2_short, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(pick2_short, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(pick2_short, krc::target::TargetId::Kr232).had_errors);
+
+    // A 3-bit unsigned field promotes to int on every target, even through a
+    // binary or conditional expression, so Pick2's deleted int constructor is
+    // always selected.
+    const auto pick2_bits = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(2) {}
+};
+struct B3 { unsigned int ub : 3; };
+int main() {
+    B3 b3; b3.ub = 5;
+    Pick2 a(b3.ub);
+    Pick2 b(~b3.ub);
+    Pick2 c(~(b3.ub + 1));
+    Pick2 d(~(1 ? b3.ub : b3.ub));
+    return a.which + b.which + c.which + d.which;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK(analyze_cpp(pick2_bits, target).had_errors);
+    }
+
+    // unsigned int + long is signed long on KR216 and unsigned long on
+    // KR32/KR232; the same holds for a conditional and for unary over either.
+    const auto wide_mixed = R"SRC(
+struct PickWide {
+    int which;
+    PickWide(long) : which(1) {}
+    PickWide(unsigned long) = delete;
+    PickWide(long long) : which(3) {}
+    PickWide(unsigned long long) = delete;
+};
+int main() {
+    unsigned int u = 0x8000;
+    long l = 1;
+    long long ll = 1;
+    PickWide a(~(u + l));
+    PickWide b(~(1 ? u : l));
+    PickWide c(+(u + l));
+    PickWide d(-(1 ? u : l));
+    PickWide e(u + l);
+    PickWide f(1 ? u : l);
+    PickWide g(~(u + ll));
+    PickWide h(~(1 ? u : ll));
+    PickWide i(u + ll);
+    PickWide j(1 ? u : ll);
+    PickWide k(u % l);
+    PickWide band(u & l);
+    PickWide m(u | l);
+    PickWide n(u ^ l);
+    PickWide o(u % ll);
+    PickWide p(u & ll);
+    return a.which + b.which + c.which + d.which + e.which + f.which +
+           g.which + h.which + i.which + j.which + k.which + band.which +
+           m.which + n.which + o.which + p.which;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(wide_mixed, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(wide_mixed, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(wide_mixed, krc::target::TargetId::Kr232).had_errors);
+
+    const auto wide_unsigned = R"SRC(
+struct PickULong {
+    int which;
+    PickULong(unsigned long) : which(1) {}
+    PickULong(long) = delete;
+};
+int main() {
+    unsigned int u = 0x8000;
+    long l = 1;
+    PickULong a(u + l);
+    PickULong b(1 ? u : l);
+    PickULong c(~(u + l));
+    PickULong d(~(1 ? u : l));
+    PickULong e(u % l);
+    PickULong f(u & l);
+    PickULong g(u | l);
+    PickULong h(u ^ l);
+    return a.which + b.which + c.which + d.which + e.which + f.which +
+           g.which + h.which;
+}
+)SRC";
+    CHECK_FALSE(
+        analyze_cpp(wide_unsigned, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(
+        analyze_cpp(wide_unsigned, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(wide_unsigned, krc::target::TargetId::Kr216).had_errors);
+}
+
+TEST_CASE("Sema argument_type resolves direct non-unary member arguments") {
+    const auto pick_members = R"SRC(
+struct Pick {
+    int which;
+    Pick(int) : which(1) {}
+    Pick(unsigned int) = delete;
+};
+struct Fields {
+    int i;
+    unsigned int u;
+    unsigned short us;
+    unsigned int ub3 : 3;
+    unsigned int ub16 : 16;
+    signed int sb3 : 3;
+};
+int main() {
+    Fields f;
+    Pick a(f.i);
+    Pick b(f.ub3);
+    Pick c(f.sb3);
+    Pick d(f.us);
+    Pick e(f.ub16);
+    return a.which + b.which + c.which + d.which + e.which;
+}
+)SRC";
+    // unsigned short and a 16-bit unsigned field promote to int on KR32/KR232
+    // but to unsigned int on KR216; a direct member argument uses that type.
+    CHECK_FALSE(analyze_cpp(pick_members, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(pick_members, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(pick_members, krc::target::TargetId::Kr216).had_errors);
+
+    const auto pick2_members = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(2) {}
+};
+struct Fields {
+    int i;
+    unsigned int u;
+    unsigned short us;
+    unsigned int ub3 : 3;
+    unsigned int ub16 : 16;
+    signed int sb3 : 3;
+};
+struct B16 { unsigned int ub : 16; };
+struct Outer { B16 inner; unsigned int ub16 : 16; };
+struct Holder {
+    unsigned int ub16 : 16;
+    int pick() {
+        Pick2 a(this->ub16);
+        Pick2 b(~this->ub16);
+        return a.which + b.which;
+    }
+};
+int main() {
+    Fields f;
+    Pick2 a(f.u);
+    Pick2 b(f.us);
+    Pick2 c(f.ub16);
+    B16 arr[2];
+    B16 *ptr = arr;
+    Pick2 d(arr[0].ub);
+    Pick2 e(ptr->ub);
+    Outer o;
+    Pick2 g(o.inner.ub);
+    Pick2 h(o.ub16);
+    Holder holder;
+    return a.which + b.which + c.which + d.which + e.which + g.which +
+           h.which + holder.pick();
+}
+)SRC";
+    // KR216: every direct member is unsigned int after promotion, so the live
+    // Pick2(unsigned int) constructor is selected. On the 32-bit-int targets
+    // the same members are int and select the deleted constructor.
+    CHECK_FALSE(
+        analyze_cpp(pick2_members, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(pick2_members, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(pick2_members, krc::target::TargetId::Kr232).had_errors);
+
+    const auto direct_unsigned = R"SRC(
+struct Pick {
+    int which;
+    Pick(int) : which(1) {}
+    Pick(unsigned int) = delete;
+};
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(2) {}
+};
+struct Fields { unsigned int u; int i; };
+int main() {
+    Fields f;
+    unsigned short us = 0x8000;
+    Pick a(f.u);
+    Pick2 b(f.u);
+    Pick2 c(f.i);
+    Pick d(us);
+    Pick2 e(us);
+    return a.which + b.which + c.which + d.which + e.which;
+}
+)SRC";
+    // f.u is unsigned int (deleted Pick), f.i selects the deleted Pick2(int),
+    // and a direct unsigned short identifier promotes by target like a member.
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK(analyze_cpp(direct_unsigned, target).had_errors);
+    }
+}
+
+TEST_CASE("Sema ranks integral promotions by the target's promoted type") {
+    // unsigned short promotes to unsigned int on KR216 and to int on KR32/KR232;
+    // a conversion to the other int type is a general conversion, not a
+    // promotion. This matters for constructor ranking of direct arguments.
+    const auto ushort_pick = R"SRC(
+struct Pick {
+    int which;
+    Pick(int) : which(1) {}
+    Pick(unsigned int) = delete;
+};
+int main() {
+    unsigned short us = 0x8000;
+    Pick a(us);
+    Pick b((unsigned short)1);
+    return a.which + b.which;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(ushort_pick, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(ushort_pick, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(ushort_pick, krc::target::TargetId::Kr216).had_errors);
+
+    const auto ushort_pick2 = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(2) {}
+};
+int main() {
+    unsigned short us = 0x8000;
+    Pick2 a(us);
+    Pick2 b((unsigned short)1);
+    return a.which + b.which;
+}
+)SRC";
+    CHECK_FALSE(
+        analyze_cpp(ushort_pick2, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(ushort_pick2, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(ushort_pick2, krc::target::TargetId::Kr232).had_errors);
+
+    // char and enum promote to int on every target, so the deleted int
+    // constructor wins over the unsigned int one.
+    const auto char_enum_pick2 = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(2) {}
+};
+enum E { EOne = 1 };
+struct Fields { E e; };
+int main() {
+    char c = 'a';
+    Fields f;
+    Pick2 a(c);
+    Pick2 b(f.e);
+    Pick2 d(EOne);
+    return a.which + b.which + d.which;
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK(analyze_cpp(char_enum_pick2, target).had_errors);
+    }
+}
+
+TEST_CASE("Sema member-call ranking promotes direct bit-field members by width") {
+    // Constructors and member calls must agree on the argument type of a direct
+    // bit-field member: a 3-bit unsigned field promotes to int everywhere, while
+    // a 16-bit unsigned field promotes to unsigned int only on KR216.
+    const auto pick_calls = R"SRC(
+struct Pick {
+    int which;
+    Pick(int) : which(1) {}
+    Pick(unsigned int) = delete;
+    int pick(int) { return 1; }
+    int pick(unsigned int) = delete;
+    unsigned int ub3 : 3;
+    unsigned int ub16 : 16;
+    int from_this(int bits) {
+        return bits == 3 ? pick(this->ub3) : pick(this->ub16);
+    }
+};
+int main() {
+    Pick p(0);
+    p.ub3 = 5;
+    p.ub16 = 5;
+    int total = p.pick(p.ub3);
+    total += p.pick(p.ub16);
+    total += p.from_this(3);
+    total += p.from_this(16);
+    return total;
+}
+)SRC";
+    CHECK_FALSE(analyze_cpp(pick_calls, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(pick_calls, krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze_cpp(pick_calls, krc::target::TargetId::Kr216).had_errors);
+
+    const auto pick2_16_calls = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(1) {}
+    int pick(int) = delete;
+    int pick(unsigned int) { return 1; }
+    unsigned int ub16 : 16;
+    int from_this() { return pick(this->ub16); }
+};
+int main() {
+    Pick2 p(0u);
+    p.ub16 = 5;
+    return p.pick(p.ub16) + p.from_this();
+}
+)SRC";
+    CHECK_FALSE(
+        analyze_cpp(pick2_16_calls, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(pick2_16_calls, krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze_cpp(pick2_16_calls, krc::target::TargetId::Kr232).had_errors);
+
+    const auto pick2_3_calls = R"SRC(
+struct Pick2 {
+    int which;
+    Pick2(int) = delete;
+    Pick2(unsigned int) : which(1) {}
+    int pick(int) = delete;
+    int pick(unsigned int) { return 1; }
+    unsigned int ub3 : 3;
+    int from_this() { return pick(this->ub3); }
+};
+int main() {
+    Pick2 p(0u);
+    p.ub3 = 5;
+    return p.pick(p.ub3) + p.from_this();
+}
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK(analyze_cpp(pick2_3_calls, target).had_errors);
+    }
+}
+
+TEST_CASE("Sema types huge integer literals per target profile") {
+    // Hex values above INT64_MAX but within UINT64_MAX take unsigned long long
+    // where the profile has a 64-bit long long (KR32, KR216).
+    const auto accepted_hex = R"SRC(
+_Static_assert(0xFFFFFFFFFFFFFFFF == 18446744073709551615ull, "hex max is ULL");
+_Static_assert(0x8000000000000000 > 0x7FFFFFFFFFFFFFFF, "signed boundary");
+_Static_assert(0x7FFFFFFFFFFFFFFF == 9223372036854775807LL, "signed max");
+_Static_assert(9223372036854775807 == 9223372036854775807LL, "decimal long long");
+_Static_assert(0xFFFFFFFFFFFFFFFF > 0, "unsigned comparison");
+_Static_assert((0xFFFFFFFFFFFFFFFF >> 63) == 1, "unsigned shift");
+_Static_assert(~0xFFFFFFFFFFFFFFFF == 0, "unsigned complement");
+_Static_assert(sizeof(0xFFFFFFFFFFFFFFFF) == sizeof(long long), "literal size");
+_Static_assert(18446744073709551615ULL == 0xFFFFFFFFFFFFFFFFULL, "ULL suffix");
+int main(void) { return 0; }
+)SRC";
+    CHECK_FALSE(analyze(accepted_hex, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze(accepted_hex, krc::target::TargetId::Kr216).had_errors);
+    // KR232 has no 64-bit integer type, so those literals have no type there.
+    CHECK(analyze(accepted_hex, krc::target::TargetId::Kr232).had_errors);
+
+    const auto accepted_cpp = R"SRC(
+static_assert(0xFFFFFFFFFFFFFFFF == 18446744073709551615ull, "cpp hex max");
+static_assert(0x8000000000000000 > 0x7FFFFFFFFFFFFFFF, "cpp boundary");
+int main() { return 0; }
+)SRC";
+    CHECK_FALSE(analyze_cpp(accepted_cpp, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze_cpp(accepted_cpp, krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze_cpp(accepted_cpp, krc::target::TargetId::Kr232).had_errors);
+
+    // KR232's largest integer type is 32-bit unsigned long; its accepted
+    // unsuffixed hex values stop at 0xFFFFFFFF.
+    const auto kr232_ok = R"SRC(
+_Static_assert(0xFFFFFFFF == 4294967295u, "hex max unsigned int");
+_Static_assert(0x80000000 == 2147483648u, "high bit");
+_Static_assert(sizeof(0xFFFFFFFF) == sizeof(unsigned int), "unsigned int size");
+int main(void) { return 0; }
+)SRC";
+    CHECK_FALSE(analyze(kr232_ok, krc::target::TargetId::Kr232).had_errors);
+    CHECK_FALSE(analyze(kr232_ok, krc::target::TargetId::Kr32).had_errors);
+    // 4294967295u names 16-bit unsigned int on KR216 and does not fit.
+    CHECK(analyze(kr232_ok, krc::target::TargetId::Kr216).had_errors);
+
+    // Unsuffixed decimal literals are signed-only: a value above INT64_MAX has
+    // no type, even when an unsigned long long could hold it. Values above
+    // UINT64_MAX overflow the parse on every target.
+    for (const std::string source : {
+             std::string("_Static_assert(9223372036854775808 > 0, \"2^63\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert(18446744073709551615 > 0, \"u64 max\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert(18446744073709551616 > 0, \"2^64\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert(0x10000000000000000 > 0, \"hex 2^64\"); int main(void) { return 0; }\n")}) {
+        CHECK(analyze(source, krc::target::TargetId::Kr32).had_errors);
+        CHECK(analyze(source, krc::target::TargetId::Kr216).had_errors);
+        CHECK(analyze(source, krc::target::TargetId::Kr232).had_errors);
+    }
+
+    // Suffixed literals must fit the type the suffix names (ADR 0034).
+    for (const std::string source : {
+             std::string("_Static_assert(0xFFFFFFFFFFFFFFFFu == 0, \"U\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert(0xFFFFFFFFFFFFFFFFLL == 0, \"LL\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert(0xFFFFFFFFFFFFFFFFUL == 0, \"UL\"); int main(void) { return 0; }\n")}) {
+        CHECK(analyze(source, krc::target::TargetId::Kr32).had_errors);
+        CHECK(analyze(source, krc::target::TargetId::Kr216).had_errors);
+        CHECK(analyze(source, krc::target::TargetId::Kr232).had_errors);
+    }
+
+    // A profile without a 64-bit type diagnoses values its 32-bit long cannot
+    // hold, even when the value would fit unsigned long long on KR32.
+    for (const std::string source : {
+             std::string("_Static_assert(0x100000000 > 0, \"hex > 32 bits\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert(2147483648 > 0, \"decimal > long\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert(4294967295 > 0, \"decimal > ulong\"); int main(void) { return 0; }\n")}) {
+        CHECK(analyze(source, krc::target::TargetId::Kr232).had_errors);
+    }
+
+    // Constant evaluation paths that do not go through analyze_expression
+    // (enumerator values and array bounds) diagnose the same overflow once.
+    CHECK(analyze("enum E { Big = 0x10000000000000000 }; int main(void) { return 0; }\n",
+                  krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze("int values[0x10000000000000000]; int main(void) { return 0; }\n",
+                  krc::target::TargetId::Kr32).had_errors);
+}
+
+TEST_CASE("Sema constant-folds signed and unsigned shifts at target widths") {
+    // 0xFEDCBA98ul is 32-bit unsigned long on every target. Unsigned right
+    // shifts are logical; the cast to long happens after the shift. Signed
+    // right shifts fill with the sign bit and stay arithmetic.
+    const auto common = R"SRC(
+_Static_assert((0xFEDCBA98ul >> 13) == 521957ul, "unsigned long >> 13");
+_Static_assert((long)(0xFEDCBA98ul >> 13) == 521957L, "cast to long");
+_Static_assert((0xFEDCBA98ul >> 19) == 8155ul, "unsigned long >> 19");
+_Static_assert((long)(0xFEDCBA98ul >> 19) == 8155L, "cast to long 19");
+_Static_assert((0xFEDCBA98LU >> 13) == 521957ul, "LU suffix");
+_Static_assert((0xFEDCBA98ul >> 13ul) == 521957ul, "unsigned count");
+_Static_assert((0xFEDCBA98ul >> 19ul) == 8155ul, "unsigned count 19");
+_Static_assert((0xFEDCBA98ul >> 0ul) == 0xFEDCBA98ul, "count 0");
+_Static_assert((0xFEDCBA98ul >> 1ul) == 0x7F6E5D4Cul, "count 1");
+_Static_assert((0xFEDCBA98ul >> 7ul) == 0x01FDB975ul, "count 7");
+_Static_assert((0xFEDCBA98ul >> 8ul) == 0x00FEDCBAul, "count 8");
+_Static_assert((0xFEDCBA98ul >> 15ul) == 0x0001FDB9ul, "count 15");
+_Static_assert((0xFEDCBA98ul >> 16ul) == 0x0000FEDCul, "count 16");
+_Static_assert((0xFEDCBA98ul >> 17ul) == 0x00007F6Eul, "count 17");
+_Static_assert((0xFEDCBA98ul >> 30ul) == 3ul, "count 30");
+_Static_assert((0xFEDCBA98ul >> 31ul) == 1ul, "count 31");
+_Static_assert((0xFFFFFFFFul >> 31ul) == 1ul, "all ones >> 31");
+_Static_assert((0x80000000ul >> 31ul) == 1ul, "high bit >> 31");
+_Static_assert((0x7FFFFFFFul >> 31ul) == 0ul, "positive >> 31");
+_Static_assert((((long)0xFEDCBA98ul) >> 13) == -2331L, "signed cast >> 13");
+_Static_assert((((long)0xFEDCBA98ul) >> 19) == -37L, "signed cast >> 19");
+_Static_assert((-1985229329L >> 13) == -242338L, "signed >> 13");
+_Static_assert((-1985229329L >> 13L) == -242338L, "signed >> 13L");
+_Static_assert((-1985229329L >> 19) == -3787L, "signed >> 19");
+_Static_assert((-1L >> 31) == -1L, "minus one >> 31");
+_Static_assert((-8L >> 1L) == -4L, "minus eight >> 1");
+_Static_assert(((-2147483647L - 1) >> 31) == -1L, "INT32_MIN >> 31");
+_Static_assert((((long)0x80000000) >> 31) == -1L, "cast high bit >> 31");
+_Static_assert(((signed char)0x80 >> 1) == -64, "signed char >> 1");
+_Static_assert(((signed char)0x80 >> 7) == -1, "signed char >> 7");
+_Static_assert(((signed char)0x7F >> 7) == 0, "positive char >> 7");
+_Static_assert(((signed char)0x40 << 1) == 128, "signed char << 1");
+_Static_assert(((unsigned char)0x80 >> 1) == 64, "unsigned char >> 1");
+_Static_assert(((unsigned char)0x80 << 1) == 256, "unsigned char << 1");
+_Static_assert(((signed short)0x8000 >> 1) == -16384, "signed short >> 1");
+_Static_assert(((signed short)0x8000 >> 15) == -1, "signed short >> 15");
+_Static_assert(((unsigned short)0x8000 >> 1) == 16384, "unsigned short >> 1");
+_Static_assert(((unsigned short)0x4000 << 1) == 32768, "unsigned short << 1");
+_Static_assert(((unsigned short)0x0001 << 15) == 32768, "unsigned short << 15");
+int main(void) { return 0; }
+)SRC";
+    for (const auto target : {krc::target::TargetId::Kr32,
+                             krc::target::TargetId::Kr216,
+                             krc::target::TargetId::Kr232}) {
+        CHECK_FALSE(analyze(common, target).had_errors);
+    }
+
+    // KR216's 16-bit int: 0x8000 is unsigned int, so casting to int gives
+    // -32768; a 32-bit value cast to unsigned int truncates to its low word.
+    const auto kr216 = R"SRC(
+_Static_assert(((int)0x8000 >> 1) == -16384, "16-bit signed shift");
+_Static_assert(((unsigned int)0x80000000 >> 15) == 0, "16-bit width");
+_Static_assert((1u << 15) == 32768u, "16-bit shift 15");
+_Static_assert((0xFFFFu >> 15) == 1u, "16-bit all ones >> 15");
+_Static_assert((0x8000u >> 15) == 1u, "16-bit high bit >> 15");
+int main(void) { return 0; }
+)SRC";
+    CHECK_FALSE(analyze(kr216, krc::target::TargetId::Kr216).had_errors);
+
+    const auto wide = R"SRC(
+_Static_assert(((int)0x8000 >> 1) == 16384, "32-bit signed shift");
+_Static_assert(((unsigned int)0x80000000 >> 15) == 65536, "32-bit width");
+_Static_assert((1u << 31) == 0x80000000u, "32-bit shift 31");
+_Static_assert((0x80000000u >> 31) == 1u, "32-bit high bit >> 31");
+_Static_assert((0xFFFFu >> 15) == 1u, "32-bit all ones >> 15");
+int main(void) { return 0; }
+)SRC";
+    CHECK_FALSE(analyze(wide, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze(wide, krc::target::TargetId::Kr232).had_errors);
+
+    const auto long_long = R"SRC(
+_Static_assert((0xFEDCBA9876543210ull >> 32ull) == 0xFEDCBA98ull, "64-bit >> 32");
+_Static_assert((0xFEDCBA9876543210ull >> 32) == 0xFEDCBA98ull, "64-bit >> 32 int count");
+_Static_assert((0xFEDCBA9876543210ull >> 63ull) == 1ull, "64-bit >> 63");
+_Static_assert((1ull << 63) == 0x8000000000000000ull, "64-bit << 63");
+int main(void) { return 0; }
+)SRC";
+    CHECK_FALSE(analyze(long_long, krc::target::TargetId::Kr32).had_errors);
+    CHECK_FALSE(analyze(long_long, krc::target::TargetId::Kr216).had_errors);
+
+    // A shift count at or beyond the promoted left width, or negative, is not
+    // an integer constant expression at that target's width.
+    for (const std::string source : {
+             std::string("_Static_assert((0xFEDCBA98ul >> 32ul) == 0, \"32-bit count\"); int main(void) { return 0; }\n"),
+             std::string("_Static_assert((1u << -1) == 0, \"negative count\"); int main(void) { return 0; }\n")}) {
+        CHECK(analyze(source, krc::target::TargetId::Kr32).had_errors);
+        CHECK(analyze(source, krc::target::TargetId::Kr216).had_errors);
+        CHECK(analyze(source, krc::target::TargetId::Kr232).had_errors);
+    }
+    CHECK(analyze("_Static_assert((1u << 16) == 0, \"16-bit count\"); int main(void) { return 0; }\n",
+                  krc::target::TargetId::Kr216).had_errors);
+    CHECK(analyze("_Static_assert((1u << 32) == 0, \"32-bit count\"); int main(void) { return 0; }\n",
+                  krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze("_Static_assert((1u << 32) == 0, \"32-bit count\"); int main(void) { return 0; }\n",
+                  krc::target::TargetId::Kr232).had_errors);
+    CHECK(analyze("_Static_assert((1ull << 64) == 0, \"64-bit count\"); int main(void) { return 0; }\n",
+                  krc::target::TargetId::Kr32).had_errors);
+    CHECK(analyze("_Static_assert((1ull << 64) == 0, \"64-bit count\"); int main(void) { return 0; }\n",
+                  krc::target::TargetId::Kr216).had_errors);
+}

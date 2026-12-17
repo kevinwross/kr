@@ -10,7 +10,10 @@
       * all three VMs print their surface-2 version;
       * the packaged krc compiles a C guest, the packaged krc links it into a
         kr32 image from the packaged sysroot/runtime, and the packaged kr32 runs
-        it and prints its output.
+        it and prints its output;
+      * the installed krc/krcm CMake packages configure, build and link a
+        consumer from the flat archive prefix and from the release layout's
+        sdk/ subtree, where share/ sits one level above the package prefix.
 
     Archives are build output and are never committed (Q13).
 
@@ -31,7 +34,10 @@ $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 
 $platform = 'windows-x64'
-$work = 'build/release-verify'
+# Absolute paths: CMAKE_PREFIX_PATH and the consumer build directories are
+# resolved by CMake, not by this shell, and a relative prefix would not resolve
+# against the repository root.
+$work = Join-Path $root 'build/release-verify'
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
@@ -105,11 +111,15 @@ if ($LASTEXITCODE -ne 0) { throw 'verify-release: packaged krc failed to compile
 
 # kr32's -c does not take assembly input, but `krc image` assembles sources
 # directly, so the staged runtime's .s files go straight to the image command.
+# libkrcrt.kro's getchar reads the DISPLAY line editor, so display.kro and its
+# trampoline travel with it, exactly as the README recipe and LinkRuntime link them.
 $objects = @($object)
+$objects += Join-Path $sysroot 'kr32/lib/libkrcrt.kro'
+$objects += Join-Path $sysroot 'kr32/lib/display.kro'
+$objects += Join-Path $sysroot 'kr32/lib/display_call.s'
 foreach ($runtime in @('crt0.s', 'fileio.s', 'eh.s')) {
     $objects += Join-Path $sysroot "kr32/lib/$runtime"
 }
-$objects += Join-Path $sysroot 'kr32/lib/libkrcrt.kro'
 $image = Join-Path $work 'hello.kr32'
 & (Join-Path $bin 'krc.exe') image --target=kr32 --entry=_start @objects -o $image
 if ($LASTEXITCODE -ne 0) { throw 'verify-release: packaged krc failed to link the guest' }
@@ -119,6 +129,80 @@ if ($LASTEXITCODE -ne 42) {
     throw "verify-release: the packaged kr32 ran the guest with status $LASTEXITCODE`: $run"
 }
 Write-Host 'verify-release: packed tools compiled, linked and ran a guest (exit 42)'
+
+# The CMake packages must resolve from the unpacked archive in both layouts: the
+# archive's flat prefix, and the release tree's sdk/ subtree, where the package
+# configs resolve share/ one level above sdk/. The consumer links krcm::display
+# and checks the sysroot, runtime and font paths the configs publish.
+$consumerSrc = Join-Path $work 'sdk-consumer'
+New-Item -ItemType Directory -Force -Path $consumerSrc | Out-Null
+@'
+cmake_minimum_required(VERSION 3.28)
+project(release_sdk_consumer LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(krc CONFIG REQUIRED)
+find_package(krcm CONFIG REQUIRED)
+foreach(target IN ITEMS krc::toolchain krc::debug krcm::display krcm::presenter krcm::vmcli)
+    if(NOT TARGET ${target})
+        message(FATAL_ERROR "the installed packages do not export ${target}")
+    endif()
+endforeach()
+foreach(var IN ITEMS KRC_SYSROOT KRC_KR32_RUNTIME_DIR KRC_PRESENTER_FONTS_DIR)
+    if(NOT EXISTS "${${var}}")
+        message(FATAL_ERROR "${var} does not exist: ${${var}}")
+    endif()
+endforeach()
+if(NOT EXISTS "${KRC_PRESENTER_FONTS_DIR}/OFL-JetBrainsMono.txt")
+    message(FATAL_ERROR "the font licence is missing under ${KRC_PRESENTER_FONTS_DIR}")
+endif()
+add_executable(release_sdk_consumer main.cpp)
+target_link_libraries(release_sdk_consumer PRIVATE krcm::display)
+'@ | Set-Content -LiteralPath (Join-Path $consumerSrc 'CMakeLists.txt') -Encoding ascii
+@'
+#include <krc/version.h>
+#include <krcm/display/text_display.h>
+
+int main() {
+    krcm::display::TextDisplay display;
+    if (display.rows() != 30 || display.cols() != 80) return 1;
+    return 0;
+}
+'@ | Set-Content -LiteralPath (Join-Path $consumerSrc 'main.cpp') -Encoding ascii
+
+# The release layout keeps the SDK in <root>/sdk and share/ beside it.
+$sdkLayout = Join-Path $work 'sdk-layout'
+if (Test-Path $sdkLayout) { Remove-Item -Recurse -Force $sdkLayout }
+Copy-Item -Recurse $archiveRoot $sdkLayout
+New-Item -ItemType Directory -Force -Path (Join-Path $sdkLayout 'sdk') | Out-Null
+Move-Item (Join-Path $sdkLayout 'include') (Join-Path $sdkLayout 'sdk\include')
+Move-Item (Join-Path $sdkLayout 'lib') (Join-Path $sdkLayout 'sdk\lib')
+
+$layoutCases = @(
+    @{ Name = 'flat prefix'; Prefix = $archiveRoot; Tag = 'flat' },
+    @{ Name = 'sdk/ layout'; Prefix = (Join-Path $sdkLayout 'sdk'); Tag = 'sdk' }
+)
+foreach ($case in $layoutCases) {
+    $sdkBuild = Join-Path $work "sdk-consumer-$($case.Tag)"
+    & cmake -S $consumerSrc -B $sdkBuild -G 'Visual Studio 18 2026' -A x64 `
+        "-DCMAKE_PREFIX_PATH=$($case.Prefix)"
+    if ($LASTEXITCODE -ne 0) {
+        throw "verify-release: the SDK consumer configure failed for the $($case.Name)"
+    }
+    & cmake --build $sdkBuild --config Release
+    if ($LASTEXITCODE -ne 0) {
+        throw "verify-release: the SDK consumer build failed for the $($case.Name)"
+    }
+    $sdkExe = Join-Path $sdkBuild 'Release/release_sdk_consumer.exe'
+    if (-not (Test-Path $sdkExe)) {
+        throw "verify-release: the SDK consumer executable is missing at $sdkExe"
+    }
+    $sdkRun = & $sdkExe 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        throw "verify-release: the SDK consumer failed for the $($case.Name) with status $LASTEXITCODE`: $sdkRun"
+    }
+    Write-Host "verify-release: CMake packages resolved and linked from the $($case.Name)"
+}
 
 if (-not $Keep) {
     Remove-Item -Recurse -Force $first, $second

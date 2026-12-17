@@ -1391,7 +1391,8 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
             return {updated, address.type};
         }
         if (address.bit_field ||
-            (address.type && ir::is_integer(address.type))) {
+            (address.type && (ir::is_integer(address.type) ||
+                              ir::is_float(address.type)))) {
             auto* updated =
                 emit_increment(address, expression.text == "++", false);
             if (!updated) {
@@ -1440,7 +1441,10 @@ CIRGen::Expression CIRGen::emit_unary(const frontend::AstNode& expression) {
     }
     if (expression.text == "-") {
         if (ir::is_float(operand.type)) {
-            auto* zero = module_->constant_float(operand.type, 0.0);
+            // C unary minus negates the sign, including +0.0 -> -0.0 and
+            // -0.0 -> +0.0. Starting from +0.0 makes 0.0 - 0.0 round to +0.0
+            // and drops the sign; -0.0 - x is the IEEE negation of x.
+            auto* zero = module_->constant_float(operand.type, -0.0);
             return {builder_.create(ir::Opcode::FSub, operand.type, {zero, operand.value},
                                     "fneg"),
                     operand.type};
@@ -1660,6 +1664,20 @@ ir::Value* CIRGen::emit_increment(const Expression& address, bool increment,
             return nullptr;
         }
         return postfix ? old : result;
+    }
+    if (ir::is_float(address.type)) {
+        // C/C++ ++/-- on a floating lvalue is E1 += 1 / E1 -= 1: the
+        // operation stays in the operand's floating type. A floating constant
+        // of that type is required; an integer constant is rejected by the IR
+        // verifier.
+        auto* old = builder_.create_load(address.type, address.value,
+                                         address.is_volatile, 0, "inc.old");
+        auto* one = module_->constant_float(address.type, 1.0);
+        auto* operation = builder_.create(
+            increment ? ir::Opcode::FAdd : ir::Opcode::FSub, address.type,
+            {old, one}, "inc.op");
+        builder_.create_store(operation, address.value, address.is_volatile);
+        return postfix ? old : operation;
     }
     if (!ir::is_integer(address.type)) {
         return nullptr;

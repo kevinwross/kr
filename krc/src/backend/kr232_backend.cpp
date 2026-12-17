@@ -2294,11 +2294,15 @@ namespace {
 // be std::hash<double>, which is implementation-defined: the same source produced
 // different labels under MSVC and libstdc++, so an image was not reproducible
 // across hosts.
-std::string fp_label(double value) {
+std::uint64_t fp_bits(double value) {
     std::uint64_t bits = 0;
     std::memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+std::string fp_label(double value) {
     std::ostringstream label;
-    label << ".Lfp" << std::hex << bits;
+    label << ".Lfp" << std::hex << fp_bits(value);
     return label.str();
 }
 
@@ -3647,8 +3651,14 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                     if (constant == nullptr) {
                         continue;
                     }
-                    if (std::find(fp_constants.begin(), fp_constants.end(), constant->value) ==
-                        fp_constants.end()) {
+                    // Compare bit patterns, not values: +0.0 == -0.0 and NaNs
+                    // compare unequal, but each distinct encoding needs its own
+                    // label because fp_label is derived from the bits.
+                    const auto bits = fp_bits(constant->value);
+                    if (std::none_of(fp_constants.begin(), fp_constants.end(),
+                                     [bits](double existing) {
+                                         return fp_bits(existing) == bits;
+                                     })) {
                         fp_constants.push_back(constant->value);
                     }
                 }
@@ -3664,8 +3674,7 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
             std::ostringstream label;
             label << fp_label(value);
             out << label.str() << ":\n";
-            std::uint64_t bits = 0;
-            std::memcpy(&bits, &value, sizeof bits);
+            const std::uint64_t bits = fp_bits(value);
             out << "  .word " << (bits & 0xFFFFFFFFu) << "\n";
             out << "  .word " << ((bits >> 32) & 0xFFFFFFFFu) << "\n";
         }

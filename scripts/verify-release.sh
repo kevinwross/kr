@@ -84,11 +84,12 @@ printf 'int main(void) {\n    return 42;\n}\n' > "$guest"
 object="$work/hello.kro"
 "$bin/krc" -c --target kr32 "$guest" -o "$object"
 # kr32's -c does not take assembly input; `krc image` assembles sources directly.
-objects="$object"
+# libkrcrt.kro's getchar reads the DISPLAY line editor, so display.kro and its
+# trampoline travel with it, exactly as the README recipe and LinkRuntime link them.
+objects="$object $sysroot/kr32/lib/libkrcrt.kro $sysroot/kr32/lib/display.kro $sysroot/kr32/lib/display_call.s"
 for runtime in crt0.s fileio.s eh.s; do
     objects="$objects $sysroot/kr32/lib/$runtime"
 done
-objects="$objects $sysroot/kr32/lib/libkrcrt.kro"
 image="$work/hello.kr32"
 # shellcheck disable=SC2086
 "$bin/krc" image --target=kr32 --entry=_start $objects -o "$image"

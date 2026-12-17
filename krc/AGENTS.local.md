@@ -202,16 +202,27 @@ the deferral.
   `b879bed`; `b879bed` was red on Bitscratch's GCC 12 release for three
   `-Werror=restrict` sites, fixed in `15dec44`. The evidence is in the
   `## Gate verification` block of `krc/implementation.md`.
-- **Post-deferral target work:** the KR216 free-list heap (`6ce40df`, five rows)
-  and the sub-word cast fix plus fixture/golden refresh (`963aacb`/`8e35a97`,
-  four rows) were verified on Windows only. Linux x64 and ARM64 were not rerun;
-  their row-count tables now expect 1490 default / 1488 sanitize, with the ARM64
-  tables at 1488 / 1486. Batch 1 (bitfield `++`/`--`, unary-on-bitfield, floating
-  compound RHS, target-dependent unary promotion and `argument_type`) passed
-  the clean Windows gate at `9000d54` (1490/1490 Debug and Release; canonical
-  Windows refreshed). ARM64 is
-  temporarily unavailable while Bitsmack/Bitscratch work on another project; the
-  last ARM64 evidence is 93ecebf/fae2874. Linux x64 host builds remain deferred.
+- **Post-deferral target work:** the post-deferral batches (KR216 free-list heap,
+  sub-word cast fix, shared heap/heapwalk, Batch 1, the five-findings batch,
+  Batch 2 and the Phase 3 hygiene rows) were verified on Windows only; Linux x64
+  and ARM64 were not rerun for them. Clean Windows gates are recorded at
+  `c8610be` (1414/1414), `93ecebf`/`fae2874` (1474/1474), `9000d54` (1490/1490),
+  `34e7c2e` (1444/1444), `234dd12` (1500/1500) and `426cce7` (1500/1500). The
+  current row-count tables (2026-12-16T22:48, including the 13 Batch 3 rows and
+  the Phase 3 hygiene rows; Batch 3 was still in flight, so integration re-counts)
+  are 1520 default / 1518 sanitize, with the ARM64 tables at 1517 / 1515 (the
+  ARM64 default omits the three x64-only kr232 rendering rows); `[sanitize]`
+  carries `kr232_` two lower for the two path-hygiene rows. Linux x64 host builds remain deferred; the last Linux x64 evidence is the
+  four-row pass at `41bf64f` (1405/1405, 1403/1403 sanitize). The last ARM64
+  evidence is the two-machine run at `b879bed`/`15dec44` and, for the
+  post-trial batches, Bitsmack's four rows plus Bitscratch's debug/release at
+  `93ecebf`/`fae2874`; the machines are available again but no new ARM64 build
+  is scheduled while the deferral holds. `kr232-breakpoint-linux.hash` and
+  `kr232-variables-linux.hash` now hold the LF-state hashes (`A9644C29C84E0E15`,
+  `B5AAB2C7E8A7D07B`) derived from the Windows refresh after the renderer began
+  folding CR; the Linux rows themselves are unexecuted since the deferral and
+  must be confirmed at the next Linux gate (the old `2A4CB00FEB2F443E` was a
+  CRLF-state artifact and predated the fixture refresh).
   Do not schedule host builds to close the Linux/ARM64 gap until the owner lifts
   the deferral.
 - The two-machine milestone split remains the model when the deferral lifts:

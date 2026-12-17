@@ -2,50 +2,57 @@
 # removes rows updates this file and the prose table in the same commit, so a
 # silently shrinking suite cannot pass.
 #
-# Sections are selected by preset: the sanitizer row runs without the two release
-# path-hygiene rows (an instrumented binary embeds runtime paths by design), so
-# its total is two lower and the difference is recorded here, not hidden.
+# Sections are selected by preset: the sanitizer row runs without the two
+# release path-hygiene rows (an instrumented binary embeds runtime paths by
+# design), so its kr232_ count and total are two lower than [default]; the
+# difference is recorded here, not hidden. The ARM64 default sections omit the
+# three x64-only kr232 rendering rows (`krdbg_kr232_breakpoint_golden`,
+# `krdbg_kr232_variables_golden`, `krdbg_kr232_source_eol`).
+#
+# Counts at 2026-12-16T22:48 include the Phase 3 hygiene rows and the 13 Batch 3
+# rows already registered in the tree; the Batch 3 workstreams were still in
+# flight, so integration re-counts with `ctest -N` before the batch gate.
 
 [default]
-krc_	1247
-krld_	1
+krc_	1292
+krld_	2
 krcm_	11
 kr216_	96
-kr232_	41
+kr232_	42
 kr32_	59
-krdbg_	42
-other	3
-total	1500
+krdbg_	46
+other	4
+total	1552
 
 [sanitize]
-krc_	1247
-krld_	1
+krc_	1292
+krld_	2
 krcm_	11
 kr216_	96
-kr232_	41
+kr232_	42
 kr32_	59
-krdbg_	42
-other	3
-total	1498
+krdbg_	46
+other	4
+total	1550
 
 [arm64]
-krc_	1247
-krld_	1
+krc_	1292
+krld_	2
 krcm_	11
 kr216_	96
-kr232_	41
+kr232_	42
 kr32_	59
-krdbg_	40
-other	3
-total	1498
+krdbg_	46
+other	4
+total	1549
 
 [sanitize-arm64]
-krc_	1247
-krld_	1
+krc_	1292
+krld_	2
 krcm_	11
 kr216_	96
-kr232_	41
+kr232_	42
 kr32_	59
-krdbg_	40
-other	3
-total	1496
+krdbg_	46
+other	4
+total	1547

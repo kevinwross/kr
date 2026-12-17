@@ -19,6 +19,7 @@ toolchain collections.
 | `measure-kr232-allocator.py` / `.ps1` | Fixed-corpus kr232 allocator measurement: instruction and byte size, emitted frames, VM steps and allocator signals; compare against a saved baseline. |
 | `refresh-canonical-bins.ps1` / `.sh` | Build, collect and verify `<repo>/bin` and `<repo>/bin/debug`; safe while a collection executable runs. |
 | `tests/` | Focused script tests; today the canonical-refresh test pair. |
+| `release-trial/` | Release-layout trial tooling: staging and restage runbook, promotion list, examples matrix, KDBG/SDK/DAP probes; see `release-trial/README.md`. |
 
 ## x64 gate
 

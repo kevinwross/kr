@@ -919,12 +919,16 @@ place.
 | Release archive (build twice, compare, unpack, run) | PASS on Windows and Linux |
 
 The row-count table in `scripts/row-counts.tsv` is asserted by every gate; the
-sanitizer row's two-row difference is the two release path-hygiene rows. The
-current table is 1500 rows for `[default]` and 1498 for `[sanitize]`
-(2026-12-16; includes the Batch 2 example/runtime rows and the KR232 kernel
-SYSCALL-ABI row); the ARM64 tables omit the two x64-only goldens (1498 default /
-1496 sanitize). The tables above record the counts at
-their stated certification dates.
+sanitizer row's two-row difference is the two release path-hygiene rows (the
+`[sanitize]` breakdown carries `kr232_` two lower for that reason). The current
+table is 1520 rows for `[default]` and 1518 for `[sanitize]` (2026-12-16; the
+Batch 2 rows, the 13 Batch 3 rows already in the tree and the Phase 3 hygiene
+rows: `krld_help`, `kr232_syscall_no_handler`, `krdbg_dap_kr{32,216,232}_vm`,
+`docs_install_links` and `krdbg_kr232_source_eol`); the ARM64 tables omit the
+three x64-only kr232 rendering rows (1517 default / 1515 sanitize). The Batch 3
+workstreams were still in flight when this was counted, so integration re-counts
+with `ctest -N`. The tables above record the counts at their stated
+certification dates.
 
 ### P2 — VM imports, one at a time (order: kr232 → kr216 → kr32)
 

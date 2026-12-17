@@ -117,18 +117,48 @@ if(KRC_BUILD_TESTS)
 endif()
 
 # The release archive carries the contracts and the licence set beside the
-# binaries (migration.md P6).
-install(FILES
-    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
-    "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/migration.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/cli-contract.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/gaps.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/docs/dbg-command.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/vm/kr32/docs/KR32ProgrammersReference.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/vm/kr232/docs/KR232ProgrammersReference.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/vm/kr216/docs/KR216ProgrammersReference.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/krc/docs/KrcKrldUserGuide.md"
-    "${CMAKE_CURRENT_SOURCE_DIR}/debugger/docs/KRDbgUserGuide.md"
-    DESTINATION "share/doc/kr")
+# binaries (migration.md P6). The install is flat, so the source tree's relative
+# links are normalized at install time: links between installed documents become
+# basenames, and links to anything else become "(source tree: path)" references.
+set(KR_DOC_INSTALL_FILES
+    "LICENSE"
+    "THIRD_PARTY_NOTICES.md"
+    "README.md"
+    "migration.md"
+    "cli-contract.md"
+    "gaps.md"
+    "docs/dbg-command.md"
+    "vm/kr32/docs/KR32ProgrammersReference.md"
+    "vm/kr232/docs/KR232ProgrammersReference.md"
+    "vm/kr216/docs/KR216ProgrammersReference.md"
+    "krc/docs/KrcKrldUserGuide.md"
+    "debugger/docs/KRDbgUserGuide.md")
+set(_kr_doc_install_paths)
+foreach(_kr_doc IN LISTS KR_DOC_INSTALL_FILES)
+    list(APPEND _kr_doc_install_paths "${CMAKE_CURRENT_SOURCE_DIR}/${_kr_doc}")
+endforeach()
+install(FILES ${_kr_doc_install_paths}
+    DESTINATION "share/doc/kr"
+    COMPONENT docs)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallDocs.cmake.in"
+    "${CMAKE_BINARY_DIR}/InstallDocs.cmake"
+    @ONLY)
+install(SCRIPT "${CMAKE_BINARY_DIR}/InstallDocs.cmake" COMPONENT docs)
+
+# The installed docs are verified as a row: every link resolves to an installed
+# document, both rewrite forms are present, and every file is LF. Only a
+# multi-config generator needs the --config argument at install time.
+if(CMAKE_CONFIGURATION_TYPES)
+    set(_kr_docs_install_config "$<CONFIG>")
+else()
+    set(_kr_docs_install_config "")
+endif()
+add_test(NAME docs_install_links
+    COMMAND ${CMAKE_COMMAND}
+        -DBUILD_DIR=${CMAKE_BINARY_DIR}
+        -DWORK=${CMAKE_BINARY_DIR}/docs-install-check
+        -DCONFIG=${_kr_docs_install_config}
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckInstalledDocs.cmake")
+set_tests_properties(docs_install_links PROPERTIES LABELS "integration")

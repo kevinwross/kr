@@ -2,8 +2,22 @@
 #include <string.h>
 #include <stdlib.h>
 
-/* Focused coverage for the Batch 2 KR216 runtime additions: strdup/strcat,
- * the wider string surface, and printf flags/width/precision/`*`. */
+/* Focused coverage for the KR216 runtime additions: strdup/strcat, the wider
+ * string surface, printf flags/width/precision/`*`, the %o/%X/%p conversions,
+ * and fixed-point %f (including rounding, signs, the precision cap, and the
+ * unsupported conversions that are echoed literally). The first two output
+ * lines are the Batch 2 transcript the existing row already asserts. */
+static double make_double(unsigned int w0, unsigned int w1, unsigned int w2,
+                          unsigned int w3) {
+    double value;
+    unsigned int *words = (unsigned int *)&value;
+    words[0] = w0;
+    words[1] = w1;
+    words[2] = w2;
+    words[3] = w3;
+    return value;
+}
+
 int main(void) {
     char* copy = strdup("hello");
     char joined[64];
@@ -36,5 +50,73 @@ int main(void) {
         return 2;
     }
     free(copy);
+
+    /* %o and %X: alternate form, precision, zero padding, and the long/long
+     * long lengths. The expected text is asserted through exit status by the
+     * returned character count and, for the CTest row, the transcript. */
+    const char* oct_expected = "oct=10,010,0,00010,00010\n";
+    if (printf("oct=%o,%#o,%#.0o,%#.5o,%#05o\n", 8, 8, 0, 8, 8) !=
+        (int)strlen(oct_expected)) {
+        return 3;
+    }
+    const char* hex_expected = "hex=FF,0XFF,0X0000FF,000000FF ptr=0x0,       0x0\n";
+    if (printf("hex=%X,%#X,%#08X,%08X ptr=%p,%10p\n", 255, 255, 255, 255,
+               (void*)0, (void*)0) != (int)strlen(hex_expected)) {
+        return 4;
+    }
+    if (printf("[%lo][%lX][%llo][%llX][%#llo]\n", 8L, 255L, 8LL, 255LL, 8LL) !=
+        (int)strlen("[10][FF][10][FF][010]\n")) {
+        return 5;
+    }
+
+    /* %f: default and explicit precision, sign and width flags, ties to even,
+     * the alternate decimal point at precision 0, and integer-part rounding. */
+    const char* fmtf_expected =
+        "fmtf=[1.500000][2.67][2][2.][00003.50][3.50    ][   +2.2]\n";
+    if (printf("fmtf=[%f][%.2f][%.0f][%#.0f][%08.2f][%-8.2f][%+7.1f]\n", 1.5,
+               2.675, 2.5, 2.0, 3.5, 3.5, 2.25) !=
+        (int)strlen(fmtf_expected)) {
+        return 6;
+    }
+    if (printf("ties=[%.0f][%.0f][%.0f][%.0f][%.1f][%.1f]\n", 0.5, 1.5, 2.5,
+               3.5, 0.25, 0.75) !=
+        (int)strlen("ties=[0][2][2][4][0.2][0.8]\n")) {
+        return 7;
+    }
+    if (printf("big=[%.2f][%.2f]\n", 1e19, 1234567890123456789.0) !=
+        (int)strlen("big=[10000000000000000000.00][1234567890123456768.00]\n")) {
+        return 8;
+    }
+    if (printf("small=[%f][%f][%f]\n", 0.0000005, 0.0000015, 999999.5) !=
+        (int)strlen("small=[0.000000][0.000002][999999.500000]\n")) {
+        return 9;
+    }
+    /* The precision guard clamps %f to 15 fractional digits (the family
+     * print_fixed cap); %lf is the same conversion as %f. */
+    if (printf("wide=[%lf][%.15f][%.20f]\n", 0.1, 0.1, 1.5) !=
+        (int)strlen("wide=[0.100000][0.100000000000000][1.500000000000000]\n")) {
+        return 10;
+    }
+    /* A sign bit set on zero prints as -0.000000; the + and space flags and
+     * widths apply to infinity and NaN, where the 0 flag is ignored. */
+    if (printf("negz=[%f]\n", make_double(0, 0, 0, 0x8000u)) !=
+        (int)strlen("negz=[-0.000000]\n")) {
+        return 11;
+    }
+    if (printf("special=[%f][%f][%f][%+f][% f][%08f][%-8f]\n",
+               make_double(0, 0, 0, 0x7FF0u), make_double(0, 0, 0, 0xFFF0u),
+               make_double(0, 0, 0, 0x7FF8u), make_double(0, 0, 0, 0x7FF0u),
+               make_double(0, 0, 0, 0x7FF0u), make_double(0, 0, 0, 0x7FF0u),
+               make_double(0, 0, 0, 0x7FF0u)) !=
+        (int)strlen("special=[inf][-inf][nan][+inf][ inf][     inf][inf     ]\n")) {
+        return 12;
+    }
+    /* Forms still outside the runtime subset keep the Batch 2 fallback: the
+     * whole specifier is echoed, and a trailing bare % is emitted safely. */
+    if (printf("unsupported=[%e][%g][%F]\n") !=
+            (int)strlen("unsupported=[%e][%g][%F]\n") ||
+        printf("tail%") != (int)strlen("tail%")) {
+        return 13;
+    }
     return 0;
 }

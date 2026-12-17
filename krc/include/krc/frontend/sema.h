@@ -284,6 +284,11 @@ private:
     // Returns null when the syntax does not name a known member.
     [[nodiscard]] TypePtr member_access_type(const AstNode& expression,
                                              std::uint32_t* bit_width);
+    // The type an expression contributes as a value to an operator or an
+    // argument: a bit-field member expression promotes by its width, every
+    // other expression contributes `analyzed_type` unchanged.
+    [[nodiscard]] TypePtr effective_value_type(const AstNode& expression,
+                                               TypePtr analyzed_type);
     // C11 6.4.4.1 type of an integer literal on this target profile. `too_large`
     // is set when no candidate type holds the value, matching the diagnostic
     // analyze_expression reports; the type is still the fallback chosen there.
@@ -293,6 +298,18 @@ private:
     };
     [[nodiscard]] IntegerLiteralType integer_literal_type(
         const AstNode& expression) const;
+    // Reports the literal-too-large diagnostic at most once for an AST node;
+    // analysis and constant evaluation can both reach the same literal.
+    void report_integer_literal_too_large(const AstNode& expression);
+    // A literal's unsigned magnitude, parsed without wrapping so values above
+    // INT64_MAX keep the sign information needed for C11 6.4.4.1 typing.
+    struct ParsedIntegerLiteral {
+        std::uint64_t magnitude = 0;
+        bool overflow = false;
+        bool valid = false;
+    };
+    [[nodiscard]] ParsedIntegerLiteral parse_integer_literal(
+        std::string_view text) const;
 
     [[nodiscard]] TypePtr base_type_from_specifiers(const AstNode& specifiers,
                                                     bool& is_typedef, bool& is_extern,
@@ -416,6 +433,9 @@ private:
     bool auto_return_active_ = false;
     TypePtr auto_return_type_;
     std::unordered_map<const AstNode*, TypePtr> expression_types_;
+    // Literal nodes already diagnosed as too large, so constant evaluation
+    // after an analysed expression does not report a second error.
+    std::unordered_set<const AstNode*> reported_literal_overflows_;
     // The type a type-name node resolved to while its bindings were active.
     // Recorded for the same reason as `declarator_types_`: a class-template
     // instance's body is analysed with its `T` bound, and IR generation runs
@@ -520,7 +540,6 @@ private:
     // Non-zero while a catch body is being analysed; `throw;` needs a handler.
     int handler_depth_ = 0;
     void check_dynamic_cast(const AstNode& expression, TypePtr target, TypePtr source);
-    [[nodiscard]] std::optional<long long> parse_integer_literal(std::string_view text) const;
     [[nodiscard]] std::optional<double> parse_float_literal(std::string_view text) const;
     [[nodiscard]] std::optional<long long> parse_character_literal(
         std::string_view text) const;

@@ -1,4 +1,6 @@
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -33,6 +35,45 @@ struct FunctionFixture {
         entry = function->add_block("entry");
     }
 };
+
+// Folds a constant shift of `type` and returns the folded return operand, or
+// nullopt when the pass leaves the shift instruction for the backend.
+std::optional<std::int64_t> fold_constant_shift(unsigned bits, bool is_signed,
+                                                Opcode opcode,
+                                                std::int64_t left_value,
+                                                std::int64_t right_value) {
+    Module module(krc::target::TargetId::Kr32);
+    const auto type = module.types().int_type(bits, is_signed);
+    const auto function_type = module.types().function_type(type, {});
+    auto* function = module.add_function("fold.shift", function_type, Linkage::External);
+    auto* entry = function->add_block("entry");
+    IRBuilder builder(module.types());
+    builder.set_insert_point(entry);
+    auto* left = module.constant_int(type, left_value);
+    auto* right = module.constant_int(type, right_value);
+    Instruction* shift = nullptr;
+    if (opcode == Opcode::Shl) {
+        shift = builder.create_shl(left, right, "shift");
+    } else if (opcode == Opcode::LShr) {
+        shift = builder.create_lshr(left, right, "shift");
+    } else {
+        shift = builder.create_ashr(left, right, "shift");
+    }
+    builder.create_ret(shift);
+    static_cast<void>(constant_folding(module));
+    const auto& instructions = entry->instructions;
+    if (instructions.empty() || !instructions.back() ||
+        instructions.back()->opcode != Opcode::Ret) {
+        return std::nullopt;
+    }
+    const auto* result = instructions.back()->operands.empty()
+                             ? nullptr
+                             : instructions.back()->operands.front();
+    if (!result || result->kind != ValueKind::ConstantInt) {
+        return std::nullopt;
+    }
+    return static_cast<const ConstantInt*>(result)->value;
+}
 
 }  // namespace
 
@@ -411,4 +452,80 @@ TEST_CASE("load forwarding reads two unsigned integer types as the same type") {
     print_module(module, out);
     CHECK(out.str().find("load i32") == std::string::npos);
     CHECK(out.str().find("ret i32 %sum") != std::string::npos);
+}
+
+TEST_CASE("IR constant folding right-shifts unsigned words logically") {
+    const auto expect_fold = [](unsigned bits, bool is_signed, Opcode opcode,
+                                std::int64_t left, std::int64_t right,
+                                std::int64_t expected) {
+        const auto folded =
+            fold_constant_shift(bits, is_signed, opcode, left, right);
+        REQUIRE(folded.has_value());
+        CHECK(*folded == expected);
+    };
+
+    // i32 unsigned 0xFEDCBA98: 4275878552 or its negative 64-bit representation
+    // -19088744 both name the same low 32 bits; the shift zero-extends them.
+    expect_fold(32, false, Opcode::LShr, 0xFEDCBA98ll, 13, 521957);
+    expect_fold(32, false, Opcode::LShr, -19088744, 13, 521957);
+    expect_fold(32, false, Opcode::LShr, 0xFEDCBA98ll, 19, 8155);
+    expect_fold(32, false, Opcode::LShr, 0xFEDCBA98ll, 1, 0x7F6E5D4Cll);
+    expect_fold(32, false, Opcode::LShr, 0xFEDCBA98ll, 31, 1);
+    expect_fold(32, false, Opcode::LShr, 0xFFFFFFFFll, 31, 1);
+    expect_fold(32, false, Opcode::LShr, 0x80000000ll, 31, 1);
+
+    // i64 unsigned: the 64-bit path was already unsigned; keep it pinned.
+    expect_fold(64, false, Opcode::LShr,
+                static_cast<std::int64_t>(0xFEDCBA9876543210ull), 32,
+                0xFEDCBA98ll);
+    expect_fold(64, false, Opcode::LShr, -1, 63, 1);
+    expect_fold(64, false, Opcode::LShr,
+                std::numeric_limits<std::int64_t>::min(), 63, 1);
+}
+
+TEST_CASE("IR constant folding right-shifts signed words arithmetically") {
+    const auto expect_fold = [](unsigned bits, Opcode opcode,
+                                std::int64_t left, std::int64_t right,
+                                std::int64_t expected) {
+        const auto folded = fold_constant_shift(bits, true, opcode, left, right);
+        REQUIRE(folded.has_value());
+        CHECK(*folded == expected);
+    };
+
+    // i32 signed: -1985229329 is 0x89ABCDEF; shifts fill with the sign bit.
+    expect_fold(32, Opcode::AShr, -1985229329, 13, -242338);
+    expect_fold(32, Opcode::AShr, -1985229329, 19, -3787);
+    expect_fold(32, Opcode::AShr, -8, 1, -4);
+    expect_fold(32, Opcode::AShr, std::numeric_limits<std::int32_t>::min(), 31, -1);
+
+    // i64 signed.
+    expect_fold(64, Opcode::AShr, -8, 1, -4);
+    expect_fold(64, Opcode::AShr, std::numeric_limits<std::int64_t>::min(), 63, -1);
+
+    // The pass folds only 32/64-bit integer instructions; i8/i16 constant
+    // shifts stay in IR for the backend, so the shifted value must not be
+    // replaced by a wrongly sign-extended 32/64-bit constant here.
+    CHECK_FALSE(fold_constant_shift(8, true, Opcode::AShr, -128, 1).has_value());
+    CHECK_FALSE(fold_constant_shift(16, true, Opcode::AShr, -32768, 1).has_value());
+    CHECK_FALSE(fold_constant_shift(8, false, Opcode::LShr, 0x80, 1).has_value());
+    CHECK_FALSE(fold_constant_shift(16, false, Opcode::LShr, 0x8000, 1).has_value());
+    CHECK_FALSE(fold_constant_shift(8, false, Opcode::Shl, 1, 7).has_value());
+    CHECK_FALSE(fold_constant_shift(16, false, Opcode::Shl, 1, 15).has_value());
+}
+
+TEST_CASE("IR constant folding left-shifts keep only their width") {
+    const auto folded32 =
+        fold_constant_shift(32, true, Opcode::Shl, 1, 31);
+    REQUIRE(folded32.has_value());
+    CHECK(*folded32 == std::numeric_limits<std::int32_t>::min());
+
+    const auto folded_unsigned =
+        fold_constant_shift(32, false, Opcode::Shl, 0xFEDCBA98ll, 1);
+    REQUIRE(folded_unsigned.has_value());
+    CHECK((static_cast<std::uint64_t>(*folded_unsigned) & 0xFFFFFFFFull) ==
+          0xFDB97530ull);
+
+    const auto folded64 = fold_constant_shift(64, false, Opcode::Shl, 1, 63);
+    REQUIRE(folded64.has_value());
+    CHECK(*folded64 == std::numeric_limits<std::int64_t>::min());
 }

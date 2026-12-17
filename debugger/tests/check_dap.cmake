@@ -32,6 +32,10 @@
 #   RUN_TO_EXIT  ON when the guest runs to a clean halt after the breakpoint
 #   REPO_ROOT    checkout root (the process working directory)
 #   WORK         scratch directory
+#   FRONTEND     optional: drive `<vm> dbg --dap` for this VM (kr32/kr216/
+#                kr232) instead of `krdbg_demo --dap`. The VM takes an attach
+#                image positionally and reads settings through KRDBG_SETTINGS,
+#                because its surface has no --settings option.
 
 foreach(required DEMO MODE IMAGE SOURCE SOURCE_PATH SOURCE_TAIL BREAK_TOKEN
                  FUNCTION VARIABLE EVAL_LITERAL SOURCE_TOKEN RUN_TO_EXIT
@@ -114,10 +118,21 @@ message(STATUS "dap: transcript ${_transcript_bytes} bytes, ${_sequence} request
 file(WRITE "${WORK}/transcript.txt" "${_transcript}")
 
 # --- run the real binary ------------------------------------------------------
-set(_demo_arguments --dap --settings "${WORK}/settings.json"
-    --source-root "${REPO_ROOT_PATH}")
-if(MODE STREQUAL "attach")
-    list(APPEND _demo_arguments "${IMAGE_FLAG}" "${IMAGE_PATH}")
+if(DEFINED FRONTEND AND NOT FRONTEND STREQUAL "")
+    # The shipped spelling: `<vm> dbg --dap`. The VM names its own target, takes
+    # the attach image as its positional argument, and reads the settings path
+    # from the environment.
+    set(_demo_arguments dbg --dap --source-root "${REPO_ROOT_PATH}")
+    if(MODE STREQUAL "attach")
+        list(APPEND _demo_arguments "${IMAGE_PATH}")
+    endif()
+    set(ENV{KRDBG_SETTINGS} "${WORK}/settings.json")
+else()
+    set(_demo_arguments --dap --settings "${WORK}/settings.json"
+        --source-root "${REPO_ROOT_PATH}")
+    if(MODE STREQUAL "attach")
+        list(APPEND _demo_arguments "${IMAGE_FLAG}" "${IMAGE_PATH}")
+    endif()
 endif()
 
 execute_process(

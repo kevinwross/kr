@@ -50,7 +50,7 @@
     {"name": "--dump-schema", "kind": "flag", "type": "none", "default": "off", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--load", "kind": "value", "type": "path", "default": "none", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--toolchain", "kind": "value", "type": "path", "default": "none", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
-    {"name": "--source-root", "kind": "value", "type": "path", "default": "cwd", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
+    {"name": "--source-root", "kind": "value", "type": "path", "default": "collection/prefix root", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--break-line", "kind": "value", "type": "count", "default": "0", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--run", "kind": "value", "type": "count", "default": "0", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},
     {"name": "--frames", "kind": "value", "type": "count", "default": "0", "repeatable": false, "vms": ["implemented", "implemented", "implemented"]},

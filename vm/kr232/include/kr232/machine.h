@@ -29,7 +29,10 @@ struct FileSystemOptions {
 enum class Stop : std::uint8_t {
     Retired,  // the instruction completed
     Halted,   // HALT, or a SYS exit
-    Trapped,  // a vector was taken; see StepResult::vector
+    // A vector was taken and its vector-table word was zero, so there is no
+    // handler to enter: PC is the zero handler word. A non-zero handler retires
+    // the step and reports its vector instead. See StepResult::vector.
+    Trapped,
 };
 
 struct StepResult {

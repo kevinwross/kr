@@ -183,7 +183,9 @@ constexpr std::array<OptionSpec, 48> kOptions{{
     // 4.9 Debugger (command: dbg).
     value("--load", ValueType::Path, "none", all_implemented()),
     value("--toolchain", ValueType::Path, "none", all_implemented()),
-    value("--source-root", ValueType::Path, "cwd", all_implemented()),
+    // The effective default is the collection/prefix root that owns the VM
+    // executable (see cli-contract.md §4.8), not the process working directory.
+    value("--source-root", ValueType::Path, "collection/prefix root", all_implemented()),
     value("--break-line", ValueType::Count, "0", all_implemented()),
     value("--run", ValueType::Count, "0", all_implemented()),
     value("--frames", ValueType::Count, "0", all_implemented()),

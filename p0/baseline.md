@@ -98,3 +98,17 @@ are excluded from byte comparison until the `--source-root` work lands (R4/G-108
   third-party inventory.
 - Corpus review: confirm the automatic classes and fill `producer` for the frozen entries.
 - Parity harness skeleton: start at P1, once the corpus classes are confirmed.
+
+## Historical record: `libc-test.c` drift (2026-12-16)
+
+`p0/parity-corpus.tsv` records the five old trees and is never edited (ADR 0076,
+decision 6); its row `kr32 examples/libc-test.c` (1380 bytes, SHA-256
+`FDF2133C11A36840AE76EEF403B64685E6957C82ACF35E808F4A63CF35835F5E`) still
+matches the frozen `kr32` repository.
+
+The merged tree's copy at `vm/kr32/examples/libc-test.c` drifted in the
+shared-heap batch (`34e7c2e`) when the example moved to the struct
+`_heapwalk(&info)` API: it is now 3929 bytes, SHA-256
+`31C9D662634C0529DD617D25717A730C5C263B116313A0661B8E2B6A5B1753B2`. The manifest
+row stays frozen as the old-tree record; a comparison of the merged tree must use
+the merged-tree hash, not the snapshot.

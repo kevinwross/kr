@@ -2,6 +2,7 @@
 
 #include "krdbg/disassembly.h"
 #include "krdbg/project.h"
+#include "krdbg/source_text.h"
 
 #include <algorithm>
 #include <array>
@@ -2551,7 +2552,11 @@ void DebuggerSurface::Impl::load_source(int index) {
         source_state.text = cached->second;
         return;
     }
-    std::ifstream input(host_path(source.path));
+    // Binary mode plus an explicit CR strip: the text-mode C runtime already
+    // removes CR on Windows but not on Linux, which made the same source render
+    // differently from a CRLF and an LF checkout. Reading raw and folding the
+    // line ending here is host-independent (source_text.h).
+    std::ifstream input(host_path(source.path), std::ios::binary);
     if (!input) {
         source_state.text.push_back("(source not found: " + host_path(source.path) +
                                     ")");
@@ -2559,6 +2564,7 @@ void DebuggerSurface::Impl::load_source(int index) {
     }
     std::string line;
     while (std::getline(input, line)) {
+        strip_source_line_cr(line);
         source_state.text.push_back(line);
     }
     if (source_state.text.empty()) {

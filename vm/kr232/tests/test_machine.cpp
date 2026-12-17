@@ -254,6 +254,21 @@ TEST_CASE(syscall_vectors_to_the_handler_and_the_frame_saves_the_next_pc) {
     CHECK(saved_pc == 0x1001);
 }
 
+TEST_CASE(an_unhandled_syscall_traps_with_the_zero_handler_as_pc) {
+    // A user image run without its kernel: the vector-table word for vector 9
+    // is zero, so the trap is the stop and PC becomes that zero handler word.
+    // The CLI and the debugger report this as a SYSCALL with no kernel handler;
+    // this pins the architectural state they describe.
+    kr232::Machine machine(0x08000200);
+    (void)machine.memory().write8(0x08000100, 0x79);  // SYSCALL
+    machine.set_pc(0x08000100);
+    const auto result = machine.step();
+    CHECK(result.stop == Stop::Trapped);
+    CHECK(result.vector == 9);
+    CHECK(machine.pc() == 0U);
+    CHECK(machine.kernel_mode());
+}
+
 TEST_CASE(a_trap_from_user_mode_lands_on_the_kernel_stack) {
     // 128 MiB of RAM, because a trap taken with K = 0 moves SP to 0x08000000.
     kr232::Machine machine(0x08000200);
