@@ -1101,7 +1101,9 @@ Kr32Backend::FrameLayout Kr32Backend::layout_function(const ir::Function& functi
 
     for (const auto& block : function.blocks) {
         for (const auto& instruction : block->instructions) {
-            if (instruction->opcode != ir::Opcode::Call || instruction->operands.empty()) {
+            if ((instruction->opcode != ir::Opcode::Call &&
+                 instruction->opcode != ir::Opcode::Invoke) ||
+                instruction->operands.empty()) {
                 continue;
             }
             auto callee_type = instruction->operands[0]->type;

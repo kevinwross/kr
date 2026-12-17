@@ -1,7 +1,8 @@
 ; The user-mode side of the kernel interface. The C ABI passes the first four
 ; arguments in R2-R5, so this stub moves them into the registers the kernel
-; reads and leaves the result in R2. R8-R10 are callee-saved; the trap frame
-; saves R12, but the kernel uses R8-R10, so the stub preserves those itself.
+; reads and leaves the result in R2. R8-R10 are callee-saved; the current
+; kernel saves them too, but the stub keeps its own save/restore so the C ABI
+; boundary does not depend on the kernel's internals.
 .globl __kr232_syscall
 .text
 __kr232_syscall:
@@ -22,8 +23,9 @@ __kr232_syscall:
 ; block, R3 = block byte length, R2 = byte count or a negative status on return.
 ; The C library's memcpy/memmove/memset build the block; the kernel validates the
 ; block and both guest ranges against user RAM before it forwards the call, and
-; the host validates it again before it changes anything. The kernel uses r8-r10,
-; so the stub saves them; R12 is already saved by the trap frame.
+; the host validates it again before it changes anything. The kernel preserves
+; R8-R10, and the stub also saves them as the C boundary; R12 is saved by the
+; trap frame.
 .globl __krc_memory_request
 __krc_memory_request:
   push r8
@@ -38,9 +40,9 @@ __krc_memory_request:
 
 ; SYS 64, the family millisecond sleep (krc/docs/decisions/0081-millisecond-sleep-host-service.md):
 ; R2 is the duration in milliseconds and the kernel forwards the call to the host,
-; which answers 0 in R2 after releasing the CPU. The kernel clobbers R8-R10 and the
-; trap frame does not save them, so this stub preserves them itself; the same reason
-; __kr232_syscall and __krc_memory_request save them.
+; which answers 0 in R2 after releasing the CPU. The kernel preserves R8-R10; the
+; stub also saves them as the C boundary, as __kr232_syscall and
+; __krc_memory_request do.
 .globl __krc_sleep
 __krc_sleep:
   push r8

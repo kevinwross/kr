@@ -33,6 +33,12 @@ _start:
   iret
 
 syscall_handler:
+  ; Current C ABI: R8-R10 are callee-saved (R12 is saved by the hardware trap
+  ; frame; FP/SP are untouched by this handler). Save them here so a raw
+  ; SYSCALL preserves them as well as the C stubs, which also save them.
+  push r8
+  push r9
+  push r10
   ld r8, #0
   cmp r7, r8
   beq exit_call
@@ -125,19 +131,19 @@ syscall_handler:
 
 forward_call:
   sys
-  iret
+  jmp syscall_return
 
 bad_call:
   ; An unimplemented number is -2 and the caller resumes (ISA ?18).
   ld r2, #0
   sub r2, #2
-  iret
+  jmp syscall_return
 
 bad_argument:
   ; A refused argument is -1.
   ld r2, #0
   sub r2, #1
-  iret
+  jmp syscall_return
 
 exit_call:
   ld r7, #0
@@ -172,7 +178,7 @@ write_loop:
   jmp write_loop
 write_done:
   mov r2, r9
-  iret
+  jmp syscall_return
 
 read_call:
   ; R2 user pointer, R3 length: validate the whole range before the host writes it,
@@ -197,7 +203,7 @@ read_call:
   ld r2, #0              ; descriptor 0, the display input
   ld r7, #2
   sys
-  iret
+  jmp syscall_return
 
 memory_call:
   ; SYS 6, the family memory hypercall (krcm/docs/memory-abi.md): R2 points at
@@ -252,7 +258,7 @@ memory_element_size:
 memory_forward:
   ; The host validates the request again in its own address model.
   sys
-  iret
+  jmp syscall_return
 
 fill_call:
   ; R2 x, R3 y, R4 w, R5 h, R6 colour.
@@ -379,7 +385,7 @@ fb_info_call:
   ld r5, [r8+12]         ; STRIDE
   st [r2+8], r5
   ld r2, #0
-  iret
+  jmp syscall_return
 
 input_next_call:
   ; One keyboard event, or 0xFFFFFFFF when the queue is empty.
@@ -387,7 +393,7 @@ input_next_call:
   ld r8, [r8]
   ld r5, [r8]
   mov r2, r5
-  iret
+  jmp syscall_return
 
 input_pending_call:
   ; The queue length is the low byte of the status word's upper half.
@@ -398,7 +404,7 @@ input_pending_call:
   ld r9, #0xFF
   and r5, r9
   mov r2, r5
-  iret
+  jmp syscall_return
 
 blit_copy_call:
   ; R2 destination, R3 source, R4 length. Both ranges are checked against user
@@ -436,7 +442,7 @@ blit_copy_call:
   ld r9, #1
   st [r8+16], r9         ; CONTROL: start, copy, 1-byte units
   ld r2, [r8+20]         ; STATUS
-  iret
+  jmp syscall_return
 
 blit_fill_call:
   ; R2 destination, R3 value, R4 length, R5 unit (1, 2 or 4 bytes). A unit the
@@ -480,13 +486,19 @@ fill_unit_set:
   st [r8+12], r3         ; VALUE
   st [r8+16], r6         ; CONTROL
   ld r2, [r8+20]         ; STATUS
-  iret
+  jmp syscall_return
 
 submit:
   ; Ring the doorbell and answer the device's own verdict.
   ld r9, #1
   st [r8+36], r9
   ld r2, [r8+40]         ; STATUS
+  jmp syscall_return
+
+syscall_return:
+  pop r10
+  pop r9
+  pop r8
   iret
 
 user_range_valid:

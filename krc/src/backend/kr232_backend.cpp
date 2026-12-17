@@ -6339,7 +6339,17 @@ std::optional<std::string> Kr232Backend::emit(std::string& error) const {
                                 out << region_start << ".end:\n";
                             }
                             if (instruction->type != nullptr &&
-                                instruction->type->kind != ir::TypeKind::Void) {
+                                instruction->type->kind == ir::TypeKind::Float) {
+                                // An indirect floating-point call returns in F0,
+                                // exactly like the direct form below.
+                                out << "  mov r7, r13\n";
+                                out << "  sub r7, #"
+                                    << (4u + 4u * slot_of.at(instruction.get()))
+                                    << "\n";
+                                out << "  fst f0, [r7]\n";
+                            } else if (instruction->type != nullptr &&
+                                       instruction->type->kind !=
+                                           ir::TypeKind::Void) {
                                 out << "  mov r" << kValueReg << ", r2\n";
                                 store_result(instruction.get(), kValueReg);
                             }

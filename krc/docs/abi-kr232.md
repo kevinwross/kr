@@ -85,6 +85,13 @@ PC, flags, saved SP, padding}`; `IRET` reads the cell and restores R12 as well a
 the control state. This has nothing to do with C++ exceptions. The frame does not
 save F0–F3, so a handler that uses floating point saves them itself.
 
+At the user-mode `SYSCALL` boundary the C ABI's callee-saved set is preserved: the
+kernel handler saves and restores R8–R10 itself, the hardware trap frame saves
+R12, and the sample kernel does not touch FP, SP or F0–F3. R2–R7 are caller-saved.
+The C-callable stubs in `targets/kr232/runtime/syscall.s` and `syscall6.s` also
+save R8–R10 as a boundary defense. A future kernel that uses more registers must
+preserve the same set.
+
 ## Calling convention
 
 1. The caller passes `this` as argument 0, in R2. No register is set aside for it.

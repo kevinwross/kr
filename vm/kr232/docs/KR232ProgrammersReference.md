@@ -1281,9 +1281,12 @@ kernel, not a full OS. Its entry:
 The messages the kernel can return are `R2 = 0` for success, `R2 = 0xFFFFFFFF`
 (-1) for a refused argument (including a pointer outside user RAM) and
 `R2 = 0xFFFFFFFE` (-2) for a call number it does not implement. A refused call
-never traps; the program continues. The kernel uses `R8`–`R10` without saving
-them, so the user stubs in `syscall.s`/`syscall6.s` save and restore those
-registers around a `SYSCALL`; the trap frame saves `R12` only.
+never traps; the program continues. The kernel saves and restores `R8`–`R10`
+around every handled `SYSCALL`, so a raw `SYSCALL` as well as the C callers
+preserves the callee-saved registers; the trap frame saves `R12`, and the handler
+leaves `FP`, `SP` and `F0`–`F3` untouched. `R2`–`R7` are caller-saved. The user
+stubs in `syscall.s`/`syscall6.s` also save `R8`–`R10` themselves as the C ABI
+boundary.
 
 There is no kernel-mode timer, scheduler, process table, memory allocator or
 filesystem in this kernel. A kernel-mode image that does not need user mode can

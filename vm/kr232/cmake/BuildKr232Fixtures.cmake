@@ -57,6 +57,7 @@ set(simple
     "user-echo.s|user-echo.kr232|--base=0x08000000"
     "user-readcount.s|user-readcount.kr232|--base=0x08000000"
     "user-text.s|user-text.kr232|--base=0x08000000"
+    "user-syscall-regs.s|user-syscall-regs.kr232|--base=0x08000000"
     "blank-flip.s|blank-flip.kr232|none"
     "kernel-gate.s|kernel-gate.bin|none")
 

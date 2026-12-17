@@ -401,6 +401,16 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DFRAME_HASH=f6b786175f12b425
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
+        # A raw SYSCALL preserves the C ABI's callee-saved R8-R10, R12 and FP;
+        # the kernel handler saves R8-R10 itself rather than relying on the C
+        # stubs. This bypasses those stubs and checks the kernel directly.
+        add_test(NAME kr232_kernel_syscall_regs
+            COMMAND ${CMAKE_COMMAND}
+                    -DVM=$<TARGET_FILE:kr232>
+                    -DKERNEL=${KR232_KERNEL_IMAGE}
+                    -DPROGRAM=${KR232_FIXTURE_DIR}/user-syscall-regs.kr232
+                    -DEXPECT_EXIT=0
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
         # G-219: the bulk copy/fill device calls through the kernel. The fixture
         # moves a frame through the blitter; the row's 200000-step budget would be
         # exhausted by a byte loop, so passing is evidence of the host move. The
@@ -682,6 +692,7 @@ if(KR232_BUILD_KERNEL)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-echo.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-readcount.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-text.s"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-syscall-regs.s"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-calls.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-blit.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/user-memory.c"
