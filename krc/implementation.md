@@ -495,6 +495,27 @@ Items closed since this section was last revised: the target-descriptor schema (
 
 ## Gate verification
 
+2026-12-17T08:32:00-08:00 — Windows gate for the P1/P2 program
+Revision: b149b12
+
+windows-msvc-debug    PASS 1720/1720
+windows-msvc-release  PASS 1720/1720
+canonical Windows     PASS (bin, bin/debug at b149b12)
+canonical Linux       not run in this Windows gate (Linux x64 four-row run follows)
+ARM64                 not run in this Windows gate; BitWhiz run launched
+                      independently after the prior d930188 run (not a blocker)
+
+Rows: krc_ 1459, krld_ 2, krcm_ 11, kr216_ 96, kr232_ 43, kr32_ 59, krdbg_ 46,
+other 4; 1720 default / 1718 sanitize. ARM64 tables 1717 / 1715.
+What this program adds: G-254 (task-208), G-253 (task-210), G-251/G-252
+(task-211), G-255 (task-209), G-241 partial (task-211), G-257 (task-212);
+rows +35 (krc_ 1424->1459). Residuals G-258..G-262, G-255/G-241 partial.
+Gate method: `scripts/gate-x64.ps1 -StopRunning` on clean tree at b149b12;
+logs `build/gate-x64/20261217T162150Z/`. Linux x64 and the independent ARM64
+run at this tip follow; trial restage/archive refresh follows the Windows gate
+and Linux x64 evidence.
+## Gate verification
+
 2026-12-17T06:58:00-08:00 — Final Windows gate for the P0–P2 + heap/C++ program
 Revision: 966b7d6 (code d930188; docs/restage records after it)
 

@@ -243,11 +243,10 @@ Still open or explicitly not closed:
 - **G-228 through G-232** are the Batch 1 residual findings recorded above; none
   blocks the Batch 1 Windows gate.
 
-Evidence of closure: the current program passed the clean Windows gate at
-`caa9fd5` (1685/1685 Debug and Release; canonical Windows refreshed); Linux x64
-and ARM64 final gates run on WSL and BitWhiz at this tip, with their evidence
-recorded in `krc/implementation.md`. Prior gates: Phase 1 at `69f697b` (1552/1552)
-and Phase 4 at `d2063ab` (1584/1584). The last completed ARM64 run is 426cce7 (BitWhiz: debug/clang/release
+Evidence of closure: the P0–P2 + heap/C++ program passed the clean Windows gate
+at `caa9fd5`/`966b7d6` (1685/1685) and Linux x64 at `d930188` (1685/1685/1683/1685).
+The P1/P2 program passed the clean Windows gate at `b149b12` (1720/1720); Linux
+x64 and the independent ARM64 run follow, with evidence in `krc/implementation.md`. The last completed ARM64 run is 426cce7 (BitWhiz: debug/clang/release
 1498/1498 PASS; sanitize tests 1496/1496 PASS, stale sanitize `kr232_` assertion
 corrected; ARM64 suspended, not host-gated at 69f697b). Prior ARM64 evidence is 1472
 default / 1470 sanitize rows at `93ecebf`, with Bitscratch's Clang 14 sanitize
