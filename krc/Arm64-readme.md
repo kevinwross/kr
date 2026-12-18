@@ -28,3 +28,39 @@ binaries into `vm/`; that no longer applies: the merged tree builds all three VM
 itself and the root wires the executed rows to the in-tree `kr32`, `kr216` and
 `kr232` targets. An ARM64 run configures the same presets on that host; there is
 no binary-copy or `build/vm/` fallback any more.
+
+## Two-host ARM64 split (validated 2026-12-18)
+
+Bitsplit is the second ARM64 builder. The validated split:
+
+- **BitWhiz** (Pi 5, 16 GB RAM, 512 GB NVMe root): `linux-sanitize` only.
+- **Bitsplit** (Pi 5, 4 GB RAM, 119 GB eMMC root, Rev 1.0): `linux-gcc-debug`,
+  `linux-clang-debug`, `linux-gcc-release` sequentially.
+
+At `cc1568b`, Bitsplit rows passed **982 / 1,027 / 724 s** (ctest 680.90 /
+731.30 / 236.20 s; 1717/1717 each) for a **2,733 s** row total / 2,738 s window.
+BitWhiz `linux-sanitize` (rerun after an external power outage) passed
+**5,055 s** row / 5,078 s window, 1715/1715 tests (ctest 4,493.56 s).
+Bitsplit is ~+3% slower than BitWhiz on the same rows (eMMC + 4 GB + BOINC
+overlap) and is ready for routine three-row use; sanitize remains BitWhiz-only
+(4 GB RAM would be tight).
+
+**Projected concurrent window:** max(5,078, 2,738) = **5,078 s**, versus
+**7,883 s** single-host at `cc1568b` — **−2,805 s (−35.6%)**; Bitsplit finishes
+~2.3 ks earlier, so sanitize governs the split. Caveat: the outage rerun made
+the two halves sequential (Bitsplit 18:14–19:00Z; BitWhiz rerun 19:39–21:04Z),
+so the ~36% saving is projected from the measured row/window times, not yet
+observed with both hosts running concurrently.
+
+**BOINC / Einstein@Home** is left untouched. Bitsplit prefs suspend at >50%
+non-BOINC CPU/max 60% CPU; Einstein overlapped only the first 14–18 s of each
+row, resumed briefly in low-load gaps, and used ~2.8% of four-core time.
+MemAvailable minimum 1.04 GB during the release build, no OOM, temp max
+76.3°C, `throttled=0x0`. BitWhiz BOINC flapped similarly but never affected the
+run; `ps` state is not suspension evidence — use `boinccmd`/CPU.
+
+Evidence: `build/gate-arm64/bitsplit/cc1568b/` (57 files incl. BOINC
+transitions, memory/OOM and test comparison) and
+`build/gate-arm64/bitwhiz/cc1568b-split-rerun/`; the first sanitize attempt
+interrupted by the power outage is kept at `cc1568b-split/` with
+`INTERRUPTED.md` and is not evidence.

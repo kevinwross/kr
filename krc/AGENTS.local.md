@@ -222,3 +222,20 @@ A gate that supports it does this itself when it is started from a `/mnt/c` path
 prints the mirror it used and re-executes there, and `--in-place` opts out for the
 rare case where a mount build is intended. Editing happens on Windows; the mirror is
 disposable and is never committed.
+
+## Two-host ARM64 split (2026-12-18)
+
+ARM64 now has two Pi 5 builders: **BitWhiz** (16 GB RAM, 512 GB NVMe root;
+sanitize-only in the split) and **Bitsplit** (4 GB RAM, 119 GB eMMC; gcc-debug,
+clang-debug and gcc-release in the split). Both run the same four presets when
+needed; the recommended allocation puts the CPU/RAM-heavy `linux-sanitize` on
+BitWhiz and the three faster rows on Bitsplit, concurrently. BOINC/Einstein@Home
+on Bitsplit is left untouched — its own >50%-load suspend rule yields within
+~15 s and it uses ~2.8% of CPU; it briefly resumes in low-load gaps. Bitsplit is
+~3% slower than BitWhiz per row (eMMC/4 GB) and passed all three rows at
+`cc1568b`; MemAvailable min 1.04 GB, no OOM, `throttled=0x0`. Projected
+concurrent split window at `cc1568b`: **5,078 s** vs **7,883 s** single-host
+(−35.6%); the first validated split was sequential because an external power
+outage forced a sanitize rerun, so the concurrent wall-clock saving is projected,
+not yet directly observed. Evidence in `Arm64-readme.md` and
+`krc/implementation.md`.
