@@ -34,7 +34,8 @@ no binary-copy or `build/vm/` fallback any more.
 Bitsplit is the second ARM64 builder. The validated split:
 
 - **BitWhiz** (Pi 5, 16 GB RAM, 512 GB NVMe root): `linux-sanitize` only.
-- **Bitsplit** (Pi 5, 4 GB RAM, 119 GB eMMC root, Rev 1.0): `linux-gcc-debug`,
+- **Bitsplit** (Pi 5, 4 GB RAM, **512 GB NVMe root** — upgraded 2026-12-18;
+  old 119 GB eMMC present but not root, Rev 1.0): `linux-gcc-debug`,
   `linux-clang-debug`, `linux-gcc-release` sequentially.
 
 At `cc1568b`, Bitsplit rows passed **982 / 1,027 / 724 s** (ctest 680.90 /
@@ -64,3 +65,31 @@ transitions, memory/OOM and test comparison) and
 `build/gate-arm64/bitwhiz/cc1568b-split-rerun/`; the first sanitize attempt
 interrupted by the power outage is kept at `cc1568b-split/` with
 `INTERRUPTED.md` and is not evidence.
+
+## Bitsplit NVMe upgrade test (2026-12-18, `d985669`)
+
+Bitsplit was upgraded from 119 GB eMMC root to a 512 GB NVMe (T-FORCE
+TM8FFE512G, `/dev/nvme0n1p2`, 468G ext4, `rw,noatime`). The same three-row
+task at clean `d985669` (docs-only after `cc1568b`) passed with 1717/1717 each:
+
+| preset | row eMMC -> NVMe | build+collect | ctest |
+|---|---:|---:|---:|
+| linux-gcc-debug | 982 -> **950 s** (-3.3%) | 299 -> **288 s** (-3.7%) | 680.90 -> **659.03 s** (-3.2%) |
+| linux-clang-debug | 1027 -> **1003 s** (-2.3%) | 293 -> **287 s** (-2.0%) | 731.30 -> **712.42 s** (-2.6%) |
+| linux-gcc-release | 724 -> **673 s** (-7.0%) | 485 -> **463 s** (-4.5%) | 236.20 -> **208.17 s** (-11.9%) |
+| **total** | 2733 -> **2626 s** (-3.9%) | 1077 -> **1038 s** (-3.6%) | 1648.40 -> **1579.62 s** (-4.2%) |
+
+Window 2738 -> 2634 s (-3.8%). NVMe helped most on I/O-heavy rows (release
+`krdbg_*` -41%, `krc_link_*`; per-test sums -3.2%/-2.4%/-10.7%). Comparison is
+as-operated, not a controlled A/B (fresh boot, no boincmgr/desktop load, hotter
+ambient, Einstein baseline ~100% vs ~90-95%), so NVMe is the main but not
+isolated factor.
+
+New watch item: Bitsplit hit the **soft temperature limit** (`throttled=0x80000`,
+first during debug ctest at 80.7°C; active `0x80008` in 3 clang samples,
+80.7-81.8°C, clock 2366/2311 MHz). Max temp **82.9°C**, fan 4; no hard throttle
+(0x4), arm-freq cap (0x2) or under-voltage (0x1), no OOM/failure. Thermal
+headroom is now the limiting resource for Bitsplit timing runs; monitor
+cooling/ambient. MemAvailable min 1247 MB, swap <=236 MB, no OOM; BOINC left
+untouched (self-suspended 13-21 s into rows, brief low-load resumes, ~3.2% CPU).
+Evidence: `build/gate-arm64/bitsplit/d985669/` (55 files, SHA-256 verified).

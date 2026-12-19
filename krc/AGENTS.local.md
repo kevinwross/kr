@@ -226,8 +226,8 @@ disposable and is never committed.
 ## Two-host ARM64 split (2026-12-18)
 
 ARM64 now has two Pi 5 builders: **BitWhiz** (16 GB RAM, 512 GB NVMe root;
-sanitize-only in the split) and **Bitsplit** (4 GB RAM, 119 GB eMMC; gcc-debug,
-clang-debug and gcc-release in the split). Both run the same four presets when
+sanitize-only in the split) and **Bitsplit** (4 GB RAM, 512 GB NVMe root since 2026-12-18; old eMMC present;
+gcc-debug, clang-debug and gcc-release in the split). Both run the same four presets when
 needed; the recommended allocation puts the CPU/RAM-heavy `linux-sanitize` on
 BitWhiz and the three faster rows on Bitsplit, concurrently. BOINC/Einstein@Home
 on Bitsplit is left untouched — its own >50%-load suspend rule yields within
