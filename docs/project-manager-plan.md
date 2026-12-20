@@ -4,6 +4,14 @@ Status: implemented, 2026-12-04 (Phases 1-4 complete)
 Owner: debugger workstream; implementation splits between `debugger` and `krc`
 related: `docs/dbg-command.md`, `debugger/docs/settings.md`, `debugger/src/host/build_chain.*`
 
+**Superseded:** the project workflow (recents-first Home, single-target v2 project
+files, toolchain target catalogs, the card editor, Build vs Build & Debug and the
+kernel-aware builder) is specified by
+[`project-workflow-implementation.md`](project-workflow-implementation.md) and its
+current-state guide [`debugger/docs/projects.md`](../debugger/docs/projects.md).
+This page remains the historical record of the multi-target manager; where it
+conflicts with the new workflow, the new workflow is authoritative.
+
 ## 0. Decided choices
 
 The owner confirmed these on 2026-12-04:

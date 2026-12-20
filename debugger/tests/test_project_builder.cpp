@@ -163,11 +163,6 @@ std::string catalog_asset(const host::ToolchainPaths& paths,
         .generic_string();
 }
 
-std::string build_root_relative(std::string_view target,
-                                std::string_view config = "debug") {
-    return ".krdbg/build/" + std::string(target) + "/" + std::string(config);
-}
-
 fs::path build_directory(const TempDir& temp, std::string_view target,
                          std::string_view config = "debug") {
     return temp.path / ".krdbg" / "build" / std::string(target) /
@@ -240,14 +235,6 @@ bool has_artifact(const host::ProjectBuildPlan& plan, std::string_view kind,
         }
     }
     return false;
-}
-
-std::set<std::string> artifact_paths(const host::ProjectBuildPlan& plan) {
-    std::set<std::string> paths;
-    for (const host::ProjectArtifact& artifact : plan.artifacts) {
-        paths.insert(artifact.path);
-    }
-    return paths;
 }
 
 std::string read_text(const fs::path& file) {

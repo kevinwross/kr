@@ -42,8 +42,6 @@ bool has_space(std::string_view text) {
     return text.find_first_of(" \t\r\n") != std::string_view::npos;
 }
 
-bool is_path_separator(char ch) { return ch == '/' || ch == '\\'; }
-
 bool parse_hex_u64(std::string_view text, std::uint64_t& value) {
     if (text.size() < 3 || text[0] != '0' ||
         (text[1] != 'x' && text[1] != 'X')) {

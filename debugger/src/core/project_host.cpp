@@ -23,6 +23,7 @@ bool has_control_char(std::string_view text) {
     return false;
 }
 
+#if defined(_WIN32)
 char lower_ascii(char ch) {
     if (ch >= 'A' && ch <= 'Z') {
         return static_cast<char>(ch - 'A' + 'a');
@@ -37,6 +38,7 @@ std::string ascii_lower(std::string_view text) {
     }
     return out;
 }
+#endif
 
 // The comparison key for two recent paths. Windows compares paths without case,
 // everywhere else with it; the stored spelling is always the first one recorded.

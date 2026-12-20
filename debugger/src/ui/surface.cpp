@@ -388,32 +388,6 @@ std::string first_project_error_text(const project::Diagnostics& diagnostics) {
     return {};
 }
 
-// "kr32, kr232" — the PROJECTS row's target column and the review line's
-// summary, in canonical target order.
-std::string join_targets(const std::vector<std::string>& targets) {
-    std::string text;
-    for (const std::string& target : targets) {
-        if (!text.empty()) {
-            text += ", ";
-        }
-        text += target;
-    }
-    return text;
-}
-
-bool list_contains_normalized(const std::vector<std::string>& list,
-                              std::string_view normalized) {
-    if (normalized.empty()) {
-        return false;
-    }
-    for (const std::string& raw : list) {
-        if (project::normalize_relative_path(raw) == normalized) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // The editor's field diagnostics are the shared model's, plus the one rule the
 // model deliberately leaves to the naming side: `name` is not a stored path, but
 // it names the default artifact (`<build_root>/<target>/debug/<name>.<target>`),
@@ -6827,11 +6801,6 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         target = fully_visible(y, h)
                      ? Rect{x, content_top + y - scroll, w, h}
                      : Rect{};
-    };
-    auto clear = [&](Rect& target) {
-        if (assign) {
-            target = Rect{};
-        }
     };
     if (assign) {
         layout.project_editor_name = Rect{};

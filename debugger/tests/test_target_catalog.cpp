@@ -166,11 +166,6 @@ struct Fixture {
     }
 };
 
-const tc::TargetCatalogItem* item_in(const tc::TargetCatalogGroup& group,
-                                     std::string_view id) {
-    return group.find_item(id);
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------

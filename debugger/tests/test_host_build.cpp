@@ -1263,7 +1263,7 @@ KRDBG_TEST(host_build_then_explicit_load_and_kr232_kernel_pair) {
     ScratchTree scratch;
 
     const char* const targets[] = {"kr32", "kr216", "kr232"};
-    for (const std::string& target : targets) {
+    for (const std::string target : targets) {
         const krdbg::TargetCatalogLoadResult catalog_result =
             krdbg::load_target_catalog(checkout_catalog(target).generic_string());
         CHECK(catalog_result.ok);
