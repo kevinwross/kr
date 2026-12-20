@@ -4,6 +4,40 @@
 
 The current-state reference is [`debugger/docs/projects.md`](../debugger/docs/projects.md). The earlier plan, [`project-manager-plan.md`](project-manager-plan.md), remains the historical record of the multi-target project manager that this document supersedes for the areas below.
 
+## Follow-up decisions (2026-12-20)
+
+The user reviewed the running debugger and approved these adjustments; they supersede
+the corresponding paragraphs below:
+
+- **Home recents:** target-locked VM hosts hide other-model and unresolved entries and
+  show only the locked model's recents; `krdbg_demo` keeps all models. `RECENT n` and
+  `MISSING n` count visible rows only; stored history is unchanged.
+- **Open Project:** a single-select project-file dialog, with the active model's
+  `*.krNproj` filter as the default and a separate `Legacy projects (*.krproj)` row;
+  it never uses a folder picker.
+- **New Project:** opens the wizard card immediately with an empty folder and no
+  source scan. Its Project page has FOLDER + CHOOSE FOLDER + NAME and previews
+  `<folder>/<name>.<target>.proj`; CHOOSE FOLDER is the only folder picker. The
+  PROJECT picker's Open Project/New Project follow the same paths.
+- **Top toolbar:** OVER, IN, OUT and BP are removed; the source and disassembly pane
+  OVER/IN/OUT controls and F9/F10/F11 shortcuts remain.
+- **Registers:** label/value click targets are the exact rendered characters.
+  Left-click either for Hex/Unsigned/Signed registers sends the value to memory;
+  float/char/bool do not jump. Right-click only a writable register's value characters
+  to edit: prefilled current text, caret at end, arrow/Home/End/Backspace/Delete and
+  mouse caret placement, Enter or click-away commits, Escape cancels. Read-only
+  registers and flags (RegisterDef.writable/FlagDef.writable; KR232 R0/R1 included)
+  are dimmed, say read-only in the tooltip, and are never edited or toggled.
+- **Memory dump:** all three VMs show 16 bytes per line; keep 16 scrollable rows (256
+  bytes) and the current panel height; PageUp/PageDown step one visible page (64
+  bytes).
+- **Instruction tooltips:** all three VMs get explicit Title Case descriptive names
+  and explanations for every emitted mnemonic. A disassembly tooltip has three lines:
+  actual instruction text, canonical placeholder signature, and description (for
+  example `st [fp-0x1c], r0` / `st <dest>, <src>` / `Store into dest the value from
+  src`; `bne <offset>` / `Branch Not Equal to PC + offset`). Tooltips are multi-line,
+  auto-sized and wrapped; row symbol comments stay separate.
+
 ## 1. Outcomes
 
 - **Home:** Continue plus the last five unique recents, a single Open File, Open Project, New Project, model-aware Examples and a clear model context.

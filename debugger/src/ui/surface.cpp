@@ -2,6 +2,7 @@
 
 #include "krdbg/disassembly.h"
 #include "krdbg/image_map.h"
+#include "krdbg/instruction_help.h"
 #include "krdbg/project.h"
 #include "krdbg/source_text.h"
 
@@ -45,6 +46,14 @@ int row_height() {
 int status_bar_height() {
     return std::max(ui::theme::kStatusBarHeight,
                     Canvas::text_height(FontRole::MonoSmall) + 10);
+}
+
+// The register formats whose displayed value can seed the Memory pane's hex
+// address on a left click: plain integer spellings. Floats, char and bool are
+// values, not addresses, so clicking them never jumps the memory window.
+bool state_integer_format(ValueFormat format) {
+    return format == ValueFormat::Hex || format == ValueFormat::Unsigned ||
+           format == ValueFormat::Signed;
 }
 
 int settings_row_height() {
@@ -828,6 +837,14 @@ struct DebuggerSurface::Impl {
         int row_index = 0;
         Rect rect;
         std::string text;
+        // Register/value rows keep their label and displayed value separately:
+        // each has its own exact-character hit box and the value editor
+        // replaces only the value.
+        std::string label_text;
+        std::string value_text;
+        Rect label_rect;
+        Rect value_rect;
+        bool writable = true;
         std::string group;
         int index = 0;
         std::uint32_t context_id = 0;
@@ -863,10 +880,6 @@ struct DebuggerSurface::Impl {
         ShowError,
         Project,
         Kernel,
-        StepOver,
-        StepIn,
-        StepOut,
-        ToggleBreakpoint,
         Clr,
         Video,
         Gear,
@@ -988,6 +1001,9 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] std::vector<std::string> wizard_source_rows() const;
     [[nodiscard]] std::vector<std::string> wizard_target_rows() const;
     [[nodiscard]] std::vector<std::string> wizard_review_lines() const;
+    // The PROJECT page's "<folder>/<name>.krNproj" preview with placeholders
+    // for a still-empty folder or name.
+    [[nodiscard]] std::string wizard_project_file_preview() const;
     [[nodiscard]] project::Project wizard_project_model() const;
     [[nodiscard]] int wizard_selected_source_count() const;
     [[nodiscard]] std::string wizard_selected_target() const;
@@ -1418,6 +1434,27 @@ struct DebuggerSurface::Impl {
     [[nodiscard]] const SourceFile* current_source() const;
     [[nodiscard]] std::string register_text(const RegisterDef& def,
                                             const ScalarValue& value) const;
+    // --- Register value editing (exact-character State hit boxes) -----------
+    // Right-clicking a writable register's value characters starts an inline
+    // edit prefilled with the displayed value and the caret at its end;
+    // typing/arrows/Home/End/Backspace/Delete and a click inside the value all
+    // move the caret. Enter or a click outside commits and ends the edit;
+    // Escape cancels it without writing. `state_edit` never stays active for a
+    // read-only register: only `begin_state_edit` opens it and the click path
+    // checks `RegisterDef.writable` first.
+    [[nodiscard]] bool state_edit_matches(const StateRow& row) const;
+    [[nodiscard]] bool state_edit_row_rects(Rect& band, Rect& value,
+                                            Rect& cell) const;
+    void begin_state_edit(const StateRow& row);
+    void commit_state_edit();
+    void cancel_state_edit();
+    [[nodiscard]] int state_edit_caret_for_x(int x, int value_x) const;
+    // --- Tooltips ------------------------------------------------------------
+    // Places a (possibly multi-line) tooltip near the pointer, wrapping each
+    // logical line to the window and keeping the box fully on screen. A
+    // single-line tooltip keeps the historical 20px box; a multi-line one is
+    // auto-sized to the wrapped rows.
+    void set_tooltip(std::string text, int anchor_x, int anchor_y);
     void toggle_line_breakpoint(std::string_view file, int line);
     void toggle_address_breakpoint(std::uint64_t address);
     void toggle_current_line_breakpoint();
@@ -1549,7 +1586,10 @@ struct DebuggerSurface::Impl {
         int index = 0;
         unsigned bits = 32;
         ValueFormat format = ValueFormat::Hex;
+        // The full value text being edited (prefilled with the displayed
+        // value) and the caret index in it (0..buffer.size(), at end at start).
         std::string buffer;
+        int cursor = 0;
     };
     StateEdit state_edit;
     std::set<std::string> expanded;
@@ -1565,6 +1605,9 @@ struct DebuggerSurface::Impl {
     std::deque<std::uint8_t> com_input;
     bool com_queue_overrun = false;
     std::string tooltip_text;
+    // The wrapped rows the tooltip draws (one entry for a single-line tooltip,
+    // possibly several for an instruction tooltip).
+    std::vector<std::string> tooltip_lines;
     Rect tooltip_rect;
     bool tooltip_visible = false;
     bool settings_open = false;
@@ -1697,21 +1740,6 @@ void DebuggerSurface::Impl::recompute_layout() {
         place(layout.toolbar_kernel, "KERNEL");
     } else {
         layout.toolbar_kernel = Rect{};
-    }
-    // The instruction-step group needs about 210 px; on a narrow window it is
-    // hidden rather than overlapping the stats.
-    layout.step_visible = w >= 1100;
-    if (layout.step_visible) {
-        x += 10;
-        place(layout.toolbar_over, "OVER");
-        place(layout.toolbar_in, "IN");
-        place(layout.toolbar_out, "OUT");
-        place(layout.toolbar_breakpoint, "BP");
-    } else {
-        layout.toolbar_over = {};
-        layout.toolbar_in = {};
-        layout.toolbar_out = {};
-        layout.toolbar_breakpoint = {};
     }
     layout.toolbar_gear = Rect{w - 30, 3, 24, 24};
     const int clr_width = Canvas::text_width("CLR", FontRole::Ui) + 18;
@@ -2741,6 +2769,146 @@ std::string DebuggerSurface::Impl::register_text(const RegisterDef& def,
     return buffer;
 }
 
+bool DebuggerSurface::Impl::state_edit_matches(const StateRow& row) const {
+    return state_edit.active && row.kind == StateRow::Kind::Register &&
+           row.group == state_edit.group && row.index == state_edit.index;
+}
+
+bool DebuggerSurface::Impl::state_edit_row_rects(Rect& band, Rect& value,
+                                                 Rect& cell) const {
+    if (!state_edit.active) {
+        return false;
+    }
+    const int offset = scroll_state(SurfacePanel::State).offset;
+    for (const StateRow& row : state_rows()) {
+        if (!state_edit_matches(row)) {
+            continue;
+        }
+        band = row.rect;
+        band.y -= offset * row_height();
+        cell = band;
+        value = row.value_rect;
+        value.y -= offset * row_height();
+        return true;
+    }
+    return false;
+}
+
+void DebuggerSurface::Impl::begin_state_edit(const StateRow& row) {
+    // The caller checks RegisterDef.writable; this guard keeps the invariant
+    // even if another path grows an entry point.
+    if (!row.writable) {
+        return;
+    }
+    state_edit = StateEdit{};
+    state_edit.active = true;
+    state_edit.group = row.group;
+    state_edit.index = row.index;
+    state_edit.bits = row.bits;
+    state_edit.format = row.format;
+    // Prefill with the current displayed value and put the caret at its end.
+    // A failed read shows "?", which is not a value to edit.
+    state_edit.buffer = row.value_text == "?" ? std::string() : row.value_text;
+    state_edit.cursor = static_cast<int>(state_edit.buffer.size());
+    editing = false;
+    edit_buffer.clear();
+}
+
+void DebuggerSurface::Impl::cancel_state_edit() {
+    state_edit.active = false;
+    state_edit.buffer.clear();
+    state_edit.cursor = 0;
+}
+
+void DebuggerSurface::Impl::commit_state_edit() {
+    if (!state_edit.active) {
+        return;
+    }
+    const std::string buffer = state_edit.buffer;
+    std::uint64_t bits = 0;
+    bool valid = !buffer.empty();
+    char* end = nullptr;
+    if (valid) {
+        switch (state_edit.format) {
+        case ValueFormat::Hex:
+            bits = std::strtoull(buffer.c_str(), &end, 16);
+            break;
+        case ValueFormat::Unsigned:
+            bits = std::strtoull(buffer.c_str(), &end, 10);
+            break;
+        case ValueFormat::Signed:
+            bits = static_cast<std::uint64_t>(
+                std::strtoll(buffer.c_str(), &end, 10));
+            break;
+        case ValueFormat::Float32: {
+            const float value = std::strtof(buffer.c_str(), &end);
+            bits = std::bit_cast<std::uint32_t>(value);
+            break;
+        }
+        case ValueFormat::Float64: {
+            const double value = std::strtod(buffer.c_str(), &end);
+            bits = std::bit_cast<std::uint64_t>(value);
+            break;
+        }
+        case ValueFormat::Char: {
+            // The displayed form is 'c'; a bare character is accepted too. An
+            // edit that kept the quotes commits that quoted character.
+            std::size_t at = 0;
+            if (buffer.size() >= 3 && buffer.front() == '\'' &&
+                buffer.back() == '\'') {
+                at = 1;
+            }
+            bits = static_cast<unsigned char>(buffer[at]);
+            end = const_cast<char*>(buffer.c_str()) + buffer.size();
+            break;
+        }
+        case ValueFormat::Bool: {
+            std::string lower = buffer;
+            for (char& ch : lower) {
+                ch = static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(ch)));
+            }
+            if (lower == "1" || lower == "true") {
+                bits = 1;
+            } else if (lower == "0" || lower == "false") {
+                bits = 0;
+            } else {
+                valid = false;
+                break;
+            }
+            end = const_cast<char*>(buffer.c_str()) + buffer.size();
+            break;
+        }
+        }
+        valid = valid && end != nullptr && *end == '\0';
+    }
+    if (valid) {
+        session->write_value(state_edit.group, state_edit.index,
+                             ScalarValue{bits, state_edit.bits});
+    }
+    cancel_state_edit();
+}
+
+int DebuggerSurface::Impl::state_edit_caret_for_x(int x, int value_x) const {
+    const std::string& buffer = state_edit.buffer;
+    const int count = static_cast<int>(buffer.size());
+    if (x <= value_x) {
+        return 0;
+    }
+    int previous = 0;
+    for (int index = 1; index <= count; ++index) {
+        const int prefix_width = Canvas::text_width(
+            std::string_view(buffer).substr(0, static_cast<std::size_t>(index)),
+            FontRole::MonoSmall);
+        if (x < value_x + prefix_width) {
+            return x < value_x + (previous + prefix_width) / 2 ? index - 1
+                                                               : index;
+        }
+        previous = prefix_width;
+    }
+    return count;
+}
+
 void DebuggerSurface::Impl::toggle_line_breakpoint(std::string_view file, int line) {
     for (const BreakpointView& breakpoint : session->breakpoints()) {
         if (breakpoint.has_line && breakpoint.file == file &&
@@ -2875,10 +3043,11 @@ std::vector<std::string> DebuggerSurface::Impl::memory_lines() const {
 
     std::vector<std::string> lines;
     lines.reserve(16);
+    // Every VM shows 16 bytes per line; 16 scrollable rows cover 256 bytes.
     for (int row = 0; row < 16; ++row) {
         const std::uint64_t address =
-            base + static_cast<std::uint64_t>(row) * 8U;
-        std::array<std::uint8_t, 8> bytes{};
+            base + static_cast<std::uint64_t>(row) * 16U;
+        std::array<std::uint8_t, 16> bytes{};
         const bool readable = session->read_memory(address, bytes);
         std::string line = hex_value(address, target.address_bits) + "  ";
         for (std::size_t index = 0; index < bytes.size(); ++index) {
@@ -3208,18 +3377,34 @@ DebuggerSurface::Impl::state_rows() const {
                 ScalarValue value;
                 const bool ok = session->read_value(group.id, static_cast<int>(index),
                                                     value);
-                std::string text = def.label + "  ";
-                text += ok ? register_text(def, value) : "?";
+                const std::string label = def.label;
+                const std::string value_text =
+                    ok ? register_text(def, value) : "?";
+                std::string text = label + "  " + value_text;
                 const int column =
                     static_cast<int>(index) % std::max(1, columns);
+                const int row_x = layout.state.x + 8 + column * cell;
                 push(StateRow::Kind::Register, std::move(text),
-                     Rect{layout.state.x + 8 + column * cell, y, cell, row_height()},
-                     def.role == RegisterRole::Pc);
+                     Rect{row_x, y, cell, row_height()},
+                     def.role == RegisterRole::Pc && def.writable);
                 StateRow& added = rows.back();
                 added.group = group.id;
                 added.index = static_cast<int>(index);
                 added.bits = def.bits;
                 added.format = def.format;
+                added.writable = def.writable;
+                added.label_text = label;
+                added.value_text = value_text;
+                // Exact-character hit boxes: only the glyphs of the label and
+                // of the displayed value, not the empty rest of the cell.
+                added.label_rect = Rect{
+                    row_x, y, Canvas::text_width(label, FontRole::MonoSmall),
+                    row_height()};
+                added.value_rect = Rect{
+                    row_x +
+                        Canvas::text_width(label + "  ", FontRole::MonoSmall),
+                    y, Canvas::text_width(value_text, FontRole::MonoSmall),
+                    row_height()};
                 if (index + 1 == group.registers.size()) {
                     y += row_height();
                     ++row;
@@ -3252,10 +3437,12 @@ DebuggerSurface::Impl::state_rows() const {
                     cell_pending = false;
                 }
                 push(StateRow::Kind::Flag, std::move(text),
-                     Rect{cell_x, y, cell_width, row_height()}, set);
+                     Rect{cell_x, y, cell_width, row_height()},
+                     set && flag.writable);
                 StateRow& added = rows.back();
                 added.group = group.id;
                 added.index = static_cast<int>(index);
+                added.writable = flag.writable;
                 cell_x += cell_width;
                 cell_pending = true;
             }
@@ -3439,16 +3626,6 @@ void DebuggerSurface::Impl::draw_toolbar(Canvas& canvas) {
         draw_button(canvas, layout.toolbar_kernel, "KERNEL", ui::theme::kText,
                     ui::theme::kBorder);
     }
-    if (layout.step_visible) {
-        draw_button(canvas, layout.toolbar_over, "OVER", ui::theme::kText,
-                    ui::theme::kBorder);
-        draw_button(canvas, layout.toolbar_in, "IN", ui::theme::kText,
-                    ui::theme::kBorder);
-        draw_button(canvas, layout.toolbar_out, "OUT", ui::theme::kText,
-                    ui::theme::kBorder);
-        draw_button(canvas, layout.toolbar_breakpoint, "BP", ui::theme::kText,
-                    ui::theme::kBorder);
-    }
     draw_button(canvas, layout.toolbar_clr, "CLR", ui::theme::kText,
                 ui::theme::kBorder);
     if (!layout.toolbar_video.empty()) {
@@ -3623,6 +3800,17 @@ void DebuggerSurface::Impl::refresh_home() {
          index < entries.size() && index < kMaxRecentEntries; ++index) {
         HomeRowState row;
         row.entry = entries[index];
+        // A model-specific VM host shows only recents for its locked target:
+        // other models' entries and unresolved/empty-target entries are hidden
+        // (the stored history is untouched; krdbg_demo still shows them all).
+        if (locked) {
+            const bool for_locked_target =
+                !active.empty() && !row.entry.target.empty() &&
+                row.entry.target == active;
+            if (!for_locked_target) {
+                continue;
+            }
+        }
         std::error_code code;
         row.available =
             !row.entry.path.empty() &&
@@ -3970,17 +4158,10 @@ void DebuggerSurface::Impl::home_open_project() {
 void DebuggerSurface::Impl::home_new_project() {
     home_message.clear();
     home_message_error = false;
-    std::string root;
-    std::string error;
-    if (!host->choose_new_project_folder(root, error)) {
-        if (!error.empty()) {
-            home_message = error;
-            home_message_error = true;
-            recompute_layout();
-        }
-        return;
-    }
-    start_project_wizard(std::move(root));
+    // The wizard card opens immediately with an empty root: no folder picker
+    // runs here and nothing is scanned. CHOOSE FOLDER inside the card is the
+    // one folder picker; NEXT refuses until a folder is chosen.
+    start_project_wizard({});
 }
 
 void DebuggerSurface::Impl::home_select_target(int index) {
@@ -4588,7 +4769,11 @@ void DebuggerSurface::Impl::start_project_wizard(std::string root) {
     wizard = ProjectWizardState{};
     wizard.open = true;
     wizard.root = std::move(root);
-    wizard.name = project_leaf_name(wizard.root);
+    // An empty root (Home / PROJECT picker's New Project) starts with an empty
+    // name too, so the card shows the <folder>/<name> placeholders until a
+    // folder is chosen; a preselected root keeps its leaf name.
+    wizard.name =
+        wizard.root.empty() ? std::string() : project_leaf_name(wizard.root);
     wizard.page = 0;
     wizard.field = 0;
     wizard.targets = available_targets();
@@ -4613,14 +4798,19 @@ void DebuggerSurface::Impl::start_project_wizard(std::string root) {
 
 void DebuggerSurface::Impl::wizard_rescan_sources() {
     wizard.sources.clear();
+    wizard.source_cursor = 0;
+    wizard.source_scroll = 0;
+    if (wizard.root.empty()) {
+        // No folder means nothing to scan: the wizard card opens immediately
+        // without touching the filesystem for an empty root.
+        return;
+    }
     for (const std::string& path : scan_project_sources(wizard.root)) {
         ProjectWizardState::SourceRow row;
         row.path = path;
         row.selected = true;
         wizard.sources.push_back(std::move(row));
     }
-    wizard.source_cursor = 0;
-    wizard.source_scroll = 0;
 }
 
 int DebuggerSurface::Impl::wizard_selected_source_count() const {
@@ -4709,6 +4899,19 @@ std::vector<std::string> DebuggerSurface::Impl::wizard_review_lines() const {
         rows.push_back("artifact  " + project::resolve_output(model, wizard.root));
     }
     return rows;
+}
+
+std::string DebuggerSurface::Impl::wizard_project_file_preview() const {
+    const std::string target = wizard_selected_target();
+    const std::string folder =
+        wizard.root.empty() ? std::string("<folder>")
+                            : display_folder(wizard.root);
+    const std::string name =
+        wizard.name.empty() ? std::string("<name>") : wizard.name;
+    const std::string file =
+        target.empty() ? name + ".<target>.proj"
+                       : project::project_file_name(name, target);
+    return folder + "/" + file;
 }
 
 void DebuggerSurface::Impl::wizard_toggle_source(int index) {
@@ -4804,9 +5007,12 @@ void DebuggerSurface::Impl::wizard_choose_folder() {
         }
         return;
     }
+    const bool keep_name = !wizard.name.empty() && !wizard.name_pristine;
     wizard.root = std::move(root);
-    wizard.name = project_leaf_name(wizard.root);
-    wizard.name_pristine = true;
+    if (!keep_name) {
+        wizard.name = project_leaf_name(wizard.root);
+        wizard.name_pristine = true;
+    }
     wizard.error.clear();
     wizard_rescan_sources();
     recompute_layout();
@@ -5123,6 +5329,19 @@ void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
                     FontRole::MonoSmall);
         canvas.text(left, card.y + 264,
                     "build artifacts stay under the project folder",
+                    ui::theme::kDim, FontRole::MonoSmall);
+
+        // The project document the wizard will write, previewed live with
+        // placeholders until the folder and name are filled in.
+        canvas.text(left, card.y + 306, "PROJECT FILE", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 324,
+                    clip(wizard_project_file_preview(), inner,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+        canvas.text(left, card.y + 342,
+                    "the target's project extension is written at the folder "
+                    "root",
                     ui::theme::kDim, FontRole::MonoSmall);
     } else if (wizard.page == 1) {
         canvas.text(left, card.y + 64, "TARGET", ui::theme::kDim,
@@ -8677,11 +8896,10 @@ void DebuggerSurface::Impl::project_picker_click(const platform::Event& event) {
     }
     if (layout.project_picker_new.contains(event.x, event.y)) {
         project_picker_open = false;
+        // Same path as Home's New Project: the wizard card opens immediately
+        // with an empty root; CHOOSE FOLDER inside the card is the picker.
         home_new_project();
-        if (!wizard.open) {
-            // The folder picker was cancelled; keep the debugger unchanged.
-            recompute_layout();
-        }
+        recompute_layout();
     }
 }
 
@@ -9917,10 +10135,10 @@ void DebuggerSurface::Impl::draw_memory_panel(Canvas& canvas) {
              index < lines.size() && y + 20 <= rect.y + rect.height; ++index) {
             if (memory_edit_byte != static_cast<std::uint64_t>(-1)) {
                 const std::uint64_t row_base =
-                    memory_base + static_cast<std::uint64_t>(index) * 8U;
+                    memory_base + static_cast<std::uint64_t>(index) * 16U;
                 const int byte_x = rect.x + 8 + memory_byte_prefix_width();
                 const int byte_width = memory_byte_cell_width();
-                for (int column = 0; column < 8; ++column) {
+                for (int column = 0; column < 16; ++column) {
                     if (row_base + static_cast<std::uint64_t>(column) ==
                         memory_edit_byte) {
                         canvas.fill(Rect{byte_x + column * byte_width, y,
@@ -10194,14 +10412,50 @@ void DebuggerSurface::Impl::draw_state_panel(Canvas& canvas) {
         if (row.text.empty()) {
             continue;
         }
-        std::string text = row.text;
-        if (row.kind == StateRow::Kind::Register && state_edit.active &&
-            state_edit.group == row.group && state_edit.index == row.index) {
-            const std::size_t split = text.find("  ");
-            if (split != std::string::npos) {
-                text = text.substr(0, split) + "  " + state_edit.buffer + "_";
+        if (row.kind == StateRow::Kind::Register) {
+            // Label and value are drawn separately: writable values are bright
+            // and read-only values dimmed; the inline edit replaces only the
+            // value and shows a caret bar at the edit cursor.
+            const int x = row.rect.x;
+            canvas.text(x, y,
+                        clip(row.label_text, text_width, FontRole::MonoSmall),
+                        ui::theme::kDim, FontRole::MonoSmall);
+            const int value_x =
+                x + Canvas::text_width(row.label_text + "  ",
+                                       FontRole::MonoSmall);
+            const int available =
+                std::max(0, text_width - (value_x - rect.x));
+            if (state_edit_matches(row)) {
+                canvas.text(value_x, y,
+                            clip(state_edit.buffer, available,
+                                 FontRole::MonoSmall),
+                            ui::theme::kText, FontRole::MonoSmall);
+                const int cursor = std::clamp(
+                    state_edit.cursor, 0,
+                    static_cast<int>(state_edit.buffer.size()));
+                const int caret_x =
+                    value_x +
+                    Canvas::text_width(
+                        std::string_view(state_edit.buffer)
+                            .substr(0, static_cast<std::size_t>(cursor)),
+                        FontRole::MonoSmall);
+                canvas.fill(Rect{caret_x, y + 1, 2,
+                                 std::max(1, row_height() - 2)},
+                            ui::theme::kAccent);
+            } else {
+                const Color value_color =
+                    !row.writable
+                        ? ui::theme::kDim
+                        : (row.accent ? ui::theme::kAccent
+                                      : ui::theme::kText);
+                canvas.text(value_x, y,
+                            clip(row.value_text, available,
+                                 FontRole::MonoSmall),
+                            value_color, FontRole::MonoSmall);
             }
+            continue;
         }
+        std::string text = row.text;
         Color color = row.kind == StateRow::Kind::Group ? ui::theme::kText
                                                         : ui::theme::kDim;
         if (row.accent) {
@@ -10364,15 +10618,155 @@ void DebuggerSurface::Impl::draw_context_menu(Canvas& canvas) {
     }
 }
 
+void DebuggerSurface::Impl::set_tooltip(std::string text, int anchor_x,
+                                        int anchor_y) {
+    tooltip_text = std::move(text);
+    tooltip_lines.clear();
+    const int line_height =
+        std::max(16, Canvas::text_height(FontRole::MonoSmall) + 2);
+    if (tooltip_text.find('\n') == std::string::npos) {
+        // Non-instruction tooltips stay one line with the historical metrics.
+        const int tooltip_width = std::clamp(
+            Canvas::text_width(tooltip_text, FontRole::MonoSmall) + 12, 80, 480);
+        const int x =
+            std::clamp(anchor_x + 12, 0, std::max(0, width - tooltip_width));
+        int y = anchor_y + 18;
+        if (y + 20 > height) {
+            y = anchor_y - 20 - 8;
+        }
+        y = std::clamp(y, 0, std::max(0, height - 20));
+        tooltip_rect = Rect{x, y, tooltip_width, 20};
+        tooltip_lines.push_back(tooltip_text);
+        tooltip_visible = true;
+        return;
+    }
+
+    // Multi-line (instruction) tooltip: wrap each logical line to the window,
+    // auto-size the box to the wrapped text and keep it fully on screen. Each
+    // logical line is wrapped independently so the signature and description
+    // never run together.
+    // ~300px keeps a three-line instruction tooltip readable without covering
+    // the pane it explains; longer descriptions wrap instead of clipping.
+    const int max_text_width = std::clamp(width - 24, 160, 300);
+    std::string current;
+    const auto append_word = [&](const std::string& word) {
+        while (true) {
+            if (current.empty()) {
+                if (Canvas::text_width(word, FontRole::MonoSmall) <=
+                    max_text_width) {
+                    current = word;
+                    return;
+                }
+                std::string chunk;
+                for (char ch : word) {
+                    const std::string candidate = chunk + ch;
+                    if (!chunk.empty() &&
+                        Canvas::text_width(candidate, FontRole::MonoSmall) >
+                            max_text_width) {
+                        tooltip_lines.push_back(chunk);
+                        chunk.clear();
+                    }
+                    chunk.push_back(ch);
+                }
+                current = chunk;
+                return;
+            }
+            const std::string candidate = current + " " + word;
+            if (Canvas::text_width(candidate, FontRole::MonoSmall) <=
+                max_text_width) {
+                current = candidate;
+                return;
+            }
+            tooltip_lines.push_back(current);
+            current.clear();
+        }
+    };
+    std::size_t start = 0;
+    while (start <= tooltip_text.size()) {
+        const std::size_t newline = tooltip_text.find('\n', start);
+        std::string_view logical(
+            tooltip_text.data() + start,
+            (newline == std::string::npos ? tooltip_text.size() : newline) -
+                start);
+        if (!logical.empty() && logical.back() == '\r') {
+            logical.remove_suffix(1);
+        }
+        if (logical.empty()) {
+            if (!current.empty()) {
+                tooltip_lines.push_back(current);
+                current.clear();
+            }
+            tooltip_lines.emplace_back();
+        } else {
+            std::size_t pos = 0;
+            while (pos < logical.size()) {
+                while (pos < logical.size() && logical[pos] == ' ') {
+                    ++pos;
+                }
+                if (pos >= logical.size()) {
+                    break;
+                }
+                std::size_t end = pos;
+                while (end < logical.size() && logical[end] != ' ') {
+                    ++end;
+                }
+                append_word(std::string(logical.substr(pos, end - pos)));
+                pos = end;
+            }
+            if (!current.empty()) {
+                tooltip_lines.push_back(current);
+                current.clear();
+            }
+        }
+        if (newline == std::string::npos) {
+            break;
+        }
+        start = newline + 1;
+    }
+    if (tooltip_lines.empty()) {
+        tooltip_lines.emplace_back();
+    }
+    int text_width = 0;
+    for (const std::string& line : tooltip_lines) {
+        text_width =
+            std::max(text_width,
+                     Canvas::text_width(line, FontRole::MonoSmall));
+    }
+    const int box_width = std::min(std::max(80, text_width + 12), width - 8);
+    const int box_height =
+        static_cast<int>(tooltip_lines.size()) * line_height + 8;
+    int x = anchor_x + 12;
+    if (x + box_width > width - 4) {
+        x = width - box_width - 4;
+    }
+    x = std::clamp(x, 4, std::max(4, width - box_width - 4));
+    int y = anchor_y + 18;
+    if (y + box_height > height - 4) {
+        y = anchor_y - box_height - 8;
+    }
+    y = std::clamp(y, 4, std::max(4, height - box_height - 4));
+    tooltip_rect = Rect{x, y, box_width, box_height};
+    tooltip_visible = true;
+}
+
 void DebuggerSurface::Impl::draw_tooltip(Canvas& canvas) {
     if (!tooltip_visible || tooltip_text.empty()) {
         return;
     }
     canvas.fill(tooltip_rect, ui::theme::kPanel);
     canvas.frame(tooltip_rect, ui::theme::kAccent);
-    canvas.text(tooltip_rect.x + 6, tooltip_rect.y + 4,
-                clip(tooltip_text, tooltip_rect.width - 12, FontRole::MonoSmall),
-                ui::theme::kText, FontRole::MonoSmall);
+    const int line_height =
+        tooltip_lines.size() > 1
+            ? std::max(16, Canvas::text_height(FontRole::MonoSmall) + 2)
+            : 20;
+    int y = tooltip_rect.y + 4;
+    for (const std::string& line : tooltip_lines) {
+        canvas.text(tooltip_rect.x + 6, y,
+                    clip(line, std::max(0, tooltip_rect.width - 12),
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+        y += line_height;
+    }
 }
 
 void DebuggerSurface::Impl::render(Canvas& canvas) {
@@ -10466,14 +10860,6 @@ DebuggerSurface::Impl::ToolbarAction DebuggerSurface::Impl::toolbar_at(int x,
     }
     if (layout.kernel_visible && layout.toolbar_kernel.contains(x, y)) {
         return ToolbarAction::Kernel;
-    }
-    if (layout.step_visible) {
-        if (layout.toolbar_over.contains(x, y)) return ToolbarAction::StepOver;
-        if (layout.toolbar_in.contains(x, y)) return ToolbarAction::StepIn;
-        if (layout.toolbar_out.contains(x, y)) return ToolbarAction::StepOut;
-        if (layout.toolbar_breakpoint.contains(x, y)) {
-            return ToolbarAction::ToggleBreakpoint;
-        }
     }
     if (layout.toolbar_clr.contains(x, y)) return ToolbarAction::Clr;
     if (!layout.toolbar_video.empty() &&
@@ -10572,30 +10958,6 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         // PROJECT is always present: with a project open it opens the editor
         // directly; otherwise it shows the Open Project / New Project picker.
         open_project_picker();
-        return;
-    case ToolbarAction::StepOver:
-        // Source-level by default; the disassembly pane's own OVER remains
-        // instruction-level, and focusing it switches these toolbar buttons too.
-        step_and_note(focus == SurfacePanel::Disassembly
-                          ? StepMode::InstructionOver
-                          : StepMode::LineOver);
-        selected_frame = 0;
-        return;
-    case ToolbarAction::StepIn:
-        step_and_note(focus == SurfacePanel::Disassembly ? StepMode::Instruction
-                                                         : StepMode::LineIn);
-        selected_frame = 0;
-        return;
-    case ToolbarAction::StepOut:
-        running = false;
-        session->resume_over_current_breakpoint();
-        note_stop(session->step(focus == SurfacePanel::Disassembly
-                                    ? StepMode::InstructionOut
-                                    : StepMode::LineOut));
-        selected_frame = 0;
-        return;
-    case ToolbarAction::ToggleBreakpoint:
-        toggle_current_line_breakpoint();
         return;
     case ToolbarAction::Kernel:
         if (!layout.kernel_visible) {
@@ -10866,6 +11228,29 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         settings_click(event);
         return;
     }
+    if (state_edit.active) {
+        // While a register value is being edited, a click inside the value
+        // field places the caret; a click anywhere outside commits the edit
+        // and ends it (then continues to whatever the click hit).
+        Rect band;
+        Rect value;
+        Rect cell;
+        if (state_edit_row_rects(band, value, cell)) {
+            const int field_right =
+                value.x +
+                Canvas::text_width(state_edit.buffer, FontRole::MonoSmall) +
+                Canvas::text_width("0", FontRole::MonoSmall) + 4;
+            const bool inside_row =
+                event.y >= band.y && event.y < band.y + band.height;
+            const bool inside_field =
+                event.x >= value.x - 2 && event.x <= field_right;
+            if (inside_row && inside_field) {
+                state_edit.cursor = state_edit_caret_for_x(event.x, value.x);
+                return;
+            }
+        }
+        commit_state_edit();
+    }
     if (source_state.menu) {
         const bool inside = source_state.menu_rect.contains(event.x, event.y);
         if (inside) {
@@ -11077,10 +11462,12 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         const int offset = scroll_state(SurfacePanel::Memory).offset;
         const int row = (event.y - (layout.memory.y + 28)) / 20;
         const int byte_x = layout.memory.x + 8 + memory_byte_prefix_width();
-        const int column = (event.x - byte_x) / memory_byte_cell_width();
-        if (row >= 0 && row < 16 && column >= 0 && column < 8) {
+        const int column =
+            event.x >= byte_x ? (event.x - byte_x) / memory_byte_cell_width()
+                              : -1;
+        if (row >= 0 && row < 16 && column >= 0 && column < 16) {
             memory_edit_byte = memory_base +
-                               static_cast<std::uint64_t>(row + offset) * 8U +
+                               static_cast<std::uint64_t>(row + offset) * 16U +
                                static_cast<std::uint64_t>(column);
             memory_byte_buffer.clear();
             editing = false;
@@ -11365,34 +11752,51 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
                 return;
             }
             if (row.kind == StateRow::Kind::Register) {
-                if (row.format != ValueFormat::Float32 &&
-                    row.format != ValueFormat::Float64 &&
-                    row.format != ValueFormat::Char &&
-                    row.format != ValueFormat::Bool) {
-                    ScalarValue value;
-                    if (session->read_value(row.group, row.index, value)) {
-                        memory_base = value.bits;
-                        scroll_state(SurfacePanel::Memory).offset = 0;
-                    }
+                // Exact-character hit boxes: only the label's or the value's
+                // rendered characters count, not the empty rest of the cell.
+                Rect label = row.label_rect;
+                label.y -= offset * row_height();
+                Rect value = row.value_rect;
+                value.y -= offset * row_height();
+                const bool on_label = label.contains(event.x, event.y);
+                const bool on_value = value.contains(event.x, event.y);
+                if (!on_label && !on_value) {
+                    return;
                 }
-                state_edit.active = true;
-                state_edit.group = row.group;
-                state_edit.index = row.index;
-                state_edit.bits = row.bits;
-                state_edit.format = row.format;
-                state_edit.buffer.clear();
-                editing = false;
+                if (event.button == 0) {
+                    // Left-clicking the label or the value sends an integer
+                    // register's value to the Memory pane; float/char/bool do
+                    // not jump (there is no hex address in them).
+                    if (state_integer_format(row.format)) {
+                        ScalarValue current;
+                        if (session->read_value(row.group, row.index, current)) {
+                            memory_base = current.bits;
+                            scroll_state(SurfacePanel::Memory).offset = 0;
+                        }
+                    }
+                } else if (event.button == 1 && on_value && row.writable) {
+                    // Right-clicking value characters (never the label) starts
+                    // an inline edit, and only for a writable register.
+                    begin_state_edit(row);
+                }
                 return;
             }
             if (row.kind == StateRow::Kind::Flag) {
+                if (row.index < 0 ||
+                    row.index >=
+                        static_cast<int>(session->layout().flags.size())) {
+                    return;
+                }
+                const FlagDef& flag = session->layout().flags[
+                    static_cast<std::size_t>(row.index)];
+                if (!flag.writable) {
+                    // A read-only flag is never toggleable.
+                    return;
+                }
                 std::uint64_t bits = 0;
                 session->read_flags(bits);
-                if (row.index >= 0 &&
-                    row.index < static_cast<int>(session->layout().flags.size())) {
-                    bits ^= 1ULL << session->layout().flags[
-                        static_cast<std::size_t>(row.index)].bit;
-                    session->write_flags(bits);
-                }
+                bits ^= 1ULL << flag.bit;
+                session->write_flags(bits);
                 return;
             }
             return;
@@ -11462,14 +11866,6 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
             text = "Project manager: sources, targets, libraries and build";
         } else if (over(layout.toolbar_kernel)) {
             text = "Load the kernel and user program";
-        } else if (over(layout.toolbar_over)) {
-            text = "F10 step over one source line (instruction in the disassembly pane)";
-        } else if (over(layout.toolbar_in)) {
-            text = "F11 step into one source line (instruction in the disassembly pane)";
-        } else if (over(layout.toolbar_out)) {
-            text = "Shift+F11 step out of the frame (instruction in the disassembly pane)";
-        } else if (over(layout.toolbar_breakpoint)) {
-            text = "F9 toggle a breakpoint on the current line";
         } else if (over(layout.toolbar_clr)) {
             text = "Clear the instruction, time and IPS counters";
         } else if (over(layout.toolbar_video)) {
@@ -11506,6 +11902,9 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
                     }
                     text = group.title + " / " + def.label + " / " +
                            std::to_string(def.bits) + "-bit " + format;
+                    if (!def.writable) {
+                        text += " / read-only";
+                    }
                     break;
                 }
             } else if (row.kind == StateRow::Kind::Flag &&
@@ -11514,21 +11913,40 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
                 const FlagDef& flag = session->layout().flags[
                     static_cast<std::size_t>(row.index)];
                 text = flag.label + ": " + flag.description;
+                if (!flag.writable) {
+                    text += " / read-only";
+                }
             } else if (row.kind == StateRow::Kind::Context) {
                 text = "select this core or thread context";
             }
             break;
         }
     } else if (panel == SurfacePanel::Disassembly && program.loaded) {
+        refresh_disassembly();
+        update_scroll(SurfacePanel::Disassembly);
         const int row =
             (event.y - (layout.disassembly.y + 28)) / row_height();
         if (row >= 0 && row < scroll_state(SurfacePanel::Disassembly).visible) {
             const std::uint64_t address = disasm_address_at(row);
             InstructionView instruction;
             if (address != 0 && session->disassemble(address, instruction)) {
-                text = instruction.help.empty()
-                           ? instruction.mnemonic + " " + instruction.operands
-                           : instruction.help;
+                // The row keeps its symbol comment in its own column; the
+                // tooltip is the shared three-line help: the instruction text
+                // exactly as rendered, its canonical placeholder signature and
+                // the description.
+                std::string actual = instruction.mnemonic;
+                if (!instruction.operands.empty()) {
+                    actual += " " + instruction.operands;
+                }
+                // Prefer the host's target id; a bare host with no selection
+                // falls back to the loaded layout's name ("KR32"/...) so the
+                // target-specific spelling/signature still resolves.
+                const std::string active_target = host->active_target();
+                const std::string target_id =
+                    active_target.empty() ? session->layout().name
+                                          : active_target;
+                text = format_instruction_help(actual, instruction.mnemonic,
+                                               target_id);
             }
         }
     } else if (panel == SurfacePanel::Variables) {
@@ -11593,13 +12011,7 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
     }
 
     if (!text.empty()) {
-        const int tooltip_width =
-            std::clamp(Canvas::text_width(text, FontRole::MonoSmall) + 12, 80, 480);
-        const int x = std::clamp(event.x + 12, 0, std::max(0, width - tooltip_width));
-        const int y = std::clamp(event.y + 18, 0, std::max(0, height - 24));
-        tooltip_rect = Rect{x, y, tooltip_width, 20};
-        tooltip_text = std::move(text);
-        tooltip_visible = true;
+        set_tooltip(std::move(text), event.x, event.y);
     }
 }
 
@@ -11667,6 +12079,9 @@ void DebuggerSurface::Impl::wheel(const platform::Event& event) {
             build_error_scroll - event.wheel * 3, 0, max_scroll);
         return;
     }
+    // Scrolling can change which row sits under the pointer: drop the hover
+    // tooltip rather than leave it describing the row that just scrolled away.
+    tooltip_visible = false;
     const SurfacePanel panel = panel_at(event.x, event.y);
     if (panel == SurfacePanel::None) {
         return;
@@ -12809,6 +13224,9 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
     if (chooser_shown()) {
         return home_key(event);
     }
+    // A key can scroll a pane or change state under the pointer; never leave a
+    // stale hover tooltip on screen.
+    tooltip_visible = false;
     // The read-only error popup is drawn above the settings dialog (a failed
     // Settings Apply & Reload opens it there), so it also owns the keyboard:
     // Escape closes the popup and returns to the still-editable dialog.
@@ -12843,69 +13261,61 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
         return true;
     }
     if (state_edit.active) {
-        if (event.key == platform::key::Escape) {
-            state_edit.active = false;
-            state_edit.buffer.clear();
+        const int count = static_cast<int>(state_edit.buffer.size());
+        state_edit.cursor = std::clamp(state_edit.cursor, 0, count);
+        switch (event.key) {
+        case platform::key::Escape:
+            // Escape cancels without writing anything.
+            cancel_state_edit();
             return true;
-        }
-        if (event.key == platform::key::Enter) {
-            std::uint64_t bits = 0;
-            bool valid = !state_edit.buffer.empty();
-            char* end = nullptr;
-            if (valid) {
-                switch (state_edit.format) {
-                case ValueFormat::Hex:
-                    bits = std::strtoull(state_edit.buffer.c_str(), &end, 16);
-                    break;
-                case ValueFormat::Unsigned:
-                    bits = std::strtoull(state_edit.buffer.c_str(), &end, 10);
-                    break;
-                case ValueFormat::Signed:
-                    bits = static_cast<std::uint64_t>(
-                        std::strtoll(state_edit.buffer.c_str(), &end, 10));
-                    break;
-                case ValueFormat::Float32: {
-                    const float value = std::strtof(state_edit.buffer.c_str(), &end);
-                    bits = std::bit_cast<std::uint32_t>(value);
-                    break;
-                }
-                case ValueFormat::Float64: {
-                    const double value = std::strtod(state_edit.buffer.c_str(), &end);
-                    bits = std::bit_cast<std::uint64_t>(value);
-                    break;
-                }
-                case ValueFormat::Char:
-                    bits = static_cast<unsigned char>(state_edit.buffer.front());
-                    end = const_cast<char*>(state_edit.buffer.c_str()) +
-                          state_edit.buffer.size();
-                    break;
-                case ValueFormat::Bool:
-                    bits = state_edit.buffer == "1" || state_edit.buffer == "true";
-                    end = const_cast<char*>(state_edit.buffer.c_str()) +
-                          state_edit.buffer.size();
-                    break;
-                }
-                valid = end != nullptr && *end == '\0';
-            }
-            if (valid) {
-                session->write_value(state_edit.group, state_edit.index,
-                                     ScalarValue{bits, state_edit.bits});
-            }
-            state_edit.active = false;
-            state_edit.buffer.clear();
+        case platform::key::Enter:
+            commit_state_edit();
             return true;
-        }
-        if (event.key == platform::key::Backspace) {
-            if (!state_edit.buffer.empty()) {
-                state_edit.buffer.pop_back();
+        case platform::key::Left:
+            if (state_edit.cursor > 0) --state_edit.cursor;
+            return true;
+        case platform::key::Right:
+            if (state_edit.cursor < count) ++state_edit.cursor;
+            return true;
+        case platform::key::Home:
+            state_edit.cursor = 0;
+            return true;
+        case platform::key::End:
+            state_edit.cursor = count;
+            return true;
+        case platform::key::Backspace:
+            if (state_edit.cursor > 0) {
+                state_edit.buffer.erase(
+                    state_edit.buffer.begin() + (state_edit.cursor - 1));
+                --state_edit.cursor;
             }
             return true;
+        case platform::key::Delete:
+            if (state_edit.cursor <
+                static_cast<int>(state_edit.buffer.size())) {
+                state_edit.buffer.erase(state_edit.buffer.begin() +
+                                        state_edit.cursor);
+            }
+            return true;
+        default:
+            break;
         }
         const int character =
             event.character != 0 ? event.character : event.key;
         if (character >= 32 && character < 127) {
-            state_edit.buffer.push_back(
-                static_cast<char>(std::toupper(character)));
+            char ch = static_cast<char>(character);
+            if (state_edit.format == ValueFormat::Hex) {
+                if (std::isxdigit(static_cast<unsigned char>(ch)) == 0) {
+                    // A hex value editor only accepts hex digits; other
+                    // printable keys are ignored rather than inserted.
+                    return true;
+                }
+                ch = static_cast<char>(
+                    std::toupper(static_cast<unsigned char>(ch)));
+            }
+            state_edit.buffer.insert(
+                state_edit.buffer.begin() + state_edit.cursor, ch);
+            ++state_edit.cursor;
         }
         return true;
     }
@@ -13025,10 +13435,12 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
                                                 state.content, state.visible);
                 state.autoscroll = false;
             } else if (event.key == platform::key::PageUp) {
-                memory_base = memory_base >= 32 ? memory_base - 32 : 0;
+                // One page is 64 bytes = four 16-byte rows at the fixed panel
+                // height (the same step on every VM).
+                memory_base = memory_base >= 64 ? memory_base - 64 : 0;
                 scroll_state(SurfacePanel::Memory).offset = 0;
             } else {
-                memory_base += 32;
+                memory_base += 64;
                 scroll_state(SurfacePanel::Memory).offset = 0;
             }
             return true;
@@ -13296,6 +13708,9 @@ DebuggerSurface::~DebuggerSurface() = default;
 void DebuggerSurface::resize(int width, int height) {
     impl_->width = std::max(kMinWidth, width);
     impl_->height = std::max(kMinHeight, height);
+    // A hover tooltip is anchored to the old geometry: hide it instead of
+    // letting it hang off the resized window.
+    impl_->tooltip_visible = false;
     impl_->recompute_layout();
 }
 
@@ -13495,6 +13910,10 @@ std::string DebuggerSurface::project_wizard_selected_target() const {
 
 std::vector<std::string> DebuggerSurface::project_wizard_review() const {
     return impl_->wizard_review_lines();
+}
+
+std::string DebuggerSurface::project_wizard_project_file() const {
+    return impl_->wizard_project_file_preview();
 }
 
 bool DebuggerSurface::project_editor_visible() const {
@@ -13956,7 +14375,9 @@ Rect DebuggerSurface::context_menu_rect() const {
 }
 
 bool DebuggerSurface::editing() const {
-    return impl_->editing;
+    // True for either inline text editor: the Memory address field or a
+    // register value being edited in the State panel.
+    return impl_->editing || impl_->state_edit.active;
 }
 
 bool DebuggerSurface::inspector_open() const {
@@ -13965,6 +14386,55 @@ bool DebuggerSurface::inspector_open() const {
 
 bool DebuggerSurface::tooltip_visible() const {
     return impl_->tooltip_visible;
+}
+
+std::string DebuggerSurface::tooltip_text() const {
+    return impl_->tooltip_visible ? impl_->tooltip_text : std::string();
+}
+
+std::vector<std::string> DebuggerSurface::tooltip_rows() const {
+    return impl_->tooltip_visible ? impl_->tooltip_lines
+                                  : std::vector<std::string>{};
+}
+
+Rect DebuggerSurface::tooltip_rect() const {
+    return impl_->tooltip_visible ? impl_->tooltip_rect : Rect{};
+}
+
+bool DebuggerSurface::state_edit_active() const {
+    return impl_->state_edit.active;
+}
+
+std::string DebuggerSurface::state_edit_value() const {
+    return impl_->state_edit.active ? impl_->state_edit.buffer : std::string();
+}
+
+int DebuggerSurface::state_edit_cursor() const {
+    return impl_->state_edit.active ? impl_->state_edit.cursor : 0;
+}
+
+std::vector<RegisterHit> DebuggerSurface::register_hits() const {
+    impl_->update_scroll(SurfacePanel::State);
+    const int offset = impl_->scroll_state(SurfacePanel::State).offset;
+    std::vector<RegisterHit> hits;
+    for (const auto& row : impl_->state_rows()) {
+        if (row.kind != Impl::StateRow::Kind::Register) {
+            continue;
+        }
+        RegisterHit hit;
+        hit.group = row.group;
+        hit.index = row.index;
+        hit.label = row.label_text;
+        hit.value = row.value_text;
+        hit.label_rect = row.label_rect;
+        hit.label_rect.y -= offset * row_height();
+        hit.value_rect = row.value_rect;
+        hit.value_rect.y -= offset * row_height();
+        hit.writable = row.writable;
+        hit.integer = state_integer_format(row.format);
+        hits.push_back(std::move(hit));
+    }
+    return hits;
 }
 
 bool DebuggerSurface::settings_open() const {
@@ -13997,6 +14467,10 @@ Point DebuggerSurface::display_popout_size() const {
 
 std::uint64_t DebuggerSurface::memory_base() const {
     return impl_->memory_base;
+}
+
+std::vector<std::string> DebuggerSurface::memory_dump_lines() const {
+    return impl_->memory_lines();
 }
 
 int DebuggerSurface::selected_frame() const {

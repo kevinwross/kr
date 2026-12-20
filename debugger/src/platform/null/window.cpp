@@ -91,6 +91,18 @@ bool open_files_dialog(std::string_view initial_directory,
     return false;
 }
 
+bool open_project_file_dialog(std::string& path,
+                              std::string_view initial_directory,
+                              std::string_view target) {
+    // The headless presenter has no project picker. Like a cancelled dialog it
+    // is a refusal, not an error: the caller's path is left untouched and
+    // has_file_picker() is false.
+    (void)path;
+    (void)initial_directory;
+    (void)target;
+    return false;
+}
+
 bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
     // The headless presenter has no folder picker. Like a cancelled dialog it is
     // a refusal, not an error, and the caller's path is left untouched.

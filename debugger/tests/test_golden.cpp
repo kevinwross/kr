@@ -345,8 +345,9 @@ KRDBG_TEST(golden_home_recents_matches_the_committed_hash) {
 }
 
 // A target-locked VM host's Home (mockup 01): fixed model header badge, the
-// target-locked context card, a disabled row for another model's entry and a
-// missing entry in the MISSING group.
+// target-locked context card, and only the entries for the locked target. Newer
+// other-model and unresolved entries are hidden (the stored history keeps
+// them); the locked target's missing project is in the MISSING group.
 KRDBG_TEST(golden_home_locked_matches_the_committed_hash) {
     const std::filesystem::path root =
         golden_project_dir("krdbg-home-locked-golden");
@@ -366,12 +367,14 @@ KRDBG_TEST(golden_home_locked_matches_the_committed_hash) {
          (root / "examples/app.kr232").generic_string(), "kr232"},
         {krdbg::RecentEntryKind::Project,
          (root / "other.kr216proj").generic_string(), "kr216"},
+        {krdbg::RecentEntryKind::Source,
+         (root / "examples/unresolved.cpp").generic_string(), ""},
         {krdbg::RecentEntryKind::Project,
          (root / "missing/gone.kr216proj").generic_string(), "kr216"}};
     scene.surface->tick();
     CHECK(scene.surface->home_target_locked());
-    CHECK_EQ(scene.surface->home_row_count(), 5);
-    CHECK_EQ(scene.surface->home_missing_count(), 1);
+    CHECK_EQ(scene.surface->home_row_count(), 3);
+    CHECK_EQ(scene.surface->home_missing_count(), 0);
     CHECK_EQ(scene.surface->home_continue_index(), 0);
     CHECK_EQ(scene.surface->layout().home_target_count, 0);
     expect_golden("home-locked.hash", scene.render_hash());
@@ -387,6 +390,13 @@ void open_golden_wizard(krdbg::test::TestScene& scene,
     scene.surface->tick();
     CHECK(scene.send_key(0, 'N'));
     CHECK(scene.surface->project_wizard_visible());
+    // New Project opens the card with an empty root; CHOOSE FOLDER inside the
+    // card is the only folder picker and returns the golden folder.
+    CHECK(scene.surface->project_wizard_root().empty());
+    const krdbg::Rect choose = scene.surface->layout().wizard_choose_folder;
+    CHECK(scene.click(choose.x + choose.width / 2,
+                      choose.y + choose.height / 2));
+    CHECK_EQ(scene.surface->project_wizard_root(), root.generic_string());
 }
 
 void click_wizard_next(krdbg::test::TestScene& scene) {
@@ -399,7 +409,27 @@ KRDBG_TEST(golden_new_project_wizard_project_page_matches_the_committed_hash) {
     krdbg::test::TestScene scene(false);
     open_golden_wizard(scene, root);
     CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    const std::string folder_display =
+        root.parent_path().filename().generic_string() + "/" +
+        root.filename().generic_string();
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             folder_display + "/" + root.filename().generic_string() +
+                 ".kr232proj");
     expect_golden("wizard-project.hash", scene.render_hash());
+}
+
+// The New Project card opens immediately, before any folder is chosen: the
+// folder and name fields are empty and the project-file preview shows the
+// placeholders until CHOOSE FOLDER fills them in.
+KRDBG_TEST(golden_new_project_wizard_empty_project_page_matches_the_committed_hash) {
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    CHECK(scene.send_key(0, 'N'));
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK(scene.surface->project_wizard_root().empty());
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             std::string("<folder>/<name>.kr232proj"));
+    expect_golden("wizard-project-empty.hash", scene.render_hash());
 }
 
 KRDBG_TEST(golden_new_project_wizard_target_page_matches_the_committed_hash) {

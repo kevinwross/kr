@@ -80,22 +80,44 @@ struct SurfaceTempDir {
 };
 
 
-// Opens the New Project wizard with `root` as the folder the host picker
-// returned, without going through the chooser's button geometry.
+int center_x(krdbg::Rect rect) { return rect.x + rect.width / 2; }
+int center_y(krdbg::Rect rect) { return rect.y + rect.height / 2; }
+
+// Opens the New Project wizard (which starts immediately with an empty root)
+// and picks `root` through the card's own CHOOSE FOLDER control, which is the
+// only folder picker. The host picker returns `root`; the card then rescans it.
 void open_new_project_wizard(krdbg::test::TestScene& scene,
                              const std::string& root) {
     scene.host.new_project_ok = true;
     scene.host.new_project_root = root;
     CHECK(scene.send_key('N'));
     CHECK(scene.surface->project_wizard_visible());
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    CHECK(scene.surface->project_wizard_root().empty());
+    const krdbg::Rect choose = scene.surface->layout().wizard_choose_folder;
+    CHECK(!choose.empty());
+    CHECK(scene.click(center_x(choose), center_y(choose)));
+    CHECK_EQ(scene.surface->project_wizard_root(), root);
 }
-
-int center_x(krdbg::Rect rect) { return rect.x + rect.width / 2; }
-int center_y(krdbg::Rect rect) { return rect.y + rect.height / 2; }
 
 void click_rect(krdbg::test::TestScene& scene, krdbg::Rect rect) {
     CHECK(scene.click(center_x(rect), center_y(rect)));
 }
+
+// The State panel's exact-character register hit boxes for one group/label, as
+// the surface reports them (already scroll-adjusted).
+krdbg::RegisterHit register_hit(krdbg::test::TestScene& scene,
+                                const std::string& group,
+                                const std::string& label) {
+    for (const krdbg::RegisterHit& hit : scene.surface->register_hits()) {
+        if (hit.group == group && hit.label == label) {
+            return hit;
+        }
+    }
+    CHECK(false);
+    return {};
+}
+
 int row_step() {
     return std::max(16, krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall) + 2);
 }
@@ -453,14 +475,110 @@ KRDBG_TEST(surface_arrow_keys_never_quit) {
 
 KRDBG_TEST(surface_state_edits_a_register_value) {
     krdbg::test::TestScene scene(true);
-    const krdbg::Rect state = scene.surface->layout().state;
-    CHECK(scene.click(state.x + 20, state.y + 28 + 3 * row_step() + 8));
-    CHECK(scene.send_key('F'));
-    CHECK(scene.send_key('F'));
+    const krdbg::RegisterHit r0 = register_hit(scene, "gpr", "R0");
+    CHECK_EQ(r0.value, std::string("0000002A"));
+    CHECK(r0.writable);
+    CHECK(r0.integer);
+    CHECK(!r0.label_rect.empty());
+    CHECK(!r0.value_rect.empty());
+    CHECK_EQ(r0.label_rect.x, scene.surface->layout().state.x + 8);
+    CHECK(r0.value_rect.x >
+          r0.label_rect.x + krdbg::Canvas::text_width("R0", krdbg::FontRole::MonoSmall));
+
+    // Left-clicking the label or the value sends the integer value to the
+    // Memory pane. It never starts an edit.
+    CHECK(scene.click(center_x(r0.label_rect), center_y(r0.label_rect)));
+    CHECK_EQ(scene.surface->memory_base(), 0x2AU);
+    CHECK(!scene.surface->state_edit_active());
+    CHECK_EQ(scene.surface->focused_panel(), SurfacePanel::State);
+    CHECK(scene.session->write_value("gpr", 0, krdbg::ScalarValue{0x42, 32}));
+    const krdbg::RegisterHit r0_updated = register_hit(scene, "gpr", "R0");
+    CHECK(scene.click(center_x(r0_updated.value_rect),
+                      center_y(r0_updated.value_rect)));
+    CHECK_EQ(scene.surface->memory_base(), 0x42U);
+    CHECK(!scene.surface->state_edit_active());
+
+    // The empty rest of the cell is not a hit box: clicking it does nothing.
+    CHECK(scene.click(r0_updated.value_rect.x + r0_updated.value_rect.width + 40,
+                      center_y(r0_updated.value_rect)));
+    CHECK_EQ(scene.surface->memory_base(), 0x42U);
+    CHECK(!scene.surface->state_edit_active());
+
+    // Right-clicking the label never edits; only the value characters do.
+    CHECK(scene.click(center_x(r0_updated.label_rect),
+                      center_y(r0_updated.label_rect), 1));
+    CHECK(!scene.surface->state_edit_active());
+
+    // Right-clicking the value starts an inline edit prefilled with the
+    // currently displayed value, caret at the end.
+    CHECK(scene.click(r0_updated.value_rect.x + 2,
+                      center_y(r0_updated.value_rect), 1));
+    CHECK(scene.surface->state_edit_active());
+    CHECK(scene.surface->editing());
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("00000042"));
+    CHECK_EQ(scene.surface->state_edit_cursor(), 8);
+
+    // Backspace and printable input edit at the caret; Home/Delete/End/Backspace
+    // move and delete as in any text field. Uppercase/lowercase hex digits both
+    // work and are stored uppercase.
+    CHECK(scene.send_key(krdbg::platform::key::Backspace));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("0000004"));
+    CHECK(scene.send_key('f'));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("0000004F"));
+    CHECK(scene.send_key(krdbg::platform::key::Home));
+    CHECK_EQ(scene.surface->state_edit_cursor(), 0);
+    CHECK(scene.send_key(krdbg::platform::key::Delete));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("000004F"));
+    CHECK(scene.send_key(krdbg::platform::key::End));
+    CHECK_EQ(scene.surface->state_edit_cursor(), 7);
+    CHECK(scene.send_key(krdbg::platform::key::Backspace));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("000004"));
+    CHECK(scene.send_key('d'));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("000004D"));
     CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK(!scene.surface->state_edit_active());
+    CHECK(!scene.surface->editing());
     krdbg::ScalarValue value;
     CHECK(scene.session->read_value("gpr", 0, value));
-    CHECK_EQ(value.bits, 0xFFU);
+    CHECK_EQ(value.bits, 0x4DU);
+
+    // Left/Right move the caret; typing inserts there; Escape cancels without
+    // writing anything.
+    const krdbg::RegisterHit r0_after = register_hit(scene, "gpr", "R0");
+    CHECK_EQ(r0_after.value, std::string("0000004D"));
+    CHECK(scene.click(center_x(r0_after.value_rect),
+                      center_y(r0_after.value_rect), 1));
+    CHECK_EQ(scene.surface->state_edit_cursor(), 8);
+    CHECK(scene.send_key(krdbg::platform::key::Left));
+    CHECK(scene.send_key(krdbg::platform::key::Left));
+    CHECK_EQ(scene.surface->state_edit_cursor(), 6);
+    CHECK(scene.send_key('A'));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("000000A4D"));
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->state_edit_active());
+    CHECK(scene.session->read_value("gpr", 0, value));
+    CHECK_EQ(value.bits, 0x4DU);
+
+    // Mouse caret placement: a click inside the value puts the caret at the
+    // nearest character gap.
+    CHECK(scene.click(center_x(r0_after.value_rect),
+                      center_y(r0_after.value_rect), 1));
+    const int after_two =
+        r0_after.value_rect.x +
+        krdbg::Canvas::text_width("00", krdbg::FontRole::MonoSmall);
+    CHECK(scene.click(after_two + 1, center_y(r0_after.value_rect)));
+    CHECK_EQ(scene.surface->state_edit_cursor(), 2);
+    CHECK(scene.send_key(krdbg::platform::key::Home));
+    CHECK(scene.send_key('1'));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("10000004D"));
+
+    // Clicking anywhere outside the value field commits and ends the edit.
+    const krdbg::Rect status = scene.surface->layout().status;
+    CHECK(scene.click(center_x(status), center_y(status)));
+    CHECK(!scene.surface->state_edit_active());
+    CHECK(!scene.surface->editing());
+    CHECK(scene.session->read_value("gpr", 0, value));
+    CHECK_EQ(value.bits, 0x10000004DULL);
 }
 
 KRDBG_TEST(surface_advances_variable_length_disassembly_rows) {
@@ -605,36 +723,43 @@ KRDBG_TEST(surface_toolbar_hover_shows_tooltips) {
     };
     CHECK(hover(layout.toolbar_build));
     CHECK(hover(layout.toolbar_run));
-    CHECK(hover(layout.toolbar_over));
-    CHECK(hover(layout.toolbar_breakpoint));
     CHECK(hover(layout.toolbar_gear));
 }
 
+// The top toolbar no longer carries OVER/IN/OUT/BP: instruction stepping and
+// breakpoints live in the source/disassembly pane controls and the keyboard
+// shortcuts (F9/F10/F11). The pane controls and shortcuts therefore still work.
 KRDBG_TEST(surface_toolbar_build_steps_and_breakpoint) {
     krdbg::test::TestScene scene(true);
     const SurfaceLayout& layout = scene.surface->layout();
-    CHECK(layout.step_visible);
+    CHECK(!layout.source_over.empty());
+    CHECK(!layout.source_in.empty());
+    CHECK(!layout.source_out.empty());
+    CHECK(!layout.disassembly_over.empty());
+    CHECK(!layout.disassembly_in.empty());
+    CHECK(!layout.disassembly_out.empty());
     CHECK(scene.click(center_x(layout.toolbar_build), center_y(layout.toolbar_build)));
     CHECK_EQ(scene.host.reload_calls, 1);
     const std::uint64_t before = scene.session->pc();
-    CHECK(scene.click(center_x(layout.toolbar_over), center_y(layout.toolbar_over)));
+    CHECK(scene.send_key(krdbg::platform::key::F10));
     CHECK(scene.session->pc() != before);
     // A step action must leave a breakpoint at the current PC instead of
     // re-reporting it as an immediate stop.
     const std::uint64_t step_pc = scene.session->pc();
     const krdbg::BreakpointId at_pc =
         scene.session->add_address_breakpoint(step_pc);
-    CHECK(scene.click(center_x(layout.toolbar_over), center_y(layout.toolbar_over)));
+    CHECK(scene.send_key(krdbg::platform::key::F10));
     CHECK(scene.session->pc() != step_pc);
     scene.session->remove_breakpoint(at_pc);
     const std::size_t count = scene.session->breakpoints().size();
-    CHECK(scene.click(center_x(layout.toolbar_breakpoint),
-                      center_y(layout.toolbar_breakpoint)));
+    CHECK(scene.send_key(krdbg::platform::key::F9));
     CHECK_EQ(scene.session->breakpoints().size(), count + 1);
-    // The step group is hidden where it would collide with the stats.
+    // The pane OVER button (line-step in the source pane) still steps too.
     scene.surface->resize(900, 600);
-    CHECK(!scene.surface->layout().step_visible);
-    CHECK(scene.surface->layout().toolbar_over.empty());
+    const krdbg::Rect pane_over = scene.surface->layout().source_over;
+    const std::uint64_t pane_before = scene.session->pc();
+    CHECK(scene.click(center_x(pane_over), center_y(pane_over)));
+    CHECK(scene.session->pc() != pane_before);
 }
 
 KRDBG_TEST(surface_run_from_a_breakpoint_advances) {
@@ -1175,12 +1300,27 @@ KRDBG_TEST(null_video_window_creates_no_os_window) {
 
 KRDBG_TEST(surface_state_edits_a_float_register_and_shows_matrix) {
     krdbg::test::TestScene scene(true);
-    const krdbg::Rect state = scene.surface->layout().state;
-    CHECK(scene.click(state.x + 20, state.y + 28 + 12 * row_step() + 8));
+    const krdbg::RegisterHit f0 = register_hit(scene, "fpr", "F0");
+    CHECK(!f0.integer);
+    CHECK(f0.writable);
+    // A float's left-click neither jumps the Memory pane nor starts an edit.
+    const std::uint64_t base_before = scene.surface->memory_base();
+    CHECK(scene.click(center_x(f0.value_rect), center_y(f0.value_rect)));
+    CHECK_EQ(scene.surface->memory_base(), base_before);
+    CHECK(!scene.surface->state_edit_active());
+    // Right-clicking the value edits it: the prefill is the displayed "0";
+    // clear it and type 1.5.
+    CHECK(scene.click(center_x(f0.value_rect), center_y(f0.value_rect), 1));
+    CHECK(scene.surface->state_edit_active());
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("0"));
+    CHECK(scene.send_key(krdbg::platform::key::Home));
+    CHECK(scene.send_key(krdbg::platform::key::Delete));
     CHECK(scene.send_key('1'));
     CHECK(scene.send_key('.'));
     CHECK(scene.send_key('5'));
+    CHECK_EQ(scene.surface->state_edit_value(), std::string("1.5"));
     CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK(!scene.surface->state_edit_active());
     krdbg::ScalarValue value;
     CHECK(scene.session->read_value("fpr", 0, value));
     const float number =
@@ -1189,6 +1329,247 @@ KRDBG_TEST(surface_state_edits_a_float_register_and_shows_matrix) {
     float matrix = 0.0F;
     CHECK(scene.session->read_matrix("matrix", 0, 0, matrix));
     CHECK(matrix == 1.0F);
+}
+
+// Read-only registers and flags: RegisterDef.writable / FlagDef.writable are
+// honored. Read-only values are dimmed and their hover tooltip says read-only;
+// right-clicking a read-only value never opens an editor and a read-only flag
+// never toggles. Writable flags still toggle.
+KRDBG_TEST(surface_register_read_only_values_and_flags_never_edit_or_toggle) {
+    krdbg::test::TestScene scene(true);
+    krdbg::TargetLayout& target_layout =
+        krdbg::test::mutable_fake_layout(*scene.fake_target);
+    for (krdbg::FlagDef& flag : target_layout.flags) {
+        if (flag.id == "z") {
+            flag.writable = false;
+        }
+    }
+    // ACC becomes a bool-format register to prove bool does not jump to memory.
+    for (krdbg::RegisterGroup& group : target_layout.groups) {
+        if (group.id != "core") {
+            continue;
+        }
+        for (krdbg::RegisterDef& def : group.registers) {
+            if (def.id == "acc") {
+                def.format = krdbg::ValueFormat::Bool;
+            }
+        }
+    }
+
+    // TICKS is a read-only unsigned register (and an integer format).
+    const krdbg::RegisterHit ticks = register_hit(scene, "core", "TICKS");
+    CHECK(!ticks.writable);
+    CHECK(ticks.integer);
+    CHECK(scene.mouse_move(center_x(ticks.label_rect),
+                           center_y(ticks.label_rect)));
+    CHECK(scene.surface->tooltip_visible());
+    CHECK(scene.surface->tooltip_text().find("read-only") != std::string::npos);
+    CHECK_EQ(scene.surface->tooltip_rows().size(), 1U);
+
+    // Left-clicking the label or value still jumps to Memory (integer format).
+    krdbg::ScalarValue ticks_before;
+    CHECK(scene.session->read_value("core", ticks.index, ticks_before));
+    CHECK(scene.click(center_x(ticks.value_rect), center_y(ticks.value_rect)));
+    CHECK_EQ(scene.surface->memory_base(), ticks_before.bits);
+    // Right-clicking the value of a read-only register never edits.
+    CHECK(scene.click(center_x(ticks.value_rect), center_y(ticks.value_rect), 1));
+    CHECK(!scene.surface->state_edit_active());
+    CHECK(!scene.surface->editing());
+    krdbg::ScalarValue ticks_after;
+    CHECK(scene.session->read_value("core", ticks.index, ticks_after));
+    CHECK_EQ(ticks_after.bits, ticks_before.bits);
+
+    // A bool-format register has no hex address to jump to.
+    const krdbg::RegisterHit acc = register_hit(scene, "core", "ACC");
+    CHECK(!acc.integer);
+    const std::uint64_t base_before = scene.surface->memory_base();
+    CHECK(scene.click(center_x(acc.label_rect), center_y(acc.label_rect)));
+    CHECK(scene.click(center_x(acc.value_rect), center_y(acc.value_rect)));
+    CHECK_EQ(scene.surface->memory_base(), base_before);
+    CHECK(!scene.surface->state_edit_active());
+
+    // The flag strip is five rows after the F1 row: F1 (12), MATRIX header and
+    // two rows (13-15), FLAGS header (16), then the strip (17).
+    const krdbg::RegisterHit f1 = register_hit(scene, "fpr", "F1");
+    const int flag_y = center_y(f1.value_rect) + 5 * row_step();
+    const int flag_x = scene.surface->layout().state.x + 8 + 6;
+    std::uint64_t flags_before = 0;
+    std::uint64_t flags_after = 0;
+    CHECK(scene.session->read_flags(flags_before));
+    // Z is read-only: clicking it does not toggle, and its tooltip says so.
+    CHECK(scene.click(flag_x, flag_y));
+    CHECK(scene.session->read_flags(flags_after));
+    CHECK_EQ(flags_after, flags_before);
+    CHECK(scene.mouse_move(flag_x, flag_y));
+    CHECK(scene.surface->tooltip_visible());
+    CHECK(scene.surface->tooltip_text().find("read-only") != std::string::npos);
+    // C (the second strip cell) is writable and still toggles.
+    const int c_x =
+        flag_x + krdbg::Canvas::text_width("Z 1", krdbg::FontRole::MonoSmall) +
+        18;
+    CHECK(scene.click(c_x, flag_y));
+    CHECK(scene.session->read_flags(flags_after));
+    CHECK(flags_after != flags_before);
+}
+
+// Disassembly hover: the tooltip is the shared three-line instruction help
+// (actual text, canonical placeholder signature, description), wrapped and
+// auto-sized instead of a clipped 20px single line, kept fully on screen, and
+// correct after the disassembly pane scrolls. Other tooltips stay single-line.
+KRDBG_TEST(surface_instruction_tooltip_is_three_lines_wrapped_and_scroll_aware) {
+    krdbg::test::TestScene scene(true);
+    (void)scene.render_hash();
+    const krdbg::Rect disassembly = scene.surface->layout().disassembly;
+    const int row_h = row_step();
+    const int visible =
+        std::max(1, (disassembly.height - 24 - 8) / row_h);
+    const int top = disassembly.y + 28;
+    int push_row = -1;
+    for (int row = 0; row < visible; ++row) {
+        scene.mouse_move(center_x(disassembly), top + row * row_h + 8);
+        if (scene.surface->tooltip_visible() &&
+            scene.surface->tooltip_text().rfind("PUSH R7", 0) == 0) {
+            push_row = row;
+            break;
+        }
+    }
+    CHECK(push_row >= 0);
+    if (push_row < 0) {
+        return;
+    }
+    const int push_y = top + push_row * row_h + 8;
+    const std::string raw = scene.surface->tooltip_text();
+    std::vector<std::string> logical;
+    for (std::size_t start = 0;;) {
+        const std::size_t newline = raw.find('\n', start);
+        logical.push_back(raw.substr(
+            start, newline == std::string::npos ? std::string::npos
+                                                : newline - start));
+        if (newline == std::string::npos) {
+            break;
+        }
+        start = newline + 1;
+    }
+    CHECK_EQ(logical.size(), 3U);
+    if (logical.size() == 3U) {
+        CHECK_EQ(logical[0], std::string("PUSH R7"));
+        CHECK_EQ(logical[1], std::string("push <src>"));
+        CHECK_EQ(logical[2],
+                 std::string("Push the register or register mask src onto the "
+                             "stack"));
+    }
+    // The description is wider than the wrap width, so it occupies more than
+    // one drawn row; every word is still present (never clipped away).
+    const std::vector<std::string> drawn = scene.surface->tooltip_rows();
+    CHECK(drawn.size() > 3U);
+    std::string joined;
+    for (const std::string& row : drawn) {
+        joined += row;
+        joined += ' ';
+    }
+    CHECK(joined.find("push <src>") != std::string::npos);
+    CHECK(joined.find("Push the register or register mask src onto the stack") !=
+          std::string::npos);
+    const krdbg::Rect box = scene.surface->tooltip_rect();
+    CHECK(box.height > 20);
+    CHECK(box.x >= 0 && box.y >= 0);
+    CHECK(box.x + box.width <= scene.surface->width());
+    CHECK(box.y + box.height <= scene.surface->height());
+    for (const std::string& row : drawn) {
+        CHECK(krdbg::Canvas::text_width(row, krdbg::FontRole::MonoSmall) + 12 <=
+              box.width);
+    }
+
+    // A tooltip for the bottom visible row stays fully on screen (flips above
+    // the pointer when it would run off the bottom).
+    scene.mouse_move(center_x(disassembly), top + (visible - 1) * row_h + 8);
+    CHECK(scene.surface->tooltip_visible());
+    const krdbg::Rect low_box = scene.surface->tooltip_rect();
+    CHECK(low_box.y + low_box.height <= scene.surface->height());
+    CHECK(low_box.x + low_box.width <= scene.surface->width());
+    CHECK(low_box.x >= 0 && low_box.y >= 0);
+
+    // Scroll the disassembly pane; the same pointer row then shows the new
+    // instruction's tooltip, not the stale PUSH help.
+    scene.mouse_move(center_x(disassembly), push_y);
+    CHECK_EQ(scene.surface->tooltip_text().rfind("PUSH R7", 0), 0);
+    CHECK(scene.send_key(krdbg::platform::key::PageDown));
+    CHECK(scene.surface->scroll_offset(SurfacePanel::Disassembly) > 0);
+    scene.mouse_move(center_x(disassembly), push_y);
+    CHECK(scene.surface->tooltip_visible());
+    const std::string after = scene.surface->tooltip_text();
+    CHECK(!after.empty());
+    CHECK(after != raw);
+    CHECK(after.rfind("PUSH R7", 0) != 0);
+    CHECK(after.find('\n') != std::string::npos);
+
+    // Non-instruction tooltips stay exactly one logical line.
+    const krdbg::Rect state = scene.surface->layout().state;
+    scene.mouse_move(state.x + 20, state.y + 28 + 3 * row_step() + 8);
+    CHECK(scene.surface->tooltip_visible());
+    CHECK(scene.surface->tooltip_text().find('\n') == std::string::npos);
+    CHECK_EQ(scene.surface->tooltip_rows().size(), 1U);
+}
+
+// The Memory dump is 16 bytes per line on every VM, 16 scrollable rows (256
+// bytes from memory_base) in the unchanged panel; PageUp/PageDown step 64 bytes
+// and byte click/edit math uses the 16-byte row stride and column count.
+KRDBG_TEST(surface_memory_dump_is_sixteen_bytes_per_line_and_pages_by_64) {
+    krdbg::test::TestScene scene(true);
+    const krdbg::Rect memory = scene.surface->layout().memory;
+    CHECK_EQ(scene.surface->memory_base(), 0x2000U);
+    const std::vector<std::string> lines = scene.surface->memory_dump_lines();
+    CHECK_EQ(lines.size(), 16U);
+    if (lines.size() == 16U) {
+        // "00002000  " + 16 * "XX " + " " + 16 ASCII characters.
+        CHECK_EQ(lines[0].size(), static_cast<std::size_t>(75));
+        CHECK_EQ(lines[0].rfind("00002000  ", 0), static_cast<std::size_t>(0));
+        CHECK(lines[0].find("00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F") !=
+              std::string::npos);
+        CHECK_EQ(lines[0].substr(lines[0].size() - 16),
+                 std::string("................"));
+        CHECK_EQ(lines[2].rfind("00002020  ", 0), static_cast<std::size_t>(0));
+        CHECK(lines[2].find("20 21 22 23 24 25 26 27 28 29 2A 2B 2C 2D 2E 2F") !=
+              std::string::npos);
+        CHECK_EQ(lines[2].substr(lines[2].size() - 16),
+                 std::string(" !\"#$%&'()*+,-./"));
+        CHECK_EQ(lines[15].rfind("000020F0  ", 0), static_cast<std::size_t>(0));
+    }
+
+    // PageUp/PageDown step 64 bytes (four 16-byte rows) and clamp at zero.
+    scene.mouse_move(center_x(memory), center_y(memory));
+    CHECK_EQ(scene.surface->focused_panel(), SurfacePanel::Memory);
+    CHECK(scene.send_key(krdbg::platform::key::PageDown));
+    CHECK_EQ(scene.surface->memory_base(), 0x2040U);
+    CHECK(scene.send_key(krdbg::platform::key::PageDown));
+    CHECK_EQ(scene.surface->memory_base(), 0x2080U);
+    CHECK(scene.send_key(krdbg::platform::key::PageUp));
+    CHECK_EQ(scene.surface->memory_base(), 0x2040U);
+    CHECK(scene.send_key(krdbg::platform::key::PageUp));
+    CHECK_EQ(scene.surface->memory_base(), 0x2000U);
+    CHECK(scene.send_key(krdbg::platform::key::PageUp));
+    CHECK_EQ(scene.surface->memory_base(), 0x1FC0U);
+    // PageDown returns to the start so the byte-cell math below runs at 0x2000.
+    CHECK(scene.send_key(krdbg::platform::key::PageDown));
+    CHECK_EQ(scene.surface->memory_base(), 0x2000U);
+
+    // The last byte cell of the second 16-byte row highlights on click and
+    // edits address base + 1*16 + 15.
+    const int byte_x =
+        memory.x + 8 +
+        krdbg::Canvas::text_width("00000000  ", krdbg::FontRole::MonoSmall);
+    const int cell_width = std::max(
+        1, krdbg::Canvas::text_width("00 ", krdbg::FontRole::MonoSmall));
+    const int row_y = memory.y + 28 + 20 + 8;
+    const std::uint64_t before_click = scene.render_hash();
+    CHECK(scene.click(byte_x + 15 * cell_width + 2, row_y));
+    CHECK(scene.render_hash() != before_click);
+    CHECK(scene.send_key('A'));
+    CHECK(scene.send_key('B'));
+    std::uint8_t byte = 0;
+    CHECK(scene.session->read_memory(0x2000U + 16U + 15U,
+                                     std::span<std::uint8_t>{&byte, 1}));
+    CHECK_EQ(static_cast<unsigned>(byte), 0xABU);
 }
 
 KRDBG_TEST(surface_video_pixel_jumps_to_memory) {
@@ -2381,14 +2762,19 @@ KRDBG_TEST(surface_home_locked_model_and_demo_target_selector) {
     fixture.make("kr232", {"main.cpp"});
     fixture.directory.write("helper.cpp", "int helper() { return 0; }\n");
     const std::string helper_path = fixture.root() + "/helper.cpp";
+    const std::string unresolved_path = fixture.root() + "/unresolved.cpp";
     const std::string missing_path = fixture.root() + "/missing.kr232proj";
+    const std::string missing_other = fixture.root() + "/missing.kr216proj";
     const std::vector<krdbg::RecentEntry> entries = {
-        {krdbg::RecentEntryKind::Project, fixture.location.file, "kr232"},
         {krdbg::RecentEntryKind::Source, helper_path, "kr216"},
-        {krdbg::RecentEntryKind::Project, missing_path, "kr232"}};
+        {krdbg::RecentEntryKind::Source, unresolved_path, ""},
+        {krdbg::RecentEntryKind::Project, fixture.location.file, "kr232"},
+        {krdbg::RecentEntryKind::Project, missing_path, "kr232"},
+        {krdbg::RecentEntryKind::Project, missing_other, "kr216"}};
 
-    // A target-locked VM host: other models' rows stay visible but disabled;
-    // Continue is the newest compatible row; the selector is a fixed badge.
+    // A target-locked VM host shows only recents for its locked target: newer
+    // other-model and unresolved rows are hidden, the stored history is
+    // unchanged, and RECENT/MISSING count only the visible rows.
     {
         krdbg::test::TestScene scene(false);
         scene.host.target_locked_value = true;
@@ -2401,39 +2787,47 @@ KRDBG_TEST(surface_home_locked_model_and_demo_target_selector) {
         CHECK_EQ(scene.surface->home_target_rows().size(), 1U);
         CHECK_EQ(scene.surface->home_target_rows()[0], std::string("(o) kr232"));
         const std::vector<std::string> rows = scene.surface->home_rows();
-        CHECK_EQ(rows.size(), 3U);
+        CHECK_EQ(rows.size(), 2U);
+        CHECK_EQ(scene.surface->home_row_count(), 2);
+        CHECK_EQ(scene.surface->layout().home_row_count, 2);
+        CHECK_EQ(scene.surface->home_missing_count(), 1);
+        CHECK_EQ(scene.surface->home_continue_index(), 0);
         CHECK(rows[0].find("kr232") != std::string::npos);
         CHECK(rows[0].find("disabled") == std::string::npos);
-        CHECK(rows[1].find("kr216") != std::string::npos);
-        CHECK(rows[1].find("disabled") != std::string::npos);
-        CHECK(rows[2].rfind("MISSING  ", 0) == 0);
-        CHECK_EQ(scene.surface->home_continue_index(), 0);
-        CHECK(scene.surface->layout().home_row_primary[1].empty());
-        CHECK(scene.surface->layout().home_row_secondary[1].empty());
-        CHECK(!scene.surface->layout().home_rows[1].empty());
-        // Clicking the disabled row explains the lock and loads nothing.
-        const krdbg::Rect row =
-            scene.surface->layout().home_rows[1];
-        CHECK(scene.click(center_x(row), center_y(row)));
-        CHECK_EQ(scene.host.load_recent_calls, 0);
-        CHECK_EQ(scene.host.open_project_calls, 0);
-        CHECK(scene.surface->home_message().find("kr216") !=
-              std::string::npos);
-        CHECK(scene.surface->home_message().find("cannot open") !=
-              std::string::npos);
+        CHECK(rows[0].find("[continue]") != std::string::npos);
+        CHECK(rows[1].rfind("MISSING  ", 0) == 0);
+        CHECK(rows[1].find("missing.kr232proj") != std::string::npos);
+        for (const std::string& row : rows) {
+            CHECK(row.find("kr216") == std::string::npos);
+            CHECK(row.find("unresolved") == std::string::npos);
+            CHECK(row.find("disabled") == std::string::npos);
+        }
+        // Continue is the newest compatible entry (the hidden newer rows are
+        // not fallback candidates), and the missing row keeps LOCATE/REMOVE.
+        CHECK(!scene.surface->layout().home_row_primary[0].empty());
+        CHECK(!scene.surface->layout().home_row_primary[1].empty());
+        CHECK(!scene.surface->layout().home_row_remove[1].empty());
+        click_rect(scene, scene.surface->layout().home_row_primary[0]);
+        CHECK_EQ(scene.host.load_recent_calls, 1);
+        CHECK_EQ(scene.host.last_recent_entry.path, fixture.location.file);
+        // The filtered display never rewrites the stored history.
+        CHECK_EQ(scene.host.recent_entries_list.size(), 5U);
         // Examples follow the locked model.
         for (const std::string& example : scene.surface->home_example_rows()) {
             CHECK(example.find("  kr232") != std::string::npos);
         }
     }
 
-    // krdbg_demo: all three models are offered; the selector updates the model
-    // used for examples and source builds, and no row is disabled.
+    // krdbg_demo keeps all models and unresolved entries; the selector updates
+    // the model used for examples and source builds, and no row is disabled.
     {
         krdbg::test::TestScene scene(false);
         scene.host.recent_entries_list = entries;
         scene.surface->tick();
         CHECK(!scene.surface->home_target_locked());
+        CHECK_EQ(scene.surface->home_row_count(), 5);
+        CHECK_EQ(scene.surface->home_missing_count(), 3);
+        CHECK_EQ(scene.surface->home_continue_index(), 0);
         CHECK_EQ(scene.surface->layout().home_target_count, 3);
         CHECK_EQ(scene.surface->home_target(), std::string("kr232"));
         CHECK(!scene.surface->layout().home_target_choices[0].empty());
@@ -2442,6 +2836,13 @@ KRDBG_TEST(surface_home_locked_model_and_demo_target_selector) {
         for (const std::string& row : scene.surface->home_rows()) {
             CHECK(row.find("disabled") == std::string::npos);
         }
+        bool unresolved_shown = false;
+        for (const std::string& row : scene.surface->home_rows()) {
+            if (row.find("unresolved") != std::string::npos) {
+                unresolved_shown = true;
+            }
+        }
+        CHECK(unresolved_shown);
         click_rect(scene, scene.surface->layout().home_target_choices[0]);
         CHECK_EQ(scene.host.select_target_calls, 1);
         CHECK_EQ(scene.surface->home_target(), std::string("kr32"));
@@ -2551,14 +2952,39 @@ KRDBG_TEST(surface_home_unified_open_examples_and_start_actions) {
     scene.surface->tick();
     CHECK(scene.surface->home_visible());
 
-    // NEW PROJECT... (N) starts the wizard in the chosen empty folder.
+    // NEW PROJECT... (N) opens the wizard card immediately with an empty root:
+    // the host folder picker is not called yet and the empty root is not
+    // scanned. CHOOSE FOLDER inside the card is the one folder picker; choosing
+    // it rescans the folder as before.
     SurfaceTempDir new_root;
+    new_root.write("main.cpp", "int main() { return 0; }\n");
     scene.host.new_project_ok = true;
     scene.host.new_project_root = new_root.text();
+    const int folder_picker_before = scene.host.new_project_calls;
     click_rect(scene, scene.surface->layout().home_new_project);
     CHECK(scene.surface->project_wizard_visible());
     CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    CHECK_EQ(scene.host.new_project_calls, folder_picker_before);
+    CHECK(scene.surface->project_wizard_root().empty());
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             std::string("<folder>/<name>.kr232proj"));
+    // NEXT blocks with a folder diagnostic until a folder is selected.
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    CHECK(scene.surface->project_wizard_error().find("folder") !=
+          std::string::npos);
+    click_rect(scene, scene.surface->layout().wizard_choose_folder);
+    CHECK_EQ(scene.host.new_project_calls, folder_picker_before + 1);
     CHECK_EQ(scene.surface->project_wizard_root(), new_root.text());
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 1U);
+    const std::filesystem::path chosen_path(new_root.text());
+    const std::string chosen_display =
+        chosen_path.parent_path().filename().generic_string() + "/" +
+        chosen_path.filename().generic_string();
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             chosen_display + "/" + chosen_path.filename().generic_string() +
+                 ".kr232proj");
 }
 
 

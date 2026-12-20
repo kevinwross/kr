@@ -131,12 +131,6 @@ struct SurfaceLayout {
     Rect toolbar_clr;
     Rect toolbar_video;
     Rect toolbar_gear;
-    // Instruction step controls; empty when the toolbar is too narrow for them.
-    Rect toolbar_over;
-    Rect toolbar_in;
-    Rect toolbar_out;
-    Rect toolbar_breakpoint;
-    bool step_visible = false;
     bool kernel_visible = false;
 
     // Panel controls and gutters used by the interaction tests.
@@ -703,6 +697,24 @@ public:
     }
 };
 
+// One State-panel register (or value) row's exact character hit boxes. The
+// surface starts an edit or a memory jump only when the pointer is on the
+// label's or the value's rendered characters, never on the empty rest of the
+// column cell. Both rectangles already include the State panel's scroll
+// offset, so a test can click them directly. `writable` mirrors
+// RegisterDef.writable; `integer` is true for Hex/Unsigned/Signed values, the
+// only formats whose left click sends the value to the Memory pane.
+struct RegisterHit {
+    std::string group;
+    int index = 0;
+    std::string label;
+    std::string value;
+    Rect label_rect;
+    Rect value_rect;
+    bool writable = true;
+    bool integer = false;
+};
+
 // Owns layout, panel state, hit-testing and painting. It is usable headlessly:
 // render() draws into any Canvas and creates no OS resources. The implementation
 // is hidden so M2 can add panel state without changing the integration contract.
@@ -737,8 +749,10 @@ public:
     [[nodiscard]] std::string chooser_message() const;
     // The recents rows exactly as drawn, in draw order (present rows in host
     // order, then missing rows): "<KIND>  <name>  <target>  <path>" with
-    // "[continue]" on the newest compatible entry and "disabled" on a row for
-    // another model's target. Missing rows start with "MISSING  ".
+    // "[continue]" on the newest compatible entry. A target-locked VM host
+    // draws only entries for its locked target (other-model and unresolved
+    // entries are hidden, though the stored history is unchanged); krdbg_demo
+    // shows every entry. Missing rows start with "MISSING  ".
     [[nodiscard]] std::vector<std::string> home_rows() const;
     [[nodiscard]] int home_row_count() const;
     [[nodiscard]] int home_selected() const;
@@ -788,6 +802,10 @@ public:
     // The review block on the SOURCES page, one line per fact, ending with the
     // artifact the selected target would write.
     [[nodiscard]] std::vector<std::string> project_wizard_review() const;
+    // The project document the wizard's PROJECT page previews:
+    // "<folder>/<name>.krNproj" with `<folder>` / `<name>` placeholders while
+    // the field is empty, and the selected target's extension once known.
+    [[nodiscard]] std::string project_wizard_project_file() const;
 
     // --- Project workflow editor (docs/project-workflow-implementation.md §7) --
     //
@@ -932,6 +950,12 @@ public:
     // Shows a host error in the status bar until the next successful action.
     void set_error(std::string message);
 
+    // The Memory pane's hexadecimal dump rows: 16 rows of 16 bytes each (256
+    // bytes from memory_base(), every VM), formatted exactly as drawn:
+    // "<address>  <16 hex bytes>  <16 ASCII bytes>". The hex dump is scrollable
+    // within the unchanged Memory panel height.
+    [[nodiscard]] std::vector<std::string> memory_dump_lines() const;
+
     // Paints the complete surface. Does not create a window or a timer.
     void render(Canvas& canvas);
 
@@ -953,6 +977,23 @@ public:
     [[nodiscard]] bool editing() const;
     [[nodiscard]] bool inspector_open() const;
     [[nodiscard]] bool tooltip_visible() const;
+    // The tooltip last shown: logical lines separated by '\n' (instruction
+    // tooltips are three lines: actual text, canonical signature, description)
+    // and the wrapped rows the surface actually draws. Both are empty while no
+    // tooltip is visible.
+    [[nodiscard]] std::string tooltip_text() const;
+    [[nodiscard]] std::vector<std::string> tooltip_rows() const;
+    // The tooltip's last drawn rectangle; empty while no tooltip is visible.
+    [[nodiscard]] Rect tooltip_rect() const;
+    // The inline register-value editor (opened by right-clicking a writable
+    // register's value characters): whether it is active, its current buffer
+    // (prefilled with the displayed value) and the caret index in that buffer.
+    [[nodiscard]] bool state_edit_active() const;
+    [[nodiscard]] std::string state_edit_value() const;
+    [[nodiscard]] int state_edit_cursor() const;
+    // Exact-character hit boxes for every drawn register/value row, in draw
+    // order. Read-only observability for the register interaction tests.
+    [[nodiscard]] std::vector<RegisterHit> register_hits() const;
     [[nodiscard]] int selected_frame() const;
     [[nodiscard]] bool settings_open() const;
     [[nodiscard]] bool video_popped() const;

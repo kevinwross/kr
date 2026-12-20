@@ -151,14 +151,37 @@ bool open_files_dialog(std::string_view initial_directory,
                        std::string_view target,
                        std::vector<std::string>& paths, std::string& error);
 
-// Selects a directory through the native folder picker (documented project
-// manager plan §5.1: OPEN PROJECT selects a folder, then resolves
-// `project.krproj`). `initial_directory` seeds the picker when non-empty; a
-// platform that cannot express it starts at the picker's own default. The
-// cancellation contract is the file picker's: a cancelled dialog, or a host with
-// no picker at all (the null presenter), returns false and leaves `path`
-// untouched. The picker only selects existing directories; creating the folder
-// for NEW PROJECT is the wizard's step, not the picker's.
+// Opens the native single-select picker for OPEN PROJECT (Home and the
+// debugger's project picker), starting in `initial_directory` when it is not
+// empty. It selects an existing project *file*, never a folder. `target` is the
+// active VM id ("kr32", "kr216", "kr232", ...): a known target's default filter
+// row accepts only that model's v2 project extension (`kr232 projects`:
+// `*.kr232proj`), with a separate `Legacy projects` row (`*.krproj`) for the
+// v1 migration prompt; an empty or unknown target opens on all v2 project
+// extensions with no model preferred, keeping Legacy separate (see
+// krdbg/file_filters.h and krdbg/picker.h). The chosen path is handed to the
+// host's project opener, which validates the document and its target.
+//
+// The cancellation and unavailable-service contract is open_file_dialog()'s: a
+// cancelled dialog, or a host with no picker at all (the null presenter, or
+// SDL2 with no window and neither zenity nor kdialog), returns false and leaves
+// `path` untouched; check has_file_picker() to tell the unavailable service
+// apart from cancellation. The SDL2 host uses the same in-process fallback
+// browser as open_file_dialog() when neither zenity nor kdialog is installed,
+// with its file rows limited to the shared project filter patterns.
+bool open_project_file_dialog(std::string& path,
+                              std::string_view initial_directory = {},
+                              std::string_view target = {});
+
+// Selects a directory through the native folder picker (the New Project
+// wizard's Choose Folder step and the editor's Add Folder / Save As flows; Open
+// Project uses open_project_file_dialog() above). `initial_directory` seeds the
+// picker when non-empty; a platform that cannot express it starts at the
+// picker's own default. The cancellation contract is the file picker's: a
+// cancelled dialog, or a host with no picker at all (the null presenter),
+// returns false and leaves `path` untouched. The picker only selects existing
+// directories; creating the folder for NEW PROJECT is the wizard's step, not
+// the picker's.
 bool open_folder_dialog(std::string& path,
                         std::string_view initial_directory = {});
 

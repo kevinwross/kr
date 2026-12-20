@@ -1090,6 +1090,48 @@ bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
     return true;
 }
 
+bool open_project_file_dialog(std::string& path,
+                              std::string_view initial_directory,
+                              std::string_view target) {
+    // OPEN PROJECT's picker: one existing project file, never a folder. The
+    // shared project_file_filters() list supplies the rows: the active model's
+    // v2 extension first, the Legacy `.krproj` row separate after it. This
+    // keeps the single-select OPENFILENAME shape of open_file_dialog() but its
+    // own filter model and title, so LOAD's image/source rows do not change.
+    const std::wstring filters =
+        wide_exact(windows_project_file_filter_string(target));
+    if (filters.empty()) {
+        return false;
+    }
+
+    wchar_t buffer[4096] = {};
+    OPENFILENAMEW dialog = {};
+    dialog.lStructSize = sizeof dialog;
+    dialog.lpstrFilter = filters.c_str();
+    dialog.lpstrFile = buffer;
+    dialog.nMaxFile = static_cast<DWORD>(std::size(buffer));
+    dialog.lpstrTitle = L"Open a project";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    const std::wstring initial = wide(std::string(initial_directory));
+    if (!initial.empty()) {
+        dialog.lpstrInitialDir = initial.c_str();
+    }
+    if (GetOpenFileNameW(&dialog) == FALSE) {
+        return false;
+    }
+    const int length =
+        WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
+    if (length <= 1) {
+        return false;
+    }
+    std::string text(static_cast<std::size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, buffer, -1, text.data(), length, nullptr,
+                        nullptr);
+    text.resize(static_cast<std::size_t>(length - 1));
+    path = std::move(text);
+    return true;
+}
+
 bool has_file_picker() { return true; }
 
 bool has_folder_picker() { return true; }

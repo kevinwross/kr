@@ -30,9 +30,9 @@ directory.
 
 With no arguments the window opens on Home: recents (Continue/Locate/Remove),
 **OPEN FILE...** / **OPEN PROJECT...** / **NEW PROJECT...** / **QUIT**, catalog
-examples and the target selector for `krdbg_demo`. Up to five unique recent
-source/image/project identities are stored with their target (locked `kr232 dbg`
-disables other-model rows rather than hiding them). The picker's default filter
+ examples and the target selector for `krdbg_demo`. Up to five unique recent
+source/image/project identities are stored with their target; a locked `kr232 dbg`
+shows only kr232 recents and counts only the visible rows. The picker's default filter
 accepts `.kr232` images, C/C++/assembly sources and project documents; `.kr32`,
 `.kr216`, `.bin` and all files remain one filter away. Opening a v2
 `*.kr232proj` opens the editor; a legacy `.krproj` prompts for one target and
@@ -180,7 +180,10 @@ VM without touching the dialog.
 
 ## Current limits
 
-- The RECENT list is per session; it is not written to disk (settings are).
+- The RECENT list persists in the user settings document (at most five unique
+  path + target identities) and is recorded only by interactive actions; headless,
+  DAP and test runs do not write it. A target-locked kr232 debugger shows only
+  kr232 entries.
 - Source paths are resolved when a program loads. Changing `dbg.source_roots`
   affects the next load, not an already-loaded image.
 - The kr232 COM panel reports the console's real RX/TX/OVERRUN bits; the guest

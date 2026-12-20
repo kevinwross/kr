@@ -75,14 +75,14 @@ on load/build failure, 2 on usage.
 With no image the window opens on **Home**: the last five unique recents (newest
 compatible = CONTINUE), MISSING rows with LOCATE/REMOVE, **OPEN FILE...**,
 **OPEN PROJECT...**, **NEW PROJECT...**, **QUIT**, catalog **EXAMPLES**, and the target
-context (`krdbg_demo` selector chips; `<vm> dbg` fixed target with other-model rows
-visible but disabled). `O`/`P`/`N`/`Q`/`Escape`, arrows + `Enter` work. A loaded program
+context (`krdbg_demo` selector chips; `<vm> dbg` fixed target, showing only recents for
+its own model). `RECENT n` and `MISSING n` count the rows shown. `O`/`P`/`N`/`Q`/`Escape`, arrows + `Enter` work. A loaded program
 keeps the debugger; `RETURN TO DEBUGGER` returns to the editor and `BACK TO HOME`
 returns to Home when nothing is loaded. Headless with no image reports `status: no
 program loaded`.
 
 Toolbar: **RUN/PAUSE**, **RESET**, **LOAD**, **BUILD**, **PROJECT**, **ERROR**,
-**KERNEL** (harness pair), **BP**, **OVER/IN/OUT**, **VIDEO** (with a framebuffer), settings gear and
+**KERNEL** (harness pair), **VIDEO** (with a framebuffer), settings gear and
 `instr/time/ips` stats. Status: `no program loaded`, `running`, `paused at <pc>`,
 `breakpoint at <pc>`, `halted: …`, `fault: …`, limit; errors appear there or in a
 copyable popup.
@@ -91,14 +91,14 @@ Panels (hover = keyboard target; click = focus):
 
 | Panel | Contents and actions |
 |---|---|
-| **SOURCE / DISASSEMBLY** | Source (dropdown, PIN) with line stepping; disassembly around the PC with instruction stepping. Gutter click toggles a line/address breakpoint; right-click adds/removes/enables/disables and runs to line/address. |
-| **STATE / MEMORY** | Register groups, flags, contexts, MEMORY summary; click a register to edit, a flag to toggle, a context to select. MEMORY: 16×8 bytes (`??` unreadable), `MAP`/`HEX`, editable address (`Enter`, `PageUp`/`PageDown` step 32), byte writes (click, then two hex digits). |
+| **SOURCE / DISASSEMBLY** | Source (dropdown, PIN) with line stepping; disassembly around the PC with its own OVER/IN/OUT instruction stepping. Gutter click toggles a line/address breakpoint; right-click adds/removes/enables/disables and runs to line/address. Hovering an instruction shows actual text, placeholder signature and a descriptive name/explanation. |
+| **STATE / MEMORY** | Register groups, flags, contexts, MEMORY summary; left-click a register label or value to send an integer value to MEMORY, right-click a writable value to edit it; writable flags toggle on click, read-only values are dimmed and marked read-only in the tooltip. MEMORY: 16×16 bytes (`??` unreadable, 256-byte window), `MAP`/`HEX`, editable address (`Enter`, `PageUp`/`PageDown` step 64), byte writes (click, then two hex digits). |
 | **VARIABLES** | `LOCALS (n)` for the selected frame and `GLOBALS (n)`; aggregates expand, a row opens the inspector. Locals are read-only. |
 | **BREAKPOINTS / CALL STACK** | `[x]`/`[ ]`, `file:line` or hex, `(unresolved)`; click the box to enable/disable, a row to jump, right-click to remove/enable/disable. CALL STACK: `#i function pc`; clicking selects the frame and LOCALS follows. |
 | **DISPLAY / COM1 / VIDEO** | Guest devices (§6); `POP OUT` opens a separate window. |
 
-Controls: `F5` run/pause, `F6` pause, `F9` toggle the line breakpoint at the PC (`BP`
-too), `F10`/`F11`/`Shift+F11` step over/into/out (instruction step when DISASSEMBLY is
+Controls: `F5` run/pause, `F6` pause, `F9` toggle the line breakpoint at the PC
+(gutter/context menu also set breakpoints), `F10`/`F11`/`Shift+F11` step over/into/out (instruction step when DISASSEMBLY is
 focused), `R` reset/restart, `Up`/`Down`/`PageUp`/`PageDown` scroll, `Escape` closes
 menus/popups and clears focus. Hovering sets the keyboard panel target; clicking
 DISPLAY gives it guest focus and sends a cell click. `Enter`/`Backspace` edit the MEMORY
@@ -142,7 +142,14 @@ variables, members and the inspector (DAP `evaluate` is limited, §8).
 **Registers and memory.** STATE shows the machine's own groups: kr32 (R0–R15, CORE,
 flags Z/N/C/V/I/K, F0–F15, CONTROL, TILE 0), kr216 (R0–R15, F0–F3, CORE, flags
 Z/N/C/V/I/T) and kr232 (R0–R15, F0–F3, flags Z/N/C/V/I/T/K). Writes to registers,
-flags and memory bytes are immediate and have no undo.
+flags and memory bytes are immediate and have no undo. Left-click either the register
+label or its value characters to send a Hex/Unsigned/Signed value to the Memory window;
+float, char and bool values do not jump. Right-click only the value characters of a
+writable register to edit: the current text is prefilled with the caret at the end,
+arrow/Home/End/Delete/Backspace and mouse clicks move the caret, Enter or clicking away
+commits, and Escape cancels. Read-only registers (for example KR232 R0/R1, KR216 R0/R1
+and KR32 TICKS/FAR) and read-only flags are dimmed, explain themselves in the tooltip
+and cannot be edited or toggled. Memory rows show 16 bytes each.
 
 ## 5. Source and assembly debugging
 
@@ -200,9 +207,14 @@ Single-file games live in `krc/examples/` (`tictactoe.cpp`, `startrek.cpp`,
 ## 7. Projects, startup and settings
 
 Projects open from Home (**OPEN FILE...** / **OPEN PROJECT...**), `LOAD` or the
-`PROJECT` toolbar. New projects are single-target `name.kr32proj`, `name.kr216proj` or
-`name.kr232proj`; **NEW PROJECT**/`N` runs the three-page wizard (Project, Target,
-Sources) and CREATE opens the editor at Build. The editor is one scrolling modal with
+`PROJECT` toolbar. **OPEN PROJECT...** is a single-select project-file dialog: the
+model's project filter (for example `kr232 projects (*.kr232proj)`) plus a separate
+`Legacy projects (*.krproj)` row for migration; it does not open a folder picker. New
+projects are single-target `name.kr32proj`, `name.kr216proj` or `name.kr232proj`;
+**NEW PROJECT**/`N` opens the three-page wizard card immediately with an empty folder;
+its Project page has FOLDER + CHOOSE FOLDER + NAME and previews
+`<folder>/<name>.<target>.proj`, and only CHOOSE FOLDER opens the folder picker. CREATE
+opens the editor at Build. The editor is one scrolling modal with
 **Project**, **Sources**, **Runtime & Libraries**, **Boot** and **Build** cards plus
 its Memory Map; runtime/library/boot options are catalog ids from
 `share/krc/targets/<id>/catalog.json`, not hard-coded paths. SAVE/SAVE AS write the

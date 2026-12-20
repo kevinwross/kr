@@ -84,7 +84,10 @@ The disassembly pane prints numeric operands in hex (`enter #0x10, #0x0`,
 to absolute addresses when the instruction address is known (`bcs 0x0212`).
 Branch targets that name a function, absolute addresses that name a global, and
 unambiguous `[sp+N]`/`[fp+N]` frame slots carry a dim `;` comment from the shared
-debug-info resolver (`; g_counter`, `; a`); the full text is the row tooltip.
+debug-info resolver (`; g_counter`, `; a`). The row comment stays separate; hovering
+the instruction shows its actual text, canonical sign/operand template and a
+descriptive name/explanation (for example `ld r2, [sp+0x4]`, `ld <dest>, <src>`,
+`Load into dest the value from src`).
 Frame slots reached through a register-indirect address
 (`mov r3,sp; add r3,#N; st [r3]`) are not labelled because the operand is not a
 static frame access. The `kr216` assembler accepts the hex spellings; its

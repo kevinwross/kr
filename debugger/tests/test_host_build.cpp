@@ -900,6 +900,60 @@ KRDBG_TEST(host_project_v2_is_validated_against_its_single_target_catalog) {
           std::vector<std::string>({"kr216", "kr232"}));
 }
 
+// Open Project's picker returns a project *file*, and the host's open_project()
+// takes that file directly: discovery resolves the chosen document as the
+// active project and its folder as the root, then the catalog validates it.
+// Passing the folder still resolves the same single active project; a
+// non-project file is refused rather than silently opening something beside it.
+KRDBG_TEST(host_open_project_accepts_a_direct_project_file_path) {
+    const krdbg::TargetCatalogLoadResult kr232 =
+        krdbg::load_target_catalog(checkout_catalog("kr232").generic_string());
+    CHECK(kr232.ok);
+    if (!kr232.ok) {
+        return;
+    }
+    ScratchTree scratch;
+    scratch.write("main.c", "int main(void) { return 0; }\n");
+    scratch.write("formtest.kr232proj",
+                  minimal_v2_project("kr232", "formtest"));
+    const std::string file = scratch.child("formtest.kr232proj");
+
+    const krdbg::project::DiscoveryResult discovered =
+        krdbg::project::discover_project(file);
+    CHECK(discovered.ok);
+    if (discovered.ok) {
+        CHECK_EQ(discovered.location.file,
+                 std::filesystem::path(file).generic_string());
+        CHECK_EQ(discovered.location.root, scratch.text());
+        CHECK(!discovered.legacy);
+    }
+    const krdbg::project::LoadResult loaded = krdbg::project::load_project(
+        discovered.ok ? discovered.location.file : file, &kr232.catalog);
+    CHECK(loaded.ok);
+    if (loaded.ok) {
+        CHECK_EQ(loaded.project.target, std::string("kr232"));
+        CHECK_EQ(loaded.project.name, std::string("formtest"));
+        CHECK_EQ(loaded.location.file,
+                 std::filesystem::path(file).generic_string());
+        CHECK_EQ(loaded.location.root, scratch.text());
+    }
+
+    // A folder still resolves its one active project, and a file that is not a
+    // project document is refused instead of falling back to the folder's.
+    const krdbg::project::DiscoveryResult by_folder =
+        krdbg::project::discover_project(scratch.text());
+    CHECK(by_folder.ok);
+    if (by_folder.ok && discovered.ok) {
+        CHECK_EQ(by_folder.location.file, discovered.location.file);
+    }
+    scratch.write("notes.txt", "not a project");
+    const krdbg::project::DiscoveryResult not_project =
+        krdbg::project::discover_project(scratch.child("notes.txt"));
+    CHECK(!not_project.ok);
+    CHECK(not_project.diagnostics.contains(
+        krdbg::project::DiagnosticCode::NotAProjectFile));
+}
+
 // The host's legacy conversion path: convert a v1 document for one chosen
 // target, write the new target-extension file, rename the v1 file to its .bak
 // sibling, and move the recents entry to the new path. A collision keeps the

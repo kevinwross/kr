@@ -239,3 +239,54 @@ KRDBG_TEST(platform_multi_picker_null_platform_refuses_like_the_single_fake) {
     CHECK(!platform::open_file_dialog(single, "/tmp", "kr216"));
     CHECK_EQ(single, std::string("sentinel-single"));
 }
+
+// Open Project is a single-select dialog with its own project filter rows: the
+// active model's v2 extension first and Legacy `.krproj` separate. It must not
+// inherit the multi-select ADD FILES flags or the LOAD picker's source and
+// image rows, and the multi-select helpers stay as they were.
+KRDBG_TEST(platform_project_picker_is_single_select_and_keeps_legacy_separate) {
+    const std::vector<platform::FileFilter> rows =
+        platform::project_file_filters("kr216");
+    CHECK_EQ(rows.size(), static_cast<std::size_t>(2));
+    if (rows.size() == 2U) {
+        CHECK_EQ(rows[0].label, std::string("kr216 projects"));
+        CHECK_EQ(join_patterns(rows[0].patterns, ' '),
+                 std::string("*.kr216proj"));
+        CHECK_EQ(rows[1].label, std::string("Legacy projects"));
+        CHECK_EQ(join_patterns(rows[1].patterns, ' '),
+                 std::string("*.krproj"));
+    }
+    const std::vector<std::string> commands =
+        platform::project_file_picker_commands("/work", "kr216");
+    CHECK_EQ(commands.size(), static_cast<std::size_t>(2));
+    if (commands.size() == 2U) {
+        CHECK(contains(commands[0], "--file-filter='kr216 projects | *.kr216proj'"));
+        CHECK(contains(commands[0],
+                       "--file-filter='Legacy projects | *.krproj'"));
+        CHECK(!contains(commands[0], "--multiple"));
+        CHECK(!contains(commands[0], "--separator"));
+        CHECK(!contains(commands[0], "Source and assembly files"));
+        CHECK(contains(commands[1],
+                       "'kr216 projects (*.kr216proj)|Legacy projects (*.krproj)'"));
+        CHECK(!contains(commands[1], "--multiple"));
+        CHECK(!contains(commands[1], "--separate-output"));
+        CHECK(!contains(commands[1], "Source and assembly files"));
+    }
+
+    // The multi-select ADD FILES helper still leads with the source rows.
+    const std::vector<std::string> multi =
+        platform::multi_file_picker_commands("/work", "kr216");
+    CHECK_EQ(multi.size(), static_cast<std::size_t>(2));
+    if (multi.size() == 2U) {
+        CHECK(contains(multi[0], "zenity --file-selection --multiple"));
+        CHECK(contains(multi[0],
+                       "--file-filter='Source and assembly files | "
+                       "*.c *.cc *.cpp *.cxx *.s'"));
+        CHECK(!contains(multi[0], "Legacy projects"));
+    }
+
+    // Null presenter: no project picker, path untouched, no error to report.
+    std::string path = "sentinel";
+    CHECK(!platform::open_project_file_dialog(path, "/work", "kr216"));
+    CHECK_EQ(path, std::string("sentinel"));
+}

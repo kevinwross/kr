@@ -182,6 +182,14 @@ KRDBG_TEST(kr232_adapter_loads_container_and_layout) {
     }
     CHECK(gpr != nullptr);
     if (gpr != nullptr) {
+        // R0 and R1 are the ISA's constants, so they are displayed but not
+        // editable.
+        CHECK(gpr->registers.size() >= 2U);
+        if (gpr->registers.size() >= 2U) {
+            CHECK(!gpr->registers[0].writable);
+            CHECK(!gpr->registers[1].writable);
+            CHECK(gpr->registers[2].writable);
+        }
         CHECK_EQ(gpr->registers[12].label, std::string("R12"));
         CHECK(gpr->registers[12].role == krdbg::RegisterRole::General);
         CHECK_EQ(gpr->registers[13].label, std::string("FP"));
@@ -321,6 +329,15 @@ KRDBG_TEST(kr232_adapter_reads_registers_and_disassembles) {
     krdbg::ScalarValue value;
     CHECK(loaded.target->read_value("gpr", 15, value));
     CHECK_EQ(value.width, 32U);
+
+    // R0/R1 are constants: the write is rejected and the value cannot change.
+    krdbg::ScalarValue attempt{0xDEADBEEFU, 32};
+    CHECK(!loaded.target->write_value("gpr", 0, attempt));
+    CHECK(!loaded.target->write_value("gpr", 1, attempt));
+    CHECK(loaded.target->read_value("gpr", 0, value));
+    CHECK_EQ(value.bits, 0U);
+    CHECK(loaded.target->read_value("gpr", 1, value));
+    CHECK_EQ(value.bits, 1U);
 
     // The program halts, and every instruction the debugger steps is one byte or
     // more and advances by its own decoded length.

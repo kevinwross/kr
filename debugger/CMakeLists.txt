@@ -22,7 +22,8 @@ endif()
 target_sources(krdbg_core PRIVATE src/core/project.cpp)
 # The target option catalog and the read-only linker-map parser (project workflow
 # redesign). Both are neutral core data used by the host and the surface.
-target_sources(krdbg_core PRIVATE src/core/target_catalog.cpp src/core/image_map.cpp)
+target_sources(krdbg_core PRIVATE src/core/target_catalog.cpp src/core/image_map.cpp
+    src/core/instruction_help.cpp)
 # The host-side project actions (Phase 2A): the user-settings-backed recent-root
 # history, OPEN PROJECT's discovery action and the New Project folder validation.
 # Registered here for the same reason as the model above.
@@ -107,8 +108,9 @@ if(KRDBG_BUILD_TESTS)
         tests/test_project_builder.cpp
         tests/test_project_host.cpp
         tests/test_target_catalog.cpp
-        tests/test_image_map.cpp
-        tests/test_platform_picker.cpp
+tests/test_image_map.cpp
+tests/test_platform_picker.cpp
+tests/test_instruction_help.cpp
         tests/test_dap.cpp
         tests/test_picker.cpp
         tests/test_scroll.cpp

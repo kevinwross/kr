@@ -1033,4 +1033,12 @@ public:
     std::unique_ptr<DebuggerSurface> surface;
 };
 
+// Test-only mutable view of the fake target's layout so a State-panel test can
+// mark an existing register or flag read-only (RegisterDef.writable /
+// FlagDef.writable). The target itself is non-const; its public accessor just
+// returns a const view.
+inline krdbg::TargetLayout& mutable_fake_layout(krdbg::FakeTarget& target) {
+    return const_cast<krdbg::TargetLayout&>(target.layout(0));
+}
+
 } // namespace krdbg::test

@@ -160,6 +160,19 @@ bool external_picker_available() {
     return executable_on_path("zenity") || executable_on_path("kdialog");
 }
 
+// The flat pattern list for the built-in browser's project picker fallback:
+// the same rows zenity/kdialog and Win32 render, so the fallback shows only
+// project files (the active model's v2 extension and Legacy, or all v2
+// extensions without a known target).
+std::vector<std::string> project_fallback_patterns(std::string_view target) {
+    std::vector<std::string> patterns;
+    for (const FileFilter& filter : project_file_filters(target)) {
+        patterns.insert(patterns.end(), filter.patterns.begin(),
+                        filter.patterns.end());
+    }
+    return patterns;
+}
+
 class SdlWindow;
 
 SdlWindow* g_active_window = nullptr;
@@ -254,9 +267,12 @@ public:
     void invalidate() override {}
 
     // The built-in file/folder browser used when no desktop picker tool is
-    // installed. Returns true only when the user chose a path.
+    // installed. Returns true only when the user chose a path. `patterns`
+    // optionally limits the file rows (directories stay visible); empty shows
+    // every file, which is what the existing pickers pass.
     bool pick_path(std::string& path, std::string_view initial_directory,
-                   bool directories_only);
+                   bool directories_only,
+                   const std::vector<std::string>& patterns = {});
 
 private:
     void recreate_texture(int width, int height);
@@ -428,12 +444,14 @@ void SdlWindow::present(const Canvas& canvas) {
 }
 
 bool SdlWindow::pick_path(std::string& path, std::string_view initial_directory,
-                          bool directories_only) {
+                          bool directories_only,
+                          const std::vector<std::string>& patterns) {
     if (window_ == nullptr || renderer_ == nullptr) {
         return false;
     }
     PickerState state;
-    if (!state.open(std::string(initial_directory), directories_only)) {
+    if (!state.open(std::string(initial_directory), directories_only,
+                    patterns)) {
         return false;
     }
     Canvas canvas(kPickerWidth, kPickerHeight);
@@ -889,6 +907,33 @@ bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
     // project and the path is left untouched.
     for (const std::string& command :
          folder_picker_commands(initial_directory)) {
+        if (run_picker(command.c_str(), path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool open_project_file_dialog(std::string& path,
+                              std::string_view initial_directory,
+                              std::string_view target) {
+    if (!external_picker_available()) {
+        // No desktop picker tool: the in-process browser, as for
+        // open_file_dialog(), with its file rows limited to the same project
+        // filter patterns zenity/kdialog and Win32 render. No active window
+        // means the host has no picker at all (has_file_picker() is false); a
+        // cancelled browser leaves `path` untouched.
+        return g_active_window != nullptr &&
+               g_active_window->pick_path(path, initial_directory, false,
+                                          project_fallback_patterns(target));
+    }
+    // OPEN PROJECT on Linux: zenity first, kdialog second, with the separate
+    // project filter rows and the project directory forwarded as the start
+    // directory (see project_file_picker_commands()). A cancelled dialog and a
+    // missing program are the same answer, "the user chose nothing", so the
+    // caller keeps the current project and `path` is left untouched.
+    for (const std::string& command :
+         project_file_picker_commands(initial_directory, target)) {
         if (run_picker(command.c_str(), path)) {
             return true;
         }

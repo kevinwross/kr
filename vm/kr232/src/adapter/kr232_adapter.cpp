@@ -395,6 +395,12 @@ public:
     }
     bool write_value(std::string_view group, int index, ScalarValue value) override {
         if (group == "gpr" && index >= 0 && index < 16) {
+            // R0 and R1 are the ISA's constants (zero and one); set_reg discards
+            // writes to them, and the debugger must not report that it changed
+            // either one. The layout marks the same rows read-only.
+            if (index < 2) {
+                return false;
+            }
             machine_.set_reg(static_cast<unsigned>(index),
                              static_cast<std::uint32_t>(value.bits));
             return true;
@@ -722,6 +728,9 @@ private:
             def.label += std::to_string(i);
             def.bits = 32;
             def.format = ValueFormat::Hex;
+            // R0 and R1 read as their fixed constants whatever is written; the
+            // register layout and the write path both mark them read-only.
+            def.writable = i >= 2;
             if (i == kPc) {
                 def.role = RegisterRole::Pc;
                 def.label = "PC";

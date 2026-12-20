@@ -142,6 +142,176 @@ KRDBG_TEST(picker_windows_filter_string_matches_the_shared_list) {
           filters.back().patterns.front() == "*");
 }
 
+// Open Project's filter list is not LOAD's: a known target opens on exactly its
+// own v2 project extension, Legacy `.krproj` is a separate row (the migration
+// prompt is an explicit choice, never the default), and no source/image rows
+// appear. Without a known target the default row accepts every v2 project
+// extension and no model is preferred.
+KRDBG_TEST(picker_project_filters_lead_with_the_active_model_and_keep_legacy_separate) {
+    const char* targets[] = {"kr32", "kr216", "kr232"};
+    for (const char* target : targets) {
+        const std::vector<platform::FileFilter> filters =
+            platform::project_file_filters(target);
+        CHECK_EQ(filters.size(), static_cast<std::size_t>(2));
+        if (filters.size() != 2U) {
+            continue;
+        }
+        const std::string vm(target);
+        CHECK_EQ(filters[0].label, vm + " projects");
+        CHECK_EQ(join_patterns(filters[0].patterns, ' '),
+                 "*." + vm + "proj");
+        CHECK_EQ(filters[1].label, std::string("Legacy projects"));
+        CHECK_EQ(join_patterns(filters[1].patterns, ' '),
+                 std::string("*.krproj"));
+    }
+    const char* fallbacks[] = {"", "kr16", "unknown"};
+    for (const char* target : fallbacks) {
+        const std::vector<platform::FileFilter> filters =
+            platform::project_file_filters(target);
+        CHECK_EQ(filters.size(), static_cast<std::size_t>(2));
+        if (filters.size() != 2U) {
+            continue;
+        }
+        CHECK_EQ(filters[0].label, std::string("Project files"));
+        CHECK_EQ(join_patterns(filters[0].patterns, ' '),
+                 std::string("*.kr32proj *.kr216proj *.kr232proj"));
+        CHECK_EQ(filters[1].label, std::string("Legacy projects"));
+        CHECK_EQ(join_patterns(filters[1].patterns, ' '),
+                 std::string("*.krproj"));
+    }
+    // The LOAD picker's model is unchanged by the project rows above.
+    const std::vector<platform::FileFilter> load =
+        platform::load_file_filters("kr232");
+    CHECK_EQ(load.size(), static_cast<std::size_t>(6));
+    if (load.size() == 6U) {
+        CHECK_EQ(load[0].label,
+                 std::string("kr232 projects, images and sources"));
+        CHECK_EQ(load[3].label, std::string("Project files"));
+    }
+}
+
+// Open Project is a single-select file dialog: zenity and kdialog render the
+// project rows with no multi-selection flags, and both start in the project
+// directory (the initial directory is one quoted shell word).
+KRDBG_TEST(picker_project_picker_commands_are_target_aware_and_start_in_the_project) {
+    const std::vector<std::string> commands =
+        platform::project_file_picker_commands("/home/me/My Projects", "kr232");
+    CHECK_EQ(commands.size(), static_cast<std::size_t>(2));
+    if (commands.size() != 2U) {
+        return;
+    }
+    const std::string& zenity = commands[0];
+    const std::string& kdialog = commands[1];
+    CHECK_EQ(zenity, std::string(
+        "zenity --file-selection --filename='/home/me/My Projects/' "
+        "--file-filter='kr232 projects | *.kr232proj' "
+        "--file-filter='Legacy projects | *.krproj' 2>/dev/null"));
+    CHECK_EQ(kdialog, std::string(
+        "kdialog --getopenfilename '/home/me/My Projects' "
+        "'kr232 projects (*.kr232proj)|Legacy projects (*.krproj)' "
+        "2>/dev/null"));
+    CHECK(zenity.find("kr232 projects") < zenity.find("Legacy projects"));
+    CHECK(!contains(zenity, "--multiple"));
+    CHECK(!contains(zenity, "*.kr32proj"));
+    CHECK(!contains(zenity, "*.c"));
+    CHECK(!contains(kdialog, "--multiple"));
+    CHECK(!contains(kdialog, "images"));
+    CHECK(!contains(kdialog, "All files"));
+
+    // A known target never gets another model's v2 extension in its default
+    // row; Legacy stays selectable as its own row.
+    for (const char* target : {"kr32", "kr216"}) {
+        const std::vector<std::string> vm_commands =
+            platform::project_file_picker_commands({}, target);
+        CHECK_EQ(vm_commands.size(), static_cast<std::size_t>(2));
+        if (vm_commands.size() != 2U) {
+            continue;
+        }
+        const std::string vm(target);
+        CHECK(contains(vm_commands[0],
+                       "--file-filter='" + vm + " projects | *." + vm +
+                           "proj'"));
+        CHECK(contains(vm_commands[0],
+                       "--file-filter='Legacy projects | *.krproj'"));
+        CHECK(!contains(vm_commands[0], "--filename"));
+        CHECK(contains(vm_commands[1], "kdialog --getopenfilename . "));
+        CHECK(contains(vm_commands[1],
+                       "'" + vm + " projects (*." + vm +
+                           "proj)|Legacy projects (*.krproj)'"));
+    }
+
+    // No/unknown target: the default row accepts every v2 project extension,
+    // Legacy is still separate, and a hostile target id never reaches the shell.
+    for (const char* target : {"", "kr16", "unknown"}) {
+        const std::vector<std::string> fallback =
+            platform::project_file_picker_commands("", target);
+        CHECK_EQ(fallback.size(), static_cast<std::size_t>(2));
+        if (fallback.size() != 2U) {
+            continue;
+        }
+        CHECK(contains(fallback[0],
+                       "--file-filter='Project files | "
+                       "*.kr32proj *.kr216proj *.kr232proj'"));
+        CHECK(contains(fallback[0],
+                       "--file-filter='Legacy projects | *.krproj'"));
+        CHECK(contains(fallback[1],
+                       "'Project files (*.kr32proj *.kr216proj *.kr232proj)|"
+                       "Legacy projects (*.krproj)'"));
+    }
+    const std::vector<std::string> hostile_target =
+        platform::project_file_picker_commands(
+            "", "kr216'; touch /tmp/pwned; echo '");
+    CHECK_EQ(hostile_target.size(), static_cast<std::size_t>(2));
+    if (hostile_target.size() == 2U) {
+        CHECK(!contains(hostile_target[0], "pwned"));
+        CHECK(!contains(hostile_target[1], "pwned"));
+    }
+
+    const std::string directory = "/home/me/x'; touch /tmp/pwned; echo '";
+    const std::vector<std::string> hostile_directory =
+        platform::project_file_picker_commands(directory, "kr232");
+    CHECK_EQ(hostile_directory.size(), static_cast<std::size_t>(2));
+    if (hostile_directory.size() == 2U) {
+        CHECK(contains(hostile_directory[0],
+                       "--filename=" + platform::shell_quote(directory + "/")));
+        CHECK(contains(hostile_directory[1], platform::shell_quote(directory)));
+        CHECK(contains(hostile_directory[0], "\\''"));
+        CHECK(contains(hostile_directory[1], "\\''"));
+    }
+}
+
+// The Win32 project filter is the same NUL-separated multi-string shape as the
+// LOAD filter but built from project_file_filters(): active model first,
+// Legacy separate, no image/source/all-files rows.
+KRDBG_TEST(picker_project_windows_filter_string_matches_the_shared_list) {
+    const char known[] =
+        "kr232 projects\0*.kr232proj\0"
+        "Legacy projects\0*.krproj\0\0";
+    const std::string actual =
+        platform::windows_project_file_filter_string("kr232");
+    CHECK_EQ(actual, std::string(known, sizeof(known) - 1));
+    CHECK_EQ(actual.size(), sizeof(known) - 1);
+    CHECK_EQ(actual.back(), '\0');
+    CHECK(!contains(actual, "*.kr32proj"));
+    CHECK(!contains(actual, "*.c"));
+    CHECK(!contains(actual, "All files"));
+
+    const char fallback[] =
+        "Project files\0*.kr32proj;*.kr216proj;*.kr232proj\0"
+        "Legacy projects\0*.krproj\0\0";
+    for (const char* target : {"", "kr16", "unknown"}) {
+        const std::string actual_fallback =
+            platform::windows_project_file_filter_string(target);
+        CHECK_EQ(actual_fallback, std::string(fallback, sizeof(fallback) - 1));
+        CHECK_EQ(actual_fallback.size(), sizeof(fallback) - 1);
+    }
+    // The LOAD filter string keeps its own rows and default.
+    CHECK(contains(platform::windows_file_filter_string("kr232"),
+                   std::string("kr232 projects, images and sources") + '\0' +
+                       "*.kr232;*.c;*.cc;*.cpp;*.cxx;*.s;*.kr32proj;"
+                       "*.kr216proj;*.kr232proj;*.krproj"));
+}
+
 // The Linux picker runs zenity and then kdialog, and both open on the same
 // target-aware images-and-sources row; every row is present in both tools.
 KRDBG_TEST(picker_file_picker_commands_are_target_aware_for_zenity_and_kdialog) {
@@ -287,6 +457,21 @@ KRDBG_TEST(picker_null_platform_refuses_folder_selection) {
     CHECK(!platform::has_folder_picker());
 }
 
+// The null presenter has no project picker either: the request is a refusal
+// with the caller's path untouched, the same shape as a cancelled dialog.
+KRDBG_TEST(picker_null_platform_refuses_project_selection) {
+    std::string path = "sentinel";
+    CHECK(!platform::open_project_file_dialog(path));
+    CHECK_EQ(path, std::string("sentinel"));
+    CHECK(!platform::open_project_file_dialog(path, "/tmp", "kr232"));
+    CHECK_EQ(path, std::string("sentinel"));
+    std::string empty;
+    CHECK(!platform::open_project_file_dialog(empty, "", ""));
+    CHECK(empty.empty());
+    CHECK(!platform::has_file_picker());
+    CHECK(!platform::has_folder_picker());
+}
+
 // The built-in browser is the fallback when neither zenity nor kdialog exists.
 // Its state layer is display-independent: directories sort first, entering one
 // changes the view, and folder mode refuses a file as a directory choice.
@@ -326,5 +511,64 @@ KRDBG_TEST(picker_state_navigates_directories_and_files) {
     CHECK_EQ(folders_only.entries().size(), static_cast<std::size_t>(2));
     CHECK(folders_only.choose_directory(chosen));
     CHECK_EQ(chosen, fs::absolute(root).string());
+    fs::remove_all(root, ignored);
+}
+
+// The built-in browser's project fallback shows only project files (the active
+// model's v2 extension plus Legacy when given that pattern list): directories
+// stay visible, the filter survives entering a folder and navigating back, and
+// an empty pattern list keeps the existing show-everything behaviour.
+KRDBG_TEST(picker_state_project_filter_limits_file_rows_and_keeps_them_after_navigation) {
+    namespace fs = std::filesystem;
+    const fs::path root =
+        fs::path(KRDBG_TEST_TEMP_DIR) / "picker-project-filter-test";
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+    fs::create_directories(root / "alpha", ignored);
+    fs::create_directories(root / "zeta", ignored);
+    std::ofstream(root / "form.kr232proj") << "{}";
+    std::ofstream(root / "old.krproj") << "{}";
+    std::ofstream(root / "other.kr32proj") << "{}";
+    std::ofstream(root / "main.c") << "int main(void) { return 0; }";
+    std::ofstream(root / "alpha" / "nested.kr232proj") << "{}";
+    std::ofstream(root / "alpha" / "skip.txt") << "x";
+
+    platform::PickerState state;
+    CHECK(state.open(root, false, {"*.kr232proj", "*.krproj"}));
+    CHECK_EQ(state.entries().size(), static_cast<std::size_t>(4));
+    if (state.entries().size() == 4U) {
+        CHECK_EQ(state.entries()[0].name, std::string("alpha"));
+        CHECK(state.entries()[0].directory);
+        CHECK_EQ(state.entries()[1].name, std::string("zeta"));
+        CHECK(state.entries()[1].directory);
+        CHECK_EQ(state.entries()[2].name, std::string("form.kr232proj"));
+        CHECK_EQ(state.entries()[3].name, std::string("old.krproj"));
+    }
+    state.select(0);
+    std::string chosen;
+    CHECK(state.activate(chosen) == platform::PickAction::Changed);
+    CHECK_EQ(state.directory(), fs::absolute(root / "alpha"));
+    CHECK_EQ(state.entries().size(), static_cast<std::size_t>(1));
+    if (!state.entries().empty()) {
+        CHECK_EQ(state.entries()[0].name, std::string("nested.kr232proj"));
+    }
+    CHECK(state.parent());
+    CHECK_EQ(state.directory(), fs::absolute(root));
+    CHECK_EQ(state.entries().size(), static_cast<std::size_t>(4));
+
+    // No pattern list: every file shows, as the existing pickers expect.
+    platform::PickerState unfiltered;
+    CHECK(unfiltered.open(root, false));
+    CHECK_EQ(unfiltered.entries().size(), static_cast<std::size_t>(6));
+    // Folder mode still lists only directories regardless of the patterns.
+    platform::PickerState folders;
+    CHECK(folders.open(root, true, {"*.kr232proj"}));
+    CHECK_EQ(folders.entries().size(), static_cast<std::size_t>(2));
+
+    // The glob is case-insensitive; patterns never match a directory name.
+    CHECK(platform::picker_name_matches("FORM.KR232PROJ", "*.kr232proj"));
+    CHECK(platform::picker_name_matches("a.c", "?.c"));
+    CHECK(!platform::picker_name_matches("form.kr32proj", "*.kr232proj"));
+    CHECK(!platform::picker_name_matches("form.kr232proj.bak", "*.kr232proj"));
     fs::remove_all(root, ignored);
 }

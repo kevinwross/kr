@@ -947,11 +947,12 @@ public:
 
     // --- Project manager host actions (docs/project-manager-plan.md §5.1) -----
     // Phase 2B's startup chooser calls these through IHostServices: OPEN PROJECT
-    // is choose_project_folder() + open_project(), NEW PROJECT is
-    // choose_new_project_folder(), the PROJECTS list is recent_projects(), and a
-    // successful open leaves the model in opened_project() for the surface to
-    // build/load. The platform picker stays in the host, and the history lives in
-    // the user settings document (not the project file).
+    // is the project-file picker (open_project_file_dialog) + open_project(),
+    // NEW PROJECT is choose_new_project_folder(), the PROJECTS list is
+    // recent_projects(), and a successful open leaves the model in
+    // opened_project() for the surface to build/load. The platform picker stays
+    // in the host, and the history lives in the user settings document (not the
+    // project file).
     //
     // A false return from one of the "choose" actions with an empty `error` is a
     // cancellation, not a failure: nothing changed.
@@ -961,16 +962,21 @@ public:
 
     const std::string& project_directory() const { return project_directory_; }
 
-    bool choose_project_folder(std::string& folder) const {
-        return krdbg::platform::open_folder_dialog(folder, project_directory_);
-    }
-
     bool open_project_dialog(std::string& error) override {
-        std::string folder;
-        if (!choose_project_folder(folder)) {
+        // OPEN PROJECT selects an existing project *file* (the project picker's
+        // default row follows the active target, with Legacy projects as its
+        // own row), starting at the project directory. A cancelled or
+        // unavailable picker is a refusal: false with an empty error. The
+        // chosen file goes straight to open_project(), which discovers the
+        // root from it and validates the document; the folder picker is only
+        // for NEW PROJECT and the editor's folder actions.
+        error.clear();
+        std::string file;
+        if (!krdbg::platform::open_project_file_dialog(
+                file, project_directory_, active_target_)) {
             return false;
         }
-        return open_project(folder, error);
+        return open_project(file, error);
     }
 
     // OPEN PROJECT: discovery, full v2 validation against the target's installed

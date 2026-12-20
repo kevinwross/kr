@@ -19,15 +19,19 @@ keeps the debugger; `RETURN TO DEBUGGER` comes back to the editor, and
   missing newest row is listed under `MISSING` with `CONTINUE UNAVAILABLE`:
   there is no silent fallback to an older row. `LOCATE...` picks a replacement
   and moves the identity, `REMOVE`/Delete forgets it.
-- **Cross-model rows** stay visible in all models. A target-locked VM host
-  (`kr32 dbg`, `kr216 dbg`, `kr232 dbg`) draws other-model rows disabled and
-  refuses them; `krdbg_demo` has a target selector in the Home header and may
-  open any model. Continue always picks the newest row compatible with the
-  active target.
+- **Model filtering.** A target-locked VM host (`kr32 dbg`, `kr216 dbg`,
+  `kr232 dbg`) shows only recents for its locked model; other-model and
+  unresolved/empty-target rows are hidden. `krdbg_demo` keeps all models and has
+  a target selector in the Home header. `RECENT n` and `MISSING n` count the
+  visible rows; the stored five-entry history is unchanged. Continue always
+  picks the newest visible row compatible with the active target.
 - **Open File...** is one unified picker. A `.kr32proj`/`.kr216proj`/`.kr232proj`
   document opens the editor (v1 `.krproj` opens the migration prompt); a source
   builds for the active target and loads; an image loads. **Open Project...**
-  chooses a folder, **New Project...** opens the wizard, and **Quit** exits.
+  is a single-select project-file dialog: `<target> projects
+  (*.<target>proj)` is the default filter and `Legacy projects (*.krproj)` is a
+  separate row for migration; it never opens a folder picker. **New Project...**
+  opens the wizard card immediately, and **Quit** exits.
 - **Examples** come from the active target's catalog (three shown, `All
   examples` expands/collapses the rest). Picking one loads it with the current
   target.
@@ -127,9 +131,15 @@ AS succeeds; the dirty-state exit prompt offers SAVE / DISCARD / CANCEL.
   state is cleared, and the new root/file is adopted only after a successful
   save. A dirty guard covers CANCEL, Escape, return controls and window close.
 - The New Project wizard is a modal with PROJECT, TARGET and SOURCES pages.
-  CREATE writes the v2 project through the catalog validation, records it, and
-  opens the editor at the Build card. Field, source and target/catalog errors
-  remain in the wizard and nothing is written.
+  It opens with an empty folder and does not scan sources yet. The Project page
+  has FOLDER + CHOOSE FOLDER + NAME (and description/build root) and previews
+  the resulting file, `<folder>/<name>.<target>.proj`; CHOOSE FOLDER is the
+  only folder picker and then rescans sources. NEXT is blocked with a folder
+  diagnostic until a folder is chosen. CREATE writes the v2 project through the
+  catalog validation, records it, and opens the editor at the Build card.
+  Field, source and target/catalog errors remain in the wizard and nothing is
+  written. The PROJECT picker's Open Project/New Project use the same paths,
+  including when a source is already loaded.
 
 ## Host hooks
 
