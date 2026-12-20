@@ -115,10 +115,24 @@ std::string canonical_recent_path(std::string_view path) {
         return {};
     }
     std::error_code error;
-    fs::path absolute = fs::absolute(fs::path(std::string(path)), error);
+    fs::path absolute = fs::path(std::string(path));
+#if defined(_WIN32)
+    absolute = fs::absolute(absolute, error);
     if (error) {
         return {};
     }
+#else
+    // A drive-qualified spelling ("C:/...") is already absolute in the portable
+    // form project::is_absolute_path accepts, but POSIX std::filesystem does not
+    // treat it as absolute and fs::absolute would prepend the working directory.
+    // Only resolve genuinely relative inputs.
+    if (!project::is_absolute_path(path)) {
+        absolute = fs::absolute(absolute, error);
+        if (error) {
+            return {};
+        }
+    }
+#endif
     absolute = absolute.lexically_normal();
     std::string text = absolute.generic_string();
     // lexically_normal keeps a trailing separator for "a/b/"; the stored form
