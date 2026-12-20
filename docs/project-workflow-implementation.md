@@ -1,8 +1,8 @@
 # Project workflow implementation document
 
-**Status:** draft for review (2026-12-19); decisions and mockups approved, **not implemented yet**. This document is the implementation contract for the redesign of the krdbg home screen, project editor, target options and Build-card memory map. The approved static mockups are in [`docs/mockups/project-workflow/`](mockups/project-workflow/README.md).
+**Status:** implemented 2026-12-20 at `4041fc4`; decisions and mockups approved. This document remains the implementation contract for the redesign of the krdbg home screen, project editor, target options and Build-card memory map; verified gate counts and residuals are recorded in [`krc/implementation.md`](../krc/implementation.md). The approved static mockups are in [`docs/mockups/project-workflow/`](mockups/project-workflow/README.md).
 
-The existing implementation reference remains [`debugger/docs/projects.md`](../debugger/docs/projects.md) until the code changes land. The earlier plan, [`project-manager-plan.md`](project-manager-plan.md), remains the record of the multi-target project manager that this document supersedes for the areas below.
+The current-state reference is [`debugger/docs/projects.md`](../debugger/docs/projects.md). The earlier plan, [`project-manager-plan.md`](project-manager-plan.md), remains the historical record of the multi-target project manager that this document supersedes for the areas below.
 
 ## 1. Outcomes
 
