@@ -325,11 +325,18 @@ tests/test_instruction_help.cpp
             set_tests_properties(krdbg_kr232_source_eol PROPERTIES
                 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
         endif()
+        # This state renders the settings dialog, whose row pitch follows
+        # ui.font_scale. Pass a nonexistent clean user document so the frame is
+        # hermetic and cannot pick up the developer's %APPDATA%/krdbg settings
+        # (for example a 120% font scale). The demo does not create the file.
+        set(KRDBG_KR232_SETTINGS_GOLDEN_PROFILE
+            "${CMAKE_CURRENT_BINARY_DIR}/kr232-settings-golden-profile.json")
+        file(REMOVE "${KRDBG_KR232_SETTINGS_GOLDEN_PROFILE}")
         add_test(NAME krdbg_kr232_settings_golden
             COMMAND ${CMAKE_COMMAND}
                 -DDEMO=$<TARGET_FILE:krdbg_demo>
                 -DHASH_FILE=${CMAKE_CURRENT_SOURCE_DIR}/goldens/kr232-settings.hash
-                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/loaded.kr232|--state|settings|--no-stop-at-main"
+                "-DARGUMENTS=--headless|--kr232|${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr232/loaded.kr232|--state|settings|--settings|${KRDBG_KR232_SETTINGS_GOLDEN_PROFILE}|--no-stop-at-main"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_frame_hash.cmake")
         set_tests_properties(krdbg_kr232_settings_golden PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
