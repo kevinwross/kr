@@ -1272,10 +1272,10 @@ KRDBG_TEST(settings_explicit_path_never_gains_a_fallback) {
     CHECK(location.write_fallbacks.empty());
 }
 
-// The recent-project history is a user-document field: a save through the same
-// document writer the host uses must keep it, and the ProjectHost store/load
-// pair must see the recorded roots on the next run.
-KRDBG_TEST(settings_recent_projects_persist_in_the_user_document) {
+// The recent history is a user-document field: a save through the same document
+// writer the host uses must keep it, and the ProjectHost store/load pair must
+// see the recorded entries on the next run.
+KRDBG_TEST(settings_recent_entries_persist_in_the_user_document) {
     CompilerSettingsProvider cc;
     SettingsAggregator aggregator({&cc});
     const std::string root = settings_path_root("krdbg-settings-recent");
@@ -1286,10 +1286,12 @@ KRDBG_TEST(settings_recent_projects_persist_in_the_user_document) {
     std::filesystem::create_directories(beta);
 
     project::ProjectHost history;
+    history.set_recent_writes_enabled(true);
     CHECK(history.record(alpha));
     CHECK(history.record(beta));
     SettingsDocument document;
     history.store(document);
+    CHECK_EQ(document.recent_entries.size(), 2U);
     CHECK_EQ(document.recent_project_roots.size(), 2U);
 
     const std::string file = root + "/user/settings.json";
@@ -1301,9 +1303,15 @@ KRDBG_TEST(settings_recent_projects_persist_in_the_user_document) {
                                             error));
     project::ProjectHost restored;
     restored.load(reloaded);
-    CHECK_EQ(restored.recent_roots().size(), 2U);
+    CHECK_EQ(restored.recent_entries().size(), 2U);
     // Most recent first, and the same roots the writer recorded.
     CHECK(restored.recent_roots() == history.recent_roots());
+    // A host that never enables writes leaves the loaded history untouched.
+    SettingsDocument before = reloaded;
+    project::ProjectHost read_only;
+    read_only.load(before);
+    CHECK(!read_only.record(root + "/gamma"));
+    CHECK(read_only.recent_entries() == restored.recent_entries());
     std::filesystem::remove_all(root);
 }
 

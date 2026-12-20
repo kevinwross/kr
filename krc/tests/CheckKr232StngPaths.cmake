@@ -31,6 +31,12 @@ if(NOT EXISTS "${SYSROOT}/kr232/lib/debug-runtime/far/cons_user.kro")
     message(FATAL_ERROR
         "the staged far-call packages are missing under ${SYSROOT}/kr232/lib/debug-runtime/far")
 endif()
+set(catalog_targets "${SYSROOT}/../targets")
+if(NOT IS_DIRECTORY "${catalog_targets}" OR
+   NOT EXISTS "${catalog_targets}/kr232/catalog.json")
+    message(FATAL_ERROR
+        "the staged target catalogs are missing under ${catalog_targets}")
+endif()
 
 file(REMOVE_RECURSE "${WORK}")
 set(prefix "${WORK}/prefix")
@@ -38,6 +44,7 @@ file(MAKE_DIRECTORY "${prefix}/bin")
 file(COPY "${KRC}" DESTINATION "${prefix}/bin")
 file(COPY "${KRLD}" DESTINATION "${prefix}/bin")
 file(COPY "${SYSROOT}/" DESTINATION "${prefix}/share/krc/sysroot")
+file(COPY "${catalog_targets}/" DESTINATION "${prefix}/share/krc/targets")
 
 execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env

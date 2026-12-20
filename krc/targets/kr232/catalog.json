@@ -1,0 +1,141 @@
+{
+  "format": "krdbg-target-catalog",
+  "version": 1,
+  "target": "kr232",
+  "display_name": "KR232",
+  "project_extension": ".kr232proj",
+  "optimization_levels": ["-O0", "-O1", "-O2", "-Os"],
+  "default_optimization": "-O2",
+  "supports_listings": true,
+  "source_extensions": [".c", ".cc", ".cpp", ".cxx", ".s"],
+  "memory": {
+    "regions": [
+      { "id": "kernel", "label": "Kernel RAM", "start": "0x00000000", "size": "0x08000000", "kind": "kernel" },
+      { "id": "user", "label": "User RAM", "start": "0x08000000", "size": "0x08000000", "kind": "user" },
+      { "id": "framebuffer", "label": "Framebuffer aperture", "start": "0xFC000000", "size": "0x02000000", "kind": "framebuffer" },
+      { "id": "device", "label": "Device window", "start": "0xFFF00000", "size": "0x000F0000", "kind": "device" }
+    ]
+  },
+  "groups": [
+    {
+      "id": "runtime",
+      "label": "Runtime",
+      "section": "libraries",
+      "selection": "one",
+      "required": true,
+      "items": [
+        {
+          "id": "standard",
+          "label": "Standard runtime",
+          "description": "The small package runtime: profile startup plus the optional library packages selected below. Programs that need malloc, printf or stdio link with the full runtime instead.",
+          "default": true,
+          "fallback": "full",
+          "units": [
+            { "path": "runtime/crt0.s", "kind": "source" }
+          ]
+        },
+        {
+          "id": "full",
+          "label": "Full runtime",
+          "description": "The full C/C++ runtime (libc_full, fileio_full, exception support) linked wide. Used as the standard runtime's retry when the package-only link leaves symbols unresolved, and selectable directly for larger programs.",
+          "far_calls": true,
+          "units": [
+            { "path": "runtime/crt0.s", "kind": "source" },
+            { "path": "runtime/libc_full.c", "kind": "source" },
+            { "path": "runtime/fileio_full.s", "kind": "source" },
+            { "path": "runtime/eh.s", "kind": "source" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "libraries",
+      "label": "Optional libraries",
+      "section": "libraries",
+      "selection": "many",
+      "required": false,
+      "items": [
+        {
+          "id": "cons",
+          "label": "Console driver",
+          "description": "KR232 console user driver (cons_user.c).",
+          "default": true,
+          "units": [
+            { "path": "runtime/cons_user.c", "kind": "source" }
+          ]
+        },
+        {
+          "id": "display",
+          "label": "Display",
+          "description": "Display device support: the display driver and its SYS 60 trampoline.",
+          "default": true,
+          "units": [
+            { "path": "runtime/display.c", "kind": "source" },
+            { "path": "runtime/display_call.s", "kind": "source" }
+          ]
+        },
+        {
+          "id": "fb",
+          "label": "Framebuffer",
+          "description": "Framebuffer user driver (fb_user.c).",
+          "default": true,
+          "units": [
+            { "path": "runtime/fb_user.c", "kind": "source" }
+          ]
+        },
+        {
+          "id": "gfx",
+          "label": "Graphics",
+          "description": "Graphics command user driver (gfx_user.c).",
+          "default": true,
+          "units": [
+            { "path": "runtime/gfx_user.c", "kind": "source" }
+          ]
+        },
+        {
+          "id": "input",
+          "label": "Input",
+          "description": "Keyboard/input user driver (input_user.c).",
+          "default": true,
+          "units": [
+            { "path": "runtime/input_user.c", "kind": "source" }
+          ]
+        },
+        {
+          "id": "syscall6",
+          "label": "Syscall stubs",
+          "description": "The six-argument syscall stubs shared by the KR232 library packages.",
+          "default": true,
+          "units": [
+            { "path": "runtime/syscall6.s", "kind": "source" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kernel",
+      "label": "Kernel",
+      "section": "boot",
+      "selection": "one",
+      "required": false,
+      "allow_none": true,
+      "items": [
+        {
+          "id": "minimal",
+          "label": "Minimal test kernel",
+          "description": "The small KR232 test kernel: vector table, trap handler and syscalls. Builds a kernel+user pair; select None for a standalone user image.",
+          "entry": "_start",
+          "units": [
+            { "path": "kernel/kernel.s", "kind": "source" }
+          ]
+        }
+      ]
+    }
+  ],
+  "examples": [
+    { "label": "Mandelbrot", "path": "examples/mandelbrot.cpp", "description": "Floating-point Mandelbrot renderer." },
+    { "label": "Form test", "path": "examples/formtest.cpp", "description": "Console form test." },
+    { "label": "Balanced tree", "path": "examples/balanced-tree.cpp", "description": "C++ balanced binary tree benchmark." },
+    { "label": "Counter", "path": "examples/counter.c", "description": "Small C counter program." }
+  ]
+}

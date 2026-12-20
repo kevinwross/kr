@@ -239,23 +239,36 @@ KRDBG_TEST(settings_document_keeps_unknown_targets_and_ignores_unknown_keys) {
     CHECK_EQ(parsed.targets.count("kr999"), 1U);
 }
 
-KRDBG_TEST(settings_document_round_trips_recent_project_roots) {
+KRDBG_TEST(settings_document_round_trips_recent_entries) {
     const SettingsSchema schema = make_schema();
     SettingsDocument document;
-    document.recent_project_roots = {"/repo/startrekng", "/repo/tetris"};
+    document.recent_entries.push_back(
+        {krdbg::RecentEntryKind::Project, "/repo/startrekng/game.kr232proj",
+         "kr232"});
+    document.recent_entries.push_back(
+        {krdbg::RecentEntryKind::Source, "/repo/startrekng/main.cpp", "kr232"});
+    document.recent_entries.push_back(
+        {krdbg::RecentEntryKind::Image, "/repo/images/demo.kr32", "kr32"});
     document.shared.values["vm.ram_mb"] = std::int64_t{128};
     document.shared.origins["vm.ram_mb"] = SettingOrigin::User;
 
     const std::string json =
         krdbg::settings_json::document_to_json(schema, document);
     // The history is a top-level user-document field beside the schema values.
+    CHECK(json.find("\"recent_entries\"") != std::string::npos);
+    CHECK(json.find("/repo/startrekng/game.kr232proj") != std::string::npos);
+    CHECK(json.find("\"kind\": \"source\"") != std::string::npos ||
+          json.find("\"kind\":\"source\"") != std::string::npos);
+    // The legacy array is derived from the project entries (roots only).
     CHECK(json.find("\"recent_projects\"") != std::string::npos);
-    CHECK(json.find("/repo/startrekng") != std::string::npos);
+    CHECK(json.find("/repo/startrekng\"") != std::string::npos);
 
     SettingsDocument parsed;
     std::string error;
     CHECK(krdbg::settings_json::document_from_json(json, schema, parsed, error));
-    CHECK(parsed.recent_project_roots == document.recent_project_roots);
+    CHECK(parsed.recent_entries == document.recent_entries);
+    CHECK(parsed.recent_project_roots ==
+          std::vector<std::string>({"/repo/startrekng"}));
     CHECK_EQ(std::get<std::int64_t>(parsed.shared.values.at("vm.ram_mb")), 128);
 
     // A document with no history writes no field, so existing profiles keep
@@ -263,16 +276,49 @@ KRDBG_TEST(settings_document_round_trips_recent_project_roots) {
     const std::string empty =
         krdbg::settings_json::document_to_json(schema, SettingsDocument{});
     CHECK(empty.find("recent_projects") == std::string::npos);
+    CHECK(empty.find("recent_entries") == std::string::npos);
 
-    // An unknown entry shape from a newer host is ignored rather than failing
-    // the whole document: only string roots load.
-    SettingsDocument mixed;
+    // A legacy document with recent_projects roots only is migrated to project
+    // entries; the target stays unresolved for the host to infer.
+    SettingsDocument legacy;
     CHECK(krdbg::settings_json::document_from_json(
         "{\"version\":2,\"shared\":{\"values\":{}},"
         "\"recent_projects\":[\"/repo/a\",{\"root\":\"/repo/b\"},3]}",
-        schema, mixed, error));
-    CHECK(mixed.recent_project_roots ==
+        schema, legacy, error));
+    CHECK(legacy.recent_project_roots ==
           std::vector<std::string>({"/repo/a"}));
+    CHECK_EQ(legacy.recent_entries.size(), static_cast<std::size_t>(1));
+    if (!legacy.recent_entries.empty()) {
+        CHECK(legacy.recent_entries.front().kind ==
+              krdbg::RecentEntryKind::Project);
+        CHECK_EQ(legacy.recent_entries.front().path, std::string("/repo/a"));
+        CHECK(legacy.recent_entries.front().target.empty());
+    }
+
+    // recent_entries wins over a stale recent_projects array, and malformed
+    // entry shapes are ignored rather than failing the whole document.
+    SettingsDocument both;
+    CHECK(krdbg::settings_json::document_from_json(
+        "{\"version\":2,\"shared\":{\"values\":{}},"
+        "\"recent_entries\":[{\"path\":\"/repo/x.kr32proj\",\"kind\":\"project\","
+        "\"target\":\"kr32\"},{\"path\":\"/repo/y.cpp\",\"kind\":\"source\","
+        "\"target\":\"kr32\"},{\"kind\":\"image\"},\"junk\"],"
+        "\"recent_projects\":[\"/repo/stale\"]}",
+        schema, both, error));
+    CHECK_EQ(both.recent_entries.size(), static_cast<std::size_t>(2));
+    CHECK(both.recent_project_roots ==
+          std::vector<std::string>({"/repo"}));
+    // A legacy root list supplied directly (without recent_entries) still
+    // writes project entries and the derived legacy array.
+    SettingsDocument roots_only;
+    roots_only.recent_project_roots = {"/repo/startrekng", "/repo/tetris"};
+    const std::string roots_json =
+        krdbg::settings_json::document_to_json(schema, roots_only);
+    SettingsDocument roots_parsed;
+    CHECK(krdbg::settings_json::document_from_json(roots_json, schema,
+                                                   roots_parsed, error));
+    CHECK_EQ(roots_parsed.recent_entries.size(), static_cast<std::size_t>(2));
+    CHECK(roots_parsed.recent_project_roots == roots_only.recent_project_roots);
 }
 
 KRDBG_TEST(settings_document_rejects_malformed_input) {

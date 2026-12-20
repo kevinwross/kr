@@ -36,9 +36,11 @@ The fixtures record their source paths relative to the repository root, so
 `--source-root .` from the repository root opens `src/symbols_c.c`. The demo
 defaults `--source-root` to the current directory when it is not given.
 
-`krdbg_demo` opens the startup chooser with no arguments. `--kr216 FILE` loads
-an image on the command line; the picker's default filter accepts `.kr216`
-images plus C/C++/assembly sources, with the other VM images one filter away.
+`krdbg_demo` opens Home with no arguments (recents, Continue, unified Open File,
+catalog examples and the target selector). `--kr216 FILE` loads an image on the
+command line without showing Home; the picker's default filter accepts `.kr216`
+images, C/C++/assembly sources and project documents, with the other VM images
+one filter away. kr216 has no boot/kernel group.
 
 ## Fixtures
 

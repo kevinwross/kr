@@ -102,14 +102,15 @@ resolution.
 
 The LOAD button opens the platform picker with these filters, in order:
 
-1. `<model> images and sources` — the active model's image type (`.kr216` in a
-   kr216 session, `.kr32` in kr32, `.kr232` in kr232) plus `.c`, `.cc`, `.cpp`,
-   `.cxx` and `.s`; with no active target it is `Machine images and sources`
-   (all machine images plus those sources);
+1. `<model> projects, images and sources` — the active model's image type
+   (`.kr216` in a kr216 session, `.kr32` in kr32, `.kr232` in kr232) plus `.c`,
+   `.cc`, `.cpp`, `.cxx`, `.s` and the project documents; with no active target
+   it is `Projects, machine images and sources` (all machine images, sources
+   and project documents);
 2. `<model> images` — the active model's image type only (with no active
    target: `Machine images`);
 3. `Source and assembly files` — `.c`, `.cc`, `.cpp`, `.cxx` and `.s`;
-4. `Project files` — `.krproj`;
+4. `Project files` — `.kr32proj`, `.kr216proj`, `.kr232proj` and legacy `.krproj`;
 5. `All machine images` — `.kr32`, `.kr216`, `.kr232` and `.bin`;
 6. `All files`.
 
@@ -122,10 +123,13 @@ filter is the target-aware default too.
 
 ## Project documents on LOAD
 
-The picker also accepts `project.krproj`. A project LOAD opens the document,
-builds the active (or first enabled) target through the project builder, and
-loads the image with the project root as the source root, so relative KDBG paths
-resolve. The build needs the installed tools: pass `--toolchain <prefix>` or set
+The picker also accepts v2 project documents (`*.kr32proj`, `*.kr216proj`,
+`*.kr232proj`); a legacy `.krproj` is read-only and prompts for one target
+before conversion. A v2 project LOAD resolves the project target's catalog and
+builds that single target through the project builder, then loads the image with
+the project root as the source root, so relative KDBG paths resolve. A target
+conflict is an error naming both, never a fallback to another model. The build
+needs the installed tools: pass `--toolchain <prefix>` or set
 `KRDBG_KRC_PREFIX`; an interactive session resolves the launch `--toolchain`
 prefix for its project actions too.
 

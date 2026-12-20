@@ -5,8 +5,9 @@ executables and run with `<vm> dbg`.** It debugs the machine it is built for: so
 and assembly, breakpoints, stepping, stack, variables, memory, registers, guest DISPLAY
 and DAP.
 
-Current for the merged tree at tip `b879bed`; checked against `bin/`, `bin/debug/`, a
-full `krdbg_demo` build and the source. Design:
+Current for the merged tree after the project-workflow implementation; see
+[`krc/implementation.md`](../../krc/implementation.md) for the verified tip and gate
+counts. Design:
 [docs/dbg-command.md](../../docs/dbg-command.md); CLI:
 [cli-contract.md](../../cli-contract.md); build/release: [README.md](../../README.md).
 `debugger/docs/` also carries imported history (build/gate sections predate the merge);
@@ -71,13 +72,17 @@ on load/build failure, 2 on usage.
 
 ## 3. The window
 
-With no image the window opens on the chooser: **OPEN PROJECT**, **NEW PROJECT**, **OPEN
-IMAGE**, **OPEN SOURCE**, **QUIT**, persistent **PROJECTS** and session **RECENT FILES**
-(`P`/`N`/`O`/`Q`/`Escape`, arrows + `Enter`). Headless with no image reports `status: no
+With no image the window opens on **Home**: the last five unique recents (newest
+compatible = CONTINUE), MISSING rows with LOCATE/REMOVE, **OPEN FILE...**,
+**OPEN PROJECT...**, **NEW PROJECT...**, **QUIT**, catalog **EXAMPLES**, and the target
+context (`krdbg_demo` selector chips; `<vm> dbg` fixed target with other-model rows
+visible but disabled). `O`/`P`/`N`/`Q`/`Escape`, arrows + `Enter` work. A loaded program
+keeps the debugger; `RETURN TO DEBUGGER` returns to the editor and `BACK TO HOME`
+returns to Home when nothing is loaded. Headless with no image reports `status: no
 program loaded`.
 
-Toolbar: **RUN/PAUSE**, **RESET**, **LOAD**, **BUILD**, **PROJECT**, **KERNEL** (harness
-pair), **BP**, **OVER/IN/OUT**, **VIDEO** (with a framebuffer), settings gear and
+Toolbar: **RUN/PAUSE**, **RESET**, **LOAD**, **BUILD**, **PROJECT**, **ERROR**,
+**KERNEL** (harness pair), **BP**, **OVER/IN/OUT**, **VIDEO** (with a framebuffer), settings gear and
 `instr/time/ips` stats. Status: `no program loaded`, `running`, `paused at <pc>`,
 `breakpoint at <pc>`, `halted: …`, `fault: …`, limit; errors appear there or in a
 copyable popup.
@@ -99,8 +104,11 @@ menus/popups and clears focus. Hovering sets the keyboard panel target; clicking
 DISPLAY gives it guest focus and sends a cell click. `Enter`/`Backspace` edit the MEMORY
 address; typing and `Ctrl+V` send COM1 input; with DISPLAY focus they go to the guest.
 Dialog and project editors are modal. `RESET`/`R` restarts what is loaded; `BUILD`
-rebuilds a single source or opens the project Build tab; `LOAD` opens the file picker
-and asks before running an untrusted external project build.
+rebuilds a single source; `PROJECT` opens the project picker or editor. In the editor
+**BUILD** compiles only and leaves the current program; **BUILD & DEBUG** builds and
+loads (staying in the editor); **CLEAN** removes the native build directory. `LOAD`
+opens the unified file picker and asks before running an untrusted external project
+build.
 
 ## 4. Debugging tasks
 
@@ -187,21 +195,29 @@ bin\kr232.exe vm debugger\tests\fixtures\kr232\display.kr232 `
 In the debugger, click DISPLAY and type (run or step to where the guest reads input).
 Single-file games live in `krc/examples/` (`tictactoe.cpp`, `startrek.cpp`,
 `blackjack.cpp`); `--load krc\examples\tictactoe.cpp` was verified to build/load.
-`kproj/` is the multi-file StartrekNG project (kr32+kr232).
+`kproj/` is the multi-file StartrekNG project (`startrekng.kr232proj`).
 
 ## 7. Projects, startup and settings
 
-Projects open from the chooser, `LOAD`/`OPEN SOURCE` or the `PROJECT` toolbar. `OPEN
-PROJECT`/`P` takes a folder or `.krproj`; `NEW PROJECT`/`N` runs the wizard and writes
-`project.krproj`. The GENERAL/SOURCES/TARGETS/LIBRARIES/BUILD tabs edit the document;
-SAVE/SAVE AS write it, a dirty close asks SAVE/DISCARD/CANCEL, and builds auto-load the
-image and keep logs. An external `build` command needs **TRUST & RUN** (or
-`--trust-external-build` in `krdbg_demo`). Tree examples: `kproj/project.krproj`
-(native, kr32+kr232), `vm/kr232/examples/stng/project.krproj` (external). Harness
+Projects open from Home (**OPEN FILE...** / **OPEN PROJECT...**), `LOAD` or the
+`PROJECT` toolbar. New projects are single-target `name.kr32proj`, `name.kr216proj` or
+`name.kr232proj`; **NEW PROJECT**/`N` runs the three-page wizard (Project, Target,
+Sources) and CREATE opens the editor at Build. The editor is one scrolling modal with
+**Project**, **Sources**, **Runtime & Libraries**, **Boot** and **Build** cards plus
+its Memory Map; runtime/library/boot options are catalog ids from
+`share/krc/targets/<id>/catalog.json`, not hard-coded paths. SAVE/SAVE AS write the
+document; SAVE AS can change target (new extension, revalidation, warning for dropped
+selections). A dirty exit asks SAVE/DISCARD/CANCEL. An external `build` command needs
+**TRUST & RUN** (or `--trust-external-build` in `krdbg_demo`). Legacy `.krproj` files
+are read-only and open a migration prompt (choose one target; new file written, old
+renamed `.krproj.bak`); CLI `--project` on v1 is a clear error. Tree examples:
+`kproj/startrekng.kr232proj` (native), `vm/kr232/examples/stng/startrekng.kr232proj`
+(external); their old files remain as `.krproj.bak`. Harness
 `--project`/`--build`/`--target` open/build/select; without `--build` an existing image
-loads (`krdbg_demo --project kproj --target kr232 --headless --print-status`). `<vm>
-dbg` rejects those flags and loads only its VM's images. See [projects.md](projects.md),
-[docs/project-manager-plan.md](../../docs/project-manager-plan.md).
+loads (`krdbg_demo --project kproj --target kr232 --headless --print-status`). A
+`--target` that conflicts with the project target is an error naming both. `<vm> dbg`
+rejects those flags and loads only its VM's images. See [projects.md](projects.md) and
+[docs/project-workflow-implementation.md](../../docs/project-workflow-implementation.md).
 
 Settings (gear): search/groups, `ADV`, badges `D`/`U`/`P`, `*` = reload needed, `SAVE:
 USER`/`PROJ`, `APPLY`, `APPLY & RELOAD`. User file `%APPDATA%\krdbg\settings.json`
@@ -302,7 +318,8 @@ start the adapter with an image (`kr32.exe dbg debugger\tests\fixtures\kr32\m3.k
   NAME` runs a synthetic scene for the goldens; `--screenshot FILE`, `--print-status`,
   `--dump memory`, `--ticks`, `--click`, `--run` drive headless renders; a source
   `--load` needs `--toolchain`/`KRDBG_KRC_PREFIX`; `--kr232-kernel` + `--kr232-program`
-  is the only kernel pair; `--project`/`--build`/`--target`/`--trust-external-build`/
+  is the direct harness kernel pair (a v2 project's Boot card is the normal kr232
+  pair); `--project`/`--build`/`--target`/`--trust-external-build`/
   `--set`/`--settings` cover projects/settings; `--dap`. Example: `krdbg_demo --kr232
   debugger\tests\fixtures\kr232\symbols_cpp.kr232 --headless --print-status`.
 
@@ -315,14 +332,17 @@ start the adapter with an image (`kr32.exe dbg debugger\tests\fixtures\kr32\m3.k
 | DISPLAY / COM1 | yes / yes | yes / yes | yes / yes |
 | VIDEO | no (standalone) | no | yes, committed frame |
 | KDBG source | C/C++ | C/C++ | C/C++ and `.s` |
-| Kernel/OS | none (retired) | none | harness kernel pair only |
+| Kernel/OS | none (retired) | none | catalog kernel + user pair (project Boot; harness flags remain) |
 
 - **KR32OS/BIOS retired.** `kr32` has no `os` command, no `--bios`/`--embedded`/
   `--kernel` and no `dbg os`; OS images are not built (`vm/kr32/kr32os/` remains
-  unbuilt source). There is no BIOS debug info and no OS-aware path. **kr232
-  kernel+user** is harness-only (`krdbg_demo --kr232-kernel K --kr232-program P`);
-  `<vm> dbg` has no kernel options (`--kr232-kernel` is unknown there, exit 125).
-  `KERNEL` reloads the pair.
+  unbuilt source). There is no BIOS debug info and no OS-aware path; kr32 BIOS/kernel
+  loading is deferred. **kr232 kernel+user** is built by selecting the catalog
+  `minimal` kernel in a v2 project's Boot card (or the direct harness flags
+  `krdbg_demo --kr232-kernel K --kr232-program P`); with an empty project base the
+  user image defaults to the catalog user region (0x08000000). `<vm> dbg` still has no
+  direct kernel flags (`--kr232-kernel` is unknown there, exit 125). `KERNEL` reloads
+  the pair.
 - **Other limits:** assembly records differ (§5) and startup assembly is unrecorded; no
   conditional/hit-count/log breakpoints; DAP limits in §8; `dbg` does not forward
   execution options (§2); one machine per binary. Windows x64/Linux x64 (ARM64 per root

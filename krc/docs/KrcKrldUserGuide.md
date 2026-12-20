@@ -265,15 +265,21 @@ helpers and remove frames or lines); `krc --dump-symbols` shows what the debugge
 [dbg-command.md](../../docs/dbg-command.md), [dap.md](../../debugger/docs/dap.md) and
 [register-promoted-locals.md](../../debugger/docs/register-promoted-locals.md).
 
-Projects: a directory with a versioned `project.krproj` at its root (`"format": "krproj"`,
-`"version": 1`). `sources` are shared units; `targets` maps enabled VMs with per-target overrides
-(`sources`, `output`, `optimization`, `entry`, `base`, `far_calls`, `include_paths`, `defines`,
-`libraries`, `runtime`); `build_root` defaults to `.krdbg/build` (artifacts under
-`.krdbg/build/<target>/debug/`). One project per root; `external` admits outside paths; a `build`
-section can name an external argv command (with `<krc>`/`<krld>`/`<sysroot>` placeholders) that the
-debugger confirms before running. Open projects via the debugger; `kproj/project.krproj` is an
-example. See [projects.md](../../debugger/docs/projects.md) and
-[project-manager-plan.md](../../docs/project-manager-plan.md).
+Projects: a directory with one active version-2 target project at its root (`"format":
+"krproj"`, `"version": 2`, `"target": "kr32"|"kr216"|"kr232"`), named
+`<name>.<target>.proj`. `sources`, `custom_objects`, `include_paths`, `defines`, `optimization`
+(`-O0/-O1/-O2/-Os`), `listings`, `output`, `entry`, `base`, `far_calls`, `external` and the
+optional trusted `build` argv command live in the document; runtime, library, boot/kernel and
+other choices are catalog ids under `share/krc/targets/<id>/catalog.json`. Artifacts go under
+`<build_root>/<target>/debug/` (default `.krdbg/build`); a selected kr232 kernel builds a
+separate kernel image/map and the user image defaults to the catalog user region when `base` is
+empty. Legacy v1 `.krproj` files (`targets` maps and per-target overrides) are read-only and open
+the debugger's migration prompt; the new v2 file is written first and the old file renamed
+`<old>.krproj.bak`. One active v2 project per root; `external` admits outside paths. Open
+projects via the debugger; `kproj/startrekng.kr232proj` and
+`vm/kr232/examples/stng/startrekng.kr232proj` are examples (old files kept as `.krproj.bak`).
+See [projects.md](../../debugger/docs/projects.md) and
+[project-workflow-implementation.md](../../docs/project-workflow-implementation.md).
 
 ## 9. Exit codes and troubleshooting
 

@@ -173,22 +173,30 @@ if (-not $SkipProjectBuild) {
         Set-Content -Path (Join-Path $project "main.c") -Value $main -NoNewline
         $sources += "main.c"
         $sourceList = ($sources | ForEach-Object { '"' + $_ + '"' }) -join ", "
+        # A single-target v2 kr232 project: the nine benchmark units alone, the
+        # catalog's standard runtime (startup only) and no optional packages, so
+        # the rows measure the same per-unit compile/link loop as before.
         $document = @"
 {
   "format": "krproj",
-  "version": 1,
+  "version": 2,
+  "target": "kr232",
   "name": "bench-project",
   "build_root": ".krdbg/build",
   "sources": [$sourceList],
-  "targets": {
-    "kr32": { "optimization": "-O2", "libraries": "auto", "runtime": "auto" }
+  "optimization": "-O2",
+  "listings": false,
+  "selections": {
+    "runtime": "standard",
+    "libraries": [],
+    "kernel": null
   }
 }
 "@
-        Set-Content -Path (Join-Path $project "project.krproj") -Value $document
+        Set-Content -Path (Join-Path $project "bench-project.kr232proj") -Value $document
 
         $buildArgs = @("--project", $project, "--build", "--toolchain", $toolchain,
-                       "--target", "kr32", "--headless", "--no-stop-at-main")
+                       "--target", "kr232", "--headless", "--no-stop-at-main")
         # Cold build: no .krdbg/build cache exists yet.
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         & $demo @buildArgs *> $null

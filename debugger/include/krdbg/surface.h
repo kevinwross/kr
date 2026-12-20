@@ -10,6 +10,7 @@
 
 #include "krdbg/canvas.h"
 #include "krdbg/project.h"
+#include "recent.h"
 #include "krdbg/session.h"
 #include "krdbg/settings.h"
 #include "krdbg/window.h"
@@ -42,6 +43,14 @@ struct ProjectBuildStatus {
     // Complete compiler/linker/external output for this target. The Build tab
     // shows the one-line status; the read-only log view shows this text.
     std::string log;
+    // Absolute portable paths of the artifacts a successful native build wrote
+    // (docs/project-workflow-implementation.md §9): the user image's linker map,
+    // and, for a kr232 kernel+user pair, the kernel image and its map. Empty when
+    // the build did not produce them. The surface reads and parses the map files
+    // once per successful build for the Build card's MEMORY MAP panel.
+    std::string map;
+    std::string kernel;
+    std::string kernel_map;
 
     bool operator==(const ProjectBuildStatus&) const = default;
 };
@@ -166,76 +175,134 @@ struct SurfaceLayout {
     Rect settings_layer;
     Rect settings_advanced;
 
-    // Startup chooser controls, drawn while ProgramInfo.loaded is false and the
-    // host is running the interactive frame loop. Hit-tested by the interaction
-    // tests instead of copying layout constants.
-    Rect chooser_panel;
-    Rect chooser_open_project;
-    Rect chooser_new_project;
-    Rect chooser_open_image;
-    Rect chooser_open_source;
-    Rect chooser_quit;
-    // The PROJECTS rows (recent project roots) and the RECENT FILES rows. Their
-    // counts are how many are actually drawn: the card hides rows that do not fit
-    // its height, and the hit tests use the same counts.
-    std::array<Rect, 5> chooser_projects{};
-    int chooser_project_count = 0;
-    std::array<Rect, 5> chooser_recent{};
-    int chooser_recent_count = 0;
-    // The RECENT FILES heading. The project rows are fixed under their own
-    // heading; this section follows however many project rows are drawn, so a
-    // short PROJECTS list does not leave a hole in the card.
-    Rect chooser_recent_heading;
+    // --- Recents-first Home (docs/project-workflow-implementation.md §3.1) --
+    // Drawn while ProgramInfo.loaded is false and the host is running the
+    // interactive frame loop. The whole screen is the Home surface; the left
+    // column lists present recents then missing recents, the right column holds
+    // the start actions, examples and target context.
+    Rect home_panel;
+    Rect home_open_file;     // unified Open File (source / image / project doc)
+    Rect home_open_project;
+    Rect home_new_project;
+    Rect home_quit;
+    // Every drawn recents row, in draw order: present rows in host order first,
+    // then missing rows. `home_row_count` is how many are drawn/hit-tested.
+    // Primary: BUILD & DEBUG / OPEN / LOCATE. Secondary: EDIT PROJECT for a
+    // present project row. Remove: REMOVE for a missing row. A rectangle is
+    // empty when the row does not offer that action (or the row is disabled for
+    // another model's target).
+    std::array<Rect, 10> home_rows{};
+    std::array<Rect, 10> home_row_primary{};
+    std::array<Rect, 10> home_row_secondary{};
+    std::array<Rect, 10> home_row_remove{};
+    int home_row_count = 0;
+    // Example rows (first three, or every catalog example when expanded), the
+    // All examples link, and the target-selector chips of krdbg_demo. Chips are
+    // empty in a target-locked host, which draws its fixed model badge instead.
+    std::array<Rect, 8> home_examples{};
+    int home_example_count = 0;
+    Rect home_examples_all;
+    std::array<Rect, 3> home_target_choices{};
+    int home_target_count = 0;
 
     // New Project wizard controls (valid while project_wizard_visible()).
+    // Pages: 0 PROJECT (folder/name/description), 1 TARGET (single select from
+    // the installed catalogs), 2 SOURCES (multi-select scan + ADD FILES).
     Rect wizard_panel;
     Rect wizard_choose_folder;
     Rect wizard_name;
     Rect wizard_description;
     Rect wizard_back;
-    Rect wizard_next;  // NEXT on the first two pages, CREATE on the last.
+    Rect wizard_next;  // NEXT on the first two pages, CREATE on SOURCES.
     Rect wizard_cancel;
-    std::array<Rect, 10> wizard_source_rows{};
+    Rect wizard_add_files;
+    std::array<Rect, 16> wizard_source_rows{};
     int wizard_source_count = 0;
-    std::array<Rect, 3> wizard_target_checks{};
+    std::array<Rect, 4> wizard_target_rows{};
+    int wizard_target_count = 0;
 
-    // Project manager editor controls (valid while project_editor_visible()).
-    // The tabs are General/Sources/Targets/Libraries/Build; the content rows are
-    // the active tab's clickable rows and their count is what the draw path and
-    // the hit tests both use, like the wizard's row counts.
+    // Project workflow editor (docs/project-workflow-implementation.md §7,
+    // task-220). ONE scrolling modal of cards (Project, Sources, Runtime &
+    // Libraries, Boot, Build); the section chips are in-page jump anchors, not
+    // mode tabs. Every rectangle below is recomputed in layout() from the same
+    // scroll offset and catalog the draw path uses, so interaction tests hit the
+    // pixels the user sees. Empty rectangles are controls that are not drawn
+    // (e.g. the Build card is below the viewport, or a target catalog has no
+    // boot groups).
     Rect project_editor_panel;
-    std::array<Rect, 5> project_editor_tabs{};
+    // Pinned top-right, above the scrolling cards: RETURN TO DEBUGGER when a
+    // program is loaded, BACK TO HOME otherwise. Never scrolls away.
+    Rect project_editor_return;
+    std::array<Rect, 5> project_editor_anchors{};
     Rect project_editor_content;
-    std::array<Rect, 24> project_editor_rows{};
-    int project_editor_row_count = 0;
+    int project_editor_scroll = 0;
+    int project_editor_content_height = 0;
+    // Card 1, PROJECT: editable fields.
+    Rect project_editor_name;
+    Rect project_editor_description;
+    Rect project_editor_build_root;
+    Rect project_editor_output;
+    // Card 2, SOURCES: multi-select rows and their action strip.
     Rect project_editor_add_files;
     Rect project_editor_add_folder;
     Rect project_editor_remove;
     Rect project_editor_move_up;
     Rect project_editor_move_down;
-    std::array<Rect, 3> project_editor_target_checks{};
-    // TARGETS tab, per-target source overrides: edit the selected target's
-    // additions and exclusions without touching the shared source list. The
-    // whole strip is empty while the tab has no enabled target to edit.
-    Rect project_editor_target_add_file;
-    Rect project_editor_target_add_folder;
-    Rect project_editor_target_remove;
-    Rect project_editor_target_move_up;
-    Rect project_editor_target_move_down;
-    Rect project_editor_target_exclude;
-    Rect project_editor_target_include;
+    std::array<Rect, 64> project_editor_source_rows{};
+    int project_editor_source_row_count = 0;
+    int project_editor_source_first = 0;
+    // Card 3, RUNTIME & LIBRARIES: one rect per drawn catalog item (radio rows
+    // for one-of groups, checkbox rows for many groups, in catalog order),
+    // followed by the custom-object rows and their action strip.
+    std::vector<Rect> project_editor_library_items;
+    std::array<Rect, 32> project_editor_object_rows{};
+    int project_editor_object_row_count = 0;
+    int project_editor_object_first = 0;
+    Rect project_editor_add_object;
+    Rect project_editor_move_object_up;
+    Rect project_editor_move_object_down;
+    Rect project_editor_remove_object;
+    // Card 4, BOOT: one rect per drawn boot group item, including the "None"
+    // row of an allow_none one-of group. Empty when the catalog has no boot
+    // groups (kr32 and kr216).
+    std::vector<Rect> project_editor_boot_items;
+    // Card 5, BUILD: fields, toggles and actions.
+    Rect project_editor_optimization;
+    Rect project_editor_listings;
+    Rect project_editor_far_calls;
+    // The advanced output field drawn on the Build card as well as the Project
+    // card's OUTPUT summary; both edit project.output.
+    Rect project_editor_build_output;
+    Rect project_editor_entry;
+    Rect project_editor_base;
+    Rect project_editor_includes;
+    Rect project_editor_defines;
+    Rect project_editor_build_debug;
     Rect project_editor_build;
-    Rect project_editor_build_all;
     Rect project_editor_clean;
-    // EXTERNAL BUILD on the Build tab; empty when the draft declares no external
-    // command (Phase 4A).
+    // EXTERNAL BUILD; empty when the draft declares no external command.
     Rect project_editor_external;
     Rect project_editor_save;
     Rect project_editor_save_as;
     Rect project_editor_cancel;
-    // Present after a successful build has loaded an image: close the editor
-    // and return to the debugger surface.
-    Rect project_editor_debug;
+    // SAVE AS… target selector: one row per installed catalog target, then
+    // CHOOSE FOLDER & SAVE / CANCEL. Switching target retargets the draft
+    // (retarget_project) and the written extension follows the target.
+    Rect project_editor_save_as_panel;
+    std::array<Rect, 4> project_editor_save_as_targets{};
+    Rect project_editor_save_as_confirm;
+    Rect project_editor_save_as_cancel;
+    // MEMORY MAP panel (Build card, shown after a successful build).
+    Rect project_editor_map_panel;
+    Rect project_editor_map_program_tab;
+    Rect project_editor_map_kernel_tab;
+    Rect project_editor_open_map;
+    Rect project_editor_copy_map;
+    // OPEN FULL MAP modal: raw map text + COPY MAP / CLOSE.
+    Rect project_editor_full_map_panel;
+    Rect project_editor_full_map_content;
+    Rect project_editor_full_map_copy;
+    Rect project_editor_full_map_close;
     // Dirty-close confirmation: SAVE / DISCARD / CANCEL over the editor.
     Rect project_editor_confirm_panel;
     Rect project_editor_confirm_save;
@@ -259,6 +326,19 @@ struct SurfaceLayout {
     Rect project_editor_log_close;
     Rect project_editor_log_content;
     Rect project_editor_log_button;
+
+    // PROJECT toolbar picker (shown when no project is open): Open Project /
+    // New Project / CANCEL, over the debugger.
+    Rect project_picker_panel;
+    Rect project_picker_open;
+    Rect project_picker_new;
+    Rect project_picker_cancel;
+    // Legacy v1 migration prompt: choose one target, then convert + Save As the
+    // new single-target document (the old file is renamed to .bak).
+    Rect legacy_prompt_panel;
+    std::array<Rect, 3> legacy_prompt_targets{};
+    Rect legacy_prompt_confirm;
+    Rect legacy_prompt_cancel;
 
     // Read-only BUILD/SETTINGS ERROR popup for a failed single-source build or
     // rebuild, a failed Settings Apply & Reload rebuild, or a rejected settings
@@ -380,16 +460,27 @@ public:
 
     // The editor's pickers. A cancelled picker returns false with an empty
     // `error`, exactly like the startup chooser's pickers; the draft is untouched.
-    // Add Files selects one source per invocation; Add Folder selects a folder
-    // whose supported units are added. Both leave path conversion/validation to
-    // the surface.
+    // Add Folder selects a folder whose supported units are added. Path
+    // conversion/validation stays in the surface.
     virtual bool choose_folder_dialog(std::string& /*folder*/,
                                       std::string& error) {
         error = "project folders are not available in this host";
         return false;
     }
+    // Legacy single-file source picker (kept for compatibility; the editor's
+    // ADD FILES uses choose_source_files_dialog below).
     virtual bool choose_source_file_dialog(std::string& /*file*/,
                                            std::string& error) {
+        error = "project sources are not available in this host";
+        return false;
+    }
+    // Multi-select ADD FILES / wizard ADD FILES (docs/project-workflow-
+    // implementation.md §7): the host opens the platform picker for the active
+    // target's source extensions (platform::open_files_dialog) and returns the
+    // chosen absolute paths in picker order. A cancelled picker returns false
+    // with an empty `error`; a failure leaves `files` untouched and fills it.
+    virtual bool choose_source_files_dialog(std::vector<std::string>& /*files*/,
+                                            std::string& error) {
         error = "project sources are not available in this host";
         return false;
     }
@@ -405,6 +496,9 @@ public:
     // `error` is a document-wide failure beside the rows, such as a missing
     // toolchain. A clean removes only the target's build directory; a failed
     // build reports `preserved_image` when the previous image is still there.
+    // This is BUILD (compile/link only): it must not load, reset or replace the
+    // current debugger program. Build & Debug calls load_project_build() after a
+    // successful build.
     virtual bool build_project(const project::Project& /*project*/,
                                const project::ProjectLocation& /*location*/,
                                const std::vector<std::string>& /*targets*/,
@@ -413,6 +507,21 @@ public:
                                std::string& error) {
         results.clear();
         error = "the project build is not available in this host";
+        return false;
+    }
+    // Build & Debug: loads the image (or kernel+user pair) of the just-built
+    // result row to main, respecting the stop-at-main setting. The host keeps the
+    // full build result it cached for `status` (so the kernel image/map and the
+    // map files are known without re-parsing the row). A successful load leaves
+    // the editor open; the surface switches the return label to RETURN TO
+    // DEBUGGER and the memory map to live spans. A failed load leaves the
+    // previous program loaded. The default forwards to load_path(status.image).
+    virtual bool load_project_build(const ProjectBuildStatus& status,
+                                    std::string& error) {
+        if (!status.image.empty()) {
+            return load_path(status.image, error);
+        }
+        error = "loading a project build is not available in this host";
         return false;
     }
 
@@ -471,6 +580,12 @@ public:
     // select the loaded target in the project editor; the demo host derives the
     // window title and the settings target section from the same value.
     virtual std::string active_target() const { return {}; }
+    // True when the executable is a model-specific VM host (`<vm> dbg`): the
+    // target is fixed and other models' targets/projects are refused. False for
+    // krdbg_demo, whose target selector may open all models. The editor's Save
+    // As target selector and the New Project target page offer only the locked
+    // target in a locked host.
+    virtual bool target_locked() const { return false; }
     // A successful build loaded another target's image (the selected target
     // failed and another requested target succeeded) or the load switched
     // machine. The host makes `target` the active target so the window title and
@@ -483,6 +598,108 @@ public:
     // itself is kept either way. The default forwards to load_path().
     virtual bool load_project_image(const std::string& image, std::string& error) {
         return load_path(image, error);
+    }
+
+    // --- Project workflow redesign (docs/project-workflow-implementation.md) --
+    //
+    // The installed catalog for `target`, resolved and validated by the host
+    // (load_target_catalog of the installed/source catalog path, cached per
+    // target). The surface reads it for the editor's runtime/library/boot
+    // groups, optimization choices, memory regions, Save As target availability
+    // and the New Project target selector. `error` names the catalog path and
+    // diagnosis when it is missing or invalid; a target with no usable catalog
+    // cannot be the target of a new or retargeted project.
+    virtual bool target_catalog(const std::string& /*target*/,
+                                TargetCatalog& /*catalog*/,
+                                std::string& error) const {
+        error = "target catalogs are not available in this host";
+        return false;
+    }
+
+    // Legacy v1 migration (§5.2). The host stops an OPEN/LOAD of a `.krproj`
+    // and records the pending legacy file; the surface shows the target prompt
+    // and calls migrate_legacy_project() with one of the choices. On success the
+    // host has converted and saved `<name>.<target>.proj`, renamed the old file
+    // to its `.bak` sibling, moved the recents entry and exposed the new project
+    // through open_project()/open_project_location(). A failure leaves the legacy
+    // file and recents unchanged. cancel_legacy_migration() drops the pending
+    // request; nothing is written and the current screen stays as it was.
+    virtual bool pending_legacy_migration(
+        std::string& /*file*/, std::vector<std::string>& /*target_choices*/) const {
+        return false;
+    }
+    virtual bool migrate_legacy_project(const std::string& /*file*/,
+                                        const std::string& /*target*/,
+                                        std::string& error) {
+        error = "legacy project migration is not available in this host";
+        return false;
+    }
+    virtual void cancel_legacy_migration() {}
+
+    // --- Home recents (docs/project-workflow-implementation.md §3.1, §6) -----
+    //
+    // The host owns the recents store and records entries on the interactive
+    // actions it performs (project open/edit, Build & Debug, successful source
+    // and image loads); headless/DAP/golden runs leave the store untouched. The
+    // surface only displays the entries and forwards the user's explicit row
+    // actions. `recent_entries()` is ordered most recent first, at most five,
+    // identity canonical path + target.
+    virtual const std::vector<RecentEntry>& recent_entries() const {
+        static const std::vector<RecentEntry> kNoEntries;
+        return kNoEntries;
+    }
+    // Forgets one entry by canonical path + target. A false return with an
+    // empty error is a no-op (nothing matched); a non-empty error reports why.
+    virtual bool forget_recent(const std::string& /*path*/,
+                               const std::string& /*target*/,
+                               std::string& error) {
+        error = "recent history is read-only in this host";
+        return false;
+    }
+    // LOCATE…: opens the host's picker for a replacement path of the missing
+    // entry and validates it against the entry's kind and target (project files
+    // keep the recorded target; an unresolved entry gains the extension's
+    // target). false + empty `error` is a cancelled picker.
+    virtual bool choose_recent_replacement(const RecentEntry& /*entry*/,
+                                           std::string& /*new_path*/,
+                                           std::string& error) {
+        error = "locating recent entries is not available in this host";
+        return false;
+    }
+    // The validated relocation following choose_recent_replacement(): keeps the
+    // recency position. false leaves the entry unchanged and fills `error`.
+    virtual bool relocate_recent(const std::string& /*old_path*/,
+                                 const std::string& /*target*/,
+                                 const std::string& /*new_path*/,
+                                 std::string& error) {
+        error = "locating recent entries is not available in this host";
+        return false;
+    }
+    // Home Continue / row primary action: project = open + build & debug to main
+    // (leaving the loaded program on the debugger); source = build for the
+    // entry's recorded target and load; image = load. A successful load records
+    // /re-promotes the entry on the host side. On failure nothing is loaded and
+    // the previous program stays. A pending external-build trust or legacy
+    // migration is reported through the existing pending_*() hooks exactly like
+    // load_path(); the surface checks those before treating the false return as
+    // an error.
+    virtual bool load_recent(const RecentEntry& /*entry*/, std::string& error) {
+        error = "recents are not available in this host";
+        return false;
+    }
+    // Unified Open File picker: returns the chosen path (source, target image or
+    // project document), classified by the surface. It does not load or open
+    // anything. false + empty error = cancelled; false + error = no picker.
+    virtual bool choose_open_file(std::string& /*path*/, std::string& error) {
+        error = "Open File is not available in this host";
+        return false;
+    }
+    // Home target selector (krdbg_demo only; a target-locked host refuses /
+    // ignores it). Makes `target` the model used for source builds, examples and
+    // new projects. false fills `error` (for example a locked host).
+    virtual bool select_target(const std::string& /*target*/, std::string& error) {
+        error = "this host has a fixed target";
+        return false;
     }
 };
 
@@ -510,23 +727,47 @@ public:
     // layout while the windowed application starts on the chooser.
     [[nodiscard]] bool chooser_visible() const;
 
-    // The chooser's inline message under the action buttons: the last project
-    // action's failure, or the notice left after a successful creation. Empty
-    // when there is nothing to say. Kept in the chooser (never the status bar) so
-    // a failed OPEN PROJECT leaves the user where they were.
+    // Home is the recents-first startup surface; `home_visible()` is the
+    // clearer name, `chooser_visible()` remains its historical alias.
+    [[nodiscard]] bool home_visible() const;
+    // Home's inline message above the footer: the last recents action's failure
+    // or notice. Never the status bar, so a failed action leaves the user on
+    // Home. `chooser_message()` is the historical alias.
+    [[nodiscard]] std::string home_message() const;
     [[nodiscard]] std::string chooser_message() const;
+    // The recents rows exactly as drawn, in draw order (present rows in host
+    // order, then missing rows): "<KIND>  <name>  <target>  <path>" with
+    // "[continue]" on the newest compatible entry and "disabled" on a row for
+    // another model's target. Missing rows start with "MISSING  ".
+    [[nodiscard]] std::vector<std::string> home_rows() const;
+    [[nodiscard]] int home_row_count() const;
+    [[nodiscard]] int home_selected() const;
+    // The row index of the newest compatible entry (the Continue row), or -1
+    // when no compatible entry exists. When that entry is missing, its row shows
+    // LOCATE / REMOVE and Continue does not silently fall back.
+    [[nodiscard]] int home_continue_index() const;
+    [[nodiscard]] int home_missing_count() const;
+    // The model context: `home_target()` is the selected/locked target id and
+    // `home_target_locked()` mirrors the host's fixed-model flag. The selector
+    // rows are "(o) kr32"-style chips (one fixed row in a locked host).
+    [[nodiscard]] std::string home_target() const;
+    [[nodiscard]] bool home_target_locked() const;
+    [[nodiscard]] std::vector<std::string> home_target_rows() const;
+    // The model-aware EXAMPLES rows exactly as drawn: "<label>  <target>".
+    [[nodiscard]] std::vector<std::string> home_example_rows() const;
+    [[nodiscard]] bool home_examples_expanded() const;
+    // True while Home's category/target pickers wait for a modal answer (the
+    // legacy migration prompt or the project picker); used by tests to follow
+    // the Home action flow without pixels.
+    [[nodiscard]] bool home_busy() const;
 
-    // The PROJECTS rows exactly as drawn: "<name>  <targets>" for a loadable
-    // project and "<name>  unavailable" for a root whose folder no longer holds
-    // one. In host order (most recent first). Empty when there are no projects.
-    [[nodiscard]] std::vector<std::string> chooser_project_rows() const;
-
-    // --- New Project wizard (Phase 2B) ---------------------------------------
-    // The wizard is a modal page over the startup chooser. Its state is
-    // observable so interaction tests can follow navigation without pixels; the
-    // draw path is the only other consumer, so the two cannot drift.
+    // --- New Project wizard (docs/project-workflow-implementation.md §7) -----
+    // The wizard is a modal page over the startup chooser. Pages: 0 PROJECT
+    // (folder/name/description), 1 TARGET (single select from the installed
+    // catalogs; never checkboxes), 2 SOURCES (multi-select; CREATE here). Its
+    // state is observable so interaction tests follow navigation without pixels.
     [[nodiscard]] bool project_wizard_visible() const;
-    // 0 = PROJECT, 1 = SOURCES, 2 = TARGETS.
+    // 0 = PROJECT, 1 = TARGET, 2 = SOURCES.
     [[nodiscard]] int project_wizard_page() const;
     [[nodiscard]] std::string project_wizard_page_title() const;
     [[nodiscard]] std::string project_wizard_root() const;
@@ -538,61 +779,87 @@ public:
     // The SOURCES page rows exactly as drawn ("[x] path"), in scan order.
     [[nodiscard]] std::vector<std::string> project_wizard_source_rows() const;
     [[nodiscard]] int project_wizard_selected_sources() const;
-    // The TARGETS page rows exactly as drawn ("[x] kr32"), in canonical order.
+    // The TARGET page rows exactly as drawn ("(o) kr232"), in canonical order.
     [[nodiscard]] std::vector<std::string> project_wizard_target_rows() const;
+    // True when the target at `index` is the single selected target.
     [[nodiscard]] bool project_wizard_target_enabled(int index) const;
-    // The review block on the TARGETS page, one line per fact, ending with the
-    // artifact the enabled targets would write.
+    // The selected target id (empty when none / its catalog is missing).
+    [[nodiscard]] std::string project_wizard_selected_target() const;
+    // The review block on the SOURCES page, one line per fact, ending with the
+    // artifact the selected target would write.
     [[nodiscard]] std::vector<std::string> project_wizard_review() const;
 
-    // --- Project manager editor (Phase 3) ------------------------------------
+    // --- Project workflow editor (docs/project-workflow-implementation.md §7) --
     //
-    // The editor's state is observable so interaction tests drive it through the
+    // ONE scrolling modal of cards (Project, Sources, Runtime & Libraries, Boot,
+    // Build). Its state is observable so interaction tests drive it through the
     // same click/key paths the window uses, and the draw path is the only other
     // consumer. Everything is read-only.
     [[nodiscard]] bool project_editor_visible() const;
-    // 0 = General, 1 = Sources, 2 = Targets, 3 = Libraries, 4 = Build.
-    [[nodiscard]] int project_editor_tab() const;
-    [[nodiscard]] std::string project_editor_tab_title() const;
+    // The section the editor last jumped to via its anchor chips (0 Project,
+    // 1 Sources, 2 Runtime & Libraries, 3 Boot, 4 Build). Anchors scroll the one
+    // scrolling editor; they are not mode tabs.
+    [[nodiscard]] int project_editor_section() const;
+    [[nodiscard]] std::string project_editor_section_title() const;
+    [[nodiscard]] int project_editor_scroll() const;
     [[nodiscard]] std::string project_editor_root() const;
     [[nodiscard]] std::string project_editor_name() const;
+    // The target badge text and whether a usable catalog backs it.
+    [[nodiscard]] std::string project_editor_target() const;
+    [[nodiscard]] bool project_editor_catalog_available() const;
     // The draft's current failure as "field: message" (or the message alone);
     // empty while the draft validates and no action failed.
     [[nodiscard]] std::string project_editor_error() const;
     [[nodiscard]] bool project_editor_dirty() const;
     // True while the dirty-close SAVE / DISCARD / CANCEL confirmation is up.
     [[nodiscard]] bool project_editor_confirm_visible() const;
-    // The active tab's rows exactly as drawn.
-    [[nodiscard]] std::vector<std::string> project_editor_rows() const;
-    // The SOURCES tab's ordered source rows, exactly as drawn.
+    // The pinned top-right label: RETURN TO DEBUGGER when a program is loaded,
+    // BACK TO HOME otherwise.
+    [[nodiscard]] std::string project_editor_return_label() const;
+    // SOURCES rows exactly as drawn, with the multi-select state and a missing
+    // flag when the referenced file is not on disk. The selection is the row
+    // indices the bulk REMOVE/MOVE actions act on.
     [[nodiscard]] std::vector<std::string> project_editor_source_rows() const;
     [[nodiscard]] int project_editor_source_count() const;
-    // The TARGETS tab: the enable rows ("[x] kr32") and the selected target's
-    // override rows ("output  ..."). Both are exactly as drawn.
-    [[nodiscard]] std::vector<std::string> project_editor_target_rows() const;
-    [[nodiscard]] std::vector<std::string> project_editor_override_rows() const;
-    // The TARGETS tab's per-target source overrides, exactly as drawn: the
-    // selected target's additions ("+ path"), exclusions ("- path") and the
-    // effective source set the build would use ("= path"). Empty when no target
-    // is enabled. The shared SOURCES tab list is never modified by this section.
-    [[nodiscard]] std::vector<std::string>
-    project_editor_target_source_rows() const;
-    // The LIBRARIES tab: the selected target's automatic or manual runtime and
-    // library selection, and the manual object lists in link order (Phase 4A).
+    [[nodiscard]] std::vector<int> project_editor_selected_sources() const;
+    // RUNTIME & LIBRARIES rows exactly as drawn (catalog group items, then the
+    // custom objects in link order), and the BOOT rows. A one-of group row is
+    // marked "(o)"/"( )", a many group "[x]"/"[ ]", and "none" for allow_none.
     [[nodiscard]] std::vector<std::string> project_editor_library_rows() const;
-    // The BUILD tab: per target build/clean result and the last-good image.
+    [[nodiscard]] std::vector<std::string> project_editor_boot_rows() const;
+    [[nodiscard]] std::vector<std::string> project_editor_custom_object_rows() const;
+    // BUILD rows: per-target build/clean result and the last-good image.
     [[nodiscard]] std::vector<std::string> project_editor_build_rows() const;
     // The read-only build-log view: whether it is up and its complete text.
     [[nodiscard]] bool project_editor_build_log_visible() const;
     [[nodiscard]] std::string project_editor_build_log_text() const;
-    // The BUILD tab's one-line status (empty before any build).
+    // The BUILD card's one-line status (empty before any build).
     [[nodiscard]] std::string project_editor_build_status() const;
     // True only for the synchronous host build call that is currently running;
-    // the matching BUILD/BUILD ALL/CLEAN button is drawn highlighted.
+    // the matching BUILD/BUILD & DEBUG/CLEAN button is drawn highlighted.
     [[nodiscard]] bool project_editor_build_running() const;
     // The windowed host installs this so project-build progress can repaint
     // immediately; a headless surface leaves it empty.
     void set_repaint_callback(std::function<void()> callback);
+    // The last build result rows exactly as reported (for live-span matching in
+    // tests); empty before any build.
+    [[nodiscard]] std::vector<ProjectBuildStatus> project_editor_build_results() const;
+    // The Build card's MEMORY MAP panel: visible after a successful build (or
+    // when the last successful build's map is retained after a later failure).
+    // `map_tab` is 0 Program, 1 Kernel (only when a kernel image was built).
+    // `map_text` is the full-map viewer's raw text; `map_summary` is the panel's
+    // own lines (summary, regions, spans, sections) for headless assertions.
+    [[nodiscard]] bool project_editor_map_visible() const;
+    [[nodiscard]] int project_editor_map_tab() const;
+    [[nodiscard]] std::string project_editor_map_tab_title() const;
+    [[nodiscard]] std::vector<std::string> project_editor_map_summary() const;
+    [[nodiscard]] std::string project_editor_map_notice() const;
+    [[nodiscard]] bool project_editor_full_map_visible() const;
+    [[nodiscard]] std::string project_editor_full_map_text() const;
+    // SAVE AS… target selector: rows ("(o) kr32"), selected target id.
+    [[nodiscard]] bool project_editor_save_as_visible() const;
+    [[nodiscard]] std::vector<std::string> project_editor_save_as_target_rows() const;
+    [[nodiscard]] std::string project_editor_save_as_target() const;
     // The project's external build command as resolved for display, without
     // running it: the expanded argv, its project-relative image, and whether this
     // session already trusts it. Empty argv when the project declares no command.
@@ -601,6 +868,17 @@ public:
     [[nodiscard]] bool project_editor_external_trusted() const;
     // True while the external command's TRUST & RUN / CANCEL card is up.
     [[nodiscard]] bool project_editor_external_confirm_visible() const;
+
+    // --- PROJECT toolbar picker and legacy migration prompt ------------------
+    // PROJECT is always drawn immediately after BUILD. With no project open,
+    // clicking it shows this small picker (Open Project / New Project / CANCEL).
+    [[nodiscard]] bool project_picker_visible() const;
+    // The v1 migration prompt: target rows ("(o) kr32"), the pending legacy file
+    // and the selected target. Visible after an OPEN/LOAD hit a `.krproj`.
+    [[nodiscard]] bool legacy_prompt_visible() const;
+    [[nodiscard]] std::string legacy_prompt_file() const;
+    [[nodiscard]] std::vector<std::string> legacy_prompt_target_rows() const;
+    [[nodiscard]] std::string legacy_prompt_target() const;
 
     // --- LOAD/OPEN external-project confirmation -----------------------------
     // True while a LOAD/OPEN of a `.krproj` waits on the TRUST & RUN / CANCEL

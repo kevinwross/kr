@@ -28,11 +28,16 @@ On Linux/WSL use `./scripts/build-debugger.sh`. The script configures the
 smoke-loads `loaded.kr232`. `-Clean` / `--clean` starts from an empty build
 directory.
 
-With no arguments the window opens on the startup chooser: **OPEN IMAGE**,
-**OPEN SOURCE**, **QUIT**, and up to five recent files from this session. `O` or
-Enter opens the picker, `Q` or `Esc` quits. The picker's default filter accepts
-`.kr232` images plus C/C++/assembly sources; `.kr32`, `.kr216`, `.bin`, project
-files and all files remain one filter away. Building a source still needs a
+With no arguments the window opens on Home: recents (Continue/Locate/Remove),
+**OPEN FILE...** / **OPEN PROJECT...** / **NEW PROJECT...** / **QUIT**, catalog
+examples and the target selector for `krdbg_demo`. Up to five unique recent
+source/image/project identities are stored with their target (locked `kr232 dbg`
+disables other-model rows rather than hiding them). The picker's default filter
+accepts `.kr232` images, C/C++/assembly sources and project documents; `.kr32`,
+`.kr216`, `.bin` and all files remain one filter away. Opening a v2
+`*.kr232proj` opens the editor; a legacy `.krproj` prompts for one target and
+converts. The editor's Boot card can select the catalog minimal kernel for a
+kr232 kernel+user pair. Building a source still needs a
 configured toolchain.
 
 ## Load an image from the command line

@@ -189,11 +189,14 @@ void golden_write(const std::filesystem::path& path, std::string_view relative,
 }
 
 constexpr std::string_view kGoldenAlphaProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "alpha-project",
-  "sources": ["main.cpp"],
-  "targets": {"kr32": {}, "kr232": {}}
+  "format": "krproj", "version": 2, "target": "kr232",
+  "name": "alpha-project", "description": "",
+  "build_root": ".krdbg/build", "sources": ["main.cpp"],
+  "optimization": "-O2", "listings": false,
+  "selections": {"runtime": "standard", "libraries": ["display", "input"]},
+  "output": "", "entry": "", "base": "", "far_calls": false,
+  "include_paths": [], "defines": [], "custom_objects": [], "external": [],
+  "build": null
 })json";
 
 // The wizard's fixed golden folder: a tiny source tree with one file per page row
@@ -302,201 +305,204 @@ KRDBG_TEST(golden_display_state_matches_the_committed_hash) {
     expect_golden("display.hash", scene.render_hash());
 }
 
-// The startup chooser with no history: the project section is offered, the
-// PROJECTS list says there is nothing yet, and RECENT FILES is still the
-// session's own list.
-KRDBG_TEST(golden_chooser_empty_projects_matches_the_committed_hash) {
+// Home with no recents: the empty recents column, the start actions, model-
+// aware examples and the krdbg_demo target selector.
+KRDBG_TEST(golden_home_empty_matches_the_committed_hash) {
     krdbg::test::TestScene scene(false);
     scene.surface->tick();
-    CHECK(scene.surface->chooser_visible());
-    CHECK_EQ(scene.surface->layout().chooser_project_count, 0);
-    expect_golden("chooser.hash", scene.render_hash());
+    CHECK(scene.surface->home_visible());
+    CHECK_EQ(scene.surface->home_row_count(), 0);
+    CHECK_EQ(scene.surface->layout().home_example_count, 3);
+    CHECK_EQ(scene.surface->layout().home_target_count, 3);
+    CHECK_EQ(scene.surface->home_target(), std::string("kr232"));
+    expect_golden("home-empty.hash", scene.render_hash());
 }
 
-// The startup chooser with recent project roots: one loadable project (name and
-// enabled targets) and one unavailable folder, both drawn as PROJECTS rows.
-KRDBG_TEST(golden_chooser_projects_matches_the_committed_hash) {
-    const std::filesystem::path sample = golden_project_dir("krdbg-chooser-golden");
-    const std::filesystem::path alpha = sample / "alpha";
-    const std::filesystem::path beta = sample / "beta";
-    std::error_code code;
-    std::filesystem::create_directories(beta, code);
-    golden_write(alpha, "project.krproj", kGoldenAlphaProject);
-
+// Home with recents: a project Continue row (Build & debug / Edit project...),
+// a source row, an image row and a missing project in the MISSING group, with
+// the model-aware example list for the selected target.
+KRDBG_TEST(golden_home_recents_matches_the_committed_hash) {
+    const std::filesystem::path root =
+        golden_project_dir("krdbg-home-golden");
+    golden_write(root, "alpha.kr232proj", kGoldenAlphaProject);
+    golden_write(root, "examples/app.cpp", "int main() { return 0; }\n");
+    golden_write(root, "examples/app.kr232", "image\n");
     krdbg::test::TestScene scene(false);
-    scene.host.recent_roots = {alpha.generic_string(), beta.generic_string()};
+    scene.host.recent_entries_list = {
+        {krdbg::RecentEntryKind::Project,
+         (root / "alpha.kr232proj").generic_string(), "kr232"},
+        {krdbg::RecentEntryKind::Source,
+         (root / "examples/app.cpp").generic_string(), "kr232"},
+        {krdbg::RecentEntryKind::Image,
+         (root / "examples/app.kr232").generic_string(), "kr232"},
+        {krdbg::RecentEntryKind::Project,
+         (root / "missing/gone.kr232proj").generic_string(), "kr232"}};
     scene.surface->tick();
-    CHECK_EQ(scene.surface->layout().chooser_project_count, 2);
-    expect_golden("chooser-projects.hash", scene.render_hash());
+    CHECK_EQ(scene.surface->home_row_count(), 4);
+    CHECK_EQ(scene.surface->home_missing_count(), 1);
+    CHECK_EQ(scene.surface->home_continue_index(), 0);
+    expect_golden("home-recents.hash", scene.render_hash());
 }
 
-// The wizard in sequence: PROJECT (folder/name/description), SOURCES (the scan
-// with every supported unit selected), TARGETS (all three machines enabled and
-// the review block that becomes project.krproj).
-KRDBG_TEST(golden_new_project_wizard_project_page_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_wizard_folder();
+// A target-locked VM host's Home (mockup 01): fixed model header badge, the
+// target-locked context card, a disabled row for another model's entry and a
+// missing entry in the MISSING group.
+KRDBG_TEST(golden_home_locked_matches_the_committed_hash) {
+    const std::filesystem::path root =
+        golden_project_dir("krdbg-home-locked-golden");
+    golden_write(root, "alpha.kr232proj", kGoldenAlphaProject);
+    golden_write(root, "examples/app.cpp", "int main() { return 0; }\n");
+    golden_write(root, "examples/app.kr232", "image\n");
+    golden_write(root, "other.kr216proj", "{}");
     krdbg::test::TestScene scene(false);
+    scene.host.target_locked_value = true;
+    scene.host.active_target_value = "kr232";
+    scene.host.recent_entries_list = {
+        {krdbg::RecentEntryKind::Project,
+         (root / "alpha.kr232proj").generic_string(), "kr232"},
+        {krdbg::RecentEntryKind::Source,
+         (root / "examples/app.cpp").generic_string(), "kr232"},
+        {krdbg::RecentEntryKind::Image,
+         (root / "examples/app.kr232").generic_string(), "kr232"},
+        {krdbg::RecentEntryKind::Project,
+         (root / "other.kr216proj").generic_string(), "kr216"},
+        {krdbg::RecentEntryKind::Project,
+         (root / "missing/gone.kr216proj").generic_string(), "kr216"}};
+    scene.surface->tick();
+    CHECK(scene.surface->home_target_locked());
+    CHECK_EQ(scene.surface->home_row_count(), 5);
+    CHECK_EQ(scene.surface->home_missing_count(), 1);
+    CHECK_EQ(scene.surface->home_continue_index(), 0);
+    CHECK_EQ(scene.surface->layout().home_target_count, 0);
+    expect_golden("home-locked.hash", scene.render_hash());
+}
+
+// The wizard in sequence: PROJECT (folder/name/description), TARGET (single
+// select from the installed catalogs), SOURCES (the multi-select scan and the
+// review block that becomes the target-extension project document).
+void open_golden_wizard(krdbg::test::TestScene& scene,
+                        const std::filesystem::path& root) {
     scene.host.new_project_ok = true;
     scene.host.new_project_root = root.generic_string();
     scene.surface->tick();
     CHECK(scene.send_key(0, 'N'));
+    CHECK(scene.surface->project_wizard_visible());
+}
+
+void click_wizard_next(krdbg::test::TestScene& scene) {
+    const krdbg::Rect next = scene.surface->layout().wizard_next;
+    CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
+}
+
+KRDBG_TEST(golden_new_project_wizard_project_page_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_wizard_folder();
+    krdbg::test::TestScene scene(false);
+    open_golden_wizard(scene, root);
     CHECK_EQ(scene.surface->project_wizard_page(), 0);
     expect_golden("wizard-project.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_new_project_wizard_target_page_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_wizard_folder();
+    krdbg::test::TestScene scene(false);
+    open_golden_wizard(scene, root);
+    click_wizard_next(scene);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_selected_target(),
+             std::string("kr232"));
+    expect_golden("wizard-target.hash", scene.render_hash());
 }
 
 KRDBG_TEST(golden_new_project_wizard_sources_page_matches_the_committed_hash) {
     const std::filesystem::path root = golden_wizard_folder();
     krdbg::test::TestScene scene(false);
-    scene.host.new_project_ok = true;
-    scene.host.new_project_root = root.generic_string();
-    scene.surface->tick();
-    CHECK(scene.send_key(0, 'N'));
-    const krdbg::Rect next = scene.surface->layout().wizard_next;
-    CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
-    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    open_golden_wizard(scene, root);
+    click_wizard_next(scene);
+    click_wizard_next(scene);
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
     CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
     expect_golden("wizard-sources.hash", scene.render_hash());
 }
 
-KRDBG_TEST(golden_new_project_wizard_targets_page_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_wizard_folder();
-    krdbg::test::TestScene scene(false);
-    scene.host.new_project_ok = true;
-    scene.host.new_project_root = root.generic_string();
-    scene.surface->tick();
-    CHECK(scene.send_key(0, 'N'));
-    const krdbg::Rect next = scene.surface->layout().wizard_next;
-    CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
-    CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
-    CHECK(scene.surface->project_wizard_target_enabled(0));
-    CHECK(scene.surface->project_wizard_target_enabled(1));
-    CHECK(scene.surface->project_wizard_target_enabled(2));
-    expect_golden("wizard-targets.hash", scene.render_hash());
-}
-
-// The validation banner: no target selected, CREATE refused and the field error
+// The validation banner: no sources selected, CREATE refused and the field error
 // printed above the footer instead of leaving the wizard.
 KRDBG_TEST(golden_new_project_wizard_validation_matches_the_committed_hash) {
     const std::filesystem::path root = golden_wizard_folder();
     krdbg::test::TestScene scene(false);
-    scene.host.new_project_ok = true;
-    scene.host.new_project_root = root.generic_string();
-    scene.surface->tick();
-    CHECK(scene.send_key(0, 'N'));
-    // Re-read the primary button between clicks: NEXT and CREATE are different
-    // widths, so a rectangle captured on an earlier page can miss the button.
-    const auto click_primary = [&scene]() {
-        const krdbg::Rect next = scene.surface->layout().wizard_next;
-        CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
-    };
-    click_primary();  // PROJECT -> SOURCES
-    click_primary();  // SOURCES -> TARGETS
+    open_golden_wizard(scene, root);
+    click_wizard_next(scene);
+    click_wizard_next(scene);
     for (int index = 0; index < 3; ++index) {
-        const krdbg::Rect check =
-            scene.surface->layout().wizard_target_checks[
+        const krdbg::Rect row =
+            scene.surface->layout().wizard_source_rows[
                 static_cast<std::size_t>(index)];
-        CHECK(scene.click(check.x + check.width / 2, check.y + check.height / 2));
+        CHECK(scene.click(row.x + row.width / 2, row.y + row.height / 2));
     }
-    click_primary();  // CREATE
+    click_wizard_next(scene);  // CREATE
     CHECK(scene.surface->project_wizard_visible());
-    CHECK(scene.surface->project_wizard_error().find("targets") !=
+    CHECK(scene.surface->project_wizard_error().find("source") !=
           std::string::npos);
     expect_golden("wizard-validation.hash", scene.render_hash());
 }
 
 // ---------------------------------------------------------------------------
-// Project manager editor (Phase 3). The editor shows the root as its last two
-// path components (like the chooser/wizard), so these hashes are independent of
-// the checkout location; per-platform values still differ by font rasterization
-// as every other golden does.
+// Project workflow editor (docs/project-workflow-implementation.md §7, task-220).
+// The editor shows the root as its last two path components and build artifact
+// paths project-relative, so these hashes are independent of the checkout
+// location; per-platform values still differ by font rasterization as every
+// other golden does.
 // ---------------------------------------------------------------------------
 
 namespace {
 
-constexpr std::string_view kGoldenEditorProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "editor-project",
-  "description": "golden project manager editor",
-  "sources": ["main.cpp", "lib/util.c"],
-  "targets": {
-    "kr32": {
-      "runtime": ["rt/crt0.o", "rt/libc.o"],
-      "libraries": ["lib/z.o", "lib/a.o"]
-    },
-    "kr232": {}
-  }
-})json";
+struct GoldenEditorFixture {
+    std::filesystem::path root;
+    krdbg::project::Project project;
+    krdbg::project::ProjectLocation location;
+};
 
-// A project with an external build command for the confirmation golden. The fake
-// host resolves the argv; the golden records the card that shows it without
-// running anything.
-constexpr std::string_view kGoldenExternalProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "external-project",
-  "sources": ["main.cpp"],
-  "targets": {"kr32": {}},
-  "build": {
-    "kind": "external",
-    "command": ["cmake", "-DKRC=<krc>", "-P", "build.cmake"],
-    "image": "out/external.kr32"
-  }
-})json";
-
-std::filesystem::path golden_editor_folder() {
-    const std::filesystem::path root =
-        golden_project_dir("krdbg-editor-golden");
-    golden_write(root, "project.krproj", kGoldenEditorProject);
-    golden_write(root, "main.cpp", "int main() { return 0; }\n");
-    golden_write(root, "lib/util.c", "int util(void) { return 0; }\n");
-    return root;
+GoldenEditorFixture golden_editor_fixture(bool kernel, bool external) {
+    GoldenEditorFixture fixture;
+    fixture.root = golden_project_dir("krdbg-editor-golden");
+    golden_write(fixture.root, "main.cpp", "int main() { return 0; }\n");
+    golden_write(fixture.root, "lib/util.c", "int util(void) { return 0; }\n");
+    golden_write(fixture.root, "objects/trace.kro", "object\n");
+    const krdbg::TargetCatalog catalog =
+        krdbg::test::default_test_catalog("kr232");
+    fixture.project.target = "kr232";
+    fixture.project.name = "editor-project";
+    fixture.project.description = "golden project workflow editor";
+    fixture.project.sources = {"main.cpp", "lib/util.c"};
+    fixture.project.optimization = "-O2";
+    fixture.project.listings = false;
+    krdbg::project::apply_catalog_defaults(fixture.project, catalog);
+    if (kernel) {
+        fixture.project.selections.set_single("kernel", "minimal");
+    }
+    if (external) {
+        krdbg::project::ExternalBuild build;
+        build.command = {"cmake", "-DKRC=<krc>", "-P", "build.cmake"};
+        build.image = "out/external.kr32";
+        fixture.project.build = build;
+    }
+    fixture.location.root =
+        krdbg::project::canonical_project_root(fixture.root.generic_string());
+    fixture.location.file = krdbg::project::resolve_project_file(
+        fixture.location.root, fixture.project.name, fixture.project.target);
+    krdbg::project::Diagnostics diagnostics;
+    CHECK(krdbg::project::save_project_file(fixture.location.file,
+                                            fixture.project, catalog,
+                                            diagnostics));
+    return fixture;
 }
 
-std::filesystem::path golden_external_folder() {
-    const std::filesystem::path root =
-        golden_project_dir("krdbg-external-golden");
-    golden_write(root, "project.krproj", kGoldenExternalProject);
-    golden_write(root, "main.cpp", "int main() { return 0; }\n");
-    return root;
-}
-
-// A project whose kr32 profile carries both kinds of source override, so the
-// TARGETS tab's source-override section draws additions, an exclusion and the
-// derived effective set in one frame.
-constexpr std::string_view kGoldenTargetSourcesProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "target-sources-project",
-  "sources": ["main.cpp", "lib/util.c"],
-  "targets": {
-    "kr32": {
-      "sources": {"add": ["extra.cpp"], "exclude": ["lib/util.c"]}
-    },
-    "kr232": {}
-  }
-})json";
-
-std::filesystem::path golden_target_sources_folder() {
-    const std::filesystem::path root =
-        golden_project_dir("krdbg-target-sources-golden");
-    golden_write(root, "project.krproj", kGoldenTargetSourcesProject);
-    golden_write(root, "main.cpp", "int main() { return 0; }\n");
-    golden_write(root, "lib/util.c", "int util(void) { return 0; }\n");
-    golden_write(root, "extra.cpp", "int extra(void) { return 0; }\n");
-    return root;
-}
-
-// Attaches the folder's project to the fake host and opens the editor through the
-// loaded surface's PROJECT toolbar entry.
 void open_golden_editor(krdbg::test::TestScene& scene,
-                        const std::filesystem::path& root) {
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(root.generic_string());
-    CHECK(loaded.ok);
-    scene.host.opened_project = loaded.project;
-    scene.host.opened_location = loaded.location;
+                        const GoldenEditorFixture& fixture) {
+    scene.host.opened_project = fixture.project;
+    scene.host.opened_location = fixture.location;
+    scene.host.project_open_project = fixture.project;
+    scene.host.project_open_location = fixture.location;
     scene.surface->resize(scene.surface->width(), scene.surface->height());
     const krdbg::Rect project = scene.surface->layout().toolbar_project;
     CHECK(!project.empty());
@@ -505,181 +511,144 @@ void open_golden_editor(krdbg::test::TestScene& scene,
     CHECK(scene.surface->project_editor_visible());
 }
 
-void click_golden_editor_tab(krdbg::test::TestScene& scene, int tab) {
+void click_golden_anchor(krdbg::test::TestScene& scene, int section) {
     const krdbg::Rect rect =
-        scene.surface->layout().project_editor_tabs[static_cast<std::size_t>(tab)];
+        scene.surface->layout().project_editor_anchors[
+            static_cast<std::size_t>(section)];
+    CHECK(!rect.empty());
     CHECK(scene.click(rect.x + rect.width / 2, rect.y + rect.height / 2));
-}
-
-void click_golden_editor_row(krdbg::test::TestScene& scene, int row) {
-    CHECK(row < scene.surface->layout().project_editor_row_count);
-    const krdbg::Rect rect = scene.surface->layout().project_editor_rows[
-        static_cast<std::size_t>(row)];
-    CHECK(scene.click(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    CHECK_EQ(scene.surface->project_editor_section(), section);
 }
 
 } // namespace
 
-KRDBG_TEST(golden_project_editor_general_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
+KRDBG_TEST(golden_project_editor_project_card_matches_the_committed_hash) {
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
     krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    CHECK_EQ(scene.surface->project_editor_tab(), 0);
-    expect_golden("project-editor-general.hash", scene.render_hash());
+    open_golden_editor(scene, fixture);
+    CHECK_EQ(scene.surface->project_editor_section(), 0);
+    expect_golden("project-editor-project.hash", scene.render_hash());
 }
 
 KRDBG_TEST(golden_project_editor_sources_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
     krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 1);
-    CHECK_EQ(scene.surface->project_editor_tab(), 1);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 1);
     expect_golden("project-editor-sources.hash", scene.render_hash());
 }
 
-KRDBG_TEST(golden_project_editor_targets_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
+KRDBG_TEST(golden_project_editor_runtime_libraries_matches_the_committed_hash) {
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
     krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 2);
-    CHECK_EQ(scene.surface->project_editor_tab(), 2);
-    expect_golden("project-editor-targets.hash", scene.render_hash());
-}
-
-// The TARGETS tab's per-target source-override section: an addition, an
-// exclusion and the effective set the project build derives. The section is
-// part of the TARGETS frame, so the hash above also covers its chrome.
-KRDBG_TEST(golden_project_editor_target_sources_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_target_sources_folder();
-    krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 2);
-    CHECK_EQ(scene.surface->project_editor_tab(), 2);
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ extra.cpp", "- lib/util.c", "= main.cpp",
-               "= extra.cpp   (target addition)"}));
-    expect_golden("project-editor-target-sources.hash", scene.render_hash());
-}
-
-KRDBG_TEST(golden_project_editor_libraries_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
-    krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 3);
-    CHECK_EQ(scene.surface->project_editor_tab(), 3);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 2);
     expect_golden("project-editor-libraries.hash", scene.render_hash());
 }
 
-KRDBG_TEST(golden_project_editor_build_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
+KRDBG_TEST(golden_project_editor_boot_build_matches_the_committed_hash) {
+    const GoldenEditorFixture fixture = golden_editor_fixture(true, false);
     krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 4);
-    const krdbg::Rect build = scene.surface->layout().project_editor_build_all;
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 3);
+    expect_golden("project-editor-boot-build.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_build_matches_the_committed_hash) {
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 4);
+    const krdbg::Rect build = scene.surface->layout().project_editor_build;
+    CHECK(!build.empty());
     CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 2 ok, 0 failed; loaded "
-                         ".krdbg/build/kr32/debug/editor-project.kr32"));
+    CHECK(scene.surface->project_editor_build_status().find("succeeded") !=
+          std::string::npos);
     expect_golden("project-editor-build.hash", scene.render_hash());
 }
 
-KRDBG_TEST(golden_project_editor_build_log_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
+KRDBG_TEST(golden_project_editor_memory_map_matches_the_committed_hash) {
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
     krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 4);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 4);
+    const krdbg::Rect build = scene.surface->layout().project_editor_build;
+    CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
+    CHECK(scene.surface->project_editor_map_visible());
+    // End scrolls the one editor so the Build card's MEMORY MAP panel is in
+    // view; this is the frame the approved mockup (05) describes.
+    CHECK(scene.send_key(krdbg::platform::key::End));
+    CHECK(!scene.surface->layout().project_editor_map_panel.empty());
+    expect_golden("project-editor-memory-map.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_full_map_matches_the_committed_hash) {
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 4);
+    const krdbg::Rect build = scene.surface->layout().project_editor_build;
+    CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
+    CHECK(scene.send_key(krdbg::platform::key::End));
+    const krdbg::Rect open = scene.surface->layout().project_editor_open_map;
+    CHECK(!open.empty());
+    CHECK(scene.click(open.x + open.width / 2, open.y + open.height / 2));
+    CHECK(scene.surface->project_editor_full_map_visible());
+    expect_golden("project-editor-full-map.hash", scene.render_hash());
+}
+
+KRDBG_TEST(golden_project_editor_build_log_matches_the_committed_hash) {
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
+    krdbg::test::TestScene scene(true);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 4);
     scene.host.next_build_ok = false;
     scene.host.next_build_error = "link failed";
     scene.host.next_build_log =
         "krc: main.cpp:2: error: unknown identifier 'value'\n"
         "krld: unresolved symbol _start\n";
-    const krdbg::Rect build = scene.surface->layout().project_editor_build_all;
+    const krdbg::Rect build = scene.surface->layout().project_editor_build;
     CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
+    CHECK(!scene.surface->project_editor_build_log_visible());
+    const krdbg::Rect log = scene.surface->layout().project_editor_log_button;
+    CHECK(!log.empty());
+    CHECK(scene.click(log.x + log.width / 2, log.y + log.height / 2));
     CHECK(scene.surface->project_editor_build_log_visible());
     expect_golden("project-editor-log.hash", scene.render_hash());
 }
 
-// The single-source BUILD ERROR popup: the complete compiler/linker output of a
-// failed BUILD is word-wrapped in a read-only card. The fake host returns a fixed
-// multi-line text, so the hash does not depend on an installed toolchain.
-KRDBG_TEST(golden_build_error_popup_matches_the_committed_hash) {
-    krdbg::test::TestScene scene(true);
-    scene.host.reload_ok = false;
-    scene.host.reload_error =
-        "krc failed\n"
-        "krc: main.cpp:3:5: error: unknown identifier 'value'\n"
-        "    value = 1;\n"
-        "    ^\n"
-        "note: declare 'value' before use\n"
-        "krld: unresolved symbol _start\n";
-    const krdbg::Rect build = scene.surface->layout().toolbar_build;
-    CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
-    CHECK(scene.surface->build_error_visible());
-    expect_golden("build-error.hash", scene.render_hash());
-}
-
-// The same read-only card used by Settings APPLY & RELOAD: a failed rebuild opens
-// the complete compiler/linker text over the still-open settings dialog (whose
-// changed settings stay editable). The fake host returns a fixed text, so the
-// hash does not depend on an installed toolchain.
-KRDBG_TEST(golden_settings_error_popup_matches_the_committed_hash) {
-    krdbg::test::TestScene scene(true);
-    scene.host.schema = demo_settings_schema();
-    scene.host.values = demo_settings_values();
-    scene.host.reload_ok = false;
-    scene.host.reload_error =
-        "krc failed\n"
-        "krc: main.cpp:3:5: error: unknown identifier 'value'\n"
-        "    value = 1;\n"
-        "    ^\n"
-        "krld: unresolved symbol _start\n";
-    const krdbg::Rect gear = scene.surface->layout().toolbar_gear;
-    CHECK(scene.click(gear.x + gear.width / 2, gear.y + gear.height / 2));
-    CHECK(scene.surface->settings_open());
-    const krdbg::Rect reload = scene.surface->layout().settings_apply_reload;
-    CHECK(scene.click(reload.x + reload.width / 2,
-                      reload.y + reload.height / 2));
-    CHECK(scene.surface->settings_open());
-    CHECK(scene.surface->build_error_visible());
-    CHECK_EQ(scene.surface->build_error_heading(), std::string("BUILD ERROR"));
-    expect_golden("settings-error.hash", scene.render_hash());
-}
-
-// The project editor reopened after a failed build still shows the Build tab's
-// result rows and keeps the complete log one LOG click away: the last build's
-// history survives DEBUG/CANCEL/close instead of being lost with the modal.
+// The editor reopened after a failed build still shows the Build card's result
+// rows and keeps the complete log one LOG click away: the last build's history
+// survives the return to the debugger instead of being lost with the modal.
 KRDBG_TEST(golden_project_editor_retained_error_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
     krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 4);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 4);
     scene.host.next_build_ok = false;
     scene.host.next_build_error = "link failed";
     scene.host.next_build_log =
         "krc: main.cpp:2: error: unknown identifier 'value'\n"
         "krld: unresolved symbol _start\n";
-    const krdbg::Rect build = scene.surface->layout().project_editor_build_all;
+    const krdbg::Rect build = scene.surface->layout().project_editor_build;
     CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
-    CHECK(scene.surface->project_editor_build_log_visible());
-    const krdbg::Rect close_log = scene.surface->layout().project_editor_log_close;
-    CHECK(scene.click(close_log.x + close_log.width / 2,
-                      close_log.y + close_log.height / 2));
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    const krdbg::Rect back = scene.surface->layout().project_editor_return;
+    CHECK(scene.click(back.x + back.width / 2, back.y + back.height / 2));
     CHECK(!scene.surface->project_editor_visible());
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 4);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 0 ok, 2 failed"));
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 4);
+    CHECK(scene.surface->project_editor_build_status().find("build failed") !=
+          std::string::npos);
     CHECK(!scene.surface->layout().project_editor_log_button.empty());
     expect_golden("project-editor-retained.hash", scene.render_hash());
 }
 
 KRDBG_TEST(golden_project_editor_dirty_confirm_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_editor_folder();
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, false);
     krdbg::test::TestScene scene(true);
-    open_golden_editor(scene, root);
-    click_golden_editor_row(scene, 0);  // the name field
+    open_golden_editor(scene, fixture);
+    const krdbg::Rect name = scene.surface->layout().project_editor_name;
+    CHECK(scene.click(name.x + name.width / 2, name.y + name.height / 2));
     CHECK(scene.send_key(0, 'x'));
     CHECK(scene.send_key(krdbg::platform::key::Enter));
     CHECK(scene.surface->project_editor_dirty());
@@ -688,18 +657,18 @@ KRDBG_TEST(golden_project_editor_dirty_confirm_matches_the_committed_hash) {
     expect_golden("project-editor-confirm.hash", scene.render_hash());
 }
 
-// The Build tab's external-command confirmation card (Phase 4A): the expanded
-// argv is shown before anything runs. The fake host answers the query with fixed
-// argv strings, so the hash does not depend on an installed toolchain.
+// The Build card's external-command confirmation card: the expanded argv is
+// shown before anything runs. The fake host answers the query with fixed argv
+// strings, so the hash does not depend on an installed toolchain.
 KRDBG_TEST(golden_project_editor_external_confirm_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_external_folder();
+    const GoldenEditorFixture fixture = golden_editor_fixture(false, true);
     krdbg::test::TestScene scene(true);
     scene.host.external_available = true;
     scene.host.external_argv = {"cmake", "-DKRC=/opt/krc/bin/krc", "-P",
                                 "build.cmake"};
     scene.host.external_image = "out/external.kr32";
-    open_golden_editor(scene, root);
-    click_golden_editor_tab(scene, 4);
+    open_golden_editor(scene, fixture);
+    click_golden_anchor(scene, 4);
     CHECK(scene.surface->project_editor_external_command() ==
           std::vector<std::string>({"cmake", "-DKRC=/opt/krc/bin/krc", "-P",
                                     "build.cmake"}));

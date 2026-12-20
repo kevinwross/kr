@@ -34,3 +34,16 @@ if(DEFINED SYSROOT AND NOT SYSROOT STREQUAL "" AND EXISTS "${SYSROOT}")
         message(FATAL_ERROR "CopyConfigBinaries: cannot stage ${SYSROOT}")
     endif()
 endif()
+
+# Per-target option catalogs and their catalog-relative assets travel beside the
+# sysroot so a collection is a complete toolchain root for the debugger/project
+# workflow. They are source assets: no build step generates them.
+if(DEFINED KRC_TARGETS AND NOT KRC_TARGETS STREQUAL "" AND EXISTS "${KRC_TARGETS}")
+    execute_process(
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+                "${KRC_TARGETS}" "${_dest}/share/krc/targets"
+        RESULT_VARIABLE _targets_result)
+    if(NOT _targets_result EQUAL 0)
+        message(FATAL_ERROR "CopyConfigBinaries: cannot stage ${KRC_TARGETS}")
+    endif()
+endif()

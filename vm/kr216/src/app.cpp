@@ -242,6 +242,7 @@ private:
         }
         krdbg::embed::DebugOptions options;
         options.target = "kr216";
+        options.target_locked = true;
         options.toolchain = debugger_.toolchain.empty()
                                 ? krdbg::embed::default_toolchain_prefix()
                                 : debugger_.toolchain;

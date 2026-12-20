@@ -125,6 +125,7 @@ New-Item -ItemType Directory -Force -Path $kr | Out-Null
 # --- release payload: host tools, sysroot, fonts, SDK, docs -------------------
 Copy-Tree (Join-Path $Prefix 'bin') (Join-Path $kr 'bin')
 Copy-Tree (Join-Path $Prefix 'share\krc\sysroot') (Join-Path $kr 'share\krc\sysroot')
+Copy-Tree (Join-Path $Prefix 'share\krc\targets') (Join-Path $kr 'share\krc\targets')
 # Presenter font assets travel with the package under share/krcm; the trial's
 # first stage omitted them because only share/krc and share/doc were copied.
 Copy-Tree (Join-Path $Prefix 'share\krcm') (Join-Path $kr 'share\krcm')

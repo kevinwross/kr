@@ -99,6 +99,7 @@ add_custom_target(kr_bin ALL
             "-DSOURCES=$<TARGET_FILE:kr32>;$<TARGET_FILE:kr216>;$<TARGET_FILE:kr232>;$<TARGET_FILE:krc>;$<TARGET_FILE:krld>"
             "-DBIN_DIR=${KR_BIN_DIR}"
             "-DSYSROOT=${KRC_SYSROOT}"
+            "-DKRC_TARGETS=${CMAKE_SOURCE_DIR}/krc/targets"
             -P "${KR_ROOT_DIR}/cmake/CopyConfigBinaries.cmake"
     DEPENDS ${_kr_bin_deps}
     VERBATIM)

@@ -1,0 +1,35 @@
+{
+  "format": "krproj",
+  "version": 2,
+  "target": "kr232",
+  "name": "StartrekNG",
+  "description": "Startrek Game",
+  "build_root": ".krdbg/build",
+  "sources": [
+    "device.cpp",
+    "galaxy.cpp",
+    "game.cpp",
+    "klingon.cpp",
+    "kr232_display.cpp",
+    "kr232_input.cpp",
+    "library_computer.cpp",
+    "main.cpp",
+    "quadrant.cpp",
+    "random.cpp",
+    "ship.cpp"
+  ],
+  "optimization": "-O2",
+  "listings": false,
+  "selections": {
+    "kernel": null
+  },
+  "output": "",
+  "entry": "",
+  "base": "",
+  "far_calls": false,
+  "include_paths": [],
+  "defines": [],
+  "custom_objects": [],
+  "external": [],
+  "build": null
+}

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -83,20 +84,6 @@ std::string display_command(const std::vector<std::string>& argv) {
     return text;
 }
 
-std::string enabled_targets_text(const pm::Project& project) {
-    std::string text;
-    for (const std::string& id : pm::target_ids()) {
-        if (project.targets.find(id) == project.targets.end()) {
-            continue;
-        }
-        if (!text.empty()) {
-            text += ", ";
-        }
-        text += id;
-    }
-    return text.empty() ? "none" : text;
-}
-
 // The object stem for one project-relative source. Directory separators become
 // "-" so two same-named sources in different folders keep distinct objects;
 // `unique_name` settles the remaining same-stem collisions deterministically.
@@ -134,12 +121,13 @@ void add_artifact(std::vector<ProjectArtifact>& artifacts, std::string kind,
                                         std::move(unit)});
 }
 
-// The compile prefix the plan and the kr232 full-runtime retry share. The argv is
+// The compile prefix the plan and the runtime fallback retry share. The argv is
 // a vector from the first element on; nothing here builds a shell line.
 std::vector<std::string> compile_prefix(
     const ToolchainPaths& paths, const std::string& target,
     const std::string& optimization, const std::vector<std::string>& defines,
-    const std::vector<std::string>& include_paths, bool far_calls) {
+    const std::vector<std::string>& include_paths, bool far_calls,
+    const std::vector<std::string>& compile_flags = {}) {
     std::vector<std::string> prefix;
     prefix.push_back(paths.krc.generic_string());
     prefix.push_back("--target=" + target);
@@ -160,6 +148,7 @@ std::vector<std::string> compile_prefix(
     if (far_calls) {
         prefix.push_back("--far-calls");
     }
+    prefix.insert(prefix.end(), compile_flags.begin(), compile_flags.end());
     return prefix;
 }
 
@@ -193,34 +182,6 @@ void add_compile_command(ProjectBuildPlan& plan,
     if (listings && !assembly) {
         add_artifact(plan.artifacts, "listing", listing, unit);
     }
-}
-
-// The `.kro` packages the target sysroot installs beside the kr232 runtime.
-std::vector<fs::path> kr232_packages(const ToolchainPaths& paths) {
-    std::vector<fs::path> packages;
-    const fs::path directory = paths.sysroot / "kr232" / "lib";
-    std::error_code code;
-    fs::directory_iterator iterator(directory, code);
-    if (code) {
-        return packages;
-    }
-    while (iterator != fs::directory_iterator()) {
-        std::error_code entry_code;
-        const fs::path candidate = iterator->path();
-        if (fs::is_regular_file(candidate, entry_code) && !entry_code &&
-            candidate.extension() == ".kro") {
-            packages.push_back(candidate);
-        }
-        iterator.increment(code);
-        if (code) {
-            return {};
-        }
-    }
-    std::sort(packages.begin(), packages.end(),
-              [](const fs::path& left, const fs::path& right) {
-                  return left.generic_string() < right.generic_string();
-              });
-    return packages;
 }
 
 std::vector<std::string> split_path_entries() {
@@ -501,6 +462,13 @@ std::string toolchain_identity(const ToolchainPaths& paths) {
     hash.add(file_identity(paths.krld));
     hash.add("sysroot:" + paths.sysroot.generic_string());
     hash.add(directory_tree_identity(paths.sysroot));
+    // The target catalogs and every asset they name live beside the sysroot
+    // (<prefix>/share/krc/targets). Their identity participates so a changed
+    // catalog entry or runtime asset invalidates cached objects even when the
+    // compiled source text and the sysroot tree are unchanged.
+    const fs::path targets = paths.sysroot.parent_path() / "targets";
+    hash.add("targets:" + targets.generic_string());
+    hash.add(directory_tree_identity(targets));
     return hash.hex();
 }
 
@@ -521,6 +489,8 @@ std::string runtime_identity(const ProjectBuildPlan& plan) {
     };
     add_inputs(plan.runtime_inputs);
     add_inputs(plan.library_inputs);
+    add_inputs(plan.custom_object_inputs);
+    add_inputs(plan.kernel_inputs);
     return hash.hex();
 }
 
@@ -828,26 +798,63 @@ void store_object_cache(const ProjectBuildPlan& plan,
     write_object_cache_manifest(plan.build_directory, records);
 }
 
-// The target-profile values both the plan and the kr232 retry need.
-struct NativeSettings {
-    std::string optimization;
-    std::vector<std::string> include_paths;
-    bool far_calls = false;
+// --- Catalog resolution ----------------------------------------------------
+
+// The result of resolving a project's target catalog and validating the project
+// against it. `project` is the effective model: catalog defaults are applied to
+// a copy, so a caller may pass a draft with omitted selection groups.
+struct CatalogContext {
+    bool ok = false;
+    TargetCatalog catalog;
+    pm::Project project;
+    pm::Diagnostics diagnostics;
+    std::string error;
 };
 
-NativeSettings native_settings(const pm::ProjectLocation& location,
-                               const ProjectBuildOptions& options,
-                               const pm::TargetProfile& profile) {
-    NativeSettings settings;
-    settings.optimization = options.optimization.empty()
-                                ? profile.optimization
-                                : options.optimization;
-    for (const std::string& include : profile.include_paths) {
-        settings.include_paths.push_back(
-            pm::resolve_relative_path(location.root, include));
+CatalogContext resolve_catalog(const ToolchainPaths& paths,
+                               const pm::Project& project,
+                               std::string_view target, std::string_view root) {
+    CatalogContext context;
+    const std::string catalog_path = target_catalog_path_from_sysroot(
+        paths.sysroot.generic_string(), target);
+    TargetCatalogLoadResult loaded = load_target_catalog(catalog_path);
+    if (!loaded.ok) {
+        std::string detail;
+        for (const TargetCatalogDiagnostic& diagnostic :
+             loaded.diagnostics.items) {
+            if (diagnostic.severity == TargetCatalogSeverity::Error) {
+                detail = format_catalog_diagnostic(
+                    diagnostic,
+                    loaded.file.empty() ? catalog_path : loaded.file);
+                break;
+            }
+        }
+        std::string message = "the target catalog for \"" +
+                              std::string(target) + "\" is not installed at " +
+                              catalog_path +
+                              "; new v2 projects for this target are unavailable";
+        if (!detail.empty()) {
+            message += " (" + detail + ")";
+        }
+        context.diagnostics.add_error(pm::DiagnosticCode::UnreadableFile,
+                                      "catalog", message);
+        context.error = message;
+        return context;
     }
-    settings.far_calls = profile.far_calls && options.target == "kr232";
-    return settings;
+    context.catalog = std::move(loaded.catalog);
+    context.project = project;
+    append_diagnostics(
+        context.diagnostics,
+        pm::apply_catalog_defaults(context.project, context.catalog));
+    append_diagnostics(
+        context.diagnostics,
+        pm::validate_project(context.project, context.catalog, root));
+    if (context.diagnostics.has_errors()) {
+        context.error = "the project document is not valid";
+        return context;
+    }
+    context.ok = true;
+    return context;
 }
 
 // --- Native plan -----------------------------------------------------------
@@ -870,10 +877,226 @@ bool is_safe_config(std::string_view config) {
     return pm::normalize_relative_path(config) == config;
 }
 
-std::string build_directory_relative(const pm::Project& project,
-                                     const ProjectBuildOptions& options) {
-    return pm::resolve_build_root(project) + "/" + options.target + "/" +
-           build_config(options);
+// Checks the build target/config before any catalog or toolchain work. The v2
+// document has one target; `options.target` may be empty to use it, or must name
+// the same target.
+bool prepare_target(ProjectBuildPlan& plan, const pm::Project& project,
+                    const ProjectBuildOptions& options) {
+    const std::string target =
+        options.target.empty() ? project.target : options.target;
+    plan.target = target;
+    plan.config = build_config(options);
+    if (project.target.empty()) {
+        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget, "target",
+                                   "the project has no target");
+        plan.error = "the project has no target";
+        return false;
+    }
+    if (!pm::is_target_id(project.target)) {
+        plan.diagnostics.add_error(
+            pm::DiagnosticCode::InvalidTarget, "target",
+            "unknown target \"" + project.target + "\"");
+        plan.error = "unknown target \"" + project.target + "\"";
+        return false;
+    }
+    if (!pm::is_target_id(target)) {
+        plan.diagnostics.add_error(
+            pm::DiagnosticCode::InvalidTarget, "target",
+            "unknown target \"" + target + "\"");
+        plan.error = "unknown target \"" + target + "\"";
+        return false;
+    }
+    if (target != project.target) {
+        const std::string message = "the project target \"" + project.target +
+                                    "\" does not match the build target \"" +
+                                    target + "\"";
+        plan.diagnostics.add_error(pm::DiagnosticCode::TargetMismatch, "target",
+                                   message);
+        plan.error = message;
+        return false;
+    }
+    if (!is_safe_config(plan.config)) {
+        plan.diagnostics.add_error(
+            pm::DiagnosticCode::InvalidValue, "config",
+            "unsupported build config \"" + plan.config + "\"");
+        plan.error = "unsupported build config \"" + plan.config + "\"";
+        return false;
+    }
+    return true;
+}
+
+// The values shared by every compile command in one plan (or one fallback
+// retry). `project` is the effective model with catalog defaults applied.
+struct CompileContext {
+    const ToolchainPaths& paths;
+    const pm::Project& project;
+    const ProjectBuildOptions& options;
+    CompileContext(const ToolchainPaths& toolchain,
+                   const pm::Project& model,
+                   const ProjectBuildOptions& build_options)
+        : paths(toolchain), project(model), options(build_options) {}
+    std::string target;
+    bool listings = false;
+    std::vector<std::string> includes;
+    std::string root;
+};
+
+std::vector<std::string> prefix_for(
+    const CompileContext& context, bool far_calls,
+    const std::vector<std::string>& flags = {}) {
+    return compile_prefix(context.paths, context.target,
+                          context.project.optimization, context.project.defines,
+                          context.includes, far_calls, flags);
+}
+
+bool unit_is_assembly(const TargetCatalogUnit& unit) {
+    return fs::path(unit.path).extension() == ".s";
+}
+
+// A catalog source unit compiles with krc unless it is assembly that needs no
+// compiler-side flag: krc -c refuses assembly for kr32, so such a unit is
+// assembled by krld as a direct link input (the same shape a user `.s` source
+// has). Far-call assembly and assembly with compile flags still go through krc,
+// which owns --far-calls and the extra flags. Object units link as-is.
+bool catalog_unit_compiles(const TargetCatalogUnit& unit, bool far_calls) {
+    if (unit.kind == TargetCatalogUnitKind::Object) {
+        return false;
+    }
+    if (!unit_is_assembly(unit)) {
+        return true;
+    }
+    return far_calls || !unit.compile_flags.empty();
+}
+
+bool unit_far_calls(const pm::Project& project, const TargetCatalogItem& item,
+                    const TargetCatalogUnit& unit) {
+    return project.far_calls || item.far_calls || unit.far_calls;
+}
+
+// Adds one catalog item's units to `inputs` in item order, compiling the source
+// units that need krc. `object_directory` is where their objects/listings go
+// (runtime/ for runtime and library items, kernel/obj for the boot item).
+void add_catalog_item_inputs(ProjectBuildPlan& plan,
+                             const CompileContext& compile,
+                             const TargetCatalog& catalog,
+                             const TargetCatalogItem& item,
+                             const fs::path& object_directory,
+                             const std::string& stem_prefix,
+                             std::set<std::string>& used_names,
+                             std::vector<std::string>& inputs) {
+    for (const TargetCatalogUnit& unit : item.units) {
+        const std::string asset = catalog.asset_path(unit.path);
+        const bool far_calls = unit_far_calls(compile.project, item, unit);
+        if (!catalog_unit_compiles(unit, far_calls)) {
+            inputs.push_back(asset);
+            continue;
+        }
+        const std::string stem = unique_name(
+            stem_prefix + fs::path(unit.path).stem().generic_string(),
+            used_names);
+        const fs::path object = object_directory / (stem + ".kro");
+        const fs::path listing = object_directory / (stem + ".lst");
+        add_compile_command(plan,
+                            prefix_for(compile, far_calls, unit.compile_flags),
+                            fs::path(asset), object, listing, unit.path,
+                            compile.listings);
+        inputs.push_back(object.generic_string());
+    }
+}
+
+// The linker settings a catalog item contributes. Item fields win over the
+// project; a unit's non-empty entry/base is the fallback when the item leaves
+// it empty.
+struct LinkSettings {
+    std::string entry;
+    std::string base;
+};
+
+LinkSettings item_link_settings(const TargetCatalogItem& item) {
+    LinkSettings settings;
+    settings.entry = item.entry;
+    settings.base = item.base;
+    for (const TargetCatalogUnit& unit : item.units) {
+        if (settings.entry.empty() && !unit.entry.empty()) {
+            settings.entry = unit.entry;
+        }
+        if (settings.base.empty() && !unit.base.empty()) {
+            settings.base = unit.base;
+        }
+    }
+    return settings;
+}
+
+// The program link: the project's entry/base, then the selected runtime item's
+// non-empty override. The default entry is `_start`.
+LinkSettings program_link_settings(
+    const pm::Project& project,
+    const std::vector<const TargetCatalogItem*>& runtime_items) {
+    LinkSettings settings;
+    settings.entry =
+        project.entry.empty() ? std::string("_start") : project.entry;
+    settings.base = project.base;
+    for (const TargetCatalogItem* item : runtime_items) {
+        const LinkSettings override = item_link_settings(*item);
+        if (!override.entry.empty()) {
+            settings.entry = override.entry;
+        }
+        if (!override.base.empty()) {
+            settings.base = override.base;
+        }
+    }
+    return settings;
+}
+
+// A kr232 user image must be based at the start of the target's user RAM region
+// (0x08000000) for a kernel pair to be loadable. The catalog describes that
+// region; a boot-kernel project that leaves `base` empty gets the region start
+// as the program link base. An explicit project base or runtime item override
+// wins, and the kernel link never inherits it.
+std::string user_memory_base(const TargetCatalog& catalog) {
+    for (const TargetMemoryRegion& region : catalog.memory_regions) {
+        if (region.kind != TargetMemoryRegionKind::User) {
+            continue;
+        }
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "0x%08llx",
+                      static_cast<unsigned long long>(region.start));
+        return buffer;
+    }
+    return {};
+}
+
+// A kernel's entry/base come from its boot item (and its units), never from the
+// program's base: a user base would turn the kernel container into a user image.
+LinkSettings kernel_link_settings(const TargetCatalogItem& item) {
+    LinkSettings settings = item_link_settings(item);
+    if (settings.entry.empty()) {
+        settings.entry = "_start";
+    }
+    return settings;
+}
+
+void append_link_tail(std::vector<std::string>& argv,
+                      const ProjectBuildOptions& options,
+                      const std::string& target, const fs::path& image,
+                      const fs::path& map, const LinkSettings& settings,
+                      const std::string& source_root) {
+    argv.push_back("-o");
+    argv.push_back(image.generic_string());
+    argv.push_back("--entry=" + settings.entry);
+    if (!settings.base.empty()) {
+        argv.push_back("--base=" + settings.base);
+    }
+    if (options.gc_sections.value_or(target == "kr216" ||
+                                     target == "kr232")) {
+        argv.push_back("--gc-sections");
+    }
+    if (!map.empty()) {
+        argv.push_back("--map=" + map.generic_string());
+    }
+    if (!source_root.empty()) {
+        argv.push_back("--source-root=" + source_root);
+    }
 }
 
 ProjectBuildPlan plan_native(const ToolchainPaths& paths,
@@ -881,68 +1104,36 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
                              const pm::ProjectLocation& location,
                              const ProjectBuildOptions& options) {
     ProjectBuildPlan plan;
-    plan.target = options.target;
-    plan.config = build_config(options);
     plan.location = location;
+    if (!prepare_target(plan, project, options)) {
+        return plan;
+    }
+    const std::string target = plan.target;
     const std::string root = location.root;
-
-    append_diagnostics(plan.diagnostics, pm::validate_project(project, root));
-    if (plan.diagnostics.has_errors()) {
-        plan.error = "the project document is not valid";
-        return plan;
-    }
-    if (!pm::is_target_id(options.target)) {
-        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget, "targets",
-                                   "unknown target \"" + options.target + "\"");
-        plan.error = "unknown target \"" + options.target + "\"";
-        return plan;
-    }
-    if (!is_safe_config(plan.config)) {
-        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidValue, "config",
-                                   "unsupported build config \"" + plan.config +
-                                       "\"");
-        plan.error = "unsupported build config \"" + plan.config + "\"";
-        return plan;
-    }
-    const auto profile_it = project.targets.find(options.target);
-    if (profile_it == project.targets.end()) {
-        plan.diagnostics.add_error(
-            pm::DiagnosticCode::InvalidTarget, "targets." + options.target,
-            "the project does not enable target \"" + options.target +
-                "\" (enabled: " + enabled_targets_text(project) + ")");
-        plan.error = "target \"" + options.target +
-                     "\" is not enabled in the project (enabled: " +
-                     enabled_targets_text(project) + ")";
-        return plan;
-    }
     if (paths.krc.empty() || paths.krld.empty() || paths.sysroot.empty()) {
         plan.error =
             "the toolchain is not discovered (krc, krld and the sysroot are "
             "required for a native build)";
         return plan;
     }
-    const pm::TargetProfile& profile = profile_it->second;
-    const NativeSettings settings =
-        native_settings(location, options, profile);
-    if (!pm::is_optimization_level(settings.optimization)) {
-        plan.diagnostics.add_error(
-            pm::DiagnosticCode::InvalidOptimization,
-            "targets." + options.target + ".optimization",
-            "unsupported optimization \"" + settings.optimization +
-                "\"; expected -O0, -O1 or -O2");
-        plan.error = "unsupported optimization \"" + settings.optimization + "\"";
+    CatalogContext resolved = resolve_catalog(paths, project, target, root);
+    append_diagnostics(plan.diagnostics, resolved.diagnostics);
+    if (!resolved.ok) {
+        plan.error = resolved.error;
         return plan;
     }
+    const TargetCatalog& catalog = resolved.catalog;
+    const pm::Project& effective = resolved.project;
 
     plan.build_directory = fs::path(pm::resolve_relative_path(
-        root, pm::resolve_build_root(project) + "/" + options.target + "/" +
+        root, pm::resolve_build_root(effective) + "/" + target + "/" +
                   plan.config));
     const fs::path object_directory = plan.build_directory / "obj";
     const fs::path runtime_directory = plan.build_directory / "runtime";
-    const std::string output = pm::resolve_output(project, options.target, root);
+    const std::string output = pm::resolve_output(effective, root);
     if (output.empty()) {
         plan.error = "the project does not resolve an output for target \"" +
-                     options.target + "\"";
+                     target + "\"";
         return plan;
     }
     plan.image = fs::path(pm::resolve_relative_path(root, output));
@@ -951,111 +1142,75 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
     }
     plan.source_root = options.source_root.empty() ? root : options.source_root;
 
-    const auto prefix = [&](bool far_calls) {
-        return compile_prefix(paths, options.target, settings.optimization,
-                              profile.defines, settings.include_paths, far_calls);
-    };
+    CompileContext compile(paths, effective, options);
+    compile.target = target;
+    compile.listings = options.listings.value_or(effective.listings);
+    compile.root = root;
+    for (const std::string& include : effective.include_paths) {
+        compile.includes.push_back(
+            pm::resolve_relative_path(root, include));
+    }
+
+    // Resolve the selected catalog items in catalog order: runtime items first,
+    // library items in their selection order, then a boot item. The catalog and
+    // selections were validated, so every selected id resolves.
+    std::vector<const TargetCatalogItem*> runtime_items;
+    std::vector<const TargetCatalogItem*> library_items;
+    std::vector<const TargetCatalogItem*> boot_items;
+    std::string boot_group;
+    for (const TargetCatalogGroup& group : catalog.groups) {
+        const std::vector<std::string> ids =
+            effective.selections.for_group(group.id);
+        for (const std::string& id : ids) {
+            const TargetCatalogItem* item = group.find_item(id);
+            if (item == nullptr) {
+                continue;
+            }
+            if (group.id == "runtime") {
+                runtime_items.push_back(item);
+            } else if (group.section == "boot") {
+                if (!boot_items.empty()) {
+                    const std::string message =
+                        "at most one boot item can be selected; \"" + id +
+                        "\" would build a second kernel";
+                    plan.diagnostics.add_error(
+                        pm::DiagnosticCode::InvalidSelection,
+                        "selections." + group.id, message);
+                    plan.error = message;
+                    return plan;
+                }
+                boot_items.push_back(item);
+                boot_group = group.id;
+            } else {
+                library_items.push_back(item);
+            }
+        }
+    }
+    if (!runtime_items.empty()) {
+        plan.runtime_item = runtime_items.front()->id;
+    }
+    for (const TargetCatalogItem* item : library_items) {
+        plan.library_items.push_back(item->id);
+    }
 
     std::set<std::string> used_names;
 
-    // 1. Runtime and startup. Automatic mode follows the sysroot conventions the
-    // single-source chain already uses; manual mode uses the profile's objects.
-    if (profile.runtime == pm::AutoMode::Auto) {
-        if (options.target == "kr32") {
-            // kr32 assembles its runtime inside krld: the .s files are link
-            // inputs, not objects this build compiles. The shared display
-            // object and its SYS 60 trampoline are staged beside the C runtime.
-            for (const char* name : {"crt0.s", "fileio.s", "eh.s"}) {
-                plan.runtime_inputs.push_back(
-                    (paths.sysroot / "kr32" / "lib" / name).generic_string());
-            }
-            for (const char* name : {"display.kro", "display_call.s"}) {
-                const fs::path display = paths.sysroot / "kr32" / "lib" / name;
-                if (fs::exists(display)) {
-                    plan.runtime_inputs.push_back(display.generic_string());
-                }
-            }
-        } else if (options.target == "kr216") {
-            for (const char* name :
-                 {"crt0.s", "syscalls.s", "eh.s", "libc.c", "display.c"}) {
-                const fs::path source = paths.sysroot / "kr216" / "lib" / name;
-                const std::string stem = unique_name(
-                    "runtime-" + fs::path(name).stem().generic_string(),
-                    used_names);
-                const fs::path object = runtime_directory / (stem + ".kro");
-                const fs::path listing = runtime_directory / (stem + ".lst");
-                add_compile_command(plan, prefix(settings.far_calls), source,
-                                    object, listing,
-                                    "runtime/" + std::string(name),
-                                    options.listings);
-                plan.runtime_inputs.push_back(object.generic_string());
-            }
-        } else {
-            // kr232 compiles its startup and takes the installed packages.
-            const fs::path source = paths.sysroot / "kr232" / "lib" / "crt0.s";
-            const std::string stem = unique_name("runtime-crt0", used_names);
-            const fs::path object = runtime_directory / (stem + ".kro");
-            const fs::path listing = runtime_directory / (stem + ".lst");
-            add_compile_command(plan, prefix(settings.far_calls), source, object,
-                                listing, "runtime/crt0.s", options.listings);
-            plan.runtime_inputs.push_back(object.generic_string());
-        }
-    } else {
-        for (const std::string& unit : profile.runtime_units) {
-            plan.runtime_inputs.push_back(
-                resolve_path(root, unit).generic_string());
-        }
+    // 1. Runtime item units (the startup is part of the item).
+    for (const TargetCatalogItem* item : runtime_items) {
+        add_catalog_item_inputs(plan, compile, catalog, *item,
+                                runtime_directory, "runtime-", used_names,
+                                plan.runtime_inputs);
     }
 
-    // 2. Libraries in automatic mode, or the profile's explicit objects.
-    if (profile.libraries == pm::AutoMode::Auto) {
-        if (options.target == "kr32") {
-            plan.library_inputs.push_back(
-                (paths.sysroot / "kr32" / "lib" / "libkrcrt.kro")
-                    .generic_string());
-        } else if (options.target == "kr232") {
-            for (const fs::path& package : kr232_packages(paths)) {
-                plan.library_inputs.push_back(package.generic_string());
-            }
-        }
-        // kr216's libc and display are runtime sources compiled above.
-    } else {
-        for (const std::string& object : profile.library_objects) {
-            plan.library_inputs.push_back(
-                resolve_path(root, object).generic_string());
+    // 2. User sources in document order. A `.s` project source is assembled by
+    // krld as a direct link input, as it always was.
+    for (const std::string& source : effective.sources) {
+        const std::string unit = pm::normalize_relative_path(source);
+        if (!unit.empty()) {
+            plan.units.push_back(unit);
         }
     }
-
-    // 3. The user units, in document order (shared list, then target additions),
-    // minus target exclusions. An assembly unit is assembled by krld, as the
-    // single-source chain does.
-    std::vector<std::string> units;
-    const auto excluded = [&profile](const std::string& normalized) {
-        for (const std::string& entry : profile.sources.exclude) {
-            if (pm::normalize_relative_path(entry) == normalized) {
-                return true;
-            }
-        }
-        return false;
-    };
-    for (const std::string& source : project.sources) {
-        const std::string normalized = pm::normalize_relative_path(source);
-        if (!normalized.empty() && !excluded(normalized)) {
-            units.push_back(normalized);
-        }
-    }
-    for (const std::string& addition : profile.sources.add) {
-        const std::string normalized = pm::normalize_relative_path(addition);
-        if (normalized.empty()) {
-            continue;
-        }
-        if (std::find(units.begin(), units.end(), normalized) == units.end()) {
-            units.push_back(normalized);
-        }
-    }
-    plan.units = units;
-
-    for (const std::string& unit : units) {
+    for (const std::string& unit : plan.units) {
         const fs::path source = resolve_path(root, unit);
         if (source.extension() == ".s") {
             plan.unit_inputs.push_back(source.generic_string());
@@ -1064,39 +1219,74 @@ ProjectBuildPlan plan_native(const ToolchainPaths& paths,
         const std::string stem = unique_name(unit_stem(unit), used_names);
         const fs::path object = object_directory / (stem + ".kro");
         const fs::path listing = object_directory / (stem + ".lst");
-        add_compile_command(plan, prefix(settings.far_calls), source, object,
-                            listing, unit, options.listings);
+        add_compile_command(plan, prefix_for(compile, effective.far_calls),
+                            source, object, listing, unit, compile.listings);
         plan.unit_inputs.push_back(object.generic_string());
     }
 
-    // 4. The link, in the plan's order: runtime/startup, then the manifest's
-    // user units, then the libraries. Entry and base come from the profile or the
-    // target's toolchain defaults.
+    // 3. Selected library items, in selection order.
+    for (const TargetCatalogItem* item : library_items) {
+        add_catalog_item_inputs(plan, compile, catalog, *item,
+                                runtime_directory, "runtime-", used_names,
+                                plan.library_inputs);
+    }
+
+    // 4. Custom objects, linked as-is in document order.
+    for (const std::string& object : effective.custom_objects) {
+        plan.custom_object_inputs.push_back(
+            resolve_path(root, object).generic_string());
+    }
+
+    // 5. An optional boot kernel: its own units, object directory, image and map
+    // under build_directory/kernel, with its own entry/base/far-call settings.
+    const fs::path kernel_directory = plan.build_directory / "kernel";
+    if (!boot_items.empty()) {
+        const TargetCatalogItem& kernel_item = *boot_items.front();
+        plan.kernel_group = boot_group;
+        plan.kernel_item = kernel_item.id;
+        plan.kernel = kernel_directory / (kernel_item.id + "." + target);
+        if (options.map) {
+            plan.kernel_map =
+                fs::path(plan.kernel.generic_string() + ".map");
+        }
+        std::set<std::string> kernel_names;
+        add_catalog_item_inputs(plan, compile, catalog, kernel_item,
+                                kernel_directory / "obj", "kernel-",
+                                kernel_names, plan.kernel_inputs);
+        std::vector<std::string> kernel_link;
+        kernel_link.push_back(paths.krld.generic_string());
+        kernel_link.push_back("--target=" + target);
+        kernel_link.insert(kernel_link.end(), plan.kernel_inputs.begin(),
+                           plan.kernel_inputs.end());
+        append_link_tail(kernel_link, options, target, plan.kernel,
+                         plan.kernel_map, kernel_link_settings(kernel_item),
+                         plan.source_root);
+        plan.commands.push_back(
+            ProjectCommand{"kernel-link", "", std::move(kernel_link)});
+        add_artifact(plan.artifacts, "kernel", plan.kernel, "");
+        if (options.map) {
+            add_artifact(plan.artifacts, "kernel-map", plan.kernel_map, "");
+        }
+    }
+
+    // 6. The program link: runtime units, user units, library units, custom
+    // objects.
+    LinkSettings settings = program_link_settings(effective, runtime_items);
+    if (!boot_items.empty() && settings.base.empty()) {
+        settings.base = user_memory_base(catalog);
+    }
     std::vector<std::string> link;
     link.push_back(paths.krld.generic_string());
-    link.push_back("--target=" + options.target);
+    link.push_back("--target=" + target);
     link.insert(link.end(), plan.runtime_inputs.begin(),
                 plan.runtime_inputs.end());
     link.insert(link.end(), plan.unit_inputs.begin(), plan.unit_inputs.end());
     link.insert(link.end(), plan.library_inputs.begin(),
                 plan.library_inputs.end());
-    link.push_back("-o");
-    link.push_back(plan.image.generic_string());
-    link.push_back("--entry=" + (profile.entry.empty() ? std::string("_start")
-                                                       : profile.entry));
-    if (!profile.base.empty()) {
-        link.push_back("--base=" + profile.base);
-    }
-    if (options.gc_sections.value_or(options.target == "kr216" ||
-                                     options.target == "kr232")) {
-        link.push_back("--gc-sections");
-    }
-    if (options.map) {
-        link.push_back("--map=" + plan.map.generic_string());
-    }
-    if (!plan.source_root.empty()) {
-        link.push_back("--source-root=" + plan.source_root);
-    }
+    link.insert(link.end(), plan.custom_object_inputs.begin(),
+                plan.custom_object_inputs.end());
+    append_link_tail(link, options, target, plan.image, plan.map, settings,
+                     plan.source_root);
     plan.commands.push_back(ProjectCommand{"link", "", std::move(link)});
     add_artifact(plan.artifacts, "image", plan.image, "");
     if (options.map) {
@@ -1113,57 +1303,37 @@ ProjectBuildPlan plan_external(const ToolchainPaths& paths,
                                const pm::ProjectLocation& location,
                                const ProjectBuildOptions& options) {
     ProjectBuildPlan plan;
-    plan.target = options.target;
-    plan.config = build_config(options);
     plan.location = location;
-    const std::string root = location.root;
-
-    append_diagnostics(plan.diagnostics, pm::validate_project(project, root));
-    if (plan.diagnostics.has_errors()) {
-        plan.error = "the project document is not valid";
+    if (!prepare_target(plan, project, options)) {
         return plan;
     }
+    const std::string target = plan.target;
+    const std::string root = location.root;
     if (!project.build.has_value()) {
         plan.error = "the project has no external build section";
         return plan;
     }
-    if (!pm::is_target_id(options.target)) {
-        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidTarget, "targets",
-                                   "unknown target \"" + options.target + "\"");
-        plan.error = "unknown target \"" + options.target + "\"";
+    CatalogContext resolved = resolve_catalog(paths, project, target, root);
+    append_diagnostics(plan.diagnostics, resolved.diagnostics);
+    if (!resolved.ok) {
+        plan.error = resolved.error;
         return plan;
     }
-    if (!is_safe_config(plan.config)) {
-        plan.diagnostics.add_error(pm::DiagnosticCode::InvalidValue, "config",
-                                   "unsupported build config \"" + plan.config +
-                                       "\"");
-        plan.error = "unsupported build config \"" + plan.config + "\"";
-        return plan;
-    }
-    if (project.targets.find(options.target) == project.targets.end()) {
-        plan.diagnostics.add_error(
-            pm::DiagnosticCode::InvalidTarget, "targets." + options.target,
-            "the project does not enable target \"" + options.target +
-                "\" (enabled: " + enabled_targets_text(project) + ")");
-        plan.error = "target \"" + options.target +
-                     "\" is not enabled in the project (enabled: " +
-                     enabled_targets_text(project) + ")";
-        return plan;
-    }
+    const pm::Project& effective = resolved.project;
     const pm::BuildToolchain toolchain{paths.krc.generic_string(),
                                        paths.krld.generic_string(),
                                        paths.sysroot.generic_string()};
     const pm::CommandResult expanded =
-        pm::expand_build_command(project.build->command, toolchain);
+        pm::expand_build_command(effective.build->command, toolchain);
     append_diagnostics(plan.diagnostics, expanded.diagnostics);
     if (!expanded.ok || expanded.argv.empty()) {
         plan.error = "the external build command is not valid";
         return plan;
     }
     plan.build_directory = fs::path(pm::resolve_relative_path(
-        root, pm::resolve_build_root(project) + "/" + options.target + "/" +
+        root, pm::resolve_build_root(effective) + "/" + target + "/" +
                   plan.config));
-    plan.image = resolve_path(root, project.build->image);
+    plan.image = resolve_path(root, effective.build->image);
     plan.external = true;
     plan.requires_confirmation = !options.external_command_confirmed;
     plan.commands.push_back(ProjectCommand{"external", "", expanded.argv});
@@ -1207,6 +1377,18 @@ bool check_link_inputs(const ProjectBuildPlan& plan, std::string& error) {
     for (const std::string& input : plan.library_inputs) {
         if (!fs::exists(fs::path(input), code) || code) {
             error = "a library object is not installed at " + input;
+            return false;
+        }
+    }
+    for (const std::string& input : plan.custom_object_inputs) {
+        if (!fs::exists(fs::path(input), code) || code) {
+            error = "a custom object does not exist at " + input;
+            return false;
+        }
+    }
+    for (const std::string& input : plan.kernel_inputs) {
+        if (!fs::exists(fs::path(input), code) || code) {
+            error = "a kernel input is not installed at " + input;
             return false;
         }
     }
@@ -1255,10 +1437,11 @@ bool execute_link(const ProjectBuildPlan& plan,
         if (command.kind != "link") {
             continue;
         }
-        // The package-runtime link is a probe: if it fails, the builder retries
-        // with the full runtime. Show the command live, but hold its output until
-        // it succeeds, so a transient undefined-symbol probe does not flash a
-        // failure in the BUILD LOG before the successful retry replaces it.
+        // The runtime link is a probe when the selected item declares a
+        // fallback: if it fails, the builder retries with the fallback item.
+        // Show the command live, but hold its output until it succeeds, so a
+        // transient undefined-symbol probe does not flash a failure in the
+        // BUILD LOG before the successful retry replaces it.
         if (progress) {
             progress("linking " + plan.image.filename().generic_string() + "\n");
             progress("> " + display_command(command.argv) + "\n");
@@ -1277,37 +1460,74 @@ bool execute_link(const ProjectBuildPlan& plan,
     return false;
 }
 
-// The kr232 sysroot stages its long runtime beside the packages. A program that
-// uses malloc, printf or stdio leaves symbols unresolved against the package-only
-// link; retry with the staged full runtime and wide calls, exactly as the
-// single-source chain does. Returns true only when the retry writes the image.
-bool retry_kr232_full_runtime(const ToolchainPaths& paths,
-                              const pm::Project& project,
-                              const pm::ProjectLocation& location,
-                              const ProjectBuildOptions& options,
-                              const ProjectBuildPlan& plan,
-                              std::vector<std::vector<std::string>>& executed,
-                              std::vector<ProjectArtifact>& artifacts,
-                              std::string& log, std::string& retry_error) {
+// Runs the boot kernel link when the plan selected a boot item. Its failure is
+// not retried: the program runtime fallback applies to the program link only.
+bool execute_kernel_link(const ProjectBuildPlan& plan,
+                         std::vector<std::vector<std::string>>& executed,
+                         std::string& log, std::string& error,
+                         const std::function<void(std::string_view)>& progress) {
+    for (const ProjectCommand& command : plan.commands) {
+        if (command.kind != "kernel-link") {
+            continue;
+        }
+        if (progress) {
+            progress("linking kernel " +
+                     plan.kernel.filename().generic_string() + "\n");
+            progress("> " + display_command(command.argv) + "\n");
+        }
+        const std::size_t log_start = log.size();
+        std::string failure;
+        if (!run_command(command.argv, fs::path(plan.location.root), executed,
+                         log, failure)) {
+            error = "the kernel link failed";
+            if (!failure.empty()) {
+                error += " (" + failure + ")";
+            }
+            return false;
+        }
+        if (progress && log.size() > log_start) {
+            progress(std::string_view(log).substr(log_start));
+        }
+        return true;
+    }
+    error = "the plan has no kernel link command";
+    return false;
+}
+
+// Retries the program link with the runtime item's catalog `fallback` item
+// (kr232 standard -> full). The fallback item's units are compiled with its
+// far-call settings, every selected library source unit and the program units
+// are recompiled with the same wide-call setting, and the link is composed in
+// the plan's order. Returns true only when the retry writes the program image.
+bool retry_with_fallback(const ToolchainPaths& paths,
+                         const TargetCatalog& catalog,
+                         const pm::Project& project,
+                         const pm::ProjectLocation& location,
+                         const ProjectBuildOptions& options,
+                         const ProjectBuildPlan& plan,
+                         const TargetCatalogItem& fallback_item,
+                         std::vector<std::vector<std::string>>& executed,
+                         std::vector<ProjectArtifact>& artifacts,
+                         std::string& log, std::string& retry_error) {
     retry_error.clear();
-    if (plan.target != "kr232") {
-        return false;
+    const std::string target = plan.target;
+    const std::string root = location.root;
+    const bool listings = options.listings.value_or(project.listings);
+    // A far-call fallback item makes the whole retry image wide: its own units
+    // (through unit_far_calls), the selected library source units, and the
+    // program units.
+    const bool wide = project.far_calls || fallback_item.far_calls;
+
+    CompileContext compile(paths, project, options);
+    compile.target = target;
+    compile.listings = listings;
+    compile.root = root;
+    for (const std::string& include : project.include_paths) {
+        compile.includes.push_back(pm::resolve_relative_path(root, include));
     }
-    const auto profile_it = project.targets.find(plan.target);
-    if (profile_it == project.targets.end() ||
-        profile_it->second.runtime != pm::AutoMode::Auto) {
-        return false;
-    }
-    const NativeSettings settings =
-        native_settings(location, options, profile_it->second);
+
     const fs::path runtime_directory = plan.build_directory / "runtime";
-    const fs::path full_runtime = paths.sysroot / "kr232" / "lib" / "debug-runtime";
-    if (!fs::exists(full_runtime)) {
-        retry_error = "the toolchain prefix is missing the staged full runtime at " +
-                      full_runtime.generic_string() +
-                      "; refresh the toolchain prefix for the full-runtime fallback";
-        return false;
-    }
+    const fs::path object_directory = plan.build_directory / "obj";
     std::error_code code;
     fs::create_directories(runtime_directory, code);
     if (code) {
@@ -1315,189 +1535,205 @@ bool retry_kr232_full_runtime(const ToolchainPaths& paths,
         return false;
     }
 
-    const auto compile = [&](const fs::path& source, bool far_calls,
-                             const std::string& unit) {
-        const fs::path object = runtime_directory / ("debug-" + unit + ".kro");
-        std::vector<std::string> argv =
-            compile_prefix(paths, plan.target, settings.optimization,
-                           profile_it->second.defines, settings.include_paths,
-                           far_calls);
+    // The planned object for a unit path inside one directory, so a fallback
+    // recompile overwrites the object the plan already named (crt0.s) rather
+    // than linking a second copy; fallback-only units get new names.
+    const auto planned_object = [&](const fs::path& directory,
+                                    const std::string& unit) -> fs::path {
+        for (const ProjectArtifact& artifact : plan.artifacts) {
+            if (artifact.kind != "object" || artifact.unit != unit) {
+                continue;
+            }
+            const fs::path path(artifact.path);
+            if (path.parent_path().lexically_normal() ==
+                directory.lexically_normal()) {
+                return path;
+            }
+        }
+        return {};
+    };
+    const auto has_artifact = [&](const std::string& path) {
+        for (const ProjectArtifact& artifact : artifacts) {
+            if (artifact.path == path) {
+                return true;
+            }
+        }
+        return false;
+    };
+    std::set<std::string> used_names;
+    for (const ProjectArtifact& artifact : plan.artifacts) {
+        if (artifact.kind != "object") {
+            continue;
+        }
+        const fs::path path(artifact.path);
+        if (path.parent_path().lexically_normal() ==
+            runtime_directory.lexically_normal()) {
+            used_names.insert(path.stem().generic_string());
+        }
+    }
+
+    const auto compile_unit = [&](const fs::path& source, const fs::path& object,
+                                  bool far_calls,
+                                  const std::vector<std::string>& flags,
+                                  const std::string& unit) -> bool {
+        std::vector<std::string> argv = prefix_for(compile, far_calls, flags);
         append_compile_arguments(argv, source, object);
+        const bool assembly = source.extension() == ".s";
+        fs::path listing = object;
+        listing.replace_extension(".lst");
+        if (listings && !assembly) {
+            argv.push_back("--listing=" + listing.generic_string());
+        }
         if (options.progress) {
             options.progress("compiling " + unit + "\n");
         }
         std::string failure;
-        if (!run_command(argv, fs::path(location.root), executed, log,
-                         failure, options.progress)) {
-            retry_error = "runtime compile " + source.generic_string() + ": " +
+        if (!run_command(argv, fs::path(root), executed, log, failure,
+                         options.progress)) {
+            retry_error = "fallback compile " + source.generic_string() + ": " +
                           failure;
-            return fs::path{};
+            return false;
         }
-        add_artifact(artifacts, "object", object, "runtime/" + unit);
-        return object;
-    };
-    const pm::TargetProfile& profile = profile_it->second;
-    // Append the link tail shared by the fileio-only retry and the full-runtime
-    // retry. The initial plan's image, entry, base, GC choice, map and
-    // source-root are the same; only the objects before them change.
-    const auto append_link_tail = [&](std::vector<std::string>& argv) {
-        argv.push_back("-o");
-        argv.push_back(plan.image.generic_string());
-        argv.push_back("--entry=" + (profile.entry.empty() ? std::string("_start")
-                                                           : profile.entry));
-        if (!profile.base.empty()) {
-            argv.push_back("--base=" + profile.base);
+        if (!has_artifact(object.generic_string())) {
+            add_artifact(artifacts, "object", object, unit);
         }
-        if (options.gc_sections.value_or(options.target == "kr216" ||
-                                         options.target == "kr232")) {
-            argv.push_back("--gc-sections");
+        if (listings && !assembly && !has_artifact(listing.generic_string())) {
+            add_artifact(artifacts, "listing", listing, unit);
         }
-        if (!plan.map.empty()) {
-            argv.push_back("--map=" + plan.map.generic_string());
-        }
-        if (!plan.source_root.empty()) {
-            argv.push_back("--source-root=" + plan.source_root);
-        }
+        return true;
     };
 
-    // `putchar` and `exit` live in fileio_full.s, not libc_full.c. Try a
-    // fileio-only link with the already-compiled narrow objects first: a
-    // putchar-only program then loads ~238 B (with GC) instead of ~60 KB. The
-    // failed attempt is an internal probe, so its log is kept out of the build
-    // log; the full fallback below still owns the visible retry log.
-    const fs::path fileio_source = full_runtime / "fileio_full.s";
-    if (!fs::exists(fileio_source)) {
-        retry_error = "the staged full runtime is missing " +
-                      fileio_source.generic_string();
-        return false;
-    }
-    const fs::path fileio_object = compile(fileio_source, true, "fileio_full");
-    if (fileio_object.empty()) {
-        return false;
-    }
-    {
-        std::vector<std::string> fileio_link;
-        fileio_link.push_back(paths.krld.generic_string());
-        fileio_link.push_back("--target=" + plan.target);
-        fileio_link.insert(fileio_link.end(), plan.runtime_inputs.begin(),
-                           plan.runtime_inputs.end());
-        fileio_link.push_back(fileio_object.generic_string());
-        fileio_link.insert(fileio_link.end(), plan.unit_inputs.begin(),
-                           plan.unit_inputs.end());
-        fileio_link.insert(fileio_link.end(), plan.library_inputs.begin(),
-                           plan.library_inputs.end());
-        append_link_tail(fileio_link);
-        std::string fileio_log;
-        std::string fileio_failure;
-        if (run_command(fileio_link, fs::path(location.root), executed,
-                        fileio_log, fileio_failure, options.progress)) {
-            log += fileio_log;
-            std::error_code fileio_code;
-            return fs::exists(plan.image, fileio_code) && !fileio_code;
-        }
-    }
-
-    // The sysroot's packages are narrow objects. A full far-call image can put
-    // package-internal calls (cons_putc -> __kr232_syscall6) out of rel16 range,
-    // so the full fallback requires the far-call package copies staged beside
-    // the runtime sources. The fileio-only probe above keeps the narrow packages
-    // and succeeds without them; manual library_inputs are the caller's own
-    // objects and stay untouched.
-    std::vector<std::string> fallback_libraries = plan.library_inputs;
-    if (profile.libraries == pm::AutoMode::Auto) {
-        const auto far_packages = kr232_far_packages(paths);
-        if (far_packages.empty()) {
-            retry_error = "the toolchain prefix is missing the staged KR232 far-call packages at " +
-                          (full_runtime / "far").generic_string() +
-                          "; refresh the toolchain prefix for the full-runtime fallback";
-            return false;
-        }
-        fallback_libraries.clear();
-        for (const fs::path& package : far_packages) {
-            fallback_libraries.push_back(package.generic_string());
-        }
-    }
-
-    std::vector<std::string> full_objects;
-    for (const auto& [name, far_calls] : std::vector<std::pair<const char*, bool>>{
-             {"libc_full.c", true}, {"eh.s", false}}) {
-        const fs::path source = full_runtime / name;
-        if (!fs::exists(source)) {
-            retry_error = "the staged full runtime is missing " +
-                          source.generic_string();
-            return false;
-        }
-        const std::string unit = fs::path(name).stem().generic_string();
-        const fs::path object = compile(source, far_calls, unit);
-        if (object.empty()) {
-            return false;
-        }
-        full_objects.push_back(object.generic_string());
-    }
-    full_objects.insert(full_objects.begin() + 1, fileio_object.generic_string());
-    // The initial plan compiled crt0 with the profile's far-calls setting. The
-    // full-runtime image is larger, so recompile crt0 wide as well instead of
-    // reusing the narrow startup object.
-    std::vector<std::string> retry_runtime = plan.runtime_inputs;
-    const fs::path crt0_source = full_runtime.parent_path() / "crt0.s";
-    if (fs::exists(crt0_source)) {
-        const fs::path crt0_object = compile(crt0_source, true, "crt0");
-        if (crt0_object.empty()) {
-            return false;
-        }
-        for (std::string& input : retry_runtime) {
-            if (fs::path(input).filename() == "runtime-crt0.kro") {
-                input = crt0_object.generic_string();
+    // Adds one item's units to `inputs`; `planned_directory` is the directory
+    // whose planned objects may be overwritten in place. A wide fallback forces
+    // every source unit (assembly included, as the old far-call package copies
+    // did) through krc with --far-calls.
+    const auto add_item = [&](const TargetCatalogItem& item,
+                              const std::string& stem_prefix,
+                              const fs::path& planned_directory,
+                              bool force_far_calls,
+                              std::vector<std::string>& inputs) -> bool {
+        for (const TargetCatalogUnit& unit : item.units) {
+            const std::string asset = catalog.asset_path(unit.path);
+            const bool far_calls =
+                force_far_calls || unit_far_calls(project, item, unit);
+            if (!catalog_unit_compiles(unit, far_calls)) {
+                inputs.push_back(asset);
+                continue;
             }
+            fs::path object = planned_object(planned_directory, unit.path);
+            if (object.empty()) {
+                const std::string stem = unique_name(
+                    stem_prefix +
+                        fs::path(unit.path).stem().generic_string(),
+                    used_names);
+                object = runtime_directory / (stem + ".kro");
+            }
+            if (!compile_unit(fs::path(asset), object, far_calls,
+                              unit.compile_flags, unit.path)) {
+                return false;
+            }
+            inputs.push_back(object.generic_string());
         }
+        return true;
+    };
+
+    // 1. The fallback runtime item replaces the selected runtime item's units.
+    std::vector<std::string> runtime_retry;
+    if (!add_item(fallback_item, "runtime-", runtime_directory, wide,
+                  runtime_retry)) {
+        return false;
     }
-    // Recompile the program units with wide calls: the full runtime makes the
-    // image exceed a short call range, as the single-source chain found.
+
+    // 2. Recompile the program units wide when the fallback item is wide.
     std::vector<std::string> wide_units;
     for (const std::string& unit : plan.units) {
-        const fs::path source = resolve_path(location.root, unit);
+        const fs::path source = resolve_path(root, unit);
         if (source.extension() == ".s") {
             wide_units.push_back(source.generic_string());
             continue;
         }
-        const fs::path object = [&]() {
-            for (const ProjectArtifact& artifact : plan.artifacts) {
-                if (artifact.kind == "object" && artifact.unit == unit) {
-                    return fs::path(artifact.path);
-                }
-            }
-            return fs::path{};
-        }();
+        const fs::path object = planned_object(object_directory, unit);
         if (object.empty()) {
-            continue;
+            retry_error =
+                "the fallback retry could not find the planned object for \"" +
+                unit + "\"";
+            return false;
         }
-        std::vector<std::string> argv =
-            compile_prefix(paths, plan.target, settings.optimization,
-                           profile_it->second.defines, settings.include_paths,
-                           true);
-        append_compile_arguments(argv, source, object);
-        if (options.progress) {
-            options.progress("compiling " + unit + "\n");
-        }
-        std::string failure;
-        if (!run_command(argv, fs::path(location.root), executed, log,
-                         failure, options.progress)) {
-            retry_error = "wide compile " + source.generic_string() + ": " +
-                          failure;
+        if (!compile_unit(source, object, wide, {}, unit)) {
             return false;
         }
         wide_units.push_back(object.generic_string());
     }
 
+    // 3. Recompile the selected library items' compiled units wide as well, in
+    // selection order. Object units and directly assembled `.s` units stay as
+    // they are; custom objects are never touched.
+    std::vector<std::string> library_retry;
+    for (const TargetCatalogGroup& group : catalog.groups) {
+        if (group.id == "runtime" || group.section != "libraries") {
+            continue;
+        }
+        for (const std::string& id :
+             project.selections.for_group(group.id)) {
+            const TargetCatalogItem* item = group.find_item(id);
+            if (item == nullptr) {
+                continue;
+            }
+            if (!add_item(*item, "runtime-", runtime_directory, wide,
+                          library_retry)) {
+                return false;
+            }
+        }
+    }
+
+    std::vector<std::string> custom_inputs;
+    for (const std::string& object : project.custom_objects) {
+        custom_inputs.push_back(resolve_path(root, object).generic_string());
+    }
+
+    // 4. Relink the program with the plan's flags and the fallback item's
+    // entry/base override when it has one.
+    LinkSettings settings;
+    settings.entry =
+        project.entry.empty() ? std::string("_start") : project.entry;
+    settings.base = project.base;
+    // Keep the selected runtime item's entry/base override when the fallback
+    // item leaves the field empty; the fallback item's own non-empty value wins.
+    if (const TargetCatalogGroup* runtime_group =
+            catalog.find_group("runtime")) {
+        for (const std::string& id :
+             project.selections.for_group("runtime")) {
+            const TargetCatalogItem* runtime_item =
+                runtime_group->find_item(id);
+            if (runtime_item == nullptr) {
+                continue;
+            }
+            const LinkSettings selected =
+                item_link_settings(*runtime_item);
+            if (!selected.entry.empty()) {
+                settings.entry = selected.entry;
+            }
+            if (!selected.base.empty()) {
+                settings.base = selected.base;
+            }
+        }
+    }
+    const LinkSettings override = item_link_settings(fallback_item);
+    if (!override.entry.empty()) {
+        settings.entry = override.entry;
+    }
+    if (!override.base.empty()) {
+        settings.base = override.base;
+    }
     std::vector<std::string> link;
     link.push_back(paths.krld.generic_string());
-    link.push_back("--target=" + plan.target);
-    link.insert(link.end(), retry_runtime.begin(), retry_runtime.end());
-    link.insert(link.end(), full_objects.begin(), full_objects.end());
+    link.push_back("--target=" + target);
+    link.insert(link.end(), runtime_retry.begin(), runtime_retry.end());
     link.insert(link.end(), wide_units.begin(), wide_units.end());
-    link.insert(link.end(), fallback_libraries.begin(),
-                fallback_libraries.end());
-    append_link_tail(link);
+    link.insert(link.end(), library_retry.begin(), library_retry.end());
+    link.insert(link.end(), custom_inputs.begin(), custom_inputs.end());
+    append_link_tail(link, options, target, plan.image, plan.map, settings,
+                     plan.source_root);
     if (options.progress) {
         options.progress("linking " + plan.image.filename().generic_string() +
                          "\n");
@@ -1529,9 +1765,11 @@ std::string project_object_cache_key(const ProjectObjectCacheKey& key) {
     return hash.hex();
 }
 
-ProjectLoad load_project(std::string_view root_or_file,
-                         const std::filesystem::path& working_directory) {
-    ProjectLoad result;
+namespace {
+
+std::string resolve_request(std::string_view root_or_file,
+                            const std::filesystem::path& working_directory,
+                            pm::Diagnostics& diagnostics) {
     std::string request(root_or_file);
     if (request.empty()) {
         std::error_code code;
@@ -1539,23 +1777,103 @@ ProjectLoad load_project(std::string_view root_or_file,
                                        ? fs::current_path(code)
                                        : working_directory;
         if (code) {
-            result.diagnostics.add_error(
-                pm::DiagnosticCode::RootNotFound, "",
-                "cannot resolve the working directory");
-            return result;
+            diagnostics.add_error(pm::DiagnosticCode::RootNotFound, "",
+                                  "cannot resolve the working directory");
+            return {};
         }
         request = directory.generic_string();
     }
-    pm::LoadResult loaded = pm::load_project(request);
+    return request;
+}
+
+void copy_load_result(ProjectLoad& result, pm::LoadResult& loaded) {
     result.ok = loaded.ok;
+    result.legacy = loaded.legacy;
     result.location = std::move(loaded.location);
     result.project = std::move(loaded.project);
+    result.legacy_project = std::move(loaded.legacy_project);
     result.diagnostics = std::move(loaded.diagnostics);
+}
+
+} // namespace
+
+ProjectLoad load_project(std::string_view root_or_file,
+                         const std::filesystem::path& working_directory) {
+    ProjectLoad result;
+    const std::string request =
+        resolve_request(root_or_file, working_directory, result.diagnostics);
+    if (request.empty()) {
+        return result;
+    }
+    pm::LoadResult loaded = pm::load_project(request);
+    copy_load_result(result, loaded);
+    return result;
+}
+
+ProjectLoad load_project(std::string_view root_or_file,
+                         const TargetCatalog& catalog,
+                         const std::filesystem::path& working_directory) {
+    ProjectLoad result;
+    const std::string request =
+        resolve_request(root_or_file, working_directory, result.diagnostics);
+    if (request.empty()) {
+        return result;
+    }
+    pm::LoadResult loaded = pm::load_project(request, &catalog);
+    copy_load_result(result, loaded);
     return result;
 }
 
 ProjectBuilder::ProjectBuilder(ToolchainPaths paths)
     : paths_(absolute_toolchain(std::move(paths))) {}
+
+ProjectLoad ProjectBuilder::load_project(
+    std::string_view root_or_file,
+    const std::filesystem::path& working_directory) const {
+    ProjectLoad result;
+    const std::string request =
+        resolve_request(root_or_file, working_directory, result.diagnostics);
+    if (request.empty()) {
+        return result;
+    }
+    // Parse structurally first: a v1 document is returned read-only and has no
+    // target catalog yet; a v2 document names the catalog to resolve.
+    pm::LoadResult loaded = pm::load_project(request);
+    if (!loaded.ok || loaded.legacy) {
+        copy_load_result(result, loaded);
+        return result;
+    }
+    const std::string catalog_path = target_catalog_path_from_sysroot(
+        paths_.sysroot.generic_string(), loaded.project.target);
+    TargetCatalogLoadResult catalog = load_target_catalog(catalog_path);
+    if (!catalog.ok) {
+        std::string detail;
+        for (const TargetCatalogDiagnostic& diagnostic :
+             catalog.diagnostics.items) {
+            if (diagnostic.severity == TargetCatalogSeverity::Error) {
+                detail = format_catalog_diagnostic(
+                    diagnostic,
+                    catalog.file.empty() ? catalog_path : catalog.file);
+                break;
+            }
+        }
+        std::string message = "the target catalog for \"" +
+                              loaded.project.target +
+                              "\" is not installed at " + catalog_path +
+                              "; new v2 projects for this target are unavailable";
+        if (!detail.empty()) {
+            message += " (" + detail + ")";
+        }
+        result.location = std::move(loaded.location);
+        result.diagnostics = std::move(loaded.diagnostics);
+        result.diagnostics.add_error(pm::DiagnosticCode::UnreadableFile,
+                                     "catalog", message);
+        return result;
+    }
+    pm::LoadResult validated = pm::load_project(request, &catalog.catalog);
+    copy_load_result(result, validated);
+    return result;
+}
 
 ProjectBuildPlan ProjectBuilder::plan(const pm::Project& project,
                                       const pm::ProjectLocation& location,
@@ -1573,7 +1891,10 @@ ProjectBuildPlan ProjectBuilder::plan(const pm::Project& project,
 ProjectBuildPlan ProjectBuilder::plan(
     std::string_view root_or_file, const ProjectBuildOptions& options,
     ProjectBuildMode mode, const std::filesystem::path& working_directory) const {
-    const ProjectLoad loaded = load_project(root_or_file, working_directory);
+    // Structural load only: the plan resolves the target catalog itself and
+    // reports a missing/invalid catalog in its own diagnostics.
+    const ProjectLoad loaded =
+        krdbg::host::load_project(root_or_file, working_directory);
     if (!loaded.ok) {
         ProjectBuildPlan plan;
         plan.target = options.target;
@@ -1595,6 +1916,9 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
     ProjectBuildResult result;
     result.plan = plan(project, location, options, mode);
     result.image = result.plan.image;
+    result.map = result.plan.map;
+    result.kernel = result.plan.kernel;
+    result.kernel_map = result.plan.kernel_map;
     result.artifacts = result.plan.artifacts;
     if (!result.plan.ok) {
         result.error = result.plan.error;
@@ -1647,6 +1971,17 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
                            .generic_string();
         return result;
     }
+    if (result.plan.has_kernel()) {
+        code.clear();
+        fs::create_directories(result.plan.build_directory / "kernel" / "obj",
+                               code);
+        if (code) {
+            result.error = "cannot create the build directory " +
+                           (result.plan.build_directory / "kernel" / "obj")
+                               .generic_string();
+            return result;
+        }
+    }
 
     // The conservative object cache: plan every compile's decision before running
     // any, then run only the misses.
@@ -1670,17 +2005,37 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
     if (!check_link_inputs(result.plan, result.error)) {
         return result;
     }
+    // A selected boot item links its own kernel image (and map) before the
+    // program. Its failure is not retried.
+    if (result.plan.has_kernel()) {
+        if (!execute_kernel_link(result.plan, result.commands, result.log,
+                                 result.error, options.progress)) {
+            return result;
+        }
+        code.clear();
+        if (!fs::exists(result.plan.kernel, code) || code) {
+            result.error = "the kernel link did not write " +
+                           result.plan.kernel.generic_string();
+            return result;
+        }
+        if (!result.plan.kernel_map.empty() &&
+            (!fs::exists(result.plan.kernel_map, code) || code)) {
+            result.error = "the kernel link did not write the map " +
+                           result.plan.kernel_map.generic_string();
+            return result;
+        }
+    }
+    code.clear();
     const std::size_t link_log_start = result.log.size();
     if (!execute_link(result.plan, result.commands, result.log, result.error,
                       options.progress)) {
         const std::string original_error = result.error;
-        // The minimal kr232 package runtime may lack a libc symbol the program
-        // needs (strcpy is the common case). The full-runtime retry below is an
-        // internal fallback; its successful link is the build's result, so do
-        // not leave the failed probe in the user-visible BUILD log.
+        // The selected runtime item may lack a libc symbol the program needs; its
+        // catalog `fallback` item is the internal retry. The failed probe is not
+        // part of the user-visible BUILD log when the retry succeeds.
         const std::size_t failed_probe_log_end = result.log.size();
         result.artifacts = result.plan.artifacts;
-        // The kr232 retry recompiles the planned units with wide calls, so the
+        // The fallback retry recompiles the planned units with wide calls, so the
         // objects no longer match a manifest's narrow-call keys. Discard it before
         // any overwrite can happen.
         drop_object_cache_manifest(result.plan.build_directory);
@@ -1688,18 +2043,44 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
         result.cache.manifest_valid = false;
         result.cache.manifest_discarded = true;
         std::string retry_error;
-        if (!retry_kr232_full_runtime(paths_, project, location, options,
-                                      result.plan, result.commands,
-                                      result.artifacts, result.log,
-                                      retry_error)) {
+        const CatalogContext retry_context =
+            resolve_catalog(paths_, project, result.plan.target, location.root);
+        const TargetCatalogItem* fallback_item = nullptr;
+        const TargetCatalogGroup* runtime_group =
+            retry_context.ok ? retry_context.catalog.find_group("runtime")
+                             : nullptr;
+        if (runtime_group != nullptr &&
+            !result.plan.runtime_item.empty()) {
+            const TargetCatalogItem* runtime_item =
+                runtime_group->find_item(result.plan.runtime_item);
+            if (runtime_item != nullptr && !runtime_item->fallback.empty()) {
+                fallback_item =
+                    runtime_group->find_item(runtime_item->fallback);
+            }
+        }
+        bool retried = false;
+        if (!retry_context.ok) {
+            retry_error =
+                "cannot resolve the target catalog for the runtime fallback: " +
+                retry_context.error;
+        } else if (fallback_item == nullptr) {
+            retry_error = "the selected runtime item has no catalog fallback";
+        } else {
+            retried = retry_with_fallback(
+                paths_, retry_context.catalog, retry_context.project, location,
+                options, result.plan, *fallback_item, result.commands,
+                result.artifacts, result.log, retry_error);
+        }
+        if (!retried) {
             result.error = original_error;
             if (!retry_error.empty()) {
-                result.error += "\nfull-runtime retry failed: " + retry_error;
+                result.error += "\nruntime fallback failed: " + retry_error;
             }
             return result;
         }
         if (failed_probe_log_end >= link_log_start) {
-            result.log.erase(link_log_start, failed_probe_log_end - link_log_start);
+            result.log.erase(link_log_start,
+                             failed_probe_log_end - link_log_start);
         }
         // The retry wrote the image; the first link's failure is history.
         result.error.clear();
@@ -1710,7 +2091,7 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
                        result.plan.image.generic_string();
         return result;
     }
-    if (options.map && !result.plan.map.empty() &&
+    if (!result.plan.map.empty() &&
         (!fs::exists(result.plan.map, code) || code)) {
         result.error =
             "the link did not write the map " + result.plan.map.generic_string();
@@ -1723,7 +2104,8 @@ ProjectBuildResult ProjectBuilder::build(const pm::Project& project,
 ProjectBuildResult ProjectBuilder::build(
     std::string_view root_or_file, const ProjectBuildOptions& options,
     ProjectBuildMode mode, const std::filesystem::path& working_directory) const {
-    const ProjectLoad loaded = load_project(root_or_file, working_directory);
+    const ProjectLoad loaded =
+        krdbg::host::load_project(root_or_file, working_directory);
     if (!loaded.ok) {
         ProjectBuildResult result;
         result.plan.target = options.target;
@@ -1742,22 +2124,37 @@ ProjectCleanResult ProjectBuilder::clean(
     const pm::Project& project, const pm::ProjectLocation& location,
     const ProjectBuildOptions& options) const {
     ProjectCleanResult result;
-    result.target = options.target;
+    result.target =
+        options.target.empty() ? project.target : options.target;
     result.config = build_config(options);
     if (location.root.empty()) {
         result.error = "the project root is empty";
         return result;
     }
-    if (!pm::is_target_id(options.target)) {
-        result.error = "unknown target \"" + options.target + "\"";
+    if (project.target.empty()) {
+        result.error = "the project has no target";
+        return result;
+    }
+    if (!pm::is_target_id(project.target)) {
+        result.error = "unknown target \"" + project.target + "\"";
+        return result;
+    }
+    if (!pm::is_target_id(result.target)) {
+        result.error = "unknown target \"" + result.target + "\"";
+        return result;
+    }
+    if (result.target != project.target) {
+        result.error = "the project target \"" + project.target +
+                       "\" does not match the clean target \"" +
+                       result.target + "\"";
         return result;
     }
     if (!is_safe_config(result.config)) {
-        result.error =
-            "unsupported build config \"" + result.config + "\"";
+        result.error = "unsupported build config \"" + result.config + "\"";
         return result;
     }
-    const std::string relative = build_directory_relative(project, options);
+    const std::string relative = pm::resolve_build_root(project) + "/" +
+                                 result.target + "/" + result.config;
     const std::string normalized = pm::normalize_relative_path(relative);
     if (normalized.empty() || normalized == ".." ||
         normalized.rfind("../", 0) == 0 ||
@@ -1793,7 +2190,8 @@ ProjectCleanResult ProjectBuilder::clean(
 ProjectCleanResult ProjectBuilder::clean(
     std::string_view root_or_file, const ProjectBuildOptions& options,
     const std::filesystem::path& working_directory) const {
-    const ProjectLoad loaded = load_project(root_or_file, working_directory);
+    const ProjectLoad loaded =
+        krdbg::host::load_project(root_or_file, working_directory);
     if (!loaded.ok) {
         ProjectCleanResult result;
         result.target = options.target;

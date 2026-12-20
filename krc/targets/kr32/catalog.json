@@ -1,0 +1,50 @@
+{
+  "format": "krdbg-target-catalog",
+  "version": 1,
+  "target": "kr32",
+  "display_name": "KR32",
+  "project_extension": ".kr32proj",
+  "optimization_levels": ["-O0", "-O1", "-O2", "-Os"],
+  "default_optimization": "-O2",
+  "supports_listings": true,
+  "source_extensions": [".c", ".cc", ".cpp", ".cxx", ".s"],
+  "memory": {
+    "regions": [
+      { "id": "ram", "label": "RAM", "start": "0x00010000", "size": "0x08000000", "kind": "ram" },
+      { "id": "rom", "label": "ROM", "start": "0xFFFF0000", "size": "0x00010000", "kind": "ram" },
+      { "id": "framebuffer", "label": "Framebuffer aperture", "start": "0xFC000000", "size": "0x02000000", "kind": "framebuffer" },
+      { "id": "device", "label": "Device window", "start": "0xFFF00000", "size": "0x000F0000", "kind": "device" }
+    ]
+  },
+  "groups": [
+    {
+      "id": "runtime",
+      "label": "Runtime",
+      "section": "libraries",
+      "selection": "one",
+      "required": true,
+      "items": [
+        {
+          "id": "standard",
+          "label": "Standard runtime",
+          "description": "KR32 C runtime, startup and the shared display device. The assembly units are assembled by krld and the C units are compiled for the project.",
+          "default": true,
+          "units": [
+            { "path": "runtime/crt0.s", "kind": "source" },
+            { "path": "runtime/fileio.s", "kind": "source" },
+            { "path": "runtime/eh.s", "kind": "source" },
+            { "path": "runtime/display.c", "kind": "source" },
+            { "path": "runtime/display_call.s", "kind": "source" },
+            { "path": "runtime/libc.c", "kind": "source" }
+          ]
+        }
+      ]
+    }
+  ],
+  "examples": [
+    { "label": "Hello (C)", "path": "examples/hello.c", "description": "Smallest C program on KR32." },
+    { "label": "Hello (C++)", "path": "examples/hello.cpp", "description": "Smallest C++ program on KR32." },
+    { "label": "Balanced tree", "path": "examples/balanced-tree.cpp", "description": "C++ balanced binary tree benchmark." },
+    { "label": "Matrix", "path": "examples/matrix.cpp", "description": "C++ matrix arithmetic." }
+  ]
+}

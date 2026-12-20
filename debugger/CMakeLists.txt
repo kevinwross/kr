@@ -20,6 +20,9 @@ endif()
 # in surface/CMakeLists.txt so the merged root's existing krdbg_core picks it up
 # too.
 target_sources(krdbg_core PRIVATE src/core/project.cpp)
+# The target option catalog and the read-only linker-map parser (project workflow
+# redesign). Both are neutral core data used by the host and the surface.
+target_sources(krdbg_core PRIVATE src/core/target_catalog.cpp src/core/image_map.cpp)
 # The host-side project actions (Phase 2A): the user-settings-backed recent-root
 # history, OPEN PROJECT's discovery action and the New Project folder validation.
 # Registered here for the same reason as the model above.
@@ -103,6 +106,9 @@ if(KRDBG_BUILD_TESTS)
         tests/test_project.cpp
         tests/test_project_builder.cpp
         tests/test_project_host.cpp
+        tests/test_target_catalog.cpp
+        tests/test_image_map.cpp
+        tests/test_platform_picker.cpp
         tests/test_dap.cpp
         tests/test_picker.cpp
         tests/test_scroll.cpp
@@ -578,15 +584,17 @@ if(KRDBG_BUILD_TESTS)
         configure_file(
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/kr32/m3.kr32"
             "${KRDBG_PROJECT_CLI_DIR}/app.kr32" COPYONLY)
-        file(WRITE "${KRDBG_PROJECT_CLI_DIR}/project.krproj"
+        file(WRITE "${KRDBG_PROJECT_CLI_DIR}/project.kr32proj"
 "{
   \"format\": \"krproj\",
-  \"version\": 1,
+  \"version\": 2,
+  \"target\": \"kr32\",
   \"name\": \"cli-project\",
   \"sources\": [\"main.c\"],
-  \"targets\": {
-    \"kr32\": {\"output\": \"app.kr32\"}
-  }
+  \"optimization\": \"-O2\",
+  \"listings\": false,
+  \"selections\": {\"runtime\": \"standard\"},
+  \"output\": \"app.kr32\"
 }
 ")
         add_test(NAME krdbg_project_cli_folder
@@ -594,7 +602,7 @@ if(KRDBG_BUILD_TESTS)
                 --project "${KRDBG_PROJECT_CLI_DIR}")
         add_test(NAME krdbg_project_cli_file
             COMMAND krdbg_demo --headless --no-stop-at-main
-                --project "${KRDBG_PROJECT_CLI_DIR}/project.krproj")
+                --project "${KRDBG_PROJECT_CLI_DIR}/project.kr32proj")
         add_test(NAME krdbg_project_cli_discovery
             COMMAND krdbg_demo --headless --no-stop-at-main)
         set_tests_properties(
@@ -602,28 +610,29 @@ if(KRDBG_BUILD_TESTS)
             krdbg_project_cli_discovery PROPERTIES
             WORKING_DIRECTORY "${KRDBG_PROJECT_CLI_DIR}"
             PASS_REGULAR_EXPRESSION "frame hash")
-        # A target the document does not enable is a usage error naming the
-        # target the project does offer, not a silent build for another machine.
+        # A --target that conflicts with the single-target project is a usage
+        # error naming both targets, not a silent build for another machine.
         add_test(NAME krdbg_project_cli_target_not_enabled
             COMMAND krdbg_demo --headless --no-stop-at-main
                 --project "${KRDBG_PROJECT_CLI_DIR}" --target kr232)
         set_tests_properties(krdbg_project_cli_target_not_enabled PROPERTIES
             WORKING_DIRECTORY "${KRDBG_PROJECT_CLI_DIR}"
-            PASS_REGULAR_EXPRESSION "is not enabled")
+            PASS_REGULAR_EXPRESSION "conflicts with the project's target")
         # A project with no built image says so and points at --build instead of
         # opening the demo's synthetic target.
         set(KRDBG_PROJECT_CLI_EMPTY_DIR
             "${CMAKE_CURRENT_BINARY_DIR}/project-cli-empty")
         file(MAKE_DIRECTORY "${KRDBG_PROJECT_CLI_EMPTY_DIR}")
-        file(WRITE "${KRDBG_PROJECT_CLI_EMPTY_DIR}/project.krproj"
+        file(WRITE "${KRDBG_PROJECT_CLI_EMPTY_DIR}/project.kr32proj"
 "{
   \"format\": \"krproj\",
-  \"version\": 1,
+  \"version\": 2,
+  \"target\": \"kr32\",
   \"name\": \"empty-project\",
   \"sources\": [],
-  \"targets\": {
-    \"kr32\": {}
-  }
+  \"optimization\": \"-O2\",
+  \"listings\": false,
+  \"selections\": {\"runtime\": \"standard\"}
 }
 ")
         add_test(NAME krdbg_project_cli_no_image
@@ -647,6 +656,8 @@ if(KRDBG_BUILD_TESTS)
         file(MAKE_DIRECTORY
             "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/bin"
             "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/share/krc/sysroot")
+        file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/../krc/targets"
+            DESTINATION "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/share/krc")
         if(WIN32)
             set(KRDBG_EXE_SUFFIX ".exe")
         else()
@@ -659,15 +670,16 @@ if(KRDBG_BUILD_TESTS)
             "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}/bin/krld${KRDBG_EXE_SUFFIX}"
             COPYONLY)
         file(TO_CMAKE_PATH "${CMAKE_COMMAND}" KRDBG_PROJECT_LOAD_CMAKE)
-        file(WRITE "${KRDBG_PROJECT_LOAD_CLI_DIR}/project.krproj"
+        file(WRITE "${KRDBG_PROJECT_LOAD_CLI_DIR}/project.kr32proj"
 "{
   \"format\": \"krproj\",
-  \"version\": 1,
+  \"version\": 2,
+  \"target\": \"kr32\",
   \"name\": \"load-external-project\",
   \"sources\": [],
-  \"targets\": {
-    \"kr32\": {}
-  },
+  \"optimization\": \"-O2\",
+  \"listings\": false,
+  \"selections\": {\"runtime\": \"standard\"},
   \"build\": {
     \"kind\": \"external\",
     \"command\": [\"${KRDBG_PROJECT_LOAD_CMAKE}\", \"-E\", \"copy\", \"app.kr32\", \"built.kr32\"],
@@ -677,7 +689,7 @@ if(KRDBG_BUILD_TESTS)
 ")
         add_test(NAME krdbg_project_cli_load_project
             COMMAND krdbg_demo --headless --no-stop-at-main
-                --load "${KRDBG_PROJECT_LOAD_CLI_DIR}/project.krproj"
+                --load "${KRDBG_PROJECT_LOAD_CLI_DIR}/project.kr32proj"
                 --toolchain "${KRDBG_PROJECT_LOAD_FAKE_PREFIX}"
                 --trust-external-build)
         set_tests_properties(krdbg_project_cli_load_project PROPERTIES

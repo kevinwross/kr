@@ -534,6 +534,8 @@ function Invoke-Refresh([string]$config, [string]$expectedRevision) {
         $stagedSysroot = Join-Path $staging 'share/krc/sysroot'
         New-Item -ItemType Directory -Path (Split-Path $stagedSysroot -Parent) -Force | Out-Null
         Copy-Item -LiteralPath $sysrootSource -Destination $stagedSysroot -Recurse
+        $stagedTargets = Join-Path $staging 'share/krc/targets'
+        Copy-Item -LiteralPath (Join-Path $root 'krc/targets') -Destination $stagedTargets -Recurse
 
         $tool = Read-StagedToolVersion $stagedKrc $config
         if (-not (Test-RevisionMatch $expectedRevision $tool.Revision)) {
@@ -563,7 +565,7 @@ function Invoke-Refresh([string]$config, [string]$expectedRevision) {
         Assert-CollectionUnlocked $targets
 
         $relativePaths = @($exeNames | ForEach-Object { "$_$exeSuffix" }) +
-            @('share/krc/sysroot', $stampName)
+            @('share/krc/sysroot', 'share/krc/targets', $stampName)
         Invoke-CollectionSwap $collection $staging $relativePaths
 
         Write-Host ("refresh-canonical: {0} refreshed to revision {1} ({2}; {3} sysroot files)" -f

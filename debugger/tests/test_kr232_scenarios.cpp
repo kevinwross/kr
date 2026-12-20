@@ -599,15 +599,96 @@ KRDBG_TEST(kr232_scenario_display_stdio_and_debug_serial) {
         2, 3, static_cast<std::uint16_t>(krdbg::TextButton::Left)));
 }
 
-// The startrekng pilot (docs/project-manager-plan.md §7). The checked-in
-// `vm/kr232/examples/stng/project.krproj` describes the eleven shared program
-// units and the external `build.cmake` recipe; this row discovers the project
-// from its folder, plans the external command without trust, builds only after
-// the explicit confirmation, loads the image through the ordinary kr232 adapter
-// and resolves sources and breakpoints in more than one program unit. It needs
-// an installed toolchain (KRDBG_KRC_PREFIX, as the executed host rows do) and the
-// merged tree's vm/ folder; without either it reports why it did nothing, like
-// the committed-image startrekng row above.
+namespace {
+
+std::vector<std::string> stng_sources() {
+    return {"device.cpp",       "galaxy.cpp",  "game.cpp",
+            "klingon.cpp",      "kr232_display.cpp", "kr232_input.cpp",
+            "library_computer.cpp", "main.cpp", "quadrant.cpp",
+            "random.cpp",       "ship.cpp"};
+}
+
+std::vector<std::string> stng_libraries() {
+    return {"cons", "display", "fb", "gfx", "input", "syscall6"};
+}
+
+bool has_token(const std::vector<std::string>& argv, const std::string& token) {
+    for (const std::string& argument : argv) {
+        if (argument == token) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The v2 stng document is single-target kr232. It writes only `kernel: null`
+// under selections: runtime and libraries come from the kr232 catalog defaults
+// that load_project applies when it validates the document against the catalog.
+void check_stng_project(const host::ProjectLoad& loaded,
+                        const krdbg::TargetCatalog& catalog) {
+    CHECK_EQ(loaded.project.version, krdbg::project::kProjectFormatVersion);
+    CHECK_EQ(loaded.project.target, std::string("kr232"));
+    CHECK_EQ(loaded.project.name, std::string("startrekng"));
+    CHECK(loaded.project.sources == stng_sources());
+    CHECK_EQ(loaded.project.optimization, std::string("-O2"));
+    CHECK(!loaded.project.listings);
+    CHECK(loaded.project.far_calls);
+    CHECK_EQ(loaded.project.entry, std::string("_start"));
+    CHECK_EQ(loaded.project.base, std::string("0x200"));
+    CHECK_EQ(loaded.project.output,
+             std::string(".krdbg/build/kr232/debug/stng.kr232"));
+    CHECK(loaded.project.include_paths.empty());
+    CHECK(loaded.project.defines.empty());
+    CHECK(loaded.project.custom_objects.empty());
+    CHECK(loaded.project.external.empty());
+    // Catalog-driven selections: the catalog default runtime is standard and
+    // the default library set is all six packages; kernel is explicitly none,
+    // so these examples are standalone user images, not kernel pairs.
+    CHECK_EQ(catalog.target, std::string("kr232"));
+    CHECK_EQ(catalog.default_optimization, std::string("-O2"));
+    CHECK(catalog.supports_listings);
+    CHECK(catalog.has_boot_groups());
+    const krdbg::TargetCatalogGroup* runtime_group =
+        catalog.find_group("runtime");
+    CHECK(runtime_group != nullptr);
+    if (runtime_group != nullptr) {
+        const krdbg::TargetCatalogItem* standard =
+            runtime_group->default_item();
+        CHECK(standard != nullptr);
+        if (standard != nullptr) {
+            CHECK_EQ(standard->id, std::string("standard"));
+            CHECK_EQ(standard->fallback, std::string("full"));
+        }
+    }
+    const krdbg::TargetCatalogGroup* kernel_group =
+        catalog.find_group("kernel");
+    CHECK(kernel_group != nullptr);
+    if (kernel_group != nullptr) {
+        CHECK_EQ(kernel_group->items.size(), 1U);
+        CHECK(kernel_group->allow_none);
+        CHECK(kernel_group->default_item() == nullptr);
+    }
+    CHECK_EQ(loaded.project.selections.single("runtime"),
+             std::string("standard"));
+    CHECK(loaded.project.selections.for_group("libraries") ==
+          stng_libraries());
+    CHECK(loaded.project.selections.single("kernel").empty());
+    CHECK(loaded.project.selections.for_group("kernel").empty());
+}
+
+} // namespace
+
+// The startrekng external pilot (docs/project-workflow-implementation.md
+// §5/§8). The checked-in `vm/kr232/examples/stng/startrekng.kr232proj` is a v2
+// single-target document: the eleven shared program units, far-calls on every
+// unit, `_start`/0x200, the catalog's default standard runtime and library
+// package set, no kernel, and the external `build.cmake` recipe. This row loads
+// it with the installed kr232 catalog, plans the external command without
+// trust, builds only after the explicit confirmation, loads the image through
+// the ordinary kr232 adapter and resolves sources and breakpoints in more than
+// one program unit. It needs an installed toolchain (KRDBG_KRC_PREFIX, as the
+// executed host rows do) and the merged tree's vm/ folder; without either it
+// reports why it did nothing, like the committed-image startrekng row above.
 KRDBG_TEST(kr232_scenario_stng_project) {
     const std::string prefix = environment_value("KRDBG_KRC_PREFIX");
     if (prefix.empty()) {
@@ -616,10 +697,11 @@ KRDBG_TEST(kr232_scenario_stng_project) {
     const std::filesystem::path project_root =
         std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path() / "vm" /
         "kr232" / "examples" / "stng";
+    const std::filesystem::path project_file =
+        project_root / "startrekng.kr232proj";
     std::error_code exists_error;
     if (!std::filesystem::is_directory(project_root, exists_error) ||
-        !std::filesystem::exists(project_root / "project.krproj",
-                                 exists_error)) {
+        !std::filesystem::exists(project_file, exists_error)) {
         return;
     }
     host::ToolchainPaths toolchain;
@@ -628,15 +710,20 @@ KRDBG_TEST(kr232_scenario_stng_project) {
         CHECK(false);
         return;
     }
+    const krdbg::TargetCatalogLoadResult catalog_loaded =
+        krdbg::load_target_catalog(
+            krdbg::target_catalog_path_from_prefix(prefix, "kr232"));
+    CHECK(catalog_loaded.ok);
+    if (!catalog_loaded.ok) {
+        return;
+    }
     const host::ProjectLoad loaded = host::load_project(
-        (project_root / "project.krproj").generic_string());
+        project_file.generic_string(), catalog_loaded.catalog);
     CHECK(loaded.ok);
     if (!loaded.ok) {
         return;
     }
-    CHECK_EQ(loaded.project.name, std::string("startrekng"));
-    CHECK_EQ(loaded.project.sources.size(), 11U);
-    CHECK(loaded.project.targets.count("kr232") == 1U);
+    check_stng_project(loaded, catalog_loaded.catalog);
 
     const host::ProjectBuilder builder(toolchain);
     host::ProjectBuildOptions options;
@@ -649,6 +736,8 @@ KRDBG_TEST(kr232_scenario_stng_project) {
     CHECK(plan.ok);
     CHECK(plan.external);
     CHECK(plan.requires_confirmation);
+    CHECK_EQ(plan.commands.size(), 1U);
+    CHECK(plan.image == project_root / "build" / "stng.kr232");
     if (!plan.commands.empty()) {
         for (const std::string& argument : plan.commands.front().argv) {
             CHECK(argument.find('<') == std::string::npos);
@@ -668,6 +757,7 @@ KRDBG_TEST(kr232_scenario_stng_project) {
         return;
     }
     CHECK_EQ(built.commands.size(), 1U);
+    CHECK(built.image == plan.image);
     CHECK(std::filesystem::exists(built.image, exists_error));
     CHECK(std::filesystem::file_size(built.image, exists_error) > 0U);
 
@@ -749,18 +839,21 @@ KRDBG_TEST(kr232_scenario_stng_project) {
     }
 }
 
-// The native project-build path for the same project
-// (docs/project-manager-plan.md §7.3). The checked-in manifest's kr232 profile is
-// build.cmake's recipe expressed natively: the eleven program units in link
-// order, `--far-calls` on every compile, automatic kr232 runtime and packages,
-// entry `_start` and base 0x200. The native image has to behave like the external
-// pilot: it loads through the ordinary kr232 adapter, resolves every program unit
-// and stops at breakpoints in main.cpp and game.cpp. The external command stays
-// in the document (checked by `kr232_scenario_stng_project` above); this row
-// plans it beside the native build so the two paths cannot silently collapse into
-// one. Like the other executed rows it needs an installed toolchain
-// (KRDBG_KRC_PREFIX) and the merged tree's vm/ folder; without either it reports
-// why it did nothing.
+// The native project-build path for the same v2 project
+// (docs/project-workflow-implementation.md §8). The document's kr232 fields
+// express build.cmake's recipe through the catalog: the eleven program units
+// in link order, far-calls, the default standard runtime and library packages,
+// entry `_start` and base 0x200. The builder links with the kr232 default
+// --gc-sections (the external recipe links without it). The standard runtime
+// cannot resolve stng's libc/stdio calls, so the builder retries the program
+// link with the catalog's `full` fallback item and compiles its runtime sources
+// wide; the retry no longer links the old debug-runtime/far package objects.
+// The image loads through the ordinary kr232 adapter, resolves every program
+// unit and stops at breakpoints in main.cpp and game.cpp. The external command
+// stays in the document (checked above); this row plans it beside the native
+// build so the two paths cannot silently collapse into one. Like the other
+// executed rows it needs an installed toolchain (KRDBG_KRC_PREFIX) and the
+// merged tree's vm/ folder; without either it reports why it did nothing.
 KRDBG_TEST(kr232_scenario_stng_native_project) {
     const std::string prefix = environment_value("KRDBG_KRC_PREFIX");
     if (prefix.empty()) {
@@ -769,10 +862,11 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
     const std::filesystem::path project_root =
         std::filesystem::path(KRDBG_SOURCE_ROOT).parent_path() / "vm" /
         "kr232" / "examples" / "stng";
+    const std::filesystem::path project_file =
+        project_root / "startrekng.kr232proj";
     std::error_code exists_error;
     if (!std::filesystem::is_directory(project_root, exists_error) ||
-        !std::filesystem::exists(project_root / "project.krproj",
-                                 exists_error)) {
+        !std::filesystem::exists(project_file, exists_error)) {
         return;
     }
     host::ToolchainPaths toolchain;
@@ -781,38 +875,28 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
         CHECK(false);
         return;
     }
+    const krdbg::TargetCatalogLoadResult catalog_loaded =
+        krdbg::load_target_catalog(
+            krdbg::target_catalog_path_from_prefix(prefix, "kr232"));
+    CHECK(catalog_loaded.ok);
+    if (!catalog_loaded.ok) {
+        return;
+    }
     const host::ProjectLoad loaded = host::load_project(
-        (project_root / "project.krproj").generic_string());
+        project_file.generic_string(), catalog_loaded.catalog);
     CHECK(loaded.ok);
     if (!loaded.ok) {
         return;
     }
-    // The manifest fields that make the native path the build.cmake recipe. The
-    // automatic runtime and libraries are what let the same profile compile
-    // against the installed kr232 sysroot; far_calls and the linker's entry/base
-    // are the recipe's other fixed inputs.
-    const auto profile_it = loaded.project.targets.find("kr232");
-    CHECK(profile_it != loaded.project.targets.end());
-    if (profile_it == loaded.project.targets.end()) {
-        return;
-    }
-    const krdbg::project::TargetProfile& profile = profile_it->second;
-    CHECK(profile.far_calls);
-    CHECK_EQ(profile.entry, std::string("_start"));
-    CHECK_EQ(profile.base, std::string("0x200"));
-    CHECK(profile.runtime == krdbg::project::AutoMode::Auto);
-    CHECK(profile.libraries == krdbg::project::AutoMode::Auto);
-    CHECK_EQ(loaded.project.sources.size(), 11U);
+    check_stng_project(loaded, catalog_loaded.catalog);
 
     const host::ProjectBuilder builder(toolchain);
     host::ProjectBuildOptions options;
     options.target = "kr232";
     options.source_root = loaded.location.root;
-    // The external build.cmake recipe links without --gc-sections, so the native
-    // path opts out as well: the two pilots must keep the same eleven program
-    // units and all of their sources in KDBG. The project-builder GC tests cover
-    // the default-on retry separately.
-    options.gc_sections = false;
+    // gc_sections stays unset: the builder's kr232 default is --gc-sections,
+    // while the external build.cmake recipe links without it. The native row
+    // exercises the builder's default rather than opting out.
     const host::ProjectBuildPlan plan = builder.plan(
         loaded.project, loaded.location, options,
         host::ProjectBuildMode::Native);
@@ -820,15 +904,81 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
     if (!plan.ok) {
         return;
     }
-    // Native mode does not touch the external command, so no trust is involved.
     CHECK(!plan.external);
     CHECK(!plan.requires_confirmation);
-    CHECK_EQ(plan.units.size(), 11U);
+    CHECK_EQ(plan.target, std::string("kr232"));
+    CHECK(plan.units == stng_sources());
+    // Catalog-driven: the selected runtime item supplies only the startup, the
+    // default library items supply the package units in selection order, and
+    // no boot item was selected.
+    CHECK_EQ(plan.runtime_item, std::string("standard"));
+    CHECK(plan.library_items == stng_libraries());
+    CHECK(!plan.has_kernel());
+    CHECK(plan.kernel_item.empty());
+    CHECK(plan.kernel.empty());
+    CHECK(plan.kernel_map.empty());
+    CHECK_EQ(plan.runtime_inputs.size(), 1U);
+    CHECK_EQ(plan.library_inputs.size(), 7U);
     CHECK(plan.image == project_root / ".krdbg" / "build" / "kr232" /
                              "debug" / "stng.kr232");
+    CHECK(plan.map ==
+          std::filesystem::path(plan.image.generic_string() + ".map"));
 
-    // Start from a clean target directory: the parity claim is about a cold build,
-    // and it must not inherit artefacts from an earlier run.
+    // Every user source and every catalog runtime/library source compiles with
+    // the project's far-calls setting (11 + crt0 + seven package units = 19),
+    // at the catalog-validated -O2 (the compiler default, so -O2 is not echoed
+    // on argv) and without listings because the document sets listings false.
+    std::size_t compile_count = 0;
+    std::size_t listing_arguments = 0;
+    for (const host::ProjectCommand& command : plan.commands) {
+        if (command.kind != "compile") {
+            continue;
+        }
+        ++compile_count;
+        CHECK(has_token(command.argv, "--far-calls"));
+        CHECK(has_token(command.argv, "--target=kr232"));
+        CHECK(has_token(command.argv,
+                        "--sysroot=" + toolchain.sysroot.generic_string()));
+        for (const std::string& argument : command.argv) {
+            if (argument.rfind("--listing=", 0) == 0) {
+                ++listing_arguments;
+            }
+        }
+    }
+    CHECK_EQ(compile_count,
+             plan.units.size() + plan.runtime_inputs.size() +
+                 plan.library_inputs.size());
+    CHECK_EQ(compile_count, 19U);
+    CHECK_EQ(listing_arguments, 0U);
+
+    const host::ProjectCommand* link = nullptr;
+    for (const host::ProjectCommand& command : plan.commands) {
+        if (command.kind == "link") {
+            link = &command;
+        }
+    }
+    CHECK(link != nullptr);
+    if (link != nullptr) {
+        CHECK(has_token(link->argv, "--target=kr232"));
+        CHECK(has_token(link->argv, "--entry=_start"));
+        CHECK(has_token(link->argv, "--base=0x200"));
+        CHECK(has_token(link->argv, "--gc-sections"));
+        CHECK(has_token(link->argv, "--map=" + plan.map.generic_string()));
+        CHECK(has_token(link->argv,
+                        "--source-root=" + loaded.location.root));
+    }
+
+    // The external build.cmake command is still planned by external mode, so
+    // the native and external paths cannot silently collapse into one.
+    const host::ProjectBuildPlan external = builder.plan(
+        loaded.project, loaded.location, options,
+        host::ProjectBuildMode::External);
+    CHECK(external.ok);
+    CHECK(external.external);
+    CHECK(external.image == project_root / "build" / "stng.kr232");
+
+    // Start from a clean target directory: the parity claim is about a cold
+    // build, and it must not inherit artefacts from an earlier run.
     const host::ProjectCleanResult cleaned =
         builder.clean(loaded.project, loaded.location, options);
     CHECK(cleaned.ok);
@@ -840,37 +990,61 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
         host::ProjectBuildMode::Native);
     CHECK(built.ok);
     if (!built.ok) {
-        CHECK_EQ(built.error, std::string{});
         return;
     }
     CHECK(built.image == plan.image);
+    CHECK(built.map == plan.map);
     CHECK(std::filesystem::exists(built.image, exists_error));
     CHECK(std::filesystem::file_size(built.image, exists_error) > 0U);
+    CHECK(std::filesystem::exists(built.map, exists_error));
+    CHECK(std::filesystem::file_size(built.map, exists_error) > 0U);
 
-    // G-226: the full-runtime retry must link the far-call package copies, not
-    // the narrow sysroot packages. A native stng image now places cons_putc and
-    // __kr232_syscall6 far enough apart that a narrow package call would overflow
-    // rel16; the link command names the staged debug-runtime/far objects.
-    bool saw_far_packages = false;
-    bool saw_gc = false;
+    // The standard runtime has no libc/stdio, so the first program link fails
+    // and the builder retries with the catalog's `full` fallback item. The
+    // retry compiles the catalog assets (libc_full/fileio_full/eh) and links
+    // them; the old prebuilt debug-runtime/far package objects are gone.
+    bool saw_catalog_libc = false;
+    bool saw_catalog_fileio = false;
+    bool saw_catalog_eh = false;
+    bool saw_debug_runtime = false;
+    bool saw_retry_link = false;
     for (const std::vector<std::string>& command : built.commands) {
+        bool has_libc_object = false;
+        bool has_gc = false;
+        bool has_entry = false;
         for (const std::string& argument : command) {
-            if (argument.find("debug-runtime") != std::string::npos &&
-                argument.find("far") != std::string::npos) {
-                saw_far_packages = true;
+            if (argument.find("runtime/libc_full.c") != std::string::npos) {
+                saw_catalog_libc = true;
             }
-            saw_gc = saw_gc || argument == "--gc-sections";
+            if (argument.find("runtime/fileio_full.s") != std::string::npos) {
+                saw_catalog_fileio = true;
+            }
+            if (argument.find("runtime/eh.s") != std::string::npos) {
+                saw_catalog_eh = true;
+            }
+            if (argument.find("debug-runtime") != std::string::npos) {
+                saw_debug_runtime = true;
+            }
+            has_libc_object = has_libc_object ||
+                argument.find("runtime-libc_full.kro") != std::string::npos;
+            has_gc = has_gc || argument == "--gc-sections";
+            has_entry = has_entry || argument == "--entry=_start";
+        }
+        if (has_libc_object && has_gc && has_entry) {
+            saw_retry_link = true;
         }
     }
-    CHECK(saw_far_packages);
-    CHECK(!saw_gc);
+    CHECK(saw_catalog_libc);
+    CHECK(saw_catalog_fileio);
+    CHECK(saw_catalog_eh);
+    CHECK(!saw_debug_runtime);
+    CHECK(saw_retry_link);
 
-    // The cache engine ran for the planned compiles (the kr232 full-runtime retry
-    // then discards its manifest because it recompiles the units with wide calls,
-    // so the next build starts cold: that is the builder's documented contract for
-    // a runtime-dependent retry, not a stng failure).
+    // The cache ran for the planned compiles; the fallback retry then discards
+    // the manifest because it recompiles the units wide (documented builder
+    // contract for a runtime-dependent retry; the next build starts cold).
     CHECK(built.cache.enabled);
-    CHECK_EQ(built.cache.units, plan.units.size() + 1U);  // units + crt0
+    CHECK_EQ(built.cache.units, compile_count);
     CHECK(built.cache.manifest_discarded);
 
     // The image loads through the normal adapter path with the project root as
@@ -888,9 +1062,16 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
         return;
     }
 
-    // Source resolution across the program units: every shared `.cpp` is in the
-    // debug information and every recorded path resolves to a checked-in file.
-    for (const std::string& unit : loaded.project.sources) {
+    // Source resolution under GC: all eleven program units were compiled
+    // (plan.units), but the native link uses the kr232 default --gc-sections,
+    // so the debug payload only carries the program units the linker kept. The
+    // no-GC external image above carries all eleven; this image keeps a strict
+    // subset. Every program source that is present resolves to a checked-in
+    // file, and main.cpp and game.cpp must remain for the breakpoint checks.
+    std::size_t retained_program_units = 0;
+    bool saw_main_source = false;
+    bool saw_game_source = false;
+    for (const std::string& unit : stng_sources()) {
         bool found = false;
         for (const krdbg::SourceFile& source : program.info->sources) {
             if (source.path.size() < unit.size() ||
@@ -901,8 +1082,16 @@ KRDBG_TEST(kr232_scenario_stng_native_project) {
             found = true;
             CHECK(std::filesystem::exists(source.path, exists_error));
         }
-        CHECK(found);
+        if (found) {
+            ++retained_program_units;
+        }
+        saw_main_source = saw_main_source || (found && unit == "main.cpp");
+        saw_game_source = saw_game_source || (found && unit == "game.cpp");
     }
+    CHECK(retained_program_units > 0U);
+    CHECK(retained_program_units < stng_sources().size());
+    CHECK(saw_main_source);
+    CHECK(saw_game_source);
 
     // Breakpoints in two program units fire in execution order: main's entry in
     // main.cpp, then Game::run in game.cpp, exactly as for the external pilot.

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <string>
@@ -35,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "../multi_file_picker.h"
 #include "../window_aspect.h"
 
 namespace krdbg::platform {
@@ -837,6 +839,13 @@ std::string narrow(const wchar_t* text) {
     return converted;
 }
 
+std::string picker_failure(std::string_view what, HRESULT status) {
+    char code[16] = {};
+    std::snprintf(code, sizeof code, "0x%08lX",
+                  static_cast<unsigned long>(status));
+    return std::string(what) + " (" + code + ")";
+}
+
 } // namespace
 
 bool open_file_dialog(std::string& path, std::string_view initial_directory,
@@ -877,6 +886,141 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
     WideCharToMultiByte(CP_UTF8, 0, buffer, -1, text.data(), length, nullptr, nullptr);
     text.resize(static_cast<std::size_t>(length - 1));
     path = std::move(text);
+    return true;
+}
+
+bool open_files_dialog(std::string_view initial_directory,
+                       std::string_view target,
+                       std::vector<std::string>& paths, std::string& error) {
+    // ADD FILES' multi-select picker: the same COM/shell IFileOpenDialog setup
+    // as the folder picker, with FOS_ALLOWMULTISELECT and the source filter rows
+    // from multi_file_picker.h (the shared source extensions plus All files).
+    // The existing single-select open_file_dialog() keeps its OPENFILENAME and
+    // image/project rows. A cancelled dialog is a refusal with an empty error;
+    // a COM/dialog failure that prevents a selection fills `error`.
+    (void)target; // source extension list is shared today; see file_filters.h
+    error.clear();
+    const HRESULT initialised = CoInitializeEx(
+        nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(initialised) && initialised != RPC_E_CHANGED_MODE) {
+        error = picker_failure("could not initialise COM for the file picker",
+                               initialised);
+        return false;
+    }
+    const bool uninit_on_exit = SUCCEEDED(initialised);
+
+    std::vector<std::string> chosen;
+    std::string failure;
+    // The filter labels, pattern strings and COMDLG_FILTERSPEC rows outlive the
+    // Show() call, so the dialog never holds pointers into freed storage.
+    std::vector<std::wstring> filter_labels;
+    std::vector<std::wstring> filter_patterns;
+    std::vector<COMDLG_FILTERSPEC> filter_specs;
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT status = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                                      CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(&dialog));
+    if (FAILED(status) || dialog == nullptr) {
+        failure = picker_failure("could not create the file picker", status);
+    } else {
+        dialog->SetTitle(L"Add source files");
+        FILEOPENDIALOGOPTIONS options = 0;
+        if (FAILED(dialog->GetOptions(&options))) {
+            failure = "could not read the file picker options";
+        } else if (FAILED(dialog->SetOptions(
+                       options | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM |
+                       FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST |
+                       FOS_NOCHANGEDIR))) {
+            failure = "could not configure the file picker options";
+        }
+        if (failure.empty()) {
+            const std::vector<FileFilter> filters = source_selection_filters();
+            filter_labels.reserve(filters.size());
+            filter_patterns.reserve(filters.size());
+            for (const FileFilter& filter : filters) {
+                filter_labels.push_back(wide(filter.label));
+                filter_patterns.push_back(
+                    wide(windows_filter_patterns(filter)));
+            }
+            filter_specs.reserve(filters.size());
+            for (std::size_t index = 0; index < filters.size(); ++index) {
+                filter_specs.push_back(COMDLG_FILTERSPEC{
+                    filter_labels[index].c_str(),
+                    filter_patterns[index].c_str()});
+            }
+            if (FAILED(dialog->SetFileTypes(
+                    static_cast<UINT>(filter_specs.size()),
+                    filter_specs.data()))) {
+                failure = "could not set the file picker filters";
+            } else {
+                dialog->SetFileTypeIndex(1);
+            }
+        }
+        if (failure.empty()) {
+            // SetFolder() starts the browser in the project's folder but still
+            // lets the user navigate anywhere, unlike a rooted browse dialog. An
+            // unparsable seed is ignored and the picker starts at its own default.
+            const std::wstring initial = wide(std::string(initial_directory));
+            if (!initial.empty()) {
+                IShellItem* folder = nullptr;
+                if (SUCCEEDED(SHCreateItemFromParsingName(
+                        initial.c_str(), nullptr, IID_PPV_ARGS(&folder))) &&
+                    folder != nullptr) {
+                    dialog->SetFolder(folder);
+                    folder->Release();
+                }
+            }
+        }
+        if (failure.empty()) {
+            status = dialog->Show(nullptr);
+            if (SUCCEEDED(status)) {
+                IShellItemArray* items = nullptr;
+                if (SUCCEEDED(dialog->GetResults(&items)) && items != nullptr) {
+                    DWORD count = 0;
+                    if (SUCCEEDED(items->GetCount(&count))) {
+                        for (DWORD index = 0; index < count; ++index) {
+                            IShellItem* item = nullptr;
+                            if (FAILED(items->GetItemAt(index, &item)) ||
+                                item == nullptr) {
+                                continue;
+                            }
+                            PWSTR file_path = nullptr;
+                            if (SUCCEEDED(item->GetDisplayName(
+                                    SIGDN_FILESYSPATH, &file_path)) &&
+                                file_path != nullptr) {
+                                std::string converted = narrow(file_path);
+                                if (!converted.empty()) {
+                                    chosen.push_back(std::move(converted));
+                                }
+                                CoTaskMemFree(file_path);
+                            }
+                            item->Release();
+                        }
+                    }
+                    items->Release();
+                    if (chosen.empty()) {
+                        failure = "the file picker returned no files";
+                    }
+                } else {
+                    failure = "the file picker returned no selection";
+                }
+            } else if (status != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+                failure = picker_failure("the file picker failed", status);
+            }
+        }
+        dialog->Release();
+    }
+    if (uninit_on_exit) {
+        CoUninitialize();
+    }
+    if (!failure.empty()) {
+        error = std::move(failure);
+        return false;
+    }
+    if (chosen.empty()) {
+        return false;
+    }
+    paths = std::move(chosen);
     return true;
 }
 

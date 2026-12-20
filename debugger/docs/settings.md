@@ -113,12 +113,20 @@ One JSON document with a `shared` section and one section per stable target id
 - A value id the current schema does not own is ignored on load. An unknown
   target section is retained as loaded and written back, so a newer host's
   targets are not destroyed by an older save.
-- The user document also carries the host's recent-project history as a
-  top-level `"recent_projects"` array of project roots, most recent first. It is
-  host history, not an editable setting: it is not a schema value, it never
-  appears in the settings dialog, and the project document (`.krdbg/settings.json`)
-  never carries it. A missing field is an empty history, so existing files read
-  unchanged; a file with no history writes no field.
+- The user document also carries the debugger's recents as a top-level
+  `"recent_entries"` array of `{ "kind": "project"|"source"|"image", "path":
+  ..., "target": ... }`, newest first, at most five unique `(path, target)`
+  identities. A project entry stores the project document, not just its root;
+  unresolved roots may keep an empty target until located. Recents are host
+  history, not an editable setting: they never appear in the settings dialog
+  and the project settings document (`.krdbg/settings.json`) never carries
+  them. Only interactive actions record them: project open/edit, migration, a
+  successful interactive source/image load and Build & Debug; headless, DAP,
+  tests and startup CLI loads do not. A file without `recent_entries` migrates
+  its old `"recent_projects"` project-root list on read; the derived
+  `recent_projects` field is still written for compatibility when entries
+  exist. A missing field is an empty history; a file with no history writes no
+  field. See [`projects.md`](projects.md).
 - Files are UTF-8 JSON. Section and value order in the file is not significant.
 
 ## The one build target

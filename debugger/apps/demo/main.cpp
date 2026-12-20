@@ -452,6 +452,499 @@ public:
         load_directory_ = std::move(directory);
     }
 
+    // --- Project workflow host state (docs/project-workflow-implementation.md)
+    //
+    // Recents are recorded only by the interactive window: run() enables writes
+    // after the direct command-line load phase and leaves them off for headless,
+    // DAP, golden and test runs. ProjectHost gates every mutation on this flag.
+    void set_recent_writes_enabled(bool enabled) {
+        projects_.set_recent_writes_enabled(enabled);
+    }
+    [[nodiscard]] bool recent_writes_enabled() const {
+        return projects_.recent_writes_enabled();
+    }
+
+    // `<vm> dbg` debugs one machine: the host's target is fixed and a project,
+    // source or image for another model is refused. krdbg_demo has the target
+    // selector and leaves this false.
+    void set_target_locked(bool locked) { target_locked_ = locked; }
+    [[nodiscard]] bool target_locked() const override { return target_locked_; }
+    void set_locked_target(std::string target) {
+        locked_target_ = std::move(target);
+    }
+    [[nodiscard]] const std::string& locked_target() const {
+        return locked_target_;
+    }
+    // An explicit `--target` on the command line (or a DAP launch target): a
+    // project loaded during that phase must agree with it. Cleared once the
+    // interactive session begins, so krdbg_demo can follow a later load.
+    void set_startup_target(std::string target) {
+        startup_target_ = std::move(target);
+    }
+    [[nodiscard]] const std::string& startup_target_value() const {
+        return startup_target_;
+    }
+    // The target a project/source load must agree with, or empty when the
+    // loaded document itself decides the machine.
+    [[nodiscard]] std::string required_load_target() const {
+        return !locked_target_.empty() ? locked_target_ : startup_target_;
+    }
+    [[nodiscard]] std::string target_conflict_message(
+        const std::string& project_target) const {
+        if (!locked_target_.empty()) {
+            return "this debugger is locked to '" + locked_target_ +
+                   "'; the project target is '" + project_target + "'";
+        }
+        return "--target '" + startup_target_ + "' conflicts with the project's "
+               "target '" + project_target + "'";
+    }
+
+    // --- Target catalogs -----------------------------------------------------
+    //
+    // The catalog is read from the installed toolchain first (prefix
+    // share/krc/targets, then the sysroot's ../targets) and falls back to the
+    // checkout's source catalogs so a developer build and a released prefix
+    // resolve the same data. The result (success or failure) is cached per
+    // target; set_toolchain_prefix clears it.
+    [[nodiscard]] std::string resolved_toolchain_prefix() const {
+        std::string prefix = launch_toolchain_prefix_;
+        if (prefix.empty()) {
+            prefix = environment_value("KRDBG_KRC_PREFIX");
+        }
+        if (prefix.empty()) {
+            prefix = krdbg::embed::default_toolchain_prefix();
+        }
+        return prefix;
+    }
+
+    [[nodiscard]] std::vector<std::string> target_catalog_candidates(
+        const std::string& target) const {
+        std::vector<std::string> paths;
+        const auto add = [&paths](const std::string& path) {
+            if (!path.empty() &&
+                std::find(paths.begin(), paths.end(), path) == paths.end()) {
+                paths.push_back(path);
+            }
+        };
+        const std::string prefix = resolved_toolchain_prefix();
+        if (!prefix.empty()) {
+            add(krdbg::target_catalog_path_from_prefix(prefix, target));
+            add(krdbg::target_catalog_path_from_sysroot(
+                (std::filesystem::path(prefix) / "share" / "krc" / "sysroot")
+                    .lexically_normal()
+                    .generic_string(),
+                target));
+        }
+        const std::string root = krdbg::embed::project_root();
+        if (!root.empty()) {
+            add((std::filesystem::path(root) / "krc" / "targets" / target /
+                 "catalog.json")
+                    .lexically_normal()
+                    .generic_string());
+            add((std::filesystem::path(root) / "share" / "krc" / "targets" /
+                 target / "catalog.json")
+                    .lexically_normal()
+                    .generic_string());
+        }
+        return paths;
+    }
+
+    bool target_catalog(const std::string& target, krdbg::TargetCatalog& catalog,
+                        std::string& error) const override {
+        if (!krdbg::project::is_target_id(target)) {
+            error = "unknown target '" + target + "' (expected " +
+                    krdbg::project::target_ids_text() + ")";
+            return false;
+        }
+        if (const auto cached = catalog_cache_.find(target);
+            cached != catalog_cache_.end()) {
+            if (cached->second.has_value()) {
+                catalog = *cached->second;
+                return true;
+            }
+            error = catalog_errors_.at(target);
+            return false;
+        }
+        const std::vector<std::string> candidates =
+            target_catalog_candidates(target);
+        std::string expected;
+        for (const std::string& path : candidates) {
+            if (expected.empty()) {
+                expected = path;
+            }
+            std::error_code code;
+            if (!std::filesystem::is_regular_file(path, code) || code) {
+                continue;
+            }
+            const krdbg::TargetCatalogLoadResult loaded =
+                krdbg::load_target_catalog(path);
+            if (loaded.ok) {
+                catalog_cache_[target] = loaded.catalog;
+                catalog = loaded.catalog;
+                return true;
+            }
+            std::string message =
+                "cannot load the " + target + " target catalog: ";
+            bool first = true;
+            for (const krdbg::TargetCatalogDiagnostic& diagnostic :
+                 loaded.diagnostics.items) {
+                if (diagnostic.severity !=
+                    krdbg::TargetCatalogSeverity::Error) {
+                    continue;
+                }
+                if (!first) {
+                    message += "; ";
+                }
+                first = false;
+                message += krdbg::format_catalog_diagnostic(diagnostic,
+                                                            loaded.file);
+            }
+            if (first) {
+                message += loaded.file;
+            }
+            error = message;
+            catalog_errors_[target] = message;
+            catalog_cache_[target] = std::nullopt;
+            return false;
+        }
+        error = "no " + target + " target catalog was found" +
+                (expected.empty() ? std::string{}
+                                  : " (expected " + expected + ")") +
+                "; install the toolchain target catalogs under "
+                "share/krc/targets";
+        catalog_errors_[target] = error;
+        catalog_cache_[target] = std::nullopt;
+        return false;
+    }
+
+    // --- Recents -------------------------------------------------------------
+    //
+    // The recents virtuals are defined by the home/recents UI task; these public
+    // methods carry the host side now and are marked `override` when the
+    // IHostServices declarations land.
+    [[nodiscard]] const std::vector<krdbg::RecentEntry>& recent_entries() const override {
+        return projects_.recent_entries();
+    }
+    [[nodiscard]] std::vector<krdbg::RecentEntry> recent_entries_for(
+        const std::string& target) const {
+        return projects_.recent_entries_for(target);
+    }
+    [[nodiscard]] bool newest_compatible(const std::string& target,
+                                         krdbg::RecentEntry& entry) const {
+        const krdbg::RecentEntry* found = projects_.newest_compatible(target);
+        if (found == nullptr) {
+            return false;
+        }
+        entry = *found;
+        return true;
+    }
+    // Persists the history into the user document and the settings file. A
+    // write failure is reported to the caller; the in-memory history keeps the
+    // change so the session stays coherent.
+    bool persist_recents(std::string& error) {
+        if (!projects_.recent_writes_enabled()) {
+            return true;
+        }
+        projects_.store(user_document_);
+        return save_user_document(error);
+    }
+    // Records one interactive recents entry non-fatally: a settings file that
+    // cannot be written is shown but never fails the action that triggered it.
+    void note_recent(krdbg::RecentEntryKind kind, const std::string& path,
+                     const std::string& target) {
+        if (!projects_.recent_writes_enabled() || path.empty()) {
+            return;
+        }
+        std::string error;
+        if (!projects_.record_recent(kind, path, target, &error)) {
+            show_error("recents: " + error);
+            return;
+        }
+        if (!persist_recents(error)) {
+            show_error("recents: " + error);
+        }
+    }
+    bool record_recent(krdbg::RecentEntryKind kind, const std::string& path,
+                       const std::string& target, std::string& error) {
+        if (!projects_.recent_writes_enabled()) {
+            error = "recent history is read-only in this host";
+            return false;
+        }
+        if (!projects_.record_recent(kind, path, target, &error)) {
+            return false;
+        }
+        return persist_recents(error);
+    }
+    bool forget_recent(const std::string& path, const std::string& target,
+                       std::string& error) override {
+        if (!projects_.recent_writes_enabled()) {
+            error = "recent history is read-only in this host";
+            return false;
+        }
+        if (!projects_.forget_recent(path, target, &error)) {
+            return false;
+        }
+        return persist_recents(error);
+    }
+    bool relocate_recent(const std::string& old_path, const std::string& target,
+                         const std::string& new_path, std::string& error) override {
+        if (!projects_.recent_writes_enabled()) {
+            error = "recent history is read-only in this host";
+            return false;
+        }
+        if (!projects_.relocate_recent(old_path, target, new_path, &error)) {
+            return false;
+        }
+        return persist_recents(error);
+    }
+
+    // --- Home / recents actions (task-221) -----------------------------------
+    // Locate…: choose a replacement for a missing recent row. The surface then
+    // calls relocate_recent() with the old path + target, which validates the
+    // replacement's extension/target. A cancelled picker is false with an empty
+    // error; no picker available is a named failure.
+    bool choose_recent_replacement(const krdbg::RecentEntry& entry,
+                                   std::string& new_path,
+                                   std::string& error) override {
+        error.clear();
+        std::string start = project_directory_;
+        if (!entry.path.empty()) {
+            const std::filesystem::path parent =
+                std::filesystem::path(entry.path).parent_path();
+            std::error_code code;
+            if (!parent.empty() &&
+                std::filesystem::is_directory(parent, code) && !code) {
+                start = parent.generic_string();
+            }
+        }
+        const std::string target =
+            entry.target.empty() ? active_target_ : entry.target;
+        std::string chosen;
+        if (!krdbg::platform::open_file_dialog(chosen, start, target)) {
+            if (!krdbg::platform::has_file_picker()) {
+                error = "no file picker in this host to locate the recent entry";
+            }
+            return false;
+        }
+        new_path = std::move(chosen);
+        return true;
+    }
+
+    // Continue / a recent row's primary action: a project builds and debugs for
+    // its own target, a source builds for its recorded target, an image loads.
+    // The load is the same load_any() path as LOAD/--load, so a pending legacy
+    // migration or external-build trust is recorded exactly as there (the
+    // surface checks those before treating the false return as a failure) and a
+    // failure leaves the current program in place.
+    bool load_recent(const krdbg::RecentEntry& entry, std::string& error) override {
+        error.clear();
+        if (!load_callback) {
+            error = "this host has no load path";
+            return false;
+        }
+        if (entry.path.empty()) {
+            error = "the recent entry has no path";
+            return false;
+        }
+        const std::filesystem::path parent =
+            std::filesystem::path(entry.path).parent_path();
+        std::error_code code;
+        const bool have_parent =
+            !parent.empty() && std::filesystem::is_directory(parent, code) &&
+            !code;
+        if (entry.kind == krdbg::RecentEntryKind::Project) {
+            return load_callback(entry.path, error);
+        }
+        if (entry.kind == krdbg::RecentEntryKind::Source) {
+            if (entry.target.empty()) {
+                error = "the recent source has no recorded target";
+                return false;
+            }
+            if (!krdbg::project::is_target_id(entry.target)) {
+                error = "the recent source's target '" + entry.target +
+                        "' is not supported";
+                return false;
+            }
+            if (target_locked_ && !locked_target_.empty() &&
+                entry.target != locked_target_) {
+                error = "this debugger is locked to '" + locked_target_ +
+                        "'; the recent source was built for '" + entry.target +
+                        "'";
+                return false;
+            }
+            // The source's folder is the natural source root for a source that
+            // is not inside an open project.
+            if (have_parent && opened_location_.root.empty()) {
+                project_directory_ = parent.generic_string();
+            }
+            if (have_parent) {
+                load_directory_ = parent.generic_string();
+            }
+            // Build for the recorded target even when the demo's selector or the
+            // last-used setting currently names another model.
+            const std::string saved_hint = load_target_hint_;
+            load_target_hint_ = entry.target;
+            const bool loaded = load_callback(entry.path, error);
+            load_target_hint_ = saved_hint;
+            return loaded;
+        }
+        // Image: its extension (validated when the entry was recorded) selects
+        // the target; a locked host refuses another model inside load_image_as.
+        if (target_locked_ && !locked_target_.empty() &&
+            !entry.target.empty() && entry.target != locked_target_) {
+            error = "this debugger is locked to '" + locked_target_ +
+                    "'; the recent image belongs to '" + entry.target + "'";
+            return false;
+        }
+        if (have_parent) {
+            load_directory_ = parent.generic_string();
+        }
+        return load_callback(entry.path, error);
+    }
+
+    // Unified Open File: the picker only; the surface classifies the chosen path
+    // (project -> open_project/editor, else load_path/debugger). Cancellation is
+    // false with an empty error.
+    bool choose_open_file(std::string& path, std::string& error) override {
+        error.clear();
+        std::string chosen;
+        if (!krdbg::platform::open_file_dialog(chosen, load_directory_,
+                                                active_target_)) {
+            if (!krdbg::platform::has_file_picker()) {
+                error = "no file picker in this host";
+            }
+            return false;
+        }
+        path = std::move(chosen);
+        return true;
+    }
+
+    // Home target selector (krdbg_demo only): make `target` the model for source
+    // builds, examples and new projects. A target-locked VM host never changes
+    // its machine. The project document's target stays authoritative for a
+    // project load.
+    bool select_target(const std::string& target, std::string& error) override {
+        error.clear();
+        if (!krdbg::project::is_target_id(target)) {
+            error = "unknown target '" + target + "' (expected " +
+                    krdbg::project::target_ids_text() + ")";
+            return false;
+        }
+        if (target_locked_ && !locked_target_.empty() &&
+            target != locked_target_) {
+            error = "this debugger is locked to '" + locked_target_ + "'";
+            return false;
+        }
+        const std::string seed = !opened_location_.root.empty()
+                                     ? opened_location_.root
+                                     : project_directory_;
+        // Remember the selector as the last-used target (shared cc.target), then
+        // switch the active target and re-resolve the settings layers for it.
+        user_document_.shared.values["cc.target"] = target;
+        user_document_.shared.origins["cc.target"] =
+            krdbg::SettingOrigin::User;
+        if (!activate_target(target, seed, error)) {
+            return false;
+        }
+        if (projects_.recent_writes_enabled()) {
+            std::string save_error;
+            if (!save_user_document(save_error)) {
+                show_error("settings: " + save_error);
+            }
+        }
+        return true;
+    }
+
+    // --- Legacy v1 project migration (docs §5.2) -----------------------------
+    //
+    // A `.krproj` is read-only legacy data. An interactive OPEN/LOAD stops here
+    // with the file and its target choices pending; the surface draws the
+    // migration prompt and calls migrate_legacy_project() with the chosen
+    // target. Nothing is written until that confirmation. A direct CLI
+    // `--project` of a v1 file is a usage error (no automatic conversion).
+    struct PendingLegacy {
+        std::string file;
+        std::vector<std::string> choices;
+    };
+
+    void set_pending_legacy(std::string file,
+                            std::vector<std::string> choices) {
+        pending_legacy_ = PendingLegacy{std::move(file), std::move(choices)};
+    }
+    bool pending_legacy_migration(
+        std::string& file, std::vector<std::string>& target_choices) const override {
+        if (!pending_legacy_.has_value()) {
+            return false;
+        }
+        file = pending_legacy_->file;
+        target_choices = pending_legacy_->choices;
+        return true;
+    }
+    void cancel_legacy_migration() override { pending_legacy_.reset(); }
+    static std::string legacy_choices_text(
+        const std::vector<std::string>& choices) {
+        std::string text;
+        for (const std::string& choice : choices) {
+            if (!text.empty()) {
+                text += ", ";
+            }
+            text += choice;
+        }
+        return text.empty() ? std::string("none") : text;
+    }
+    static std::string describe_legacy_error(const std::string& file,
+                                             const std::vector<std::string>& choices) {
+        return "'" + file + "' is a legacy v1 .krproj; it must be converted to a "
+               "single-target project (choose one target: " +
+               legacy_choices_text(choices) + ")";
+    }
+    // Records the pending migration for a read-only v1 document. A target-locked
+    // VM host only offers its own machine and refuses a legacy document that
+    // cannot be converted to it (no fallback target). Returns false with `error`
+    // when no conversion is possible in this host; the caller then reports the
+    // error without a pending prompt.
+    bool begin_legacy_migration(
+        const std::string& file, const krdbg::project::v1::Project& legacy,
+        std::string& error) {
+        const std::vector<std::string> all =
+            krdbg::project::legacy_target_choices(legacy);
+        std::vector<std::string> choices = all;
+        if (target_locked_ && !locked_target_.empty()) {
+            choices.clear();
+            for (const std::string& candidate : all) {
+                if (candidate == locked_target_) {
+                    choices.push_back(candidate);
+                }
+            }
+            if (choices.empty()) {
+                error = "the legacy project does not enable this debugger's "
+                        "target '" + locked_target_ + "' (choices: " +
+                        legacy_choices_text(all) + ")";
+                return false;
+            }
+        }
+        set_pending_legacy(file, choices);
+        error = describe_legacy_error(file, choices);
+        return true;
+    }
+    bool migrate_legacy_project(const std::string& file, const std::string& target,
+                                std::string& error) override;
+
+    // Exposes an opened v2 project as the active editor model. `record` is true
+    // for interactive opens (the project kind recents entry is promoted).
+    void adopt_project(const krdbg::project::Project& project,
+                       const krdbg::project::ProjectLocation& location,
+                       bool record) {
+        opened_project_ = project;
+        opened_location_ = location;
+        project_directory_ = location.root;
+        load_directory_ = location.root;
+        if (record) {
+            note_recent(krdbg::RecentEntryKind::Project, location.file,
+                        project.target);
+        }
+    }
+
     // --- Project manager host actions (docs/project-manager-plan.md §5.1) -----
     // Phase 2B's startup chooser calls these through IHostServices: OPEN PROJECT
     // is choose_project_folder() + open_project(), NEW PROJECT is
@@ -480,43 +973,77 @@ public:
         return open_project(folder, error);
     }
 
-    // OPEN PROJECT: discovery, document load/validation and the recent-root
-    // update. The project's first enabled target becomes the active target and
-    // the settings sections follow it, matching the command-line `--project`
-    // path. This action does not build or load an image.
+    // OPEN PROJECT: discovery, full v2 validation against the target's installed
+    // catalog, and the recents update. The project's target is authoritative and
+    // becomes the active target; this action does not build or load an image. A
+    // legacy v1 document is never converted implicitly: it leaves the migration
+    // prompt pending and reports why nothing opened yet.
     bool open_project(const std::string& folder_or_file, std::string& error) override {
-        const krdbg::project::OpenProjectResult opened =
-            projects_.open(folder_or_file);
-        if (!opened.ok) {
-            error = krdbg::project::first_project_error(opened.diagnostics);
+        error.clear();
+        pending_legacy_.reset();
+        const krdbg::project::DiscoveryResult discovered =
+            krdbg::project::discover_project(folder_or_file);
+        if (!discovered.ok) {
+            error = krdbg::project::first_project_error(discovered.diagnostics);
             if (error.empty()) {
                 error = "not a project folder";
             }
             return false;
         }
-        opened_project_ = opened.project;
-        opened_location_ = opened.location;
-        project_directory_ = opened.location.root;
-        load_directory_ = opened.location.root;
-        projects_.store(user_document_);
-        std::string save_error;
-        if (!save_user_document(save_error)) {
-            show_error("cannot save recent projects: " + save_error);
-        }
-        std::string target;
-        for (const std::string& id : krdbg::project::target_ids()) {
-            if (opened.project.targets.find(id) !=
-                opened.project.targets.end()) {
-                target = id;
-                break;
+        if (discovered.legacy) {
+            const krdbg::project::LoadResult legacy =
+                krdbg::project::load_project(discovered.location.file, nullptr);
+            if (!legacy.ok || !legacy.legacy) {
+                error = krdbg::project::first_project_error(legacy.diagnostics);
+                if (error.empty()) {
+                    error = "cannot read legacy project " +
+                            discovered.location.file;
+                }
+                return false;
             }
+            begin_legacy_migration(discovered.location.file,
+                                   legacy.legacy_project, error);
+            return false;
         }
-        if (!target.empty()) {
-            std::string activate_error;
-            if (!activate_target(target, opened.location.root,
-                                 activate_error)) {
-                show_error("settings: " + activate_error);
+        // Read once without the catalog to learn the single target, then load
+        // again with its catalog so selections, optimization and defaults are
+        // fully validated before the project is adopted.
+        const krdbg::project::LoadResult structural =
+            krdbg::project::load_project(discovered.location.file, nullptr);
+        if (!structural.ok) {
+            error = krdbg::project::first_project_error(
+                structural.diagnostics);
+            if (error.empty()) {
+                error = "cannot load project " + discovered.location.file;
             }
+            return false;
+        }
+        krdbg::TargetCatalog catalog;
+        std::string catalog_error;
+        if (!target_catalog(structural.project.target, catalog,
+                            catalog_error)) {
+            error = catalog_error;
+            return false;
+        }
+        if (target_locked_ && !locked_target_.empty() &&
+            structural.project.target != locked_target_) {
+            error = target_conflict_message(structural.project.target);
+            return false;
+        }
+        const krdbg::project::LoadResult loaded =
+            krdbg::project::load_project(discovered.location.file, &catalog);
+        if (!loaded.ok) {
+            error = krdbg::project::first_project_error(loaded.diagnostics);
+            if (error.empty()) {
+                error = "cannot load project " + discovered.location.file;
+            }
+            return false;
+        }
+        adopt_project(loaded.project, loaded.location, true);
+        std::string activate_error;
+        if (!activate_target(loaded.project.target, loaded.location.root,
+                             activate_error)) {
+            show_error("settings: " + activate_error);
         }
         return true;
     }
@@ -553,16 +1080,27 @@ public:
 
     const std::string& new_project_root() const { return new_project_root_; }
 
-    // Called by the New Project wizard after it writes `project.krproj`: the new
-    // root becomes the most recent project and a later settings save persists it.
+    // Called by the New Project wizard after it writes the v2 document: the new
+    // project becomes a recents entry (project kind, path + target) and is
+    // persisted. With recents writes off (headless/DAP/test) this only updates
+    // the picker directory and reports success.
     bool remember_project_root(const std::string& root, std::string& error) override {
+        error.clear();
+        const std::string canonical =
+            krdbg::project::canonical_project_root(root);
+        if (canonical.empty()) {
+            error = "\"" + root + "\" is not an existing folder";
+            return false;
+        }
+        project_directory_ = canonical;
+        if (!projects_.recent_writes_enabled()) {
+            return true;
+        }
         if (!projects_.record(root)) {
             error = "\"" + root + "\" is not an existing folder";
             return false;
         }
-        project_directory_ = krdbg::project::canonical_project_root(root);
-        projects_.store(user_document_);
-        return save_user_document(error);
+        return persist_recents(error);
     }
 
     std::vector<krdbg::project::RecentProjectEntry> recent_projects() const {
@@ -570,16 +1108,20 @@ public:
     }
 
     const std::vector<std::string>& recent_project_roots() const override {
-        return projects_.recent_roots();
+        recent_roots_cache_ = projects_.recent_roots();
+        return recent_roots_cache_;
     }
 
     bool forget_recent_project(const std::string& root, std::string& error) {
+        if (!projects_.recent_writes_enabled()) {
+            error = "recent history is read-only in this host";
+            return false;
+        }
         if (!projects_.forget(root)) {
             error = "\"" + root + "\" is not in the recent project list";
             return false;
         }
-        projects_.store(user_document_);
-        return save_user_document(error);
+        return persist_recents(error);
     }
 
     // --- Project manager editor actions (docs/project-manager-plan.md §5.3) --
@@ -602,32 +1144,54 @@ public:
         return opened_location_;
     }
 
-    // Save writes the draft at its current root through the one shared writer;
-    // the model's validation has already run in the surface, so a failure here
-    // is a field/resolution failure the surface reports.
+    // Save writes the draft at its current file through the shared writer,
+    // validated against the project target's catalog. A successful save is an
+    // edit of the project and promotes its recents entry (path + target).
     bool save_project(const krdbg::project::Project& project,
                       const krdbg::project::ProjectLocation& location,
                       krdbg::project::Diagnostics& diagnostics,
                       std::string& error) override {
-        if (!krdbg::project::save_project_file(location.file, project,
-                                               diagnostics)) {
+        error.clear();
+        krdbg::TargetCatalog catalog;
+        std::string catalog_error;
+        if (!target_catalog(project.target, catalog, catalog_error)) {
+            error = catalog_error;
+            return false;
+        }
+        krdbg::project::ProjectLocation target_location = location;
+        if (target_location.file.empty()) {
+            target_location.file =
+                krdbg::project::resolve_project_file(project, target_location.root);
+        }
+        if (target_location.file.empty() ||
+            !krdbg::project::save_project_file(target_location.file, project,
+                                               catalog, diagnostics)) {
             error = krdbg::project::first_project_error(diagnostics);
+            if (error.empty()) {
+                error = "cannot write the project file";
+            }
             return false;
         }
         opened_project_ = project;
-        opened_location_ = location;
+        opened_location_ = target_location;
+        project_directory_ = target_location.root;
+        load_directory_ = target_location.root;
+        note_recent(krdbg::RecentEntryKind::Project, target_location.file,
+                    project.target);
         return true;
     }
 
-    // Save As writes the same draft into a folder the user picked and makes it
-    // the open project: the new root becomes the debug source root and the most
-    // recent project. The writer validates every path against the new root, so a
-    // source that would escape it is refused with its field.
+    // Save As writes the (already retargeted) draft into the picked folder as
+    // `<root>/<name>.<target>proj`, validates it against the target catalog and
+    // makes it the open project: the new root becomes the debug source root and
+    // the project recents entry moves to the new document. A source that would
+    // escape the new root is refused with its field; nothing is written then.
     bool save_project_as(const krdbg::project::Project& project,
                          const std::string& new_root,
                          krdbg::project::ProjectLocation& location,
                          krdbg::project::Diagnostics& diagnostics,
                          std::string& error) override {
+        error.clear();
         const std::string root =
             krdbg::project::canonical_project_root(new_root);
         std::error_code code;
@@ -637,23 +1201,41 @@ public:
             error = "\"" + new_root + "\" is not an existing project folder";
             return false;
         }
+        krdbg::TargetCatalog catalog;
+        std::string catalog_error;
+        if (!target_catalog(project.target, catalog, catalog_error)) {
+            error = catalog_error;
+            return false;
+        }
+        if (target_locked_ && !locked_target_.empty() &&
+            project.target != locked_target_) {
+            error = target_conflict_message(project.target);
+            return false;
+        }
         location.root = root;
-        location.file = krdbg::project::resolve_project_file(root);
-        if (!krdbg::project::save_project_file(location.file, project,
-                                               diagnostics)) {
+        location.file =
+            krdbg::project::resolve_project_file(project, root);
+        if (location.file.empty() ||
+            !krdbg::project::save_project_file(location.file, project,
+                                               catalog, diagnostics)) {
             error = krdbg::project::first_project_error(diagnostics);
+            if (error.empty()) {
+                error = "cannot write the project file";
+            }
             return false;
         }
         opened_project_ = project;
         opened_location_ = location;
         project_directory_ = root;
         load_directory_ = root;
-        std::string settings_error;
-        if (projects_.record(root)) {
-            projects_.store(user_document_);
-            if (!save_user_document(settings_error)) {
-                show_error("cannot save recent projects: " + settings_error);
-            }
+        note_recent(krdbg::RecentEntryKind::Project, location.file,
+                    project.target);
+        // Save As may have retargeted the draft: the written document's target is
+        // now authoritative, so the active target and its settings section
+        // follow it.
+        std::string activate_error;
+        if (!activate_target(project.target, root, activate_error)) {
+            show_error("settings: " + activate_error);
         }
         return true;
     }
@@ -665,11 +1247,34 @@ public:
         (void)error;
         return krdbg::platform::open_folder_dialog(folder, project_directory_);
     }
+    // ADD OBJECT…: a single-file, all-files-friendly picker. An empty target
+    // produces the all-files default row so `.o`/`.kro` objects are selectable.
     bool choose_source_file_dialog(std::string& file,
                                    std::string& error) override {
         (void)error;
         return krdbg::platform::open_file_dialog(file, project_directory_,
-                                                 active_target_);
+                                                 {});
+    }
+    // ADD FILES… / the wizard's source step: the platform multi-select picker
+    // filtered for the active target's source extensions. `files` is replaced in
+    // picker order; a cancelled or unavailable picker leaves it untouched.
+    bool choose_source_files_dialog(std::vector<std::string>& files,
+                                    std::string& error) override {
+        error.clear();
+        const std::string editor_target =
+            opened_project_.has_value() ? opened_project_->target
+                                        : active_target_;
+        std::vector<std::string> picked;
+        if (!krdbg::platform::open_files_dialog(project_directory_,
+                                                editor_target, picked, error)) {
+            return false;
+        }
+        if (picked.empty()) {
+            error = "the picker returned no files";
+            return false;
+        }
+        files = std::move(picked);
+        return true;
     }
 
     // The installed toolchain the project actions run with. Discovery is not
@@ -678,13 +1283,7 @@ public:
     // report the current reason rather than a stale one.
     bool project_toolchain(krdbg::host::ToolchainPaths& paths,
                            std::string& error) const {
-        std::string prefix = launch_toolchain_prefix_;
-        if (prefix.empty()) {
-            prefix = environment_value("KRDBG_KRC_PREFIX");
-        }
-        if (prefix.empty()) {
-            prefix = krdbg::embed::default_toolchain_prefix();
-        }
+        const std::string prefix = resolved_toolchain_prefix();
         if (prefix.empty()) {
             error = "project builds need the krc toolchain; pass --toolchain "
                     "<prefix> or set KRDBG_KRC_PREFIX";
@@ -698,42 +1297,82 @@ public:
         return true;
     }
 
-    // Build/clean every requested target through the Phase-1 project builder.
-    // The editor's build is always the native project build: the external
-    // command is the separate Phase-4A path below, with its own confirmation.
-    // A failed target reports the previous image it left in place, and clean
-    // removes only the target's build directory.
+    // Fills the Build-tab row from one builder result. The row's `image` stays
+    // project-relative (the surface resolves it against the project root); the
+    // map/kernel/kernel_map paths are absolute portable paths of what the build
+    // actually wrote. A failure reports the image it left in place and never
+    // claims the map/kernel artifacts of the failed attempt.
+    static krdbg::ProjectBuildStatus build_status(
+        const std::string& target, const std::string& relative_image,
+        const krdbg::host::ProjectBuildResult& built, bool had_image,
+        const std::string& failure_fallback) {
+        krdbg::ProjectBuildStatus status;
+        status.target = target;
+        status.ok = built.ok;
+        status.log = built.log;
+        if (built.ok) {
+            status.image = relative_image;
+            status.map = built.map.empty() ? std::string{}
+                                           : built.map.generic_string();
+            status.kernel = built.kernel.empty()
+                                ? std::string{}
+                                : built.kernel.generic_string();
+            status.kernel_map = built.kernel_map.empty()
+                                    ? std::string{}
+                                    : built.kernel_map.generic_string();
+            return status;
+        }
+        status.error = built.error;
+        if (status.error.empty() && built.plan.diagnostics.has_errors()) {
+            status.error =
+                krdbg::project::first_project_error(built.plan.diagnostics);
+        }
+        if (status.error.empty()) {
+            status.error = failure_fallback;
+        }
+        if (had_image) {
+            status.preserved_image = relative_image;
+        }
+        return status;
+    }
+
+    // BUILD / CLEAN: compile and link only. A successful build never loads,
+    // resets or replaces the current debugger program; Build & Debug is the
+    // surface's separate load_project_build() call after this returns. The full
+    // result is cached per target for that load (and for the kernel/map paths).
+    // Clean removes only `<build_root>/<target>/<config>`.
     bool build_project(const krdbg::project::Project& project,
                        const krdbg::project::ProjectLocation& location,
                        const std::vector<std::string>& targets, bool clean,
                        std::vector<krdbg::ProjectBuildStatus>& results,
                        std::string& error) override {
         results.clear();
+        error.clear();
         const std::string config = "debug";
         if (clean) {
-            const std::string build_root =
-                krdbg::project::resolve_build_root(project);
+            // Clean needs no toolchain or catalog: the builder refuses any path
+            // outside the project root, an unknown target and an unsafe config.
+            const krdbg::host::ProjectBuilder cleaner(
+                krdbg::host::ToolchainPaths{});
             for (const std::string& target : targets) {
                 krdbg::ProjectBuildStatus status;
                 status.target = target;
                 status.clean = true;
-                const std::string relative =
-                    build_root + "/" + target + "/" + config;
-                if (!krdbg::project::path_is_inside_root(location.root,
-                                                         relative)) {
-                    status.error =
-                        "refusing to clean outside the project root";
-                    results.push_back(std::move(status));
-                    continue;
-                }
-                const std::string directory =
-                    krdbg::project::resolve_relative_path(location.root,
-                                                          relative);
-                std::error_code code;
-                std::filesystem::remove_all(directory, code);
-                status.ok = !code;
-                if (code) {
-                    status.error = "cannot clean " + directory;
+                krdbg::host::ProjectBuildOptions options;
+                options.target = target;
+                options.config = config;
+                const krdbg::host::ProjectCleanResult removed =
+                    cleaner.clean(project, location, options);
+                status.ok = removed.ok;
+                if (!removed.ok) {
+                    status.error = removed.error;
+                    if (status.error.empty()) {
+                        status.error = "cannot clean " + target;
+                    }
+                } else {
+                    // A cleaned target has no artifacts to load: drop the cached
+                    // result so a stale success cannot be Build & Debugged.
+                    last_builds_.erase(target);
                 }
                 results.push_back(std::move(status));
             }
@@ -748,14 +1387,22 @@ public:
         for (const std::string& target : targets) {
             krdbg::ProjectBuildStatus status;
             status.target = target;
-            krdbg::host::ProjectBuildOptions options;
-            options.target = target;
-            options.config = config;
-            options.source_root = location.root;
-            options.gc_sections = project_gc_sections(target);
-            options.progress = project_build_progress_;
+            if (target != project.target) {
+                // The v2 document has one authoritative target; there is no
+                // fallback build for another machine.
+                status.error = "the project targets '" + project.target +
+                               "', not '" + target + "'";
+                results.push_back(std::move(status));
+                continue;
+            }
+            krdbg::host::ProjectBuildOptions build_options;
+            build_options.target = target;
+            build_options.config = config;
+            build_options.source_root = location.root;
+            build_options.gc_sections = project_gc_sections(target);
+            build_options.progress = project_build_progress_;
             const std::string relative_image =
-                krdbg::project::resolve_output(project, target, location.root);
+                krdbg::project::resolve_output(project, location.root);
             const std::string absolute_image =
                 krdbg::project::resolve_relative_path(location.root,
                                                       relative_image);
@@ -764,26 +1411,14 @@ public:
                 !absolute_image.empty() &&
                 std::filesystem::exists(absolute_image, code) && !code;
             const krdbg::host::ProjectBuildResult built = builder.build(
-                project, location, options,
+                project, location, build_options,
                 krdbg::host::ProjectBuildMode::Native);
-            status.ok = built.ok;
-            status.log = built.log;
-            if (built.ok) {
-                status.image = relative_image;
-            } else {
-                status.error = built.error;
-                if (status.error.empty() && built.plan.diagnostics.has_errors()) {
-                    status.error =
-                        krdbg::project::first_project_error(built.plan.diagnostics);
-                }
-                if (status.error.empty()) {
-                    status.error = "the " + target + " build failed";
-                }
-                if (had_image) {
-                    status.preserved_image = relative_image;
-                }
-            }
-            results.push_back(std::move(status));
+            // Cache every outcome, so a stale success can never be loaded under
+            // a later failed row.
+            last_builds_[target] = CachedBuild{project, location, target, built};
+            results.push_back(build_status(
+                target, relative_image, built, had_image,
+                "the " + target + " build failed"));
         }
         return true;
     }
@@ -868,10 +1503,25 @@ public:
                     "session";
             return false;
         }
+        if (target != project.target) {
+            krdbg::ProjectBuildStatus status;
+            status.target = target;
+            status.error = "the project targets '" + project.target +
+                           "', not '" + target + "'";
+            results.push_back(std::move(status));
+            return true;
+        }
         krdbg::host::ToolchainPaths paths;
         if (!project_toolchain(paths, error)) {
             return false;
         }
+        const std::string relative_image = project.build->image;
+        const std::string absolute_image = krdbg::project::resolve_relative_path(
+            location.root, relative_image);
+        std::error_code code;
+        const bool had_image =
+            !absolute_image.empty() &&
+            std::filesystem::exists(absolute_image, code) && !code;
         krdbg::host::ProjectBuildOptions options;
         options.target = target;
         options.config = "debug";
@@ -882,29 +1532,69 @@ public:
         const krdbg::host::ProjectBuildResult built =
             builder.build(project, location, options,
                           krdbg::host::ProjectBuildMode::External);
-        krdbg::ProjectBuildStatus status;
-        status.target = target;
-        status.image = project.build->image;
-        status.ok = built.ok;
-        status.log = built.log;
-        if (!built.ok) {
-            status.error = built.error;
-            if (status.error.empty() && built.plan.diagnostics.has_errors()) {
-                status.error =
-                    krdbg::project::first_project_error(built.plan.diagnostics);
-            }
-            if (status.error.empty()) {
-                status.error = "the external build command failed";
-            }
-            const std::string absolute = krdbg::project::resolve_relative_path(
-                location.root, status.image);
-            std::error_code code;
-            if (!absolute.empty() &&
-                std::filesystem::exists(absolute, code) && !code) {
-                status.preserved_image = status.image;
+        // Cache the full result so Build & Debug loads the image from this exact
+        // build (the external command is project-wide and writes one image).
+        last_builds_[target] = CachedBuild{project, location, target, built};
+        krdbg::ProjectBuildStatus status = build_status(
+            target, relative_image, built, had_image,
+            "the external build command failed");
+        // An external recipe may write the conventional `<image>.map` sibling
+        // even though the builder does not plan a map for it; surface it when
+        // present so the Build card can show the static map.
+        if (built.ok && status.map.empty() && !absolute_image.empty()) {
+            const std::string sibling = absolute_image + ".map";
+            if (std::filesystem::is_regular_file(sibling, code) && !code) {
+                status.map = sibling;
             }
         }
         results.push_back(std::move(status));
+        return true;
+    }
+
+    // Build & Debug's load step: loads the image of the successful row, or the
+    // kr232 kernel+user pair when the build selected a boot kernel. The full
+    // build result cached by build_project()/build_project_external() supplies
+    // the kernel artifacts; a load failure leaves the previous program as it
+    // was. On success the project is re-promoted in the recents.
+    bool load_project_build(const krdbg::ProjectBuildStatus& status,
+                            std::string& error) override {
+        error.clear();
+        if (!status.ok) {
+            error = "the " + status.target + " build did not succeed";
+            return false;
+        }
+        const auto found = last_builds_.find(status.target);
+        if (found == last_builds_.end() || !found->second.result.ok) {
+            error = "no successful " + status.target +
+                    " build result is cached; build again before Build & Debug";
+            return false;
+        }
+        const CachedBuild& cached = found->second;
+        if (cached.result.image.empty()) {
+            error = "the " + status.target + " build wrote no image to load";
+            return false;
+        }
+        if (target_locked_ && !locked_target_.empty() &&
+            cached.target != locked_target_) {
+            error = target_conflict_message(cached.target);
+            return false;
+        }
+        if (!load_build_callback) {
+            error = "this host has no project load path";
+            return false;
+        }
+        // The build is the editor's current project: expose the same model for
+        // the surface's return/map state before the load touches the session.
+        opened_project_ = cached.project;
+        opened_location_ = cached.location;
+        project_directory_ = cached.location.root;
+        load_directory_ = cached.location.root;
+        if (!load_build_callback(cached.project, cached.location,
+                                 cached.result, error)) {
+            return false;
+        }
+        note_recent(krdbg::RecentEntryKind::Project, cached.location.file,
+                    cached.target);
         return true;
     }
 
@@ -987,6 +1677,11 @@ public:
         if (target.empty() || target == active_target_) {
             return;
         }
+        // A target-locked `<vm> dbg` session never follows another machine.
+        if (target_locked_ && !locked_target_.empty() &&
+            target != locked_target_) {
+            return;
+        }
         std::string error;
         const std::string seed = !opened_location_.root.empty()
                                      ? opened_location_.root
@@ -1047,9 +1742,11 @@ public:
         return aggregator_.values();
     }
     // The linker GC setting for one project build target; see the free helper.
+    // A v2 project's target is authoritative, so its own target section supplies
+    // the setting even after a Save As retarget before the surface switches the
+    // active target.
     std::optional<bool> project_gc_sections(const std::string& target) const {
-        return project_gc_sections_setting(settings_values(), active_target_,
-                                           target);
+        return project_gc_sections_setting(settings_values(), target, target);
     }
     krdbg::SettingsApplyResult apply_settings(const krdbg::SettingsSnapshot& next,
                                               krdbg::SettingsLayer layer) override {
@@ -1102,6 +1799,8 @@ public:
     // use it first, so they resolve the same tools the command line would.
     void set_toolchain_prefix(std::string prefix) {
         launch_toolchain_prefix_ = std::move(prefix);
+        catalog_cache_.clear();
+        catalog_errors_.clear();
     }
 
     // Reads the user document and the project document the seed path names. A
@@ -1132,11 +1831,15 @@ public:
             error = project_error;
         }
         normalize_documents();
-        // The recent-project history is a user-document field, not a schema
-        // value; reading it through the store validates/dedups/bounds it, and
-        // storing it back means the next settings save rewrites the cleaned list.
+        // The recent history is a user-document field, not a schema value;
+        // reading it through the store validates/dedups/bounds it. Only an
+        // interactive host writes the cleaned form back, so a headless/DAP/golden
+        // run leaves a pre-existing settings document's history fields exactly as
+        // it read them (docs §6.2).
         projects_.load(user_document_);
-        projects_.store(user_document_);
+        if (projects_.recent_writes_enabled()) {
+            projects_.store(user_document_);
+        }
         return error.empty();
     }
 
@@ -1281,7 +1984,39 @@ public:
     // interactive project action resolves the same krc/krld/sysroot a command-line
     // build would. Empty keeps the environment/embedded default.
     std::string launch_toolchain_prefix_;
+    // The target catalog cache: the resolved catalog (or its error) per target.
+    // Mutable because target_catalog() is a const IHostServices query; cleared
+    // when the toolchain prefix changes.
+    mutable std::map<std::string, std::optional<krdbg::TargetCatalog>> catalog_cache_;
+    mutable std::map<std::string, std::string> catalog_errors_;
+    // The target-locked/machine and startup-target constraints (see the public
+    // accessors above); empty when the loaded document decides the machine.
+    bool target_locked_ = false;
+    std::string locked_target_;
+    std::string startup_target_;
+    // The recorded target of a source being continued from recents: the next
+    // load_any() source build uses it instead of the current selector.
+    std::string load_target_hint_;
+    std::optional<PendingLegacy> pending_legacy_;
+    mutable std::vector<std::string> recent_roots_cache_;
     krdbg::project::ProjectHost projects_;
+    // The full outcome of the last build of each target, kept so Build & Debug
+    // can load the kernel+user pair (and the surface's map panel can name the
+    // kernel artifacts) from the successful row without rebuilding.
+    struct CachedBuild {
+        krdbg::project::Project project;
+        krdbg::project::ProjectLocation location;
+        std::string target;
+        krdbg::host::ProjectBuildResult result;
+    };
+    std::map<std::string, CachedBuild> last_builds_;
+    // Build & Debug's load step. Installed by run() where the session, surface
+    // and adapter paths live; it loads the image or kernel pair to main without
+    // touching the previous program when the adapter rejects it.
+    std::function<bool(const krdbg::project::Project&,
+                       const krdbg::project::ProjectLocation&,
+                       const krdbg::host::ProjectBuildResult&, std::string&)>
+        load_build_callback;
     std::function<bool(const std::string&, std::string&)> load_callback;
     std::function<bool(std::string&)> reload_callback;
     std::function<bool(std::string&)> kernel_callback;
@@ -1434,6 +2169,120 @@ private:
     krdbg::SettingsDocument project_document_;
 };
 
+// Legacy v1 migration (docs §5.2): load the read-only v1 document, convert it to
+// the chosen single target, write the new target-extension document and rename
+// the legacy file to its `.bak` sibling. Only after the save (including the
+// rename) succeeds are the open project, recents and target switched; any
+// failure leaves the legacy file and recents exactly as they were.
+bool DemoHost::migrate_legacy_project(const std::string& file,
+                                      const std::string& target,
+                                      std::string& error) {
+    error.clear();
+    const std::string legacy_file =
+        !file.empty() ? file
+                      : (pending_legacy_.has_value() ? pending_legacy_->file
+                                                     : std::string{});
+    if (pending_legacy_.has_value() && !legacy_file.empty() &&
+        file != pending_legacy_->file &&
+        krdbg::canonical_recent_path(file) !=
+            krdbg::canonical_recent_path(pending_legacy_->file)) {
+        error = "legacy project '" + file +
+                "' does not match the pending '" + pending_legacy_->file + "'";
+        return false;
+    }
+    if (legacy_file.empty()) {
+        error = "no legacy project is waiting for migration";
+        return false;
+    }
+    const krdbg::project::LoadResult legacy =
+        krdbg::project::load_project(legacy_file, nullptr);
+    if (!legacy.ok || !legacy.legacy) {
+        error = krdbg::project::first_project_error(legacy.diagnostics);
+        if (error.empty()) {
+            error = "cannot read legacy project " + legacy_file;
+        }
+        return false;
+    }
+    const std::vector<std::string> choices =
+        krdbg::project::legacy_target_choices(legacy.legacy_project);
+    if (std::find(choices.begin(), choices.end(), target) == choices.end()) {
+        error = "target '" + target +
+                "' is not enabled by the legacy project (choices: " +
+                legacy_choices_text(choices) + ")";
+        return false;
+    }
+    if (target_locked_ && !locked_target_.empty() &&
+        target != locked_target_) {
+        error = "this debugger is locked to '" + locked_target_ +
+                "'; cannot convert the legacy project to '" + target + "'";
+        return false;
+    }
+    krdbg::TargetCatalog catalog;
+    std::string catalog_error;
+    if (!target_catalog(target, catalog, catalog_error)) {
+        error = catalog_error;
+        return false;
+    }
+    const krdbg::project::LegacyConversionResult converted =
+        krdbg::project::convert_legacy_project(legacy.legacy_project, catalog,
+                                               target);
+    if (!converted.ok) {
+        error = krdbg::project::first_project_error(converted.diagnostics);
+        if (error.empty()) {
+            error = "cannot convert legacy project " + legacy_file + " to " +
+                    target;
+        }
+        return false;
+    }
+    const std::string new_file =
+        krdbg::project::resolve_project_file(converted.project,
+                                             legacy.location.root);
+    if (new_file.empty()) {
+        error = "cannot resolve the converted project's file name";
+        return false;
+    }
+    const krdbg::project::LegacySaveResult saved =
+        krdbg::project::save_converted_legacy_project(legacy_file, new_file,
+                                                      converted.project, catalog);
+    if (!saved.ok) {
+        error = krdbg::project::first_project_error(saved.diagnostics);
+        if (error.empty()) {
+            error = "cannot save the converted project";
+        }
+        // The prompt stays pending so the user can choose another target or
+        // cancel; nothing was changed on disk.
+        return false;
+    }
+    krdbg::project::ProjectLocation location = saved.location;
+    if (location.file.empty()) {
+        location.file = new_file;
+    }
+    if (location.root.empty()) {
+        location.root = legacy.location.root;
+    }
+    pending_legacy_.reset();
+    opened_project_ = converted.project;
+    opened_location_ = location;
+    project_directory_ = location.root;
+    load_directory_ = location.root;
+    // Move the recents entry to the new document (project kind, chosen target);
+    // the legacy path is replaced rather than kept beside the new file.
+    if (projects_.recent_writes_enabled()) {
+        std::string recent_error;
+        if (!projects_.record_conversion(legacy_file, location.file, target,
+                                         &recent_error)) {
+            show_error("recents: " + recent_error);
+        } else if (!persist_recents(recent_error)) {
+            show_error("recents: " + recent_error);
+        }
+    }
+    std::string activate_error;
+    if (!activate_target(target, location.root, activate_error)) {
+        show_error("settings: " + activate_error);
+    }
+    return true;
+}
+
 struct Options {
     bool headless = false;
     bool loaded = false;
@@ -1506,6 +2355,10 @@ struct Options {
     // `--state` names a synthetic demo program, so it suppresses project
     // auto-discovery the same way an image or source path does.
     bool state_set = false;
+    // `<vm> dbg` is locked to one machine. The VM host sets this through
+    // embed::DebugOptions; the internal `--lock-target` word carries it here.
+    // krdbg_demo leaves it false and offers the selector.
+    bool lock_target = false;
 };
 
 // True when the command line names a program to debug, so the project flow must
@@ -1521,22 +2374,6 @@ bool names_a_program(const Options& options) {
            options.settings || options.context || options.tooltip ||
            options.variables || options.com || options.no_com ||
            options.no_video || options.state_set;
-}
-
-// "kr32, kr216 or kr232" filtering the project's enabled targets, for a
-// diagnostic that names what the document actually offers.
-std::string enabled_targets_text(const krdbg::project::Project& project) {
-    std::string text;
-    for (const std::string& id : krdbg::project::target_ids()) {
-        if (project.targets.find(id) == project.targets.end()) {
-            continue;
-        }
-        if (!text.empty()) {
-            text += ", ";
-        }
-        text += id;
-    }
-    return text.empty() ? "none" : text;
 }
 
 void print_project_diagnostics(const krdbg::project::Diagnostics& diagnostics) {
@@ -1563,17 +2400,20 @@ void print_usage() {
         "  --kr232 FILE           Load a KR232 image\n"
         "  --kr232-kernel FILE    With --kr232-program, load a kr232 kernel\n"
         "  --kr232-program FILE   and run a user program under it\n"
-        "  --load PATH            Load a source or image at startup; a source\n"
-        "                         needs --toolchain\n"
+        "  --load PATH            Load a source, image or v2 project at startup;\n"
+        "                         a source or project may need --toolchain\n"
         "  --toolchain DIR        krc installation prefix for building sources\n"
         "                         (default: KRDBG_KRC_PREFIX)\n"
         "  --target NAME          Build target for a source loaded with --load\n"
-        "                         (also selects the settings target section):\n"
+        "                         (also selects the settings target section) or a\n"
+        "                         project: it must match the project's target;\n"
         "                         kr32, kr216, or kr232 (default kr32)\n"
-        "  --project PATH         Open a project folder (or a .krproj file):\n"
-        "                         build and/or load its selected target image\n"
-        "  --build                Build the project's selected target before\n"
-        "                         loading it (needs a toolchain)\n"
+        "  --project PATH         Open a single-target project folder (or a\n"
+        "                         .kr32proj/.kr216proj/.kr232proj file) and load\n"
+        "                         its image; a legacy .krproj is converted only\n"
+        "                         through the interactive migration prompt\n"
+        "  --build                Build the project's target before loading it\n"
+        "                         (needs a toolchain; loads kernel+user for kr232)\n"
         "  --trust-external-build Allow the project's external build command to\n"
         "                         run; without it the command is never executed\n"
         "  --source-root DIR      Root for source paths in debug information\n"
@@ -1646,6 +2486,10 @@ bool parse_options(std::span<const std::string_view> arguments, Options& options
             options.build = true;
         } else if (argument == "--trust-external-build") {
             options.trust_external_build = true;
+        } else if (argument == "--lock-target") {
+            // Internal: the VM host's `dbg` entry fixes the machine. Not a user
+            // facing option; krdbg_demo never passes it.
+            options.lock_target = true;
         } else if (argument == "--frames" && index + 1 < arguments.size()) {
             long frames = 0;
             if (!parse_long(arguments[++index], frames) || frames <= 0 || frames > 100000) {
@@ -1806,11 +2650,40 @@ int run(std::span<const std::string_view> arguments) {
         return 2;
     }
 
-    // Project flow (docs/project-manager-plan.md Phase 1B). A project is a folder
-    // holding exactly one project.krproj; `--project` names the folder or the
-    // file. With no program named on the command line, the working directory's
-    // project file is discovered, which is what lets `krdbg_demo --build` run
-    // from a project root.
+    // The toolchain prefix feeds the build chain, the interactive project actions
+    // and the target-catalog resolver: `--toolchain` wins over KRDBG_KRC_PREFIX
+    // and the embedded default.
+    std::string toolchain_prefix = options.toolchain;
+    if (toolchain_prefix.empty()) {
+        toolchain_prefix = environment_value("KRDBG_KRC_PREFIX");
+    }
+    if (toolchain_prefix.empty()) {
+        toolchain_prefix = krdbg::embed::default_toolchain_prefix();
+    }
+
+    // The settings host resolves the user document and the project document
+    // before any load. The user file's location comes from `--settings`, then
+    // `KRDBG_SETTINGS`, then the platform user config path, its local fallback
+    // and an explicitly configured workspace (docs/settings.md §Files). The
+    // project file is `.krdbg/settings.json` in the nearest ancestor of the path
+    // named on the command line; it is never written.
+    DemoHost host;
+    host.set_toolchain_prefix(toolchain_prefix);
+    host.set_target_locked(options.lock_target);
+    if (options.lock_target) {
+        host.set_locked_target(options.build_target);
+    }
+    // Recents stay read-only for the whole direct command-line phase: a
+    // headless/DAP run never enables them, and a windowed run enables writes
+    // only once the interactive surface takes over (below). Direct CLI
+    // `--project`/`--load` therefore do not record, per docs §3.1/§6.1.
+
+    // Project flow (docs/project-workflow-implementation.md §5). A project is a
+    // folder holding exactly one active project file (`.kr32proj`/`.kr216proj`/
+    // `.kr232proj`; a legacy `.krproj` is migration-only). `--project` names the
+    // folder or the file. With no program named on the command line, the working
+    // directory's v2 project file is discovered, which is what lets
+    // `krdbg_demo --build` run from a project root.
     std::optional<krdbg::project::Project> project;
     krdbg::project::ProjectLocation project_location;
     if (!options.project_path.empty() && names_a_program(options)) {
@@ -1827,7 +2700,7 @@ int run(std::span<const std::string_view> arguments) {
             const krdbg::project::DiscoveryResult discovered =
                 krdbg::project::discover_project(directory.generic_string());
             if (discovered.ok) {
-                options.project_path = discovered.location.root;
+                options.project_path = discovered.location.file;
             } else if (discovered.diagnostics.contains(
                            krdbg::project::DiagnosticCode::MultipleProjectFiles)) {
                 print_project_diagnostics(discovered.diagnostics);
@@ -1836,40 +2709,63 @@ int run(std::span<const std::string_view> arguments) {
         }
     }
     if (!options.project_path.empty()) {
+        // Read without a catalog first: v1 documents are recognizable that way,
+        // and a v2 document's single target then selects its catalog for the full
+        // validation (defaults applied, selections/optimization checked).
+        const krdbg::project::LoadResult first =
+            krdbg::project::load_project(options.project_path, nullptr);
+        if (!first.ok) {
+            print_project_diagnostics(first.diagnostics);
+            return 2;
+        }
+        if (first.legacy) {
+            // A direct CLI open of a v1 file never converts implicitly: the
+            // migration prompt is the only conversion path (docs §5.2/§3.1).
+            std::fprintf(
+                stderr,
+                "krdbg: project: %s is a legacy v1 .krproj; it must be "
+                "converted interactively (open it in the window and choose "
+                "one target); no automatic conversion is performed\n",
+                first.location.file.c_str());
+            return 2;
+        }
+        krdbg::TargetCatalog catalog;
+        std::string catalog_error;
+        if (!host.target_catalog(first.project.target, catalog,
+                                 catalog_error)) {
+            std::fprintf(stderr, "krdbg: project: %s\n",
+                         catalog_error.c_str());
+            return 2;
+        }
         const krdbg::project::LoadResult loaded =
-            krdbg::project::load_project(options.project_path);
+            krdbg::project::load_project(options.project_path, &catalog);
         if (!loaded.ok) {
             print_project_diagnostics(loaded.diagnostics);
             return 2;
         }
         project = loaded.project;
         project_location = loaded.location;
-        std::string target = options.build_target_set
-                                 ? options.build_target
-                                 : std::string{};
-        if (!target.empty() &&
-            project->targets.find(target) == project->targets.end()) {
+        if (options.build_target_set &&
+            options.build_target != project->target) {
             std::fprintf(
                 stderr,
-                "krdbg: project: target '%s' is not enabled (enabled: %s)\n",
-                target.c_str(), enabled_targets_text(*project).c_str());
+                "krdbg: project: --target %s conflicts with the project's "
+                "target %s (%s)\n",
+                options.build_target.c_str(), project->target.c_str(),
+                project_location.file.c_str());
             return 2;
         }
-        if (target.empty()) {
-            for (const std::string& id : krdbg::project::target_ids()) {
-                if (project->targets.find(id) != project->targets.end()) {
-                    target = id;
-                    break;
-                }
-            }
-        }
-        if (target.empty()) {
-            std::fprintf(stderr, "krdbg: project: the project enables no target\n");
+        if (options.lock_target && options.build_target != project->target) {
+            std::fprintf(
+                stderr,
+                "krdbg: project: this debugger is locked to '%s'; the project "
+                "target is '%s' (%s)\n",
+                options.build_target.c_str(), project->target.c_str(),
+                project_location.file.c_str());
             return 2;
         }
-        // The project selects the machine, so the settings sections and the
-        // adapter load both use it.
-        options.build_target = target;
+        // The project selects the machine: no target fallback exists.
+        options.build_target = project->target;
         options.build_target_set = true;
         // The project root is the debug source root and the project-settings
         // seed unless the user named a root explicitly.
@@ -1883,18 +2779,16 @@ int run(std::span<const std::string_view> arguments) {
         return 2;
     }
 
-    // The settings host resolves the user document and the project document
-    // before any load. The user file's location comes from `--settings`, then
-    // `KRDBG_SETTINGS`, then the platform user config path, its local fallback
-    // and an explicitly configured workspace (docs/settings.md §Files). The
-    // project file is `.krdbg/settings.json` in the nearest ancestor of the path
-    // named on the command line; it is never written.
-    DemoHost host;
     host.set_load_directory(options.source_root);
     // OPEN PROJECT's picker starts at the current project root when one was named
     // on the command line, else at the configured source root.
     host.set_project_directory(
         project.has_value() ? project_location.root : options.source_root);
+    // An explicit `--target` (not a VM lock) only constrains the direct CLI
+    // load: a later interactive load in krdbg_demo follows the loaded document.
+    if (options.build_target_set && !options.lock_target) {
+        host.set_startup_target(options.build_target);
+    }
     // The workspace is a settings-fallback candidate only when the user
     // configured it explicitly (--source-root or --project): the default current
     // directory is not a place to write user state.
@@ -1940,8 +2834,8 @@ int run(std::span<const std::string_view> arguments) {
     }
     host.set_project_seed_path(project_seed);
     // A `--project` run is an open project for the editor: the PROJECT/BUILD
-    // toolbar entry and the manager's Save/build act on the same model the
-    // command line validated.
+    // toolbar entry and the editor's Save/build act on the same model the command
+    // line validated. It is not added to the recents here (direct CLI load).
     if (project.has_value()) {
         host.set_open_project(*project, project_location);
     }
@@ -1980,17 +2874,6 @@ int run(std::span<const std::string_view> arguments) {
     }
     if (!host.apply_layers(settings_error)) {
         host.show_error("settings: " + settings_error);
-    }
-
-    // A project named on the command line is an opened project, so an interactive
-    // session adds it to the startup chooser's history. Headless scripted runs
-    // leave the user profile alone: automation must not rewrite recent state.
-    if (project.has_value() && !options.headless) {
-        std::string remember_error;
-        if (!host.remember_project_root(project_location.root,
-                                        remember_error)) {
-            host.show_error("recent projects: " + remember_error);
-        }
     }
 
     // Source roots for an adapter load: the command-line root plus the settings'
@@ -2254,10 +3137,6 @@ int run(std::span<const std::string_view> arguments) {
     };
 
     std::unique_ptr<krdbg::host::BuildChain> build_chain;
-    std::string toolchain_prefix = options.toolchain;
-    if (toolchain_prefix.empty()) {
-        toolchain_prefix = environment_value("KRDBG_KRC_PREFIX");
-    }
     if (!toolchain_prefix.empty()) {
         krdbg::host::ToolchainPaths paths;
         std::string error;
@@ -2269,9 +3148,6 @@ int run(std::span<const std::string_view> arguments) {
             return 1;
         }
     }
-    // Interactive project actions (Build tab, external confirmation) resolve the
-    // same tools the command line named, not just the environment's prefix.
-    host.set_toolchain_prefix(toolchain_prefix);
 
     const auto set_program = [&surface](const std::string& path,
                                         const std::string& name,
@@ -2279,281 +3155,38 @@ int run(std::span<const std::string_view> arguments) {
         surface.set_program_info(krdbg::ProgramInfo{path, name, entry, true});
         surface.resize(surface.width(), surface.height());
     };
-#if defined(KRDBG_HAVE_KR32) || defined(KRDBG_HAVE_KR216) || \
-    defined(KRDBG_HAVE_KR232)
-    const auto load_any = [&](const std::string& path, std::string& error) {
-        namespace fs = std::filesystem;
-        if (path.empty()) {
-            error = "empty load path";
+
+    // The source roots for one adapter load: the configured roots plus the open
+    // project's root when the loaded file lives under it (the command-line
+    // source root is the launch cwd when a project was opened interactively).
+    const auto roots_for_load = [&](const std::string& loaded_path) {
+        std::vector<std::string> roots = configured_source_roots();
+        const std::string& root = host.project_directory();
+        if (!options.source_root_set && !root.empty() &&
+            path_is_within(root, loaded_path) &&
+            std::find(roots.begin(), roots.end(), root) == roots.end()) {
+            roots.insert(roots.begin(), root);
+        }
+        return roots;
+    };
+
+    // Loads one image for a known target through that target's adapter. On
+    // success the session's target is replaced, the program info is set and the
+    // initial stop is armed; when the adapter rejects the image the previous
+    // program stays exactly as it was (the adapter loads into temporaries).
+    // `display_source` is the source file that produced the image, or empty for
+    // an image/project load.
+    const auto load_image_as = [&](const std::string& target_name,
+                                   const std::string& image_path,
+                                   const std::string& display_source,
+                                   const std::vector<std::string>& source_roots,
+                                   std::string& error) -> bool {
+        if (host.target_locked() && !host.locked_target().empty() &&
+            target_name != host.locked_target()) {
+            error = "this debugger is locked to '" + host.locked_target() +
+                    "'; cannot load a '" + target_name + "' image";
             return false;
         }
-        // A new load supersedes any earlier wait for external-build trust; the
-        // superseded request is dropped rather than left to surface later.
-        host.cancel_project_load();
-        std::string lower = path;
-        std::transform(lower.begin(), lower.end(), lower.begin(),
-                       [](unsigned char ch) {
-                           return static_cast<char>(std::tolower(ch));
-                       });
-        const bool source = lower.ends_with(".c") ||
-                            lower.ends_with(".cpp") ||
-                            lower.ends_with(".cc") ||
-                            lower.ends_with(".cxx") ||
-                            lower.ends_with(".s");
-        const bool project_file = lower.ends_with(".krproj");
-        std::string image_path = path;
-
-        // Which target does this load use? A source uses the last selected
-        // target (command line first); an image its extension when the compiler
-        // table knows it. The settings sections switch to that target before the
-        // values this load reads.
-        const krdbg::SettingsSnapshot picked = host.settings_values();
-        const auto picked_string = [&picked](std::string_view id) {
-            const auto found = picked.values.find(std::string(id));
-            if (found != picked.values.end()) {
-                if (const auto* text = std::get_if<std::string>(&found->second)) {
-                    return *text;
-                }
-            }
-            return std::string{};
-        };
-        std::string target_name;
-        if (project_file) {
-            // LOAD accepts a project document. The document is resolved first,
-            // without touching the session, so an external build command that
-            // this session has not trusted can be handed to the surface's
-            // confirmation card instead of silently failing: nothing is opened,
-            // built or loaded until TRUST & RUN. A native project (or an already
-            // trusted external one) keeps the direct build path below.
-            const krdbg::project::LoadResult resolved =
-                krdbg::project::load_project(path);
-            if (!resolved.ok) {
-                error = krdbg::project::first_project_error(
-                    resolved.diagnostics);
-                if (error.empty()) {
-                    error = "cannot load project " + path;
-                }
-                return false;
-            }
-            target_name = options.build_target_set ? options.build_target
-                                                   : host.active_target();
-            if (resolved.project.targets.find(target_name) ==
-                resolved.project.targets.end()) {
-                target_name.clear();
-                for (const std::string& id : krdbg::project::target_ids()) {
-                    if (resolved.project.targets.find(id) !=
-                        resolved.project.targets.end()) {
-                        target_name = id;
-                        break;
-                    }
-                }
-            }
-            if (target_name.empty()) {
-                error = "project " + path + " enables no target";
-                return false;
-            }
-            if (build_chain == nullptr) {
-                error = "loading a project needs --toolchain <krc-install-prefix> "
-                        "or KRDBG_KRC_PREFIX";
-                return false;
-            }
-            const bool external = resolved.project.build.has_value();
-            const bool external_confirmed =
-                !external || options.trust_external_build ||
-                host.external_build_trusted(resolved.location.root);
-            if (external && !external_confirmed) {
-                // Resolve the argv the user is about to trust; the host stores
-                // the waiting load and refuses it until confirm_project_load().
-                krdbg::ProjectExternalBuild command;
-                std::string resolve_error;
-                if (!host.project_external_build(resolved.project,
-                                                 resolved.location, command,
-                                                 resolve_error)) {
-                    error = resolve_error.empty()
-                                ? "cannot resolve the project's external build "
-                                  "command"
-                                : resolve_error;
-                    return false;
-                }
-                if (!command.available || command.argv.empty()) {
-                    error = "the project declares no runnable external build "
-                            "command";
-                    return false;
-                }
-                host.record_pending_project_load(path, resolved.project,
-                                                 resolved.location, target_name,
-                                                 command);
-                error = "the external build command has not been trusted in this "
-                        "session";
-                return false;
-            }
-            // The document is loadable and trusted: open it and build the
-            // selected target. A native build falls back through the other
-            // enabled targets; an external command is project-wide and names one
-            // image, so it has no fallback.
-            if (!host.open_project(path, error)) {
-                return false;
-            }
-            const std::optional<krdbg::project::Project>& project =
-                host.opened_project();
-            if (!project.has_value() ||
-                host.opened_project_location().root.empty()) {
-                error = "cannot open project " + path;
-                return false;
-            }
-            const krdbg::project::ProjectLocation& location =
-                host.opened_project_location();
-            std::vector<std::string> candidates{target_name};
-            if (!project->build.has_value()) {
-                for (const std::string& id : krdbg::project::target_ids()) {
-                    if (project->targets.find(id) != project->targets.end() &&
-                        id != target_name) {
-                        candidates.push_back(id);
-                    }
-                }
-            }
-            const krdbg::host::ProjectBuilder builder(build_chain->paths());
-            krdbg::host::ProjectBuildResult built;
-            std::string build_error;
-            for (const std::string& candidate : candidates) {
-                krdbg::host::ProjectBuildOptions build_options;
-                build_options.target = candidate;
-                build_options.source_root = location.root;
-                build_options.gc_sections = project_gc_sections_setting(
-                    host.settings_values(), host.active_target(), candidate);
-                build_options.external_command_confirmed = external_confirmed;
-                built = builder.build(*project, location, build_options);
-                if (built.ok) {
-                    target_name = candidate;
-                    break;
-                }
-                if (!build_error.empty()) {
-                    build_error += "\n";
-                }
-                build_error += candidate + ": " + built.error;
-                if (!built.log.empty()) {
-                    build_error += "\n" + built.log;
-                }
-            }
-            if (!built.ok) {
-                error = build_error.empty()
-                            ? "project build failed"
-                            : "project build failed:\n" + build_error;
-                return false;
-            }
-            image_path = built.image.string();
-        } else if (source) {
-            target_name = options.build_target_set
-                              ? options.build_target
-                              : picked_string("cc.target");
-            if (target_name.empty()) {
-                target_name = options.build_target;
-            }
-        } else if (const auto named = krc::target::target_for_extension(
-                       std::filesystem::path(lower).extension().string());
-                   named.has_value()) {
-            // One table, owned by the compiler: a new VM needs no row here, and
-            // an unknown suffix falls back to the selected build target.
-            target_name = std::string(krc::target::get_target(*named).name);
-        } else {
-            target_name = picked_string("cc.target");
-            if (target_name.empty()) {
-                target_name = options.build_target;
-            }
-        }
-        if (!krdbg::is_supported_target(target_name)) {
-            error = "unsupported target '" + target_name +
-                    "' (this debugger builds and loads " +
-                    krdbg::supported_targets_text() + ")";
-            return false;
-        }
-        if (!host.activate_target(target_name, path, error)) {
-            return false;
-        }
-
-        const krdbg::SettingsSnapshot live = host.settings_values();
-        const auto setting_string = [&live](std::string_view id,
-                                            std::string fallback) {
-            const auto found = live.values.find(std::string(id));
-            if (found != live.values.end()) {
-                if (const auto* text = std::get_if<std::string>(&found->second)) {
-                    return *text;
-                }
-            }
-            return fallback;
-        };
-        const auto setting_bool = [&live](std::string_view id, bool fallback) {
-            const auto found = live.values.find(std::string(id));
-            if (found != live.values.end()) {
-                if (const auto* flag = std::get_if<bool>(&found->second)) {
-                    return *flag;
-                }
-            }
-            return fallback;
-        };
-        const auto setting_list = [&live](std::string_view id) {
-            std::vector<std::string> roots;
-            const auto found = live.values.find(std::string(id));
-            if (found != live.values.end()) {
-                if (const auto* list =
-                        std::get_if<std::vector<std::string>>(&found->second)) {
-                    roots = *list;
-                }
-            }
-            return roots;
-        };
-        std::vector<std::string> source_roots = configured_source_roots();
-        // A project image or source lives under the project root. The root is
-        // the debug source root for that load even when the project was opened
-        // interactively (the command-line source root is then the launch cwd).
-        const std::string& project_root = host.project_directory();
-        if (!options.source_root_set && !project_root.empty() &&
-            path_is_within(project_root, path) &&
-            std::find(source_roots.begin(), source_roots.end(), project_root) ==
-                source_roots.end()) {
-            source_roots.insert(source_roots.begin(), project_root);
-        }
-        if (source) {
-            if (build_chain == nullptr) {
-                error = "source loading needs --toolchain <krc-install-prefix> "
-                        "or KRDBG_KRC_PREFIX";
-                return false;
-            }
-            krdbg::host::BuildOptions build_options;
-            build_options.target = target_name;
-            // The family default is -O2 for every target; a user or project
-            // value overrides it.
-            build_options.optimization = setting_string("cc.optimization", "-O2");
-            // Settings the dialog shows must be the settings the compiler sees;
-            // anything not passed here would be a control nobody reads.
-            build_options.defines = setting_list("cc.defines");
-            build_options.include_paths = setting_list("cc.include_paths");
-            build_options.base = setting_string("ld.base", build_options.base);
-            build_options.entry = setting_string("ld.entry", build_options.entry);
-            build_options.map = setting_bool("ld.map", false);
-            // `ld.gc_sections` is on by default for kr216 and kr232; the
-            // setting value, including a user's false, is the explicit override.
-            build_options.gc_sections =
-                setting_bool("ld.gc_sections", target_name == "kr216" ||
-                                                   target_name == "kr232");
-            build_options.listing = setting_bool("as.listing", false);
-            build_options.source_root =
-                options.source_root_set
-                    ? options.source_root
-                    : (source_roots.empty() ? options.source_root
-                                            : source_roots.front());
-            const krdbg::host::BuildResult built =
-                build_chain->build(path, build_options);
-            if (!built.ok) {
-                error = built.error;
-                if (!built.log.empty()) {
-                    error += "\n" + built.log;
-                }
-                return false;
-            }
-            image_path = built.image.string();
-        }
-
         if (target_name == "kr32") {
 #if defined(KRDBG_HAVE_KR32)
             krdbg::kr32adapter::LoadedProgram loaded;
@@ -2600,40 +3233,46 @@ int run(std::span<const std::string_view> arguments) {
             error = "unknown target '" + target_name + "'";
             return false;
         }
-        bool stop_at_main_setting = true;
-        if (const auto found = live.values.find("dbg.stop_at_main");
-            found != live.values.end()) {
-            if (const auto* flag = std::get_if<bool>(&found->second)) {
-                stop_at_main_setting = *flag;
-            }
-        }
         pending_initial_stop =
-            stop_at_main_setting ? first_line_of_main(session->info()) : 0;
-        loaded_source = source ? path : std::string{};
+            stop_at_main_enabled() ? first_line_of_main(session->info()) : 0;
+        loaded_source = display_source;
         loaded_image = image_path;
-        host.last_load_source = source;
-        set_program(image_path, fs::path(path).filename().string(), session->pc());
+        loaded_kernel.clear();
+        loaded_program.clear();
+        host.last_load_source = !display_source.empty();
+        set_program(image_path,
+                    std::filesystem::path(display_source.empty() ? image_path
+                                                                 : display_source)
+                        .filename()
+                        .string(),
+                    session->pc());
         return true;
     };
-#else
-    const auto load_any = [](const std::string&, std::string& error) {
-        error = "this build has no VM adapter";
-        return false;
-    };
-#endif
 
 #if defined(KRDBG_HAVE_KR232)
+    // Loads a kr232 kernel+user pair through kr232adapter::load_kernel. The pair
+    // starts at the kernel entry with the user entry in R2; with stop-at-main on
+    // the session runs to the user entry so the source pane shows the program
+    // under debug, and with it off it stays at the kernel entry. Both images are
+    // recorded so RESET reloads the pair. The adapter loads into temporaries, so
+    // a rejected pair leaves the previous program untouched.
     const auto load_kr232_pair = [&](const std::string& kernel_path,
                                      const std::string& program_path,
-                                     std::string& error) {
-        if (!host.activate_target("kr232", program_path, error)) {
+                                     std::string& error) -> bool {
+        if (host.target_locked() && !host.locked_target().empty() &&
+            host.locked_target() != "kr232") {
+            error = "this debugger is locked to '" + host.locked_target() +
+                    "'; cannot load a kr232 kernel pair";
             return false;
         }
         krdbg::kr232adapter::LoadedProgram loaded;
         krdbg::kr232adapter::Options adapter_options;
-        adapter_options.source_roots = configured_source_roots();
+        adapter_options.source_roots = roots_for_load(program_path);
         if (!krdbg::kr232adapter::load_kernel(kernel_path, program_path,
                                               adapter_options, loaded, error)) {
+            return false;
+        }
+        if (!host.activate_target("kr232", program_path, error)) {
             return false;
         }
         session->replace_target(std::move(loaded.target), loaded.info);
@@ -2642,9 +3281,7 @@ int run(std::span<const std::string_view> arguments) {
         loaded_image = program_path;
         loaded_source.clear();
         host.last_load_source = false;
-        // The pair starts at the kernel entry with the user entry in R2. With
-        // stop-at-main on, run to the user entry so the source pane shows the
-        // program under debug; with it off, stay at the kernel entry.
+        host.kernel_supported = true;
         pending_initial_stop = 0;
         std::uint64_t entry = loaded.entry;
         if (stop_at_main_enabled() && entry != 0) {
@@ -2652,11 +3289,342 @@ int run(std::span<const std::string_view> arguments) {
             entry = session->pc();
         }
         set_program(program_path,
-                    std::filesystem::path(program_path).filename().string(), entry);
+                    std::filesystem::path(program_path).filename().string(),
+                    entry);
         return true;
     };
 #endif
 
+#if defined(KRDBG_HAVE_KR32) || defined(KRDBG_HAVE_KR216) || \
+    defined(KRDBG_HAVE_KR232)
+    const auto load_any = [&](const std::string& path, std::string& error) -> bool {
+        if (path.empty()) {
+            error = "empty load path";
+            return false;
+        }
+        // A new load supersedes any earlier wait for external-build trust; the
+        // superseded request is dropped rather than left to surface later.
+        host.cancel_project_load();
+        // Likewise a stale v1 migration prompt belongs to the previous attempt.
+        host.cancel_legacy_migration();
+        std::string lower = path;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char ch) {
+                           return static_cast<char>(std::tolower(ch));
+                       });
+        const bool source = lower.ends_with(".c") ||
+                            lower.ends_with(".cpp") ||
+                            lower.ends_with(".cc") ||
+                            lower.ends_with(".cxx") ||
+                            lower.ends_with(".s");
+        const bool project_file = krdbg::project::is_project_file_name(
+            std::filesystem::path(path).filename().string());
+        std::string image_path = path;
+
+        // Which target does this load use? A project's own target is
+        // authoritative (its extension only has to agree with it); a source uses
+        // the selected/active target; an image its extension when the compiler
+        // table knows it. The settings sections switch before the values read.
+        const krdbg::SettingsSnapshot picked = host.settings_values();
+        const auto picked_string = [&picked](std::string_view id) {
+            const auto found = picked.values.find(std::string(id));
+            if (found != picked.values.end()) {
+                if (const auto* text = std::get_if<std::string>(&found->second)) {
+                    return *text;
+                }
+            }
+            return std::string{};
+        };
+        const auto selected_target = [&]() {
+            if (host.target_locked() && !host.locked_target().empty()) {
+                return host.locked_target();
+            }
+            // A source continued from the recents builds for the target recorded
+            // on that row, even when the selector currently names another model.
+            if (!host.load_target_hint_.empty()) {
+                return host.load_target_hint_;
+            }
+            // An explicit startup `--target` (or a DAP launch target) selects the
+            // build target for this startup load. Once the interactive window
+            // owns the session that pin is cleared and the active target — which
+            // follows every loaded image/project — decides, so krdbg_demo's
+            // selector tracks the loaded machine as documented.
+            if (!host.startup_target_value().empty()) {
+                return host.startup_target_value();
+            }
+            if (!host.active_target().empty()) {
+                return host.active_target();
+            }
+            std::string picked_target = picked_string("cc.target");
+            if (picked_target.empty()) {
+                picked_target = options.build_target;
+            }
+            return picked_target;
+        };
+        std::string target_name;
+        if (project_file) {
+            // LOAD accepts a v2 project document. The document is resolved first,
+            // without touching the session, so an external build command this
+            // session has not trusted reaches the surface's confirmation card
+            // instead of running: nothing is opened, built or loaded until
+            // TRUST & RUN. A legacy `.krproj` is never converted implicitly; the
+            // pending migration prompt is how it moves to v2.
+            const krdbg::project::LoadResult resolved =
+                krdbg::project::load_project(path, nullptr);
+            if (!resolved.ok) {
+                error = krdbg::project::first_project_error(
+                    resolved.diagnostics);
+                if (error.empty()) {
+                    error = "cannot load project " + path;
+                }
+                return false;
+            }
+            if (resolved.legacy) {
+                host.begin_legacy_migration(resolved.location.file,
+                                            resolved.legacy_project, error);
+                return false;
+            }
+            // Target authority: a locked VM host or an explicit startup
+            // `--target` must agree with the project's target. There is no
+            // fallback to another machine and no target from the extension.
+            const std::string required = host.required_load_target();
+            if (!required.empty() && required != resolved.project.target) {
+                error = host.target_conflict_message(resolved.project.target);
+                return false;
+            }
+            krdbg::TargetCatalog catalog;
+            std::string catalog_error;
+            if (!host.target_catalog(resolved.project.target, catalog,
+                                     catalog_error)) {
+                error = catalog_error;
+                return false;
+            }
+            const krdbg::project::LoadResult loaded =
+                krdbg::project::load_project(path, &catalog);
+            if (!loaded.ok) {
+                error = krdbg::project::first_project_error(loaded.diagnostics);
+                if (error.empty()) {
+                    error = "cannot load project " + path;
+                }
+                return false;
+            }
+            target_name = loaded.project.target;
+            if (build_chain == nullptr) {
+                error = "loading a project needs --toolchain <krc-install-prefix> "
+                        "or KRDBG_KRC_PREFIX";
+                return false;
+            }
+            const krdbg::project::Project& loaded_project = loaded.project;
+            const krdbg::project::ProjectLocation& location = loaded.location;
+            const bool external = loaded_project.build.has_value();
+            const bool external_confirmed =
+                !external || options.trust_external_build ||
+                host.external_build_trusted(location.root);
+            if (external && !external_confirmed) {
+                // Resolve the argv the user is about to trust; the host stores
+                // the waiting load and refuses it until confirm_project_load().
+                krdbg::ProjectExternalBuild command;
+                std::string resolve_error;
+                if (!host.project_external_build(loaded_project, location,
+                                                 command, resolve_error)) {
+                    error = resolve_error.empty()
+                                ? "cannot resolve the project's external build "
+                                  "command"
+                                : resolve_error;
+                    return false;
+                }
+                if (!command.available || command.argv.empty()) {
+                    error = "the project declares no runnable external build "
+                            "command";
+                    return false;
+                }
+                host.record_pending_project_load(path, loaded_project, location,
+                                                 target_name, command);
+                error = "the external build command has not been trusted in this "
+                        "session";
+                return false;
+            }
+            // The document is loadable and trusted: make it the open project and
+            // build the project's own target. A native build whose link fails is
+            // not retried on another machine; the kr232 standard->full runtime
+            // retry is catalog metadata inside the builder. Recents are recorded
+            // only once the load has succeeded (a failed build changes none).
+            host.adopt_project(loaded_project, location, false);
+            if (!host.activate_target(target_name, location.root, error)) {
+                return false;
+            }
+            krdbg::host::ProjectBuildOptions build_options;
+            build_options.target = target_name;
+            build_options.config = "debug";
+            build_options.source_root = location.root;
+            build_options.gc_sections = project_gc_sections_setting(
+                host.settings_values(), host.active_target(), target_name);
+            build_options.external_command_confirmed = external_confirmed;
+            const krdbg::host::ProjectBuilder builder(build_chain->paths());
+            const krdbg::host::ProjectBuildResult built = builder.build(
+                loaded_project, location, build_options,
+                krdbg::host::ProjectBuildMode::Auto);
+            if (!built.ok) {
+                error = built.error;
+                if (error.empty() && built.plan.diagnostics.has_errors()) {
+                    error = krdbg::project::first_project_error(
+                        built.plan.diagnostics);
+                }
+                if (error.empty()) {
+                    error = "the " + target_name + " project build failed";
+                }
+                if (!built.log.empty()) {
+                    error += "\n" + built.log;
+                }
+                return false;
+            }
+            image_path = built.image.generic_string();
+            // A selected kr232 boot kernel builds and loads the kernel+user pair;
+            // the program image is the user program, the kernel is its loader.
+#if defined(KRDBG_HAVE_KR232)
+            if (!built.kernel.empty()) {
+                if (!load_kr232_pair(built.kernel.generic_string(), image_path,
+                                     error)) {
+                    return false;
+                }
+                host.note_recent(krdbg::RecentEntryKind::Project, location.file,
+                                 target_name);
+                return true;
+            }
+#endif
+            if (!load_image_as(target_name, image_path, "",
+                               roots_for_load(image_path), error)) {
+                return false;
+            }
+            host.note_recent(krdbg::RecentEntryKind::Project, location.file,
+                             target_name);
+            return true;
+        }
+        if (source) {
+            target_name = selected_target();
+        } else if (const auto named = krc::target::target_for_extension(
+                       std::filesystem::path(lower).extension().string());
+                   named.has_value()) {
+            // One table, owned by the compiler: a new VM needs no row here, and
+            // an unknown suffix falls back to the selected target.
+            target_name = std::string(krc::target::get_target(*named).name);
+        } else {
+            target_name = selected_target();
+        }
+        if (!krdbg::is_supported_target(target_name)) {
+            error = "unsupported target '" + target_name +
+                    "' (this debugger builds and loads " +
+                    krdbg::supported_targets_text() + ")";
+            return false;
+        }
+        if (host.target_locked() && !host.locked_target().empty() &&
+            target_name != host.locked_target()) {
+            error = "this debugger is locked to '" + host.locked_target() +
+                    "'; cannot load a '" + target_name + "' image";
+            return false;
+        }
+        if (!host.activate_target(target_name, path, error)) {
+            return false;
+        }
+
+        const krdbg::SettingsSnapshot live = host.settings_values();
+        const auto setting_string = [&live](std::string_view id,
+                                            std::string fallback) {
+            const auto found = live.values.find(std::string(id));
+            if (found != live.values.end()) {
+                if (const auto* text = std::get_if<std::string>(&found->second)) {
+                    return *text;
+                }
+            }
+            return fallback;
+        };
+        const auto setting_bool = [&live](std::string_view id, bool fallback) {
+            const auto found = live.values.find(std::string(id));
+            if (found != live.values.end()) {
+                if (const auto* flag = std::get_if<bool>(&found->second)) {
+                    return *flag;
+                }
+            }
+            return fallback;
+        };
+        const auto setting_list = [&live](std::string_view id) {
+            std::vector<std::string> roots;
+            const auto found = live.values.find(std::string(id));
+            if (found != live.values.end()) {
+                if (const auto* list =
+                        std::get_if<std::vector<std::string>>(&found->second)) {
+                    roots = *list;
+                }
+            }
+            return roots;
+        };
+        std::vector<std::string> source_roots = roots_for_load(path);
+        if (source) {
+            if (build_chain == nullptr) {
+                error = "source loading needs --toolchain <krc-install-prefix> "
+                        "or KRDBG_KRC_PREFIX";
+                return false;
+            }
+            krdbg::host::BuildOptions build_options;
+            build_options.target = target_name;
+            // The family default is -O2 for every target; a user or project
+            // value overrides it.
+            build_options.optimization = setting_string("cc.optimization", "-O2");
+            // Settings the dialog shows must be the settings the compiler sees;
+            // anything not passed here would be a control nobody reads.
+            build_options.defines = setting_list("cc.defines");
+            build_options.include_paths = setting_list("cc.include_paths");
+            build_options.base = setting_string("ld.base", build_options.base);
+            build_options.entry = setting_string("ld.entry", build_options.entry);
+            build_options.map = setting_bool("ld.map", false);
+            // `ld.gc_sections` is on by default for kr216 and kr232; the
+            // setting value, including a user's false, is the explicit override.
+            build_options.gc_sections =
+                setting_bool("ld.gc_sections", target_name == "kr216" ||
+                                                   target_name == "kr232");
+            build_options.listing = setting_bool("as.listing", false);
+            build_options.source_root =
+                options.source_root_set
+                    ? options.source_root
+                    : (source_roots.empty() ? options.source_root
+                                            : source_roots.front());
+            const krdbg::host::BuildResult built =
+                build_chain->build(path, build_options);
+            if (!built.ok) {
+                error = built.error;
+                if (!built.log.empty()) {
+                    error += "\n" + built.log;
+                }
+                return false;
+            }
+            image_path = built.image.string();
+        }
+
+        if (!load_image_as(target_name, image_path,
+                           source ? path : std::string{}, source_roots,
+                           error)) {
+            return false;
+        }
+        // Only a successful interactive source/image load records; the CLI
+        // startup phase and DAP/headless runs keep recents writes off, so
+        // note_recent is a no-op for them.
+        if (source) {
+            host.note_recent(krdbg::RecentEntryKind::Source, path, target_name);
+        } else if (krdbg::infer_recent_kind(image_path) ==
+                   krdbg::RecentEntryKind::Image) {
+            // Only a target image (`.kr32`/`.kr216`/`.kr232`) is a recordable
+            // image recent; a custom-named external artifact is not.
+            host.note_recent(krdbg::RecentEntryKind::Image, image_path,
+                             target_name);
+        }
+        return true;
+    };
+#else
+    const auto load_any = [](const std::string&, std::string& error) {
+        error = "this build has no VM adapter";
+        return false;
+    };
+#endif
     host.load_callback = load_any;
     host.reload_callback = [&](std::string& error) {
 #if defined(KRDBG_HAVE_KR232)
@@ -2675,18 +3643,55 @@ int run(std::span<const std::string_view> arguments) {
         return true;
     };
 #if defined(KRDBG_HAVE_KR232)
+    host.kernel_callback = [&](std::string& error) {
+        if (loaded_kernel.empty() || loaded_program.empty()) {
+            error = "no kernel pair is loaded";
+            return false;
+        }
+        return load_kr232_pair(loaded_kernel, loaded_program, error);
+    };
     if (!loaded_kernel.empty()) {
         host.kernel_supported = true;
-        host.kernel_callback = [&](std::string& error) {
-            return load_kr232_pair(loaded_kernel, loaded_program, error);
-        };
     }
 #endif
 
-    // Project build/load: resolve the selected target's image and hand it to the
-    // normal load path. A load-only project needs no toolchain; a build needs
-    // krc/krld and the sysroot. An external build command runs only when
-    // --trust-external-build confirmed it.
+    // Build & Debug's load step: the image of the cached build, or the kr232
+    // kernel+user pair when the build selected a boot kernel. Loading uses the
+    // same adapter path as LOAD/RESET, so a rejected image leaves the previous
+    // program loaded.
+    host.load_build_callback =
+        [&](const krdbg::project::Project& loaded_project,
+            const krdbg::project::ProjectLocation& location,
+            const krdbg::host::ProjectBuildResult& built,
+            std::string& error) -> bool {
+        (void)location;
+        if (!built.ok || built.image.empty()) {
+            error = "the build has no loadable image";
+            return false;
+        }
+        const std::string image = built.image.generic_string();
+        const std::string target = built.plan.target.empty()
+                                       ? loaded_project.target
+                                       : built.plan.target;
+#if defined(KRDBG_HAVE_KR232)
+        if (!built.kernel.empty()) {
+            return load_kr232_pair(built.kernel.generic_string(), image,
+                                   error);
+        }
+#endif
+        // The built target is the project's target; make it the active settings
+        // target before the adapter load, then load the single image.
+        if (!host.activate_target(target, image, error)) {
+            return false;
+        }
+        return load_image_as(target, image, "", roots_for_load(image), error);
+    };
+
+    // Project build/load (CLI contract, docs §8): `--build` builds the project's
+    // single target and loads the result; without it the existing image is
+    // loaded. A kr232 project with a selected boot kernel loads the kernel+user
+    // pair. The project's target is authoritative; there is no fallback target.
+    std::string startup_kernel;
     if (project.has_value()) {
         krdbg::host::ToolchainPaths project_paths;
         bool have_toolchain = false;
@@ -2694,18 +3699,9 @@ int run(std::span<const std::string_view> arguments) {
         if (build_chain != nullptr) {
             project_paths = build_chain->paths();
             have_toolchain = true;
-        } else {
-            std::string prefix = options.toolchain;
-            if (prefix.empty()) {
-                prefix = environment_value("KRDBG_KRC_PREFIX");
-            }
-            if (prefix.empty()) {
-                prefix = krdbg::embed::default_toolchain_prefix();
-            }
-            if (!prefix.empty()) {
-                have_toolchain = krdbg::host::discover_toolchain(
-                    prefix, project_paths, toolchain_failure);
-            }
+        } else if (!toolchain_prefix.empty()) {
+            have_toolchain = krdbg::host::discover_toolchain(
+                toolchain_prefix, project_paths, toolchain_failure);
         }
         krdbg::host::ProjectBuildOptions build_options;
         build_options.target = options.build_target;
@@ -2728,8 +3724,11 @@ int run(std::span<const std::string_view> arguments) {
                 return 1;
             }
             const krdbg::host::ProjectBuilder builder(project_paths);
+            // Auto: the project's trusted external command when it declares one,
+            // otherwise the native catalog-driven build.
             const krdbg::host::ProjectBuildResult built =
-                builder.build(*project, project_location, build_options);
+                builder.build(*project, project_location, build_options,
+                              krdbg::host::ProjectBuildMode::Auto);
             if (!built.ok) {
                 print_project_diagnostics(built.plan.diagnostics);
                 std::fprintf(stderr, "krdbg: project build failed: %s\n",
@@ -2740,14 +3739,17 @@ int run(std::span<const std::string_view> arguments) {
                 return 1;
             }
             options.load_path = built.image.string();
+            startup_kernel = built.kernel.empty()
+                                 ? std::string{}
+                                 : built.kernel.string();
             std::printf("project: built %s %s\n", options.build_target.c_str(),
                         built.image.generic_string().c_str());
         } else {
             const std::string relative =
                 project->build.has_value()
                     ? project->build->image
-                    : krdbg::project::resolve_output(
-                          *project, options.build_target, project_location.root);
+                    : krdbg::project::resolve_output(*project,
+                                                     project_location.root);
             const std::string image = krdbg::project::resolve_relative_path(
                 project_location.root, relative);
             std::error_code code;
@@ -2760,12 +3762,63 @@ int run(std::span<const std::string_view> arguments) {
                 return 1;
             }
             options.load_path = image;
+            // Load-only kernel project: the kernel artifact is the builder's
+            // deterministic plan path `<build_root>/<target>/debug/kernel/
+            // <item>.<target>`; when the catalog selects a boot item and that
+            // file exists, load the existing pair instead of the bare user image.
+            if (!project->build.has_value()) {
+                krdbg::TargetCatalog catalog;
+                std::string catalog_error;
+                if (host.target_catalog(project->target, catalog,
+                                        catalog_error)) {
+                    for (const krdbg::TargetCatalogGroup& group :
+                         catalog.groups) {
+                        if (group.section != "boot") {
+                            continue;
+                        }
+                        for (const std::string& item_id :
+                             project->selections.for_group(group.id)) {
+                            const std::string kernel =
+                                krdbg::project::resolve_relative_path(
+                                    project_location.root,
+                                    krdbg::project::resolve_build_root(
+                                        *project) +
+                                        "/" + project->target +
+                                        "/debug/kernel/" + item_id + "." +
+                                        project->target);
+                            std::error_code kernel_code;
+                            if (!kernel.empty() &&
+                                std::filesystem::is_regular_file(
+                                    kernel, kernel_code) &&
+                                !kernel_code) {
+                                startup_kernel = kernel;
+                            } else {
+                                std::fprintf(
+                                    stderr,
+                                    "krdbg: project: no kernel image at %s; "
+                                    "pass --build\n",
+                                    kernel.c_str());
+                                return 1;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     if (!options.load_path.empty()) {
         std::string error;
-        if (!load_any(options.load_path, error)) {
+        bool loaded = false;
+#if defined(KRDBG_HAVE_KR232)
+        if (!startup_kernel.empty()) {
+            loaded = load_kr232_pair(startup_kernel, options.load_path, error);
+        } else
+#endif
+        {
+            loaded = load_any(options.load_path, error);
+        }
+        if (!loaded) {
             std::fprintf(stderr, "krdbg: load failed: %s\n", error.c_str());
             return 1;
         }
@@ -2831,7 +3884,15 @@ int run(std::span<const std::string_view> arguments) {
                         options.source_root = request.source_root;
                         options.source_root_set = true;
                     }
-                    if (!load_any(path, error)) {
+                    // A launch target is explicit for this launch only: a project
+                    // whose target disagrees is a conflict, never a fallback.
+                    const std::string saved_startup = host.startup_target_value();
+                    if (!request.target.empty()) {
+                        host.set_startup_target(request.target);
+                    }
+                    const bool launched = load_any(path, error);
+                    host.set_startup_target(saved_startup);
+                    if (!launched) {
                         return false;
                     }
                     result.loaded = true;
@@ -2855,6 +3916,17 @@ int run(std::span<const std::string_view> arguments) {
                 return true;
             };
         return krdbg::dap::serve_stdio(*session, std::move(dap_config));
+    }
+
+    // From here on the interactive window owns the session: opens, edits,
+    // successful source/image loads and Build & Debug may now record recents.
+    // The direct command-line load phase above never recorded; DAP returned
+    // before this and headless renders never enable writes (docs §3.1/§6.1).
+    if (!options.headless && !options.dap) {
+        // The startup `--target` no longer pins later interactive loads: the
+        // krdbg_demo selector follows whatever document the user opens next.
+        host.set_startup_target("");
+        host.set_recent_writes_enabled(true);
     }
 
     if (options.error) {
@@ -3033,6 +4105,9 @@ std::vector<std::string> command_arguments(const DebugOptions& options,
     if (!options.target.empty()) {
         words.emplace_back("--target");
         words.push_back(options.target);
+    }
+    if (options.target_locked) {
+        words.emplace_back("--lock-target");
     }
     if (!options.load.empty()) {
         words.emplace_back("--load");

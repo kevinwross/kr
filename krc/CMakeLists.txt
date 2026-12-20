@@ -244,6 +244,11 @@ if(KRC_BUILD_TOOLS)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
                 "${CMAKE_CURRENT_SOURCE_DIR}/sysroot/kr232/include"
                 "${KRC_STAGE_SYSROOT}/kr232/include"
+        # Per-target option catalogs + catalog-relative assets. The debugger and
+        # project builder find them at <sysroot>/../targets/<id>/catalog.json.
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/targets"
+                "${KRC_STAGE_DIR}/targets"
         # The common guest libc memory shape (SYS 6): each target's libc includes
         # it by the same relative path. The kr232 debug runtime sits one level
         # deeper, so it gets its own copy too.
@@ -467,6 +472,11 @@ if(KRC_BUILD_TOOLS)
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(DIRECTORY "${KRC_STAGE_SYSROOT}/"
         DESTINATION "${KRC_INSTALL_SYSROOT_REL}")
+    # Per-target option catalogs and the assets they name (runtime packages,
+    # kernel sources, examples metadata). The debugger and project builder read
+    # them from <prefix>/share/krc/targets/<id>/catalog.json.
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/targets/"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/krc/targets")
     install(FILES
         targets/kr32/runtime/crt0.s
         targets/kr32/runtime/fileio.s

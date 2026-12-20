@@ -35,6 +35,10 @@ struct DebugOptions {
     // the surface (PLAN.md M6.6.1, docs/dap.md). The VM host must declare the
     // option itself before this can be set from a `<vm> dbg` command line.
     bool dap = false;
+    // `<vm> dbg` debugs one machine: its target is fixed and a project/source
+    // for another model is refused. krdbg_demo leaves this false and offers the
+    // target selector. The internal `--lock-target` CLI word carries it.
+    bool target_locked = false;
 };
 
 // The krdbg_demo argument words for one request. `image_flag` is the machine's

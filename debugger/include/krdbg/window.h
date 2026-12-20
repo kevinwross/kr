@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
-#include <string_view>
+#include <vector>
 
 #include "krdbg/canvas.h"
 #include "krdbg/target.h"
@@ -63,7 +63,8 @@ struct Event {
 
 // One top-level window. A presenter blits the completed Canvas and maps host
 // input to Event; it owns no surface state. The platform library linked at
-// build time supplies create_window(), open_file_dialog() and clipboard_text().
+// build time supplies create_window(), the file/folder pickers and
+// clipboard_text().
 class IWindow {
 public:
     virtual ~IWindow() = default;
@@ -121,6 +122,34 @@ public:
 // not an error: the function returns false and leaves `path` untouched.
 bool open_file_dialog(std::string& path, std::string_view initial_directory = {},
                       std::string_view target = {});
+
+// Opens the native multi-select picker for ADD FILES and the New Project
+// wizard's source step, starting in `initial_directory` when it is not empty.
+// `target` is the active VM id ("kr32", "kr216", "kr232", ...). The picker's
+// default (and only source) filter accepts that model's source extensions
+// (C/C++/assembly, the catalog's source_extensions) with an all-files fallback
+// row; it is the source-oriented companion of open_file_dialog(), whose
+// image/project rows and behaviour are unchanged.
+//
+// On success returns true and replaces `paths` with one or more chosen files in
+// picker order; `error` is cleared.
+//
+// On every false return `paths` is left untouched and `error` is cleared. A
+// cancelled dialog is a refusal, not an error: returns false with an empty
+// `error`. A host with no picker at all (the null presenter, or SDL2 with no
+// window and neither zenity nor kdialog) also returns false with an empty
+// `error`; check has_file_picker() to tell that unavailable service apart from
+// cancellation, exactly as for open_file_dialog(). A non-empty `error` is set
+// only when the picker exists (has_file_picker() is true) but could not be
+// opened or could not return its selection.
+//
+// The SDL2 host's in-process fallback browser has no multi-selection mode:
+// when neither zenity nor kdialog is installed it returns the single file the
+// user picks (or false for cancellation). The external zenity/kdialog path
+// returns every selected path, one path per line.
+bool open_files_dialog(std::string_view initial_directory,
+                       std::string_view target,
+                       std::vector<std::string>& paths, std::string& error);
 
 // Selects a directory through the native folder picker (documented project
 // manager plan §5.1: OPEN PROJECT selects a folder, then resolves

@@ -810,19 +810,57 @@ std::string document_to_json(const SettingsSchema& schema,
         targets.object[target] = section_json(section);
     }
     root.object["targets"] = std::move(targets);
-    if (!document.recent_project_roots.empty()) {
-        // Host-owned history beside the schema values (see SettingsDocument); a
-        // document with no history writes no field, so a fresh profile's file
-        // stays as small as before.
+    // Host-owned history beside the schema values (see SettingsDocument); a
+    // document with no history writes no field, so a fresh profile's file stays
+    // as small as before. `recent_entries` is the source of truth; a caller that
+    // only filled the legacy root list still gets project entries, and
+    // `recent_projects` is always derived from the project entries so older
+    // readers keep working.
+    std::vector<RecentEntry> entries = document.recent_entries;
+    if (entries.empty()) {
+        for (const std::string& root_text : document.recent_project_roots) {
+            entries.push_back(RecentEntry{RecentEntryKind::Project, root_text, {}});
+        }
+    }
+    if (!entries.empty()) {
         Json recent;
         recent.type = Json::Type::Array;
-        for (const std::string& root_text : document.recent_project_roots) {
+        std::vector<std::string> project_roots;
+        for (const RecentEntry& entry : entries) {
             Json item;
-            item.type = Json::Type::String;
-            item.text = root_text;
+            item.type = Json::Type::Object;
+            Json path;
+            path.type = Json::Type::String;
+            path.text = entry.path;
+            item.object["path"] = std::move(path);
+            Json kind;
+            kind.type = Json::Type::String;
+            kind.text = recent_kind_name(entry.kind);
+            item.object["kind"] = std::move(kind);
+            Json target;
+            target.type = Json::Type::String;
+            target.text = entry.target;
+            item.object["target"] = std::move(target);
             recent.array.push_back(std::move(item));
+            if (entry.kind == RecentEntryKind::Project) {
+                const std::string project_root = recent_project_root(entry.path);
+                if (!project_root.empty()) {
+                    project_roots.push_back(project_root);
+                }
+            }
         }
-        root.object["recent_projects"] = std::move(recent);
+        root.object["recent_entries"] = std::move(recent);
+        if (!project_roots.empty()) {
+            Json projects;
+            projects.type = Json::Type::Array;
+            for (const std::string& root_text : project_roots) {
+                Json item;
+                item.type = Json::Type::String;
+                item.text = root_text;
+                projects.array.push_back(std::move(item));
+            }
+            root.object["recent_projects"] = std::move(projects);
+        }
     }
     return dump(root);
 }
@@ -883,17 +921,63 @@ bool document_from_json(std::string_view json, const SettingsSchema& schema,
             document.targets[target] = std::move(parsed);
         }
     }
-    if (const Json* recent = field(root, "recent_projects");
-        recent != nullptr) {
-        // The host owns this list (project_host.h normalises it); the document
-        // layer only keeps the strings. A non-array or a non-string element is
-        // ignored rather than rejecting the whole file: a newer host may write a
-        // richer entry shape that this reader does not understand.
-        if (recent->type == Json::Type::Array) {
-            for (const Json& item : recent->array) {
-                if (item.type == Json::Type::String) {
-                    document.recent_project_roots.push_back(item.text);
+    // Recent history (see SettingsDocument): `recent_entries` is the source of
+    // truth. A document that predates it carries only the legacy
+    // `recent_projects` roots, which migrate to project entries (target
+    // unresolved until the host infers it from the project document). The host
+    // validates, canonicalises, dedups and bounds the list; the document layer
+    // only keeps well-formed entries and ignores malformed ones rather than
+    // rejecting the whole file, so a newer host's entry shape cannot brick
+    // settings.
+    const Json* entries = field(root, "recent_entries");
+    const Json* recent = field(root, "recent_projects");
+    if (entries != nullptr) {
+        if (entries->type == Json::Type::Array) {
+            for (const Json& item : entries->array) {
+                if (item.type != Json::Type::Object) {
+                    continue;
                 }
+                const Json* path = field(item, "path");
+                if (path == nullptr || path->type != Json::Type::String ||
+                    path->text.empty()) {
+                    continue;
+                }
+                RecentEntry entry;
+                entry.path = path->text;
+                entry.kind = infer_recent_kind(entry.path);
+                if (const Json* kind = field(item, "kind");
+                    kind != nullptr && kind->type == Json::Type::String) {
+                    RecentEntryKind parsed = RecentEntryKind::Project;
+                    if (parse_recent_kind(kind->text, parsed)) {
+                        entry.kind = parsed;
+                    }
+                }
+                if (const Json* target = field(item, "target");
+                    target != nullptr && target->type == Json::Type::String) {
+                    entry.target = target->text;
+                }
+                document.recent_entries.push_back(std::move(entry));
+            }
+        }
+    } else if (recent != nullptr && recent->type == Json::Type::Array) {
+        for (const Json& item : recent->array) {
+            if (item.type == Json::Type::String) {
+                document.recent_project_roots.push_back(item.text);
+                document.recent_entries.push_back(
+                    RecentEntry{RecentEntryKind::Project, item.text, {}});
+            }
+        }
+    }
+    if (entries != nullptr) {
+        // Keep the legacy field as a derived view of the project entries so an
+        // old reader sees the same roots it used to.
+        for (const RecentEntry& entry : document.recent_entries) {
+            if (entry.kind != RecentEntryKind::Project) {
+                continue;
+            }
+            const std::string project_root = recent_project_root(entry.path);
+            if (!project_root.empty()) {
+                document.recent_project_roots.push_back(project_root);
             }
         }
     }

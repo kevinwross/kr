@@ -44,19 +44,21 @@ range, and without the flag `krld` refuses with *"a call or branch this far from
 its target needs --far-calls"*. The runtime is compiled here rather than taken
 from the sysroot because the game uses the console, display and file layers.
 
-The native project build (`project.krproj`, `krdbg` project builder) expresses
-the same recipe: eleven program units compiled far, automatic kr232 runtime and
-packages, and `--entry=_start --base=0x200`. Its full-runtime fallback links the
-far-call package copies staged under `kr232/lib/debug-runtime/far` instead of the
-narrow package objects, because a wide full-runtime image puts package-internal
-calls such as `cons_putc` → `__kr232_syscall6` beyond rel16; a prefix without
-those copies fails the full fallback with an error naming the directory. The
-native row opts out of GC so it retains the same eleven program sources as the
-external recipe's no-GC link. The debugger rows `kr232_scenario_stng_project`
-(external `build.cmake`) and `kr232_scenario_stng_native_project` (native
-builder) exercise both paths; CTest runs them as `krdbg_kr232_stng_external` and
-`krdbg_kr232_stng_native` against a throwaway prefix assembled from the build
-tree.
+The native project build (`startrekng.kr232proj`, `krdbg` project builder) is a
+single-target v2 `kr232` document describing the same recipe: the eleven program
+units compiled far, the catalog's default `standard` runtime and library
+packages, `--entry=_start --base=0x200`, `-O2`, no listings and no kernel. The
+catalog's `full` runtime item is the `standard` item's fallback: stng needs
+libc/stdio, so the first link misses symbols and the builder retries with the
+full runtime units `crt0.s`, `libc_full.c`, `fileio_full.s` and `eh.s` compiled
+wide from `krc/targets/kr232/runtime`. That retry no longer links the prebuilt
+`kr232/lib/debug-runtime/far` package objects. The native builder uses the kr232
+default `--gc-sections`; the external `build.cmake` recipe links without GC. The
+debugger rows `kr232_scenario_stng_project` (external `build.cmake`) and
+`kr232_scenario_stng_native_project` (native builder) exercise both paths; CTest
+runs them as `krdbg_kr232_stng_external` and `krdbg_kr232_stng_native` against a
+throwaway prefix assembled from the build tree, with the target catalog staged
+under `share/krc/targets`.
 
 Optional variables:
 

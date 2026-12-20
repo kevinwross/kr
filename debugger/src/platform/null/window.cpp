@@ -77,6 +77,20 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
     return false;
 }
 
+bool open_files_dialog(std::string_view initial_directory,
+                       std::string_view target,
+                       std::vector<std::string>& paths, std::string& error) {
+    // The headless presenter has no multi-select picker. Like the single-select
+    // and folder pickers it is a refusal, not an error: the caller's paths are
+    // left untouched and `error` stays empty. has_file_picker() is false, which
+    // is how a caller tells this unavailable service from a user cancellation.
+    (void)initial_directory;
+    (void)target;
+    (void)paths;
+    error.clear();
+    return false;
+}
+
 bool open_folder_dialog(std::string& path, std::string_view initial_directory) {
     // The headless presenter has no folder picker. Like a cancelled dialog it is
     // a refusal, not an error, and the caller's path is left untouched.

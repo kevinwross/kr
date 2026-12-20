@@ -79,13 +79,6 @@ struct SurfaceTempDir {
     }
 };
 
-constexpr std::string_view kSurfaceMinimalProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "alpha-project",
-  "sources": ["main.cpp"],
-  "targets": {"kr32": {}, "kr232": {}}
-})json";
 
 // Opens the New Project wizard with `root` as the folder the host picker
 // returned, without going through the chooser's button geometry.
@@ -1485,62 +1478,57 @@ KRDBG_TEST(surface_ctrl_v_pastes_through_the_character) {
     CHECK_EQ(scene.surface->com_queued(), 4);
 }
 
-// The startup chooser is the windowed application's no-program screen. The
-// headless renderer and the golden captures never call tick(), so the committed
-// empty state stays byte-identical; the window loop calls it before each frame.
-KRDBG_TEST(surface_startup_chooser_replaces_the_empty_state_in_the_window) {
+// The recents-first Home is the windowed application's no-program screen. The
+// headless renderer and golden captures never call tick(), so the committed
+// empty state stays byte-identical; the window loop calls tick() before each
+// frame.
+KRDBG_TEST(surface_home_replaces_the_empty_state_in_the_window) {
     krdbg::test::TestScene headless(false);
     CHECK(!headless.surface->chooser_visible());
 
     krdbg::test::TestScene interactive(false);
     interactive.surface->tick();
+    CHECK(interactive.surface->home_visible());
     CHECK(interactive.surface->chooser_visible());
     CHECK(headless.render_hash() != interactive.render_hash());
 
     const SurfaceLayout& layout = interactive.surface->layout();
-    CHECK(!layout.chooser_panel.empty());
-    CHECK(!layout.chooser_open_image.empty());
-    CHECK(!layout.chooser_open_source.empty());
-    CHECK(!layout.chooser_quit.empty());
+    CHECK(!layout.home_panel.empty());
+    CHECK(!layout.home_open_file.empty());
+    CHECK(!layout.home_open_project.empty());
+    CHECK(!layout.home_new_project.empty());
+    CHECK(!layout.home_quit.empty());
+    CHECK_EQ(layout.home_row_count, 0);
+    CHECK_EQ(interactive.surface->home_row_count(), 0);
+    CHECK_EQ(interactive.surface->home_continue_index(), -1);
+    CHECK_EQ(interactive.surface->home_target(), std::string("kr232"));
+    CHECK_EQ(interactive.surface->home_example_rows().size(), 4U);
+    CHECK_EQ(layout.home_example_count, 3);  // collapsed: first three
+    CHECK_EQ(layout.home_target_count, 3);
+    CHECK_EQ(interactive.surface->home_target_rows()[0], std::string("( ) kr32"));
+    CHECK_EQ(interactive.surface->home_target_rows()[2], std::string("(o) kr232"));
+    CHECK(!interactive.surface->home_target_locked());
+    CHECK(interactive.surface->home_message().empty());
 }
 
-// OPEN IMAGE, OPEN SOURCE, O and Enter all reach the host's load entry; Q and
-// Escape quit, and QUIT makes the mouse event report that the app should exit.
-KRDBG_TEST(surface_chooser_controls_reach_the_host_and_quit) {
+// A loaded program is the normal debugger surface: no Home, and Home controls
+// are not routed to the host.
+KRDBG_TEST(surface_loaded_program_suppresses_home) {
+    krdbg::test::TestScene scene(true);
+    scene.surface->tick();
+    CHECK(!scene.surface->home_visible());
+    CHECK(!scene.surface->chooser_visible());
+    CHECK_EQ(scene.host.choose_open_file_calls, 0);
+    CHECK_EQ(scene.host.load_recent_calls, 0);
+}
+
+KRDBG_TEST(surface_home_quit_controls) {
     {
         krdbg::test::TestScene scene(false);
         scene.surface->tick();
-        const SurfaceLayout& layout = scene.surface->layout();
-        CHECK(scene.click(center_x(layout.chooser_open_image),
-                          center_y(layout.chooser_open_image)));
-        CHECK_EQ(scene.host.load_calls, 1);
-    }
-    {
-        krdbg::test::TestScene scene(false);
-        scene.surface->tick();
-        const SurfaceLayout& layout = scene.surface->layout();
-        CHECK(scene.click(center_x(layout.chooser_open_source),
-                          center_y(layout.chooser_open_source)));
-        CHECK_EQ(scene.host.load_calls, 1);
-    }
-    {
-        krdbg::test::TestScene scene(false);
-        scene.surface->tick();
-        CHECK(scene.send_key(0, 'O'));
-        CHECK_EQ(scene.host.load_calls, 1);
-    }
-    {
-        krdbg::test::TestScene scene(false);
-        scene.surface->tick();
-        CHECK(scene.send_key(krdbg::platform::key::Enter));
-        CHECK_EQ(scene.host.load_calls, 1);
-    }
-    {
-        krdbg::test::TestScene scene(false);
-        scene.surface->tick();
-        const SurfaceLayout& layout = scene.surface->layout();
-        CHECK(!scene.click(center_x(layout.chooser_quit),
-                           center_y(layout.chooser_quit)));
+        const krdbg::Rect quit = scene.surface->layout().home_quit;
+        CHECK(!quit.empty());
+        CHECK(!scene.click(center_x(quit), center_y(quit)));
     }
     {
         krdbg::test::TestScene scene(false);
@@ -1548,33 +1536,6 @@ KRDBG_TEST(surface_chooser_controls_reach_the_host_and_quit) {
         CHECK(!scene.send_key(0, 'Q'));
         CHECK(!scene.send_key(krdbg::platform::key::Escape));
     }
-}
-
-// A loaded program is the normal debugger surface: no chooser, and the chooser
-// buttons are not routed to the host.
-KRDBG_TEST(surface_loaded_program_suppresses_the_startup_chooser) {
-    krdbg::test::TestScene scene(true);
-    scene.surface->tick();
-    CHECK(!scene.surface->chooser_visible());
-    const SurfaceLayout& layout = scene.surface->layout();
-    scene.click(center_x(layout.chooser_open_image),
-                center_y(layout.chooser_open_image));
-    CHECK_EQ(scene.host.load_calls, 0);
-}
-
-// A path the host loaded earlier is offered back: clicking the row calls
-// load_path with it. The M0 fake host reports the call through last_error.
-KRDBG_TEST(surface_chooser_recent_row_calls_load_path) {
-    krdbg::test::TestScene scene(true);
-    CHECK_EQ(scene.surface->layout().chooser_recent_count, 1);
-    scene.surface->set_program_info(krdbg::ProgramInfo{});
-    scene.surface->tick();
-    CHECK(scene.surface->chooser_visible());
-    CHECK_EQ(scene.surface->layout().chooser_recent_count, 1);
-    const krdbg::Rect row = scene.surface->layout().chooser_recent[0];
-    CHECK(!row.empty());
-    CHECK(scene.click(center_x(row), center_y(row)));
-    CHECK(!scene.host.last_error.empty());
 }
 
 
@@ -2119,1556 +2080,1444 @@ KRDBG_TEST(surface_memory_map_toggle_fits_the_minimum_window) {
 }
 
 // ---------------------------------------------------------------------------
-// Startup project section (docs/project-manager-plan.md §5.1, Phase 2B)
+// Project workflow editor / picker / wizard (docs/project-workflow-
+// implementation.md §3.2, §7; task-220). Home and recents are task-221's.
 // ---------------------------------------------------------------------------
 
-// The chooser shows OPEN PROJECT / NEW PROJECT beside the image/source actions,
-// describes the host's recent roots as PROJECTS rows (name + targets, or
-// "unavailable"), and routes every control through the host.
-KRDBG_TEST(surface_chooser_projects_and_actions_reach_the_host) {
+namespace {
+
+// A real v2 project on disk plus the in-memory catalog the fake host serves.
+// The catalog is built in memory so the tests do not depend on checkout files.
+struct EditorFixture {
     SurfaceTempDir directory;
-    directory.make_directory("alpha");
-    directory.write("alpha/project.krproj", kSurfaceMinimalProject);
-    directory.make_directory("beta");  // no project document: unavailable
-    const std::string alpha =
-        krdbg::project::canonical_project_root(directory.child("alpha"));
-    const std::string beta =
-        krdbg::project::canonical_project_root(directory.child("beta"));
+    krdbg::project::Project project;
+    krdbg::project::ProjectLocation location;
+    krdbg::TargetCatalog catalog;
 
-    krdbg::test::TestScene scene(false);
-    scene.host.recent_roots = {alpha, beta};
-    scene.surface->tick();
-    CHECK(scene.surface->chooser_visible());
-    const SurfaceLayout& layout = scene.surface->layout();
-    CHECK(!layout.chooser_open_project.empty());
-    CHECK(!layout.chooser_new_project.empty());
-    CHECK_EQ(layout.chooser_project_count, 2);
+    void make(std::string target = "kr232",
+              std::vector<std::string> sources = {"main.cpp"},
+              std::vector<std::string> extra_files = {}) {
+        for (const std::string& source : sources) {
+            directory.write(source, "int main() { return 0; }\n");
+        }
+        for (const std::string& file : extra_files) {
+            directory.write(file, "// extra\n");
+        }
+        catalog = krdbg::test::default_test_catalog(target);
+        project = krdbg::project::Project{};
+        project.target = target;
+        project.name = "surface-project";
+        project.sources = sources;
+        project.optimization = catalog.default_optimization;
+        krdbg::project::apply_catalog_defaults(project, catalog);
+        rebuild();
+    }
 
-    const std::vector<std::string> rows = scene.surface->chooser_project_rows();
-    CHECK_EQ(rows.size(), 2U);
-    CHECK_EQ(rows.at(0), std::string("alpha-project  kr32, kr232"));
-    CHECK_EQ(rows.at(1), std::string("beta  unavailable"));
+    void rebuild() {
+        krdbg::project::Diagnostics diagnostics;
+        const std::string root =
+            krdbg::project::canonical_project_root(directory.text());
+        const std::string file = krdbg::project::resolve_project_file(
+            root, project.name, project.target);
+        CHECK(krdbg::project::save_project_file(file, project, catalog,
+                                                diagnostics));
+        location.root = root;
+        location.file = file;
+    }
 
-    // OPEN PROJECT and the P shortcut ask the host for a folder.
-    click_rect(scene, layout.chooser_open_project);
-    CHECK_EQ(scene.host.open_project_dialog_calls, 1);
-    CHECK(scene.send_key(0, 'P'));
-    CHECK_EQ(scene.host.open_project_dialog_calls, 2);
-    CHECK(scene.surface->chooser_visible());
+    [[nodiscard]] std::string root() const { return location.root; }
+};
 
-    // A PROJECTS row opens its root through the host.
-    click_rect(scene, layout.chooser_projects[0]);
-    CHECK_EQ(scene.host.open_project_calls, 1);
-    CHECK_EQ(scene.host.last_opened_project_root, alpha);
-    CHECK(scene.surface->chooser_message().find("opened") != std::string::npos);
-
-    // Up/Down select a row and Enter opens it, so the list is keyboard-reachable.
-    CHECK(scene.send_key(krdbg::platform::key::Down));
-    CHECK(scene.send_key(krdbg::platform::key::Down));
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK_EQ(scene.host.open_project_calls, 2);
-    CHECK_EQ(scene.host.last_opened_project_root, beta);
-
-    // A refused project action is reported inside the chooser, not by dropping
-    // the user onto the empty debugger surface.
-    scene.host.project_open_ok = false;
-    scene.host.project_open_error = "no project file here";
-    click_rect(scene, layout.chooser_open_project);
-    CHECK_EQ(scene.surface->chooser_message(),
-             std::string("no project file here"));
-    CHECK(scene.surface->chooser_visible());
+void attach_project(krdbg::test::TestScene& scene, const EditorFixture& fixture) {
+    scene.host.project_open_project = fixture.project;
+    scene.host.project_open_location = fixture.location;
+    scene.host.opened_project = fixture.project;
+    scene.host.opened_location = fixture.location;
 }
 
-// NEW PROJECT asks the host for a folder, then the wizard scans that folder: the
-// supported extensions are proposed selected, other files and hidden folders are
-// not, and NEXT walks the three pages.
-KRDBG_TEST(surface_new_project_wizard_scans_and_selects_sources) {
+void click_editor_anchor(krdbg::test::TestScene& scene, int section) {
+    const krdbg::Rect anchor =
+        scene.surface->layout().project_editor_anchors[static_cast<std::size_t>(
+            section)];
+    CHECK(!anchor.empty());
+    click_rect(scene, anchor);
+    CHECK_EQ(scene.surface->project_editor_section(), section);
+}
+
+void open_editor(krdbg::test::TestScene& scene, const EditorFixture& fixture,
+                 int section = 0) {
+    attach_project(scene, fixture);
+    click_rect(scene, scene.surface->layout().toolbar_project);
+    CHECK(scene.surface->project_editor_visible());
+    if (section != 0) {
+        click_editor_anchor(scene, section);
+    }
+}
+
+// Replaces a text field: click it, erase the current value, type `text`, Enter.
+void replace_editor_field(krdbg::test::TestScene& scene, krdbg::Rect rect,
+                          std::string_view text) {
+    click_rect(scene, rect);
+    for (int index = 0; index < 80; ++index) {
+        scene.send_key(krdbg::platform::key::Backspace);
+    }
+    for (char character : text) {
+        scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
+    }
+    scene.send_key(krdbg::platform::key::Enter);
+}
+
+std::vector<std::string> source_row_paths(krdbg::test::TestScene& scene) {
+    std::vector<std::string> paths;
+    for (const std::string& row : scene.surface->project_editor_source_rows()) {
+        const std::size_t marker = row.find("   ");
+        if (marker == std::string::npos) {
+            continue;
+        }
+        std::string rest = row.substr(marker + 3);
+        const std::size_t missing = rest.find("   missing");
+        if (missing != std::string::npos) {
+            rest.resize(missing);
+        }
+        paths.push_back(std::move(rest));
+    }
+    return paths;
+}
+
+krdbg::Rect item_rect(const std::vector<krdbg::Rect>& rects,
+                      std::size_t index) {
+    CHECK(index < rects.size());
+    return rects[index];
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Home: recents, Continue, missing actions, cross-model lock, unified Open and
+// examples (docs/project-workflow-implementation.md §3.1, §6; task-221).
+// ---------------------------------------------------------------------------
+
+KRDBG_TEST(surface_home_recents_continue_edit_locate_and_remove) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    fixture.directory.write("helper.cpp", "int helper() { return 0; }\n");
+    fixture.directory.write("demo.kr232", "image\n");
+    const std::string project_path = fixture.location.file;
+    const std::string source_path = fixture.root() + "/helper.cpp";
+    const std::string image_path = fixture.root() + "/demo.kr232";
+    const std::string missing_path = fixture.root() + "/gone.kr232proj";
+
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    scene.host.recent_entries_list = {
+        {krdbg::RecentEntryKind::Project, project_path, "kr232"},
+        {krdbg::RecentEntryKind::Source, source_path, "kr232"},
+        {krdbg::RecentEntryKind::Image, image_path, "kr232"},
+        {krdbg::RecentEntryKind::Project, missing_path, "kr232"}};
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+    CHECK_EQ(scene.surface->home_row_count(), 4);
+    CHECK_EQ(scene.surface->layout().home_row_count, 4);
+    CHECK_EQ(scene.surface->home_continue_index(), 0);
+    CHECK_EQ(scene.surface->home_missing_count(), 1);
+    const std::vector<std::string> rows = scene.surface->home_rows();
+    CHECK(rows[0].find("PROJECT") != std::string::npos);
+    CHECK(rows[0].find("surface-project") != std::string::npos);
+    CHECK(rows[0].find("kr232") != std::string::npos);
+    CHECK(rows[0].find("[continue]") != std::string::npos);
+    CHECK(rows[1].find("SOURCE") != std::string::npos);
+    CHECK(rows[2].find("IMAGE") != std::string::npos);
+    CHECK(rows[3].rfind("MISSING  ", 0) == 0);
+    CHECK(rows[3].find("gone") != std::string::npos);
+    CHECK(rows[3].find("[continue]") == std::string::npos);
+
+    const SurfaceLayout& layout = scene.surface->layout();
+    CHECK(!layout.home_row_primary[0].empty());
+    CHECK(!layout.home_row_secondary[0].empty());
+    CHECK(layout.home_row_remove[0].empty());
+    CHECK(!layout.home_row_primary[1].empty());
+    CHECK(layout.home_row_secondary[1].empty());
+    CHECK(!layout.home_row_primary[3].empty());
+    CHECK(!layout.home_row_remove[3].empty());
+
+    // The source row's primary action is OPEN: it calls load_recent and does
+    // not open the editor.
+    click_rect(scene, layout.home_row_primary[1]);
+    CHECK_EQ(scene.host.load_recent_calls, 1);
+    CHECK(scene.host.last_recent_entry.kind == krdbg::RecentEntryKind::Source);
+    CHECK(!scene.surface->project_editor_visible());
+    CHECK(scene.surface->home_visible());
+
+    // Build & debug on the project row loads the program to the debugger; Home
+    // gives way to the loaded session.
+    scene.host.after_recent_load = [&scene, project_path]() {
+        krdbg::ProgramInfo info;
+        info.path = project_path;
+        info.name = "surface-project.kr232";
+        info.loaded = true;
+        scene.surface->set_program_info(std::move(info));
+    };
+    click_rect(scene, layout.home_row_primary[0]);
+    CHECK_EQ(scene.host.load_recent_calls, 2);
+    CHECK(scene.host.last_recent_entry.kind ==
+          krdbg::RecentEntryKind::Project);
+    CHECK(!scene.surface->home_visible());
+    CHECK(scene.surface->program_info().loaded);
+    scene.surface->set_program_info(krdbg::ProgramInfo{});
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+    CHECK_EQ(scene.surface->home_row_count(), 4);
+
+    // Edit project opens the editor without building or loading anything.
+    scene.host.project_open_project = fixture.project;
+    scene.host.project_open_location = fixture.location;
+    const int loads = scene.host.load_recent_calls;
+    const int builds = scene.host.build_project_calls;
+    click_rect(scene, scene.surface->layout().home_row_secondary[0]);
+    CHECK_EQ(scene.host.open_project_calls, 1);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK_EQ(scene.surface->project_editor_root(), fixture.root());
+    CHECK_EQ(scene.host.build_project_calls, builds);
+    CHECK_EQ(scene.host.load_recent_calls, loads);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_visible());
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+
+    // LOCATE on the missing entry: a picked replacement is validated and
+    // relocated in place; nothing else is loaded behind the user's back.
+    EditorFixture replacement;
+    replacement.make("kr232", {"main.cpp"});
+    const int missing_index = static_cast<int>(scene.surface->home_row_count()) - 1;
+    scene.host.chosen_recent_replacement = replacement.location.file;
+    const int before_locate = scene.host.load_recent_calls;
+    click_rect(scene, scene.surface->layout().home_row_primary[
+                          static_cast<std::size_t>(missing_index)]);
+    CHECK_EQ(scene.host.choose_recent_replacement_calls, 1);
+    CHECK_EQ(scene.host.relocate_recent_calls, 1);
+    CHECK_EQ(scene.host.load_recent_calls, before_locate);
+    CHECK_EQ(scene.surface->home_missing_count(), 0);
+    CHECK_EQ(scene.surface->home_row_count(), 4);
+    const std::vector<std::string> relocated = scene.surface->home_rows();
+    CHECK(relocated[missing_index].find(replacement.location.file) !=
+          std::string::npos);
+    CHECK(relocated[missing_index].rfind("MISSING  ", 0) != 0);
+
+    // A missing entry added later gets REMOVE, which forgets it; the host
+    // history shrinks and the row disappears.
+    scene.host.recent_entries_list.push_back(
+        {krdbg::RecentEntryKind::Source, fixture.root() + "/ghost.cpp", "kr232"});
+    scene.surface->tick();
+    CHECK_EQ(scene.surface->home_missing_count(), 1);
+    int new_missing_index = -1;
+    const std::vector<std::string> with_missing = scene.surface->home_rows();
+    for (std::size_t index = 0; index < with_missing.size(); ++index) {
+        if (with_missing[index].rfind("MISSING  ", 0) == 0) {
+            new_missing_index = static_cast<int>(index);
+        }
+    }
+    CHECK(new_missing_index >= 0);
+    click_rect(scene, scene.surface->layout().home_row_remove[
+                          static_cast<std::size_t>(new_missing_index)]);
+    CHECK_EQ(scene.host.forget_recent_calls, 1);
+    CHECK_EQ(scene.surface->home_missing_count(), 0);
+    CHECK_EQ(scene.surface->home_row_count(), 4);
+}
+
+KRDBG_TEST(surface_home_newest_missing_continue_does_not_fall_back) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    fixture.directory.write("helper.cpp", "int helper() { return 0; }\n");
+    const std::string helper_path = fixture.root() + "/helper.cpp";
+    const std::string missing_path = fixture.root() + "/missing.kr232proj";
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    scene.host.recent_entries_list = {
+        {krdbg::RecentEntryKind::Project, missing_path, "kr232"},
+        {krdbg::RecentEntryKind::Source, helper_path, "kr232"}};
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+    // Present rows are drawn first, then missing rows; Continue is the newest
+    // compatible entry, which is the missing project (row 1), not the present
+    // fallback source (row 0).
+    const std::vector<std::string> rows = scene.surface->home_rows();
+    CHECK_EQ(rows.size(), 2U);
+    CHECK(rows[0].find("SOURCE") != std::string::npos);
+    CHECK(rows[0].find("[continue]") == std::string::npos);
+    CHECK(rows[1].rfind("MISSING  ", 0) == 0);
+    CHECK(rows[1].find("[continue]") != std::string::npos);
+    CHECK_EQ(scene.surface->home_continue_index(), 1);
+    CHECK_EQ(scene.surface->home_selected(), 1);
+
+    // Enter on Continue locates the missing newest entry; it never opens the
+    // present fallback row silently.
+    scene.host.choose_recent_replacement_cancel = true;
+    CHECK(scene.send_key(krdbg::platform::key::Enter));
+    CHECK_EQ(scene.host.choose_recent_replacement_calls, 1);
+    CHECK_EQ(scene.host.load_recent_calls, 0);
+    CHECK(scene.surface->home_visible());
+    CHECK_EQ(scene.surface->home_continue_index(), 1);
+    CHECK(scene.surface->home_message().find("missing") != std::string::npos);
+
+    // Delete removes the selected missing entry; the present row becomes the
+    // new Continue only because the user removed the newest one.
+    CHECK(scene.send_key(krdbg::platform::key::Delete));
+    CHECK_EQ(scene.host.forget_recent_calls, 1);
+    CHECK_EQ(scene.host.load_recent_calls, 0);
+    CHECK_EQ(scene.surface->home_row_count(), 1);
+    CHECK_EQ(scene.surface->home_continue_index(), 0);
+    CHECK(scene.surface->home_rows()[0].find("SOURCE") != std::string::npos);
+    CHECK(scene.surface->home_rows()[0].find("[continue]") != std::string::npos);
+
+    // The present row still opens explicitly.
+    click_rect(scene, scene.surface->layout().home_row_primary[0]);
+    CHECK_EQ(scene.host.load_recent_calls, 1);
+    CHECK(scene.host.last_recent_entry.kind == krdbg::RecentEntryKind::Source);
+    scene.surface->set_program_info(krdbg::ProgramInfo{});
+}
+
+KRDBG_TEST(surface_home_locked_model_and_demo_target_selector) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    fixture.directory.write("helper.cpp", "int helper() { return 0; }\n");
+    const std::string helper_path = fixture.root() + "/helper.cpp";
+    const std::string missing_path = fixture.root() + "/missing.kr232proj";
+    const std::vector<krdbg::RecentEntry> entries = {
+        {krdbg::RecentEntryKind::Project, fixture.location.file, "kr232"},
+        {krdbg::RecentEntryKind::Source, helper_path, "kr216"},
+        {krdbg::RecentEntryKind::Project, missing_path, "kr232"}};
+
+    // A target-locked VM host: other models' rows stay visible but disabled;
+    // Continue is the newest compatible row; the selector is a fixed badge.
+    {
+        krdbg::test::TestScene scene(false);
+        scene.host.target_locked_value = true;
+        scene.host.active_target_value = "kr232";
+        scene.host.recent_entries_list = entries;
+        scene.surface->tick();
+        CHECK(scene.surface->home_target_locked());
+        CHECK_EQ(scene.surface->home_target(), std::string("kr232"));
+        CHECK_EQ(scene.surface->layout().home_target_count, 0);
+        CHECK_EQ(scene.surface->home_target_rows().size(), 1U);
+        CHECK_EQ(scene.surface->home_target_rows()[0], std::string("(o) kr232"));
+        const std::vector<std::string> rows = scene.surface->home_rows();
+        CHECK_EQ(rows.size(), 3U);
+        CHECK(rows[0].find("kr232") != std::string::npos);
+        CHECK(rows[0].find("disabled") == std::string::npos);
+        CHECK(rows[1].find("kr216") != std::string::npos);
+        CHECK(rows[1].find("disabled") != std::string::npos);
+        CHECK(rows[2].rfind("MISSING  ", 0) == 0);
+        CHECK_EQ(scene.surface->home_continue_index(), 0);
+        CHECK(scene.surface->layout().home_row_primary[1].empty());
+        CHECK(scene.surface->layout().home_row_secondary[1].empty());
+        CHECK(!scene.surface->layout().home_rows[1].empty());
+        // Clicking the disabled row explains the lock and loads nothing.
+        const krdbg::Rect row =
+            scene.surface->layout().home_rows[1];
+        CHECK(scene.click(center_x(row), center_y(row)));
+        CHECK_EQ(scene.host.load_recent_calls, 0);
+        CHECK_EQ(scene.host.open_project_calls, 0);
+        CHECK(scene.surface->home_message().find("kr216") !=
+              std::string::npos);
+        CHECK(scene.surface->home_message().find("cannot open") !=
+              std::string::npos);
+        // Examples follow the locked model.
+        for (const std::string& example : scene.surface->home_example_rows()) {
+            CHECK(example.find("  kr232") != std::string::npos);
+        }
+    }
+
+    // krdbg_demo: all three models are offered; the selector updates the model
+    // used for examples and source builds, and no row is disabled.
+    {
+        krdbg::test::TestScene scene(false);
+        scene.host.recent_entries_list = entries;
+        scene.surface->tick();
+        CHECK(!scene.surface->home_target_locked());
+        CHECK_EQ(scene.surface->layout().home_target_count, 3);
+        CHECK_EQ(scene.surface->home_target(), std::string("kr232"));
+        CHECK(!scene.surface->layout().home_target_choices[0].empty());
+        CHECK(!scene.surface->layout().home_target_choices[1].empty());
+        CHECK(!scene.surface->layout().home_target_choices[2].empty());
+        for (const std::string& row : scene.surface->home_rows()) {
+            CHECK(row.find("disabled") == std::string::npos);
+        }
+        click_rect(scene, scene.surface->layout().home_target_choices[0]);
+        CHECK_EQ(scene.host.select_target_calls, 1);
+        CHECK_EQ(scene.surface->home_target(), std::string("kr32"));
+        CHECK_EQ(scene.host.active_target_value, std::string("kr32"));
+        scene.surface->tick();
+        CHECK_EQ(scene.surface->home_target_rows()[0], std::string("(o) kr32"));
+        for (const std::string& example : scene.surface->home_example_rows()) {
+            CHECK(example.find("  kr32") != std::string::npos);
+        }
+        click_rect(scene, scene.surface->layout().home_target_choices[1]);
+        CHECK_EQ(scene.surface->home_target(), std::string("kr216"));
+        click_rect(scene, scene.surface->layout().home_target_choices[2]);
+        CHECK_EQ(scene.surface->home_target(), std::string("kr232"));
+    }
+}
+
+KRDBG_TEST(surface_home_unified_open_examples_and_start_actions) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    fixture.directory.write("helper.cpp", "int helper() { return 0; }\n");
+    const std::string helper_path = fixture.root() + "/helper.cpp";
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+
+    // Unified Open File: cancel and failure leave Home unchanged.
+    scene.host.choose_open_file_cancel = true;
+    click_rect(scene, layout.home_open_file);
+    CHECK_EQ(scene.host.choose_open_file_calls, 1);
+    CHECK(scene.surface->home_visible());
+    CHECK(scene.surface->home_message().empty());
+    scene.host.choose_open_file_cancel = false;
+    scene.host.choose_open_file_ok = false;
+    scene.host.choose_open_file_error = "no file picker in this host";
+    click_rect(scene, scene.surface->layout().home_open_file);
+    CHECK(scene.surface->home_message().find("no file picker") !=
+          std::string::npos);
+    CHECK(scene.surface->home_visible());
+
+    // A project document is classified by path and opens the editor, without
+    // building or loading anything.
+    scene.host.choose_open_file_ok = true;
+    scene.host.choose_open_file_error.clear();
+    scene.host.chosen_open_file = fixture.location.file;
+    scene.host.project_open_project = fixture.project;
+    scene.host.project_open_location = fixture.location;
+    click_rect(scene, scene.surface->layout().home_open_file);
+    CHECK_EQ(scene.host.choose_open_file_calls, 3);
+    CHECK_EQ(scene.host.open_project_calls, 1);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK_EQ(scene.surface->project_editor_root(), fixture.root());
+    CHECK_EQ(scene.host.build_project_calls, 0);
+    CHECK_EQ(scene.host.load_path_calls, 0);
+    CHECK_EQ(scene.host.load_recent_calls, 0);
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_visible());
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+
+    // A source file is loaded through the normal host load path; the debugger
+    // owns the screen once the program is loaded.
+    scene.host.chosen_open_file = helper_path;
+    scene.host.load_path_ok = true;
+    scene.host.after_load_path = [&scene, helper_path]() {
+        krdbg::ProgramInfo info;
+        info.path = helper_path;
+        info.name = "helper.cpp";
+        info.loaded = true;
+        scene.surface->set_program_info(std::move(info));
+    };
+    click_rect(scene, scene.surface->layout().home_open_file);
+    CHECK_EQ(scene.host.choose_open_file_calls, 4);
+    CHECK_EQ(scene.host.load_path_calls, 1);
+    CHECK_EQ(scene.host.last_loaded_path, helper_path);
+    CHECK_EQ(scene.host.load_recent_calls, 0);
+    CHECK(!scene.surface->home_visible());
+    scene.surface->set_program_info(krdbg::ProgramInfo{});
+    scene.surface->tick();
+
+    // Examples are model-aware catalog rows: clicking one selects the model and
+    // builds/loads it; All examples expands the list from three to four.
+    CHECK_EQ(scene.surface->home_example_rows().size(), 4U);
+    CHECK_EQ(scene.surface->layout().home_example_count, 3);
+    const int select_before = scene.host.select_target_calls;
+    click_rect(scene, scene.surface->layout().home_examples[0]);
+    CHECK_EQ(scene.host.select_target_calls, select_before + 1);
+    CHECK_EQ(scene.host.load_path_calls, 2);
+    CHECK(scene.host.last_loaded_path.find("mandelbrot.cpp") !=
+          std::string::npos);
+    CHECK(!scene.surface->home_visible());
+    scene.surface->set_program_info(krdbg::ProgramInfo{});
+    scene.surface->tick();
+    CHECK_EQ(scene.surface->layout().home_example_count, 3);
+    click_rect(scene, scene.surface->layout().home_examples_all);
+    CHECK(scene.surface->home_examples_expanded());
+    CHECK_EQ(scene.surface->layout().home_example_count, 4);
+    click_rect(scene, scene.surface->layout().home_examples_all);
+    CHECK(!scene.surface->home_examples_expanded());
+    CHECK_EQ(scene.surface->layout().home_example_count, 3);
+
+    // OPEN PROJECT... routes through the host dialog and opens the editor.
+    click_rect(scene, scene.surface->layout().home_open_project);
+    CHECK_EQ(scene.host.open_project_dialog_calls, 1);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_visible());
+    scene.surface->tick();
+    CHECK(scene.surface->home_visible());
+
+    // NEW PROJECT... (N) starts the wizard in the chosen empty folder.
+    SurfaceTempDir new_root;
+    scene.host.new_project_ok = true;
+    scene.host.new_project_root = new_root.text();
+    click_rect(scene, scene.surface->layout().home_new_project);
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    CHECK_EQ(scene.surface->project_wizard_root(), new_root.text());
+}
+
+
+KRDBG_TEST(surface_toolbar_project_is_always_after_build_and_opens_the_picker) {
+    // With no project open, PROJECT is drawn immediately after BUILD (even for
+    // a loaded source/image session) and opens the small picker.
+    krdbg::test::TestScene scene(true);
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+    CHECK(!layout.toolbar_project.empty());
+    CHECK_EQ(layout.toolbar_project.y, layout.toolbar_build.y);
+    CHECK_EQ(layout.toolbar_project.x,
+             layout.toolbar_build.x + layout.toolbar_build.width + 6);
+
+    click_rect(scene, layout.toolbar_project);
+    CHECK(scene.surface->project_picker_visible());
+    CHECK(!scene.surface->project_editor_visible());
+    CHECK(!layout.project_picker_open.empty());
+    CHECK(!layout.project_picker_new.empty());
+    CHECK(!layout.project_picker_cancel.empty());
+    CHECK_EQ(scene.surface->project_editor_return_label(),
+             std::string("RETURN TO DEBUGGER"));
+
+    // CANCEL leaves the debugger unchanged: no project action, no editor.
+    click_rect(scene, layout.project_picker_cancel);
+    CHECK(!scene.surface->project_picker_visible());
+    CHECK_EQ(scene.host.open_project_dialog_calls, 0);
+    CHECK(scene.surface->program_info().loaded);
+
+    // An open project skips the picker: PROJECT opens the editor directly.
+    EditorFixture fixture;
+    fixture.make();
+    attach_project(scene, fixture);
+    const krdbg::Rect dbg_project_rect = scene.surface->layout().toolbar_project;
+    click_rect(scene, dbg_project_rect);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(!scene.surface->project_picker_visible());
+    CHECK_EQ(scene.surface->project_editor_section(), 0);
+    CHECK_EQ(scene.surface->project_editor_error(), std::string());
+    CHECK_EQ(scene.surface->project_editor_target(), std::string("kr232"));
+    CHECK(scene.surface->project_editor_catalog_available());
+}
+
+KRDBG_TEST(surface_project_picker_opens_and_creates_projects) {
+    EditorFixture fixture;
+    fixture.make();
+    krdbg::test::TestScene scene(true);
+    scene.host.project_open_project = fixture.project;
+    scene.host.project_open_location = fixture.location;
+    click_rect(scene, scene.surface->layout().toolbar_project);
+    CHECK(scene.surface->project_picker_visible());
+    // OPEN PROJECT routes through the host dialog and opens the editor.
+    click_rect(scene, scene.surface->layout().project_picker_open);
+    CHECK_EQ(scene.host.open_project_dialog_calls, 1);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(!scene.surface->project_picker_visible());
+
+    // NEW PROJECT (without an open project) starts the wizard, not the editor.
+    krdbg::test::TestScene empty(true);
+    click_rect(empty, empty.surface->layout().toolbar_project);
+    CHECK(empty.surface->project_picker_visible());
+    empty.host.new_project_ok = true;
+    empty.host.new_project_root = fixture.root() + "/new-folder";
+    std::error_code code;
+    std::filesystem::create_directories(empty.host.new_project_root, code);
+    click_rect(empty, empty.surface->layout().project_picker_new);
+    CHECK(empty.surface->project_wizard_visible());
+    CHECK(!empty.surface->project_picker_visible());
+    CHECK_EQ(empty.surface->project_wizard_page(), 0);
+}
+
+KRDBG_TEST(surface_project_editor_is_one_scrolling_editor_with_anchors) {
+    EditorFixture fixture;
+    fixture.make("kr232");
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture);
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+    for (int section = 0; section < 5; ++section) {
+        CHECK(!layout.project_editor_anchors[static_cast<std::size_t>(section)]
+                   .empty());
+    }
+    // One scrolling modal: the content is taller than the viewport and the
+    // anchors jump the single scroll offset, they are not mode tabs.
+    CHECK(scene.surface->project_editor_scroll() == 0);
+    CHECK(layout.project_editor_content_height >
+          layout.project_editor_content.height);
+    // Build is below the fold until the anchor scrolls to it.
+    CHECK(layout.project_editor_build.empty());
+    click_editor_anchor(scene, 4);
+    CHECK(scene.surface->project_editor_scroll() > 0);
+    CHECK_EQ(scene.surface->project_editor_section_title(),
+             std::string("BUILD"));
+    CHECK(!scene.surface->layout().project_editor_build.empty());
+    CHECK(!scene.surface->layout().project_editor_build_debug.empty());
+    CHECK(!scene.surface->layout().project_editor_build.empty());
+    CHECK(!scene.surface->layout().project_editor_save.empty());
+    CHECK(!scene.surface->layout().project_editor_save_as.empty());
+    CHECK(!scene.surface->layout().project_editor_cancel.empty());
+    // BACK TO HOME when no program is loaded; the return control is pinned at
+    // the top-right of the editor panel and never scrolls with the cards.
+    CHECK_EQ(scene.surface->project_editor_return_label(),
+             std::string("RETURN TO DEBUGGER"));
+    const krdbg::Rect pinned = scene.surface->layout().project_editor_return;
+    CHECK(!pinned.empty());
+    CHECK(pinned.x > layout.project_editor_panel.x +
+                           layout.project_editor_panel.width / 2);
+    CHECK(pinned.y < layout.project_editor_content.y);
+    // Return to the top: the Build card is clipped out again.
+    click_editor_anchor(scene, 0);
+    CHECK_EQ(scene.surface->project_editor_scroll(), 0);
+    CHECK(scene.surface->layout().project_editor_build.empty());
+
+    // Escape is the close request (clean draft closes immediately).
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_visible());
+}
+
+KRDBG_TEST(surface_project_editor_project_card_edits_and_validates) {
+    EditorFixture fixture;
+    fixture.make();
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture);
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+    CHECK(!layout.project_editor_name.empty());
+    CHECK(!layout.project_editor_description.empty());
+    CHECK(!layout.project_editor_build_root.empty());
+    CHECK(!layout.project_editor_output.empty());
+
+    replace_editor_field(scene, layout.project_editor_name, "renamed-surface");
+    replace_editor_field(scene, layout.project_editor_description, "edited desc");
+    replace_editor_field(scene, layout.project_editor_output,
+                         ".krdbg/build/kr232/debug/custom.kr232");
+    CHECK(scene.surface->project_editor_dirty());
+    CHECK_EQ(scene.surface->project_editor_name(),
+             std::string("renamed-surface"));
+    CHECK_EQ(scene.surface->project_editor_error(), std::string());
+
+    click_rect(scene, layout.project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, 1);
+    CHECK(!scene.surface->project_editor_dirty());
+    CHECK(!scene.host.saved_projects.empty());
+    CHECK_EQ(scene.host.saved_projects.back().name,
+             std::string("renamed-surface"));
+    CHECK_EQ(scene.host.saved_projects.back().description,
+             std::string("edited desc"));
+    CHECK_EQ(scene.host.saved_projects.back().output,
+             std::string(".krdbg/build/kr232/debug/custom.kr232"));
+
+    // A build root escaping the project folder is a field error and blocks save.
+    replace_editor_field(scene,
+                         scene.surface->layout().project_editor_build_root,
+                         "../outside-build");
+    CHECK(scene.surface->project_editor_dirty());
+    CHECK(scene.surface->project_editor_error().find("build_root") !=
+          std::string::npos);
+    const int saves = scene.host.save_project_calls;
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK_EQ(scene.host.save_project_calls, saves);
+    CHECK(scene.surface->project_editor_dirty());
+}
+
+KRDBG_TEST(surface_project_editor_sources_multiselect_add_remove_reorder) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp", "alpha.cpp", "beta.cpp"});
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 1);
+    using namespace krdbg::platform;
+    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
+    std::vector<std::string> paths = source_row_paths(scene);
+    CHECK_EQ(paths.size(), 3U);
+    CHECK_EQ(paths[0], std::string("main.cpp"));
+    CHECK(scene.surface->project_editor_source_rows()[0].find("[ ] main.cpp") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_selected_sources().empty());
+
+    // Multi-select ADD FILES: two in-root files plus one outside the root.
+    SurfaceTempDir outside;
+    outside.write("external.cpp", "int ext() { return 0; }\n");
+    fixture.directory.write("gamma.cpp", "int gamma() { return 0; }\n");
+    fixture.directory.write("delta.cpp", "int delta() { return 0; }\n");
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {
+        fixture.root() + "/gamma.cpp", fixture.root() + "/delta.cpp",
+        outside.child("external.cpp")};
+    click_rect(scene, scene.surface->layout().project_editor_add_files);
+    CHECK_EQ(scene.host.choose_source_files_calls, 1);
+    CHECK_EQ(scene.surface->project_editor_source_count(), 5);
+    paths = source_row_paths(scene);
+    CHECK(std::find(paths.begin(), paths.end(), "gamma.cpp") != paths.end());
+    CHECK(std::find(paths.begin(), paths.end(), "delta.cpp") != paths.end());
+    CHECK(std::find(paths.begin(), paths.end(), "external.cpp") == paths.end());
+    CHECK(scene.surface->project_editor_error().find("outside the project root") !=
+          std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_selected_sources().size(), 2U);
+
+    // Bulk REMOVE SELECTED removes both newly added rows at once.
+    click_rect(scene, scene.surface->layout().project_editor_remove);
+    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
+    CHECK(scene.surface->project_editor_selected_sources().empty());
+
+    // Toggle two rows, then move them down as a block.
+    click_rect(scene, scene.surface->layout().project_editor_source_rows[0]);
+    click_rect(scene, scene.surface->layout().project_editor_source_rows[1]);
+    CHECK_EQ(scene.surface->project_editor_selected_sources().size(), 2U);
+    click_rect(scene, scene.surface->layout().project_editor_move_down);
+    paths = source_row_paths(scene);
+    CHECK_EQ(paths[0], std::string("beta.cpp"));
+    CHECK_EQ(paths[1], std::string("main.cpp"));
+    CHECK_EQ(paths[2], std::string("alpha.cpp"));
+    // Move up returns them; the selection follows the moved block.
+    click_rect(scene, scene.surface->layout().project_editor_move_up);
+    paths = source_row_paths(scene);
+    CHECK_EQ(paths[0], std::string("main.cpp"));
+    CHECK_EQ(paths[1], std::string("alpha.cpp"));
+    CHECK_EQ(paths[2], std::string("beta.cpp"));
+
+    // Add Folder adds new supported files from the chosen folder.
+    fixture.directory.write("more/epsilon.c", "int e(void) { return 0; }\n");
+    scene.host.choose_folder_ok = true;
+    scene.host.chosen_folder = fixture.root() + "/more";
+    click_rect(scene, scene.surface->layout().project_editor_add_folder);
+    CHECK_EQ(scene.host.choose_folder_calls, 1);
+    paths = source_row_paths(scene);
+    CHECK(std::find(paths.begin(), paths.end(), "more/epsilon.c") != paths.end());
+
+    // Save persists the ordered multi-unit list.
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK(!scene.surface->project_editor_dirty());
+    CHECK(!scene.host.saved_projects.empty());
+    const std::vector<std::string>& saved = scene.host.saved_projects.back().sources;
+    CHECK(std::find(saved.begin(), saved.end(), "more/epsilon.c") != saved.end());
+    CHECK(std::find(saved.begin(), saved.end(), "gamma.cpp") == saved.end());
+
+    // A missing referenced file stays listed and is flagged; removing a row
+    // never deletes the file.
+    EditorFixture missing;
+    missing.make("kr232", {"main.cpp", "gone.cpp"});
+    std::error_code code;
+    std::filesystem::remove(missing.root() + "/gone.cpp", code);
+    CHECK(!code);
+    krdbg::test::TestScene missing_scene(true);
+    open_editor(missing_scene, missing, 1);
+    const std::vector<std::string> rows =
+        missing_scene.surface->project_editor_source_rows();
+    CHECK(rows[1].find("gone.cpp") != std::string::npos);
+    CHECK(rows[1].find("missing") != std::string::npos);
+    click_rect(missing_scene, missing_scene.surface->layout().project_editor_source_rows[1]);
+    click_rect(missing_scene, missing_scene.surface->layout().project_editor_remove);
+    CHECK_EQ(missing_scene.surface->project_editor_source_count(), 1);
+    CHECK(std::filesystem::exists(missing.root() + "/main.cpp"));
+}
+
+KRDBG_TEST(surface_project_editor_runtime_libraries_boot_and_custom_objects) {
+    using namespace krdbg::platform;
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"},
+                 {"objects/trace.kro", "objects/a.kro", "objects/b.kro"});
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 2);
+
+    std::vector<std::string> rows = scene.surface->project_editor_library_rows();
+    const auto has_row = [&rows](std::string_view prefix) {
+        return std::any_of(rows.begin(), rows.end(),
+                           [prefix](const std::string& line) {
+                               return line.rfind(prefix, 0) == 0;
+                           });
+    };
+    CHECK(has_row("RUNTIME · CHOOSE ONE"));
+    CHECK(has_row("(o) Standard runtime  [default]  [fallback: full]"));
+    CHECK(has_row("[x] Display"));
+    CHECK(has_row("[ ] Graphics"));
+    const std::vector<krdbg::Rect> items =
+        scene.surface->layout().project_editor_library_items;
+    CHECK_EQ(items.size(), 5U);  // standard, full, display, input, gfx
+
+    // Exclusive runtime group: selecting Full replaces Standard.
+    click_rect(scene, item_rect(items, 1));
+    rows = scene.surface->project_editor_library_rows();
+    CHECK(has_row("(o) Full runtime  [far calls]"));
+    CHECK(has_row("( ) Standard runtime  [default]  [fallback: full]"));
+    // Optional libraries are checkboxes: Graphics toggles on without clearing
+    // the other two.
+    click_rect(scene, item_rect(items, 4));
+    rows = scene.surface->project_editor_library_rows();
+    CHECK(has_row("[x] Graphics"));
+    CHECK(has_row("[x] Display"));
+    // Toggling a default checkbox off is allowed for a many group.
+    click_rect(scene, item_rect(items, 2));
+    rows = scene.surface->project_editor_library_rows();
+    CHECK(has_row("[ ] Display"));
+
+    // Custom objects: add via the single-file picker, select, reorder, remove.
+    scene.host.choose_source_file_ok = true;
+    scene.host.chosen_source_file = fixture.root() + "/objects/trace.kro";
+    click_rect(scene, scene.surface->layout().project_editor_add_object);
+    CHECK_EQ(scene.host.choose_source_file_calls, 1);
+    std::vector<std::string> objects =
+        scene.surface->project_editor_custom_object_rows();
+    CHECK_EQ(objects.size(), 1U);
+    CHECK_EQ(objects[0], std::string("objects/trace.kro"));
+    click_rect(scene, scene.surface->layout().project_editor_remove_object);
+    CHECK(scene.surface->project_editor_custom_object_rows().empty());
+
+    // Two objects: MOVE UP / MOVE DOWN reorder the link order, REMOVE acts on
+    // the selected row.
+    scene.host.chosen_source_file = fixture.root() + "/objects/a.kro";
+    click_rect(scene, scene.surface->layout().project_editor_add_object);
+    scene.host.chosen_source_file = fixture.root() + "/objects/b.kro";
+    click_rect(scene, scene.surface->layout().project_editor_add_object);
+    objects = scene.surface->project_editor_custom_object_rows();
+    CHECK_EQ(objects.size(), 2U);
+    CHECK_EQ(objects[0], std::string("objects/a.kro"));
+    CHECK_EQ(objects[1], std::string("objects/b.kro"));
+    click_rect(scene, scene.surface->layout().project_editor_move_object_up);
+    objects = scene.surface->project_editor_custom_object_rows();
+    CHECK_EQ(objects[0], std::string("objects/b.kro"));
+    CHECK_EQ(objects[1], std::string("objects/a.kro"));
+    click_rect(scene, scene.surface->layout().project_editor_move_object_down);
+    objects = scene.surface->project_editor_custom_object_rows();
+    CHECK_EQ(objects[0], std::string("objects/a.kro"));
+    CHECK_EQ(objects[1], std::string("objects/b.kro"));
+    click_rect(scene, scene.surface->layout().project_editor_remove_object);
+    objects = scene.surface->project_editor_custom_object_rows();
+    CHECK_EQ(objects.size(), 1U);
+    CHECK_EQ(objects[0], std::string("objects/a.kro"));
+    click_rect(scene, scene.surface->layout().project_editor_remove_object);
+    CHECK(scene.surface->project_editor_custom_object_rows().empty());
+
+    // BOOT: the kr232 catalog shows a kernel one-of with None; Minimal builds
+    // the kernel pair.
+    click_editor_anchor(scene, 3);
+    rows = scene.surface->project_editor_boot_rows();
+    CHECK(std::find(rows.begin(), rows.end(), std::string("(o) None")) !=
+          rows.end());
+    CHECK(std::find(rows.begin(), rows.end(),
+                    std::string("( ) Minimal test kernel")) != rows.end());
+    const std::vector<krdbg::Rect> boot =
+        scene.surface->layout().project_editor_boot_items;
+    CHECK_EQ(boot.size(), 2U);
+    click_rect(scene, boot[1]);
+    rows = scene.surface->project_editor_boot_rows();
+    CHECK(std::find(rows.begin(), rows.end(),
+                    std::string("(o) Minimal test kernel")) != rows.end());
+    click_rect(scene, boot[0]);
+    rows = scene.surface->project_editor_boot_rows();
+    CHECK(std::find(rows.begin(), rows.end(), std::string("(o) None")) !=
+          rows.end());
+
+    // Save and inspect the persisted selections.
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK(!scene.host.saved_projects.empty());
+    const krdbg::project::Project& saved = scene.host.saved_projects.back();
+    CHECK_EQ(saved.selections.single("runtime"), std::string("full"));
+    const std::vector<std::string> libraries =
+        saved.selections.for_group("libraries");
+    CHECK(std::find(libraries.begin(), libraries.end(), "input") != libraries.end());
+    CHECK(std::find(libraries.begin(), libraries.end(), "gfx") != libraries.end());
+    CHECK(std::find(libraries.begin(), libraries.end(), "display") ==
+          libraries.end());
+    CHECK(saved.selections.has_group("kernel"));
+    CHECK(saved.selections.for_group("kernel").empty());
+
+    // A target without boot groups (kr32) hides the Boot card and its anchor.
+    EditorFixture kr32;
+    kr32.make("kr32", {"main.cpp"});
+    krdbg::test::TestScene kr32_scene(true);
+    open_editor(kr32_scene, kr32);
+    CHECK(kr32_scene.surface->layout().project_editor_anchors[3].empty());
+    CHECK(kr32_scene.surface->project_editor_boot_rows().empty());
+    CHECK(kr32_scene.surface->project_editor_library_rows().size() >= 2U);
+}
+
+KRDBG_TEST(surface_project_editor_save_as_retargets_and_uses_target_extension) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    fixture.project.selections.set_single("kernel", "minimal");
+    fixture.rebuild();
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture);
+
+    click_rect(scene, scene.surface->layout().project_editor_save_as);
+    CHECK(scene.surface->project_editor_save_as_visible());
+    const std::vector<std::string> rows =
+        scene.surface->project_editor_save_as_target_rows();
+    CHECK_EQ(rows.size(), 3U);
+    CHECK(rows[0].find("kr32") != std::string::npos);
+    CHECK(rows[1].find("kr216") != std::string::npos);
+    CHECK(rows[2].find("kr232") != std::string::npos);
+    CHECK(rows[2].find("(o)") != std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_save_as_target(),
+             std::string("kr232"));
+
+    // Pick kr32, then a new folder: the written extension and target follow.
+    click_rect(scene,
+               scene.surface->layout().project_editor_save_as_targets[0]);
+    CHECK_EQ(scene.surface->project_editor_save_as_target(),
+             std::string("kr32"));
+    SurfaceTempDir target_dir;
+    scene.host.choose_folder_ok = true;
+    scene.host.chosen_folder = target_dir.text();
+    click_rect(scene, scene.surface->layout().project_editor_save_as_confirm);
+    CHECK_EQ(scene.host.save_project_as_calls, 1);
+    CHECK(!scene.surface->project_editor_save_as_visible());
+    CHECK_EQ(scene.surface->project_editor_target(), std::string("kr32"));
+    CHECK_EQ(scene.surface->project_editor_root(),
+             krdbg::project::canonical_project_root(target_dir.text()));
+    CHECK(!scene.host.opened_location.file.empty());
+    CHECK(scene.host.opened_location.file.find(".kr32proj") !=
+          std::string::npos);
+    CHECK(std::filesystem::exists(scene.host.opened_location.file));
+    // The kr32 catalog has no kernel group: the selection was dropped with a
+    // retarget warning (never silently and never an error that blocks the save).
+    CHECK(scene.surface->project_editor_error().empty());
+    CHECK(scene.surface->project_editor_build_status().find("saved as") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_build_status().find("retarget") !=
+          std::string::npos);
+    CHECK(scene.host.saved_projects.back().target == "kr32");
+    CHECK(!scene.host.saved_projects.back().selections.has_group("kernel"));
+    // A target switch clears the previous machine's memory map: it must not be
+    // shown as the current build of the new target.
+    CHECK(!scene.surface->project_editor_map_visible());
+
+    // A target-locked host (<vm> dbg) offers only its fixed target.
+    EditorFixture locked;
+    locked.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene locked_scene(true);
+    locked_scene.host.target_locked_value = true;
+    locked_scene.host.active_target_value = "kr232";
+    open_editor(locked_scene, locked);
+    click_rect(locked_scene, locked_scene.surface->layout().project_editor_save_as);
+    const std::vector<std::string> locked_rows =
+        locked_scene.surface->project_editor_save_as_target_rows();
+    CHECK_EQ(locked_rows.size(), 1U);
+    CHECK(locked_rows[0].find("kr232") != std::string::npos);
+}
+
+KRDBG_TEST(surface_project_editor_build_vs_build_debug_and_memory_map) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 4);
+    CHECK(!scene.surface->layout().project_editor_build_debug.empty());
+    CHECK(!scene.surface->layout().project_editor_build.empty());
+    CHECK(!scene.surface->layout().project_editor_clean.empty());
+    CHECK(!scene.surface->project_editor_map_visible());
+
+    // BUILD compiles only: no load, the current program stays untouched and the
+    // static map appears (not loaded, no live spans).
+    scene.fake_target->set_memory_usage(
+        {krdbg::MemorySpan{krdbg::MemoryRole::Stack, "stack", 0x3000, 0x1000, 4,
+                           true}});
+    // Optimization is a select over the catalog (-O0..-Os), listings a toggle
+    // that defaults off; both are part of the draft the build reads.
+    click_rect(scene, scene.surface->layout().project_editor_optimization);
+    click_rect(scene, scene.surface->layout().project_editor_listings);
+    CHECK_EQ(scene.surface->project_editor_error(), std::string());
+    CHECK(scene.surface->project_editor_dirty());
+    click_rect(scene, scene.surface->layout().project_editor_save);
+    CHECK(!scene.surface->project_editor_dirty());
+    const std::string before = scene.surface->program_info().path;
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK_EQ(scene.host.build_project_calls, 1);
+    CHECK_EQ(scene.host.last_build_project.optimization, std::string("-Os"));
+    CHECK(scene.host.last_build_project.listings);
+    CHECK_EQ(scene.host.load_project_build_calls, 0);
+    CHECK(scene.surface->project_editor_build_status().find("succeeded") !=
+          std::string::npos);
+    CHECK_EQ(scene.host.last_build_targets.size(), 1U);
+    CHECK_EQ(scene.host.last_build_targets[0], std::string("kr232"));
+    CHECK_EQ(scene.surface->program_info().path, before);
+    CHECK(scene.surface->project_editor_map_visible());
+    CHECK_EQ(scene.surface->project_editor_map_tab(), 0);
+    CHECK_EQ(scene.surface->project_editor_map_tab_title(),
+             std::string("PROGRAM"));
+    std::vector<std::string> summary =
+        scene.surface->project_editor_map_summary();
+    auto has = [&summary](std::string_view needle) {
+        return std::any_of(summary.begin(), summary.end(),
+                           [needle](const std::string& line) {
+                               return line.find(needle) != std::string::npos;
+                           });
+    };
+    CHECK(has("MEMORY MAP"));
+    CHECK(has("base 0x00002000"));
+    CHECK(has("entry 0x00002000"));
+    CHECK(has("load span 0x00002000-0x00002180"));
+    CHECK(has("allocated 384 B"));
+    CHECK(has("debug-only 576 B"));
+    CHECK(has("loaded: no"));
+    CHECK(has("not loaded - use Build & Debug"));
+    CHECK(has("region RAM"));
+    CHECK(has("section .text"));
+    CHECK(has("section .debug_info"));
+    CHECK(has("debug-only"));
+    const auto has_live_span = [&summary]() {
+        return std::any_of(summary.begin(), summary.end(),
+                           [](const std::string& line) {
+                               return line.rfind("live ", 0) == 0 &&
+                                      line.rfind("live spans:", 0) != 0;
+                           });
+    };
+    CHECK(!has_live_span());
+
+    // End scrolls to the map panel so its buttons are visible and hit-testable.
+    scene.send_key(krdbg::platform::key::End);
+    CHECK(!scene.surface->layout().project_editor_open_map.empty());
+    CHECK(!scene.surface->layout().project_editor_copy_map.empty());
+    click_rect(scene, scene.surface->layout().project_editor_copy_map);
+    CHECK_EQ(scene.surface->project_editor_map_notice(),
+             std::string("map copied"));
+    CHECK(scene.host.clipboard.find("base=0x2000") != std::string::npos);
+    click_rect(scene, scene.surface->layout().project_editor_open_map);
+    CHECK(scene.surface->project_editor_full_map_visible());
+    CHECK(scene.surface->project_editor_full_map_text().find("base=0x2000") !=
+          std::string::npos);
+    // Escape closes only the full-map modal, not the editor.
+    CHECK(scene.send_key(krdbg::platform::key::Escape));
+    CHECK(!scene.surface->project_editor_full_map_visible());
+    CHECK(scene.surface->project_editor_visible());
+    click_rect(scene, scene.surface->layout().project_editor_open_map);
+    click_rect(scene, scene.surface->layout().project_editor_full_map_copy);
+    CHECK_EQ(scene.surface->project_editor_map_notice(),
+             std::string("map copied"));
+    CHECK(scene.host.clipboard.find("_start 0x2000 0 global") !=
+          std::string::npos);
+    click_rect(scene, scene.surface->layout().project_editor_full_map_close);
+    CHECK(!scene.surface->project_editor_full_map_visible());
+    CHECK(scene.surface->project_editor_visible());
+
+    // BUILD & DEBUG: loads to main and stays in the editor. The loaded program
+    // is this build's image, so the map turns live and the return label flips.
+    click_editor_anchor(scene, 4);
+    const std::string built_image =
+        krdbg::project::resolve_relative_path(
+            fixture.root(),
+            krdbg::project::resolve_output(fixture.project, fixture.root()));
+    click_rect(scene, scene.surface->layout().project_editor_build_debug);
+    CHECK_EQ(scene.host.load_project_build_calls, 1);
+    CHECK_EQ(scene.host.last_load_build.target, std::string("kr232"));
+    CHECK_EQ(scene.host.last_load_build.image,
+             krdbg::project::resolve_output(fixture.project, fixture.root()));
+    scene.surface->set_program_info(
+        krdbg::ProgramInfo{built_image, "surface-project.kr232", 0x2000, true});
+    CHECK(scene.surface->project_editor_visible());
+    CHECK_EQ(scene.surface->project_editor_return_label(),
+             std::string("RETURN TO DEBUGGER"));
+    summary = scene.surface->project_editor_map_summary();
+    CHECK(has("loaded: yes"));
+    CHECK(has("live stack"));
+
+    // Returning closes the editor without rebuilding or reloading and keeps the
+    // loaded program; reopening PROJECT restores the map panel for the same
+    // build/session.
+    const int builds = scene.host.build_project_calls;
+    const int loads = scene.host.load_project_build_calls;
+    click_rect(scene, scene.surface->layout().project_editor_return);
+    CHECK(!scene.surface->project_editor_visible());
+    CHECK_EQ(scene.host.build_project_calls, builds);
+    CHECK_EQ(scene.host.load_project_build_calls, loads);
+    CHECK(scene.surface->program_info().loaded);
+    click_rect(scene, scene.surface->layout().toolbar_project);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(scene.surface->project_editor_map_visible());
+    CHECK(scene.surface->project_editor_map_summary().size() > 0U);
+
+    // A plain BUILD after the loaded build is a new image: live spans are not
+    // claimed for the previously loaded program.
+    click_editor_anchor(scene, 4);
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK_EQ(scene.host.load_project_build_calls, loads);
+    summary = scene.surface->project_editor_map_summary();
+    CHECK(has("loaded: no"));
+    CHECK(!has_live_span());
+
+    // A later failed build keeps the last successful map but marks it as not
+    // current; it never disappears and never pretends to be the new build.
+    scene.host.next_build_ok = false;
+    scene.host.next_build_error = "krc failed: bad source";
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK(scene.surface->project_editor_map_visible());
+    summary = scene.surface->project_editor_map_summary();
+    CHECK(has("last successful build (latest build is not current)"));
+    CHECK(scene.surface->project_editor_build_status().find("failed") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_error().find("bad source") !=
+          std::string::npos);
+
+    // A failed load in BUILD & DEBUG leaves the previous program loaded and says
+    // so in the status; the editor and static map stay open.
+    scene.host.next_build_ok = true;
+    scene.host.load_project_build_ok = false;
+    scene.host.load_project_build_error = "load refused";
+    const std::string previous_program = scene.surface->program_info().path;
+    click_editor_anchor(scene, 4);
+    click_rect(scene, scene.surface->layout().project_editor_build_debug);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(scene.surface->project_editor_build_status().find("load failed") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_error().find("load refused") !=
+          std::string::npos);
+    CHECK_EQ(scene.surface->program_info().path, previous_program);
+    CHECK(scene.surface->project_editor_map_visible());
+
+    // CLEAN removes the build directory only; the editor keep the last
+    // successful map labelled as not current and stays open.
+    click_rect(scene, scene.surface->layout().project_editor_clean);
+    CHECK(scene.surface->project_editor_build_status().find("clean") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_map_visible());
+    summary = scene.surface->project_editor_map_summary();
+    CHECK(has("last successful build (latest build is not current)"));
+    CHECK(scene.surface->project_editor_visible());
+}
+
+KRDBG_TEST(surface_project_editor_external_build_trust_and_build_debug) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::project::ExternalBuild build;
+    build.command = {"cmake", "-DKRC=<krc>", "-P", "build.cmake"};
+    build.image = "out/external.kr32";
+    fixture.project.build = build;
+    fixture.rebuild();
+
+    krdbg::test::TestScene scene(true);
+    scene.host.external_available = true;
+    scene.host.external_argv = {"cmake", "-DKRC=/tool/krc", "-P",
+                                "build.cmake"};
+    scene.host.external_image = "out/external.kr32";
+    open_editor(scene, fixture, 4);
+    CHECK(!scene.surface->layout().project_editor_external.empty());
+    click_rect(scene, scene.surface->layout().project_editor_external);
+    CHECK(scene.surface->project_editor_external_confirm_visible());
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK_EQ(scene.host.confirm_external_build_calls, 0);
+    // CANCEL runs nothing and leaves the editor open.
+    click_rect(scene, scene.surface->layout().project_editor_external_cancel);
+    CHECK(!scene.surface->project_editor_external_confirm_visible());
+    CHECK_EQ(scene.host.build_project_external_calls, 0);
+    CHECK_EQ(scene.host.load_project_build_calls, 0);
+    // TRUST & RUN records the trust and builds; BUILD does not load.
+    click_rect(scene, scene.surface->layout().project_editor_external);
+    click_rect(scene, scene.surface->layout().project_editor_external_trust);
+    CHECK_EQ(scene.host.confirm_external_build_calls, 1);
+    CHECK_EQ(scene.host.build_project_external_calls, 1);
+    CHECK_EQ(scene.host.load_project_build_calls, 0);
+    CHECK(scene.surface->project_editor_build_status().find("external: build succeeded") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_map_visible());
+    CHECK(scene.surface->project_editor_visible());
+    // The external image has no map: the panel reports a map diagnostic rather
+    // than hiding the successful build or inventing sections.
+    const std::vector<std::string> summary =
+        scene.surface->project_editor_map_summary();
+    CHECK(std::any_of(summary.begin(), summary.end(),
+                      [](const std::string& line) {
+                          return line.find("map not found") != std::string::npos;
+                      }));
+    // BUILD & DEBUG on a trusted command runs it and loads the image, staying
+    // in the editor.
+    click_rect(scene, scene.surface->layout().project_editor_build_debug);
+    CHECK_EQ(scene.host.build_project_external_calls, 2);
+    CHECK_EQ(scene.host.load_project_build_calls, 1);
+    CHECK(scene.surface->project_editor_visible());
+}
+
+KRDBG_TEST(surface_project_editor_kernel_pair_map_tabs) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    fixture.project.selections.set_single("kernel", "minimal");
+    fixture.rebuild();
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 4);
+    const std::string kernel_image =
+        fixture.root() + "/.krdbg/build/kr232/debug/kernel.kr232";
+    scene.host.next_build_kernel = kernel_image;
+    scene.host.next_build_kernel_map = kernel_image + ".map";
+    scene.host.load_project_build_ok = true;
+
+    click_rect(scene, scene.surface->layout().project_editor_build_debug);
+    CHECK(scene.surface->project_editor_map_visible());
+    CHECK_EQ(scene.surface->project_editor_map_tab_title(),
+             std::string("PROGRAM"));
+    std::vector<std::string> summary =
+        scene.surface->project_editor_map_summary();
+    CHECK(std::any_of(summary.begin(), summary.end(),
+                      [](const std::string& line) {
+                          return line.find("kernel.kr232") != std::string::npos;
+                      }));
+    scene.send_key(krdbg::platform::key::End);
+    CHECK(!scene.surface->layout().project_editor_map_program_tab.empty());
+    CHECK(!scene.surface->layout().project_editor_map_kernel_tab.empty());
+    click_rect(scene, scene.surface->layout().project_editor_map_kernel_tab);
+    CHECK_EQ(scene.surface->project_editor_map_tab(), 1);
+    CHECK_EQ(scene.surface->project_editor_map_tab_title(),
+             std::string("KERNEL"));
+    summary = scene.surface->project_editor_map_summary();
+    CHECK(std::any_of(summary.begin(), summary.end(),
+                      [](const std::string& line) {
+                          return line.find("base 0x00000000") != std::string::npos;
+                      }));
+    CHECK(std::any_of(summary.begin(), summary.end(),
+                      [](const std::string& line) {
+                          return line.find("section .text") != std::string::npos;
+                      }));
+    // The kernel map's raw text is the full-map viewer's text for the Kernel tab.
+    click_rect(scene, scene.surface->layout().project_editor_open_map);
+    CHECK(scene.surface->project_editor_full_map_text().find("base=0x0") !=
+          std::string::npos);
+    click_rect(scene, scene.surface->layout().project_editor_full_map_close);
+    // Program tab switches back and its map is still the user image's.
+    click_rect(scene, scene.surface->layout().project_editor_map_program_tab);
+    CHECK_EQ(scene.surface->project_editor_map_tab(), 0);
+}
+
+KRDBG_TEST(surface_project_editor_dirty_close_guard_and_state_preservation) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture);
+    // A clean draft returns immediately.
+    click_rect(scene, scene.surface->layout().project_editor_return);
+    CHECK(!scene.surface->project_editor_visible());
+    CHECK_EQ(scene.surface->program_info().name, std::string("fake.kr32"));
+
+    // Reopen and make the draft dirty; the return control raises the guard.
+    click_rect(scene, scene.surface->layout().toolbar_project);
+    CHECK(scene.surface->project_editor_visible());
+    replace_editor_field(scene, scene.surface->layout().project_editor_name,
+                         "dirty-name");
+    CHECK(scene.surface->project_editor_dirty());
+    click_rect(scene, scene.surface->layout().project_editor_return);
+    CHECK(scene.surface->project_editor_confirm_visible());
+    CHECK(scene.surface->project_editor_visible());
+    // CANCEL keeps the editor and the dirty draft.
+    click_rect(scene, scene.surface->layout().project_editor_confirm_cancel);
+    CHECK(!scene.surface->project_editor_confirm_visible());
+    CHECK(scene.surface->project_editor_visible());
+    CHECK_EQ(scene.surface->project_editor_name(), std::string("dirty-name"));
+    // DISCARD closes without saving and without touching the program.
+    const int saves = scene.host.save_project_calls;
+    const std::string program = scene.surface->program_info().path;
+    click_rect(scene, scene.surface->layout().project_editor_return);
+    click_rect(scene, scene.surface->layout().project_editor_confirm_discard);
+    CHECK(!scene.surface->project_editor_visible());
+    CHECK_EQ(scene.host.save_project_calls, saves);
+    CHECK_EQ(scene.surface->program_info().path, program);
+
+    // SAVE from the guard saves then closes.
+    click_rect(scene, scene.surface->layout().toolbar_project);
+    replace_editor_field(scene, scene.surface->layout().project_editor_name,
+                         "saved-name");
+    click_rect(scene, scene.surface->layout().project_editor_return);
+    click_rect(scene, scene.surface->layout().project_editor_confirm_save);
+    CHECK(!scene.surface->project_editor_visible());
+    CHECK_EQ(scene.host.save_project_calls, saves + 1);
+
+    // Window close uses the same guard; a clean editor closes the window.
+    krdbg::test::TestScene clean(true);
+    open_editor(clean, fixture);
+    CHECK(!clean.close_window());
+    CHECK(!clean.surface->project_editor_visible());
+    CHECK(clean.send_key(krdbg::platform::key::F5));
+}
+
+KRDBG_TEST(surface_project_editor_legacy_migration_prompt) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene scene(true);
+    scene.host.project_open_ok = false;
+    scene.host.project_open_error.clear();
+    scene.host.pending_legacy_file = fixture.root() + "/legacy.krproj";
+    scene.host.pending_legacy_choices = {"kr32", "kr232"};
+    scene.host.project_open_project = fixture.project;
+    scene.host.project_open_location = fixture.location;
+
+    click_rect(scene, scene.surface->layout().toolbar_project);
+    CHECK(scene.surface->project_picker_visible());
+    click_rect(scene, scene.surface->layout().project_picker_open);
+    CHECK(scene.surface->legacy_prompt_visible());
+    CHECK(!scene.surface->project_editor_visible());
+    const std::vector<std::string> rows =
+        scene.surface->legacy_prompt_target_rows();
+    CHECK_EQ(rows.size(), 2U);
+    CHECK(rows[0].find("(o) kr32") != std::string::npos);
+    CHECK_EQ(scene.surface->legacy_prompt_target(), std::string("kr32"));
+    click_rect(scene, scene.surface->layout().legacy_prompt_targets[1]);
+    CHECK_EQ(scene.surface->legacy_prompt_target(), std::string("kr232"));
+    click_rect(scene, scene.surface->layout().legacy_prompt_confirm);
+    CHECK_EQ(scene.host.migrate_legacy_calls, 1);
+    CHECK_EQ(scene.host.last_migrated_target, std::string("kr232"));
+    CHECK(!scene.surface->legacy_prompt_visible());
+    CHECK(scene.surface->project_editor_visible());
+
+    // CANCEL drops the pending request through the host and writes nothing.
+    krdbg::test::TestScene cancel_scene(true);
+    cancel_scene.host.project_open_ok = false;
+    cancel_scene.host.project_open_error.clear();
+    cancel_scene.host.pending_legacy_file =
+        fixture.root() + "/legacy.krproj";
+    cancel_scene.host.pending_legacy_choices = {"kr32"};
+    click_rect(cancel_scene, cancel_scene.surface->layout().toolbar_project);
+    click_rect(cancel_scene, cancel_scene.surface->layout().project_picker_open);
+    CHECK(cancel_scene.surface->legacy_prompt_visible());
+    click_rect(cancel_scene, cancel_scene.surface->layout().legacy_prompt_cancel);
+    CHECK_EQ(cancel_scene.host.cancel_legacy_calls, 1);
+    CHECK(!cancel_scene.surface->legacy_prompt_visible());
+    CHECK(!cancel_scene.surface->project_editor_visible());
+    CHECK_EQ(cancel_scene.host.migrate_legacy_calls, 0);
+}
+
+KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_build) {
     SurfaceTempDir directory;
     directory.write("main.cpp", "int main() { return 0; }\n");
     directory.write("lib/util.c", "int util(void) { return 0; }\n");
-    directory.write("boot/app.s", "nop\n");
     directory.write("assets/readme.txt", "not a source\n");
-    directory.write(".krdbg/build/ignored.cpp", "not a source\n");
     const std::string root =
         krdbg::project::canonical_project_root(directory.text());
-
     krdbg::test::TestScene scene(false);
     scene.surface->tick();
     open_new_project_wizard(scene, root);
-    CHECK_EQ(scene.host.new_project_calls, 1);
     CHECK_EQ(scene.surface->project_wizard_page(), 0);
     CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("PROJECT"));
     CHECK_EQ(scene.surface->project_wizard_root(), root);
     CHECK_EQ(scene.surface->project_wizard_name(),
              std::filesystem::path(root).filename().generic_string());
 
+    // Page 2 is the single-select target page: one target is selected (kr232 is
+    // the demo default), never checkboxes.
     click_rect(scene, scene.surface->layout().wizard_next);
     CHECK_EQ(scene.surface->project_wizard_page(), 1);
-    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("SOURCES"));
-    const std::vector<std::string> rows =
-        scene.surface->project_wizard_source_rows();
-    CHECK_EQ(rows.size(), 3U);
-    CHECK_EQ(rows.at(0), std::string("[x] boot/app.s"));
-    CHECK_EQ(rows.at(1), std::string("[x] lib/util.c"));
-    CHECK_EQ(rows.at(2), std::string("[x] main.cpp"));
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
-
-    // Clicking a row excludes it; the row text and the count both follow.
-    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
-    CHECK_EQ(scene.surface->project_wizard_source_rows().at(0),
-             std::string("[ ] boot/app.s"));
-
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
-    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("TARGETS"));
+    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("TARGET"));
     const std::vector<std::string> targets =
         scene.surface->project_wizard_target_rows();
     CHECK_EQ(targets.size(), 3U);
-    CHECK_EQ(targets.at(0), std::string("[x] kr32"));
-    CHECK_EQ(targets.at(1), std::string("[x] kr216"));
-    CHECK_EQ(targets.at(2), std::string("[x] kr232"));
-}
-
-// A real project can have more source files than the wizard's fixed visible-row
-// array. Opening the SOURCES page must clamp the visible rows instead of
-// indexing past that array while drawing or hit-testing.
-KRDBG_TEST(surface_new_project_wizard_handles_more_sources_than_visible_rows) {
-    SurfaceTempDir directory;
-    for (int index = 0; index < 12; ++index) {
-        directory.write("src/source" + std::to_string(index) + ".cpp",
-                        "int value(void) { return 0; }\n");
-    }
-    const std::string root =
-        krdbg::project::canonical_project_root(directory.text());
-
-    krdbg::test::TestScene scene(false);
-    scene.surface->tick();
-    open_new_project_wizard(scene, root);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 1);
-    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 12U);
-    const SurfaceLayout& layout = scene.surface->layout();
-    CHECK(layout.wizard_source_count > 0);
-    CHECK(layout.wizard_source_count <=
-          static_cast<int>(layout.wizard_source_rows.size()));
-    CHECK(scene.render_hash() != 0U);
-
-    // Keyboard navigation reaches rows below the fixed visible window and the
-    // list scrolls instead of silently leaving them unreachable.
-    for (int index = 0; index < 11; ++index) {
-        CHECK(scene.send_key(krdbg::platform::key::Down));
-    }
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 12);
-    const std::string last_row =
-        scene.surface->project_wizard_source_rows().at(11);
-    CHECK(scene.send_key(' '));
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 11);
-    CHECK_EQ(scene.surface->project_wizard_source_rows().at(11),
-             "[ ] " + last_row.substr(4));
-}
-
-// CREATE writes a valid project.krproj through the shared model, records the root
-// with the host and leaves the PROJECTS row behind in the chooser.
-KRDBG_TEST(surface_new_project_wizard_creates_a_valid_project) {
-    SurfaceTempDir directory;
-    directory.write("main.cpp", "int main() { return 0; }\n");
-    directory.write("lib/util.c", "int util(void) { return 0; }\n");
-    const std::string root =
-        krdbg::project::canonical_project_root(directory.text());
-    const std::string name = std::filesystem::path(root).filename().generic_string();
-
-    krdbg::test::TestScene scene(false);
-    scene.surface->tick();
-    open_new_project_wizard(scene, root);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_source_rows[1]);  // main.cpp
-    click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_target_checks[1]);  // kr216
-    CHECK(!scene.surface->project_wizard_target_enabled(1));
-    CHECK(scene.surface->project_wizard_target_enabled(0));
+    CHECK(targets[0].find("kr32") != std::string::npos);
+    CHECK(targets[1].find("kr216") != std::string::npos);
+    CHECK(targets[2].find("kr232") != std::string::npos);
+    CHECK_EQ(scene.surface->project_wizard_selected_target(),
+             std::string("kr232"));
     CHECK(scene.surface->project_wizard_target_enabled(2));
-    const std::vector<std::string> review = scene.surface->project_wizard_review();
-    CHECK(std::find(review.begin(), review.end(),
-                    std::string("targets   kr32, kr232")) != review.end());
-    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
-
-    CHECK(!scene.surface->project_wizard_visible());
-    CHECK(scene.surface->chooser_visible());
-    CHECK(std::filesystem::exists(directory.child("project.krproj")));
-
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(root);
-    CHECK(loaded.ok);
-    if (loaded.ok) {
-        CHECK_EQ(loaded.project.name, name);
-        CHECK(loaded.project.sources ==
-              std::vector<std::string>({"lib/util.c"}));
-        CHECK(loaded.project.targets.count("kr32") == 1U);
-        CHECK(loaded.project.targets.count("kr232") == 1U);
-        CHECK(loaded.project.targets.count("kr216") == 0U);
-    }
-    CHECK(std::find(scene.host.remembered_roots.begin(),
-                    scene.host.remembered_roots.end(),
-                    root) != scene.host.remembered_roots.end());
-
-    // The host's history now has the root, so the chooser offers it as a PROJECTS
-    // row on the next frame.
-    scene.surface->tick();
-    CHECK_EQ(scene.surface->layout().chooser_project_count, 1);
-    CHECK(scene.surface->chooser_visible());
-    const std::vector<std::string> projects = scene.surface->chooser_project_rows();
-    CHECK_EQ(projects.size(), 1U);
-    CHECK(projects.at(0).find(name) != std::string::npos);
-}
-
-// A failed recent-project save must keep the project and show the complete
-// diagnostic; the startup card widens and wraps long paths instead of clipping
-// them at the panel edge.
-KRDBG_TEST(surface_new_project_wizard_shows_full_recent_save_error) {
-    SurfaceTempDir directory;
-    directory.write("main.cpp", "int main() { return 0; }\n");
-    const std::string root =
-        krdbg::project::canonical_project_root(directory.text());
-    const std::string long_error =
-        "cannot write C:\\Users\\kevin\\AppData\\Roaming\\krdbg\\settings.json";
-
-    krdbg::test::TestScene scene(false);
-    scene.surface->tick();
-    scene.host.remember_project_ok = false;
-    scene.host.remember_project_error = long_error;
-    open_new_project_wizard(scene, root);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
-
-    CHECK(!scene.surface->project_wizard_visible());
-    CHECK(scene.surface->chooser_visible());
-    CHECK(std::filesystem::exists(directory.child("project.krproj")));
-    CHECK(scene.surface->chooser_message().find(long_error) !=
-          std::string::npos);
-    CHECK(scene.surface->layout().chooser_panel.width >= 800);
-    CHECK(scene.render_hash() != 0U);
-}
-
-// Validation keeps the wizard open, names the offending field and writes nothing;
-// fixing the field then creates the project.
-KRDBG_TEST(surface_new_project_wizard_reports_field_errors) {
-    SurfaceTempDir directory;
-    directory.write("main.cpp", "int main() { return 0; }\n");
-    const std::string root =
-        krdbg::project::canonical_project_root(directory.text());
-
-    krdbg::test::TestScene scene(false);
-    scene.surface->tick();
-    open_new_project_wizard(scene, root);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
-    for (int index = 0; index < 3; ++index) {
-        click_rect(scene,
-                   scene.surface->layout().wizard_target_checks[
-                       static_cast<std::size_t>(index)]);
-    }
     CHECK(!scene.surface->project_wizard_target_enabled(0));
-    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
-    CHECK(scene.surface->project_wizard_visible());
-    CHECK(scene.surface->project_wizard_error().find("targets") !=
-          std::string::npos);
-    CHECK(!std::filesystem::exists(directory.child("project.krproj")));
+    // Selecting another target replaces the selection; it is not additive.
+    click_rect(scene, scene.surface->layout().wizard_target_rows[0]);
+    CHECK_EQ(scene.surface->project_wizard_selected_target(),
+             std::string("kr32"));
+    CHECK(scene.surface->project_wizard_target_enabled(0));
+    CHECK(!scene.surface->project_wizard_target_enabled(2));
 
-    // Fix the targets, then fail on the source selection instead.
-    for (int index = 0; index < 3; ++index) {
-        click_rect(scene,
-                   scene.surface->layout().wizard_target_checks[
-                       static_cast<std::size_t>(index)]);
-    }
-    click_rect(scene, scene.surface->layout().wizard_back);
-    CHECK_EQ(scene.surface->project_wizard_page(), 1);
-    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 0);
     click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
-    CHECK(scene.surface->project_wizard_visible());
-    CHECK(scene.surface->project_wizard_error().find("sources") !=
-          std::string::npos);
-    CHECK(!std::filesystem::exists(directory.child("project.krproj")));
-
-    // Recover: select the source again and create.
-    click_rect(scene, scene.surface->layout().wizard_back);
-    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK(!scene.surface->project_wizard_visible());
-    CHECK(std::filesystem::exists(directory.child("project.krproj")));
-}
-
-// Every wizard page is usable from the keyboard: Tab edits the description, Enter
-// advances, Space toggles a selected row and Enter on the last page creates.
-KRDBG_TEST(surface_new_project_wizard_keyboard_navigation) {
-    SurfaceTempDir directory;
-    directory.write("main.cpp", "int main() { return 0; }\n");
-    const std::string root =
-        krdbg::project::canonical_project_root(directory.text());
-
-    krdbg::test::TestScene scene(false);
-    scene.surface->tick();
-    open_new_project_wizard(scene, root);
-    // The default name is the folder leaf; the first character typed replaces it
-    // rather than appending to a name the user did not choose.
-    click_rect(scene, scene.surface->layout().wizard_name);
-    CHECK(scene.send_key(0, 'x'));
-    CHECK_EQ(scene.surface->project_wizard_name(), std::string("x"));
-    CHECK(scene.send_key(krdbg::platform::key::Tab));
-    for (char character : std::string("demo")) {
-        CHECK(scene.send_key(0, static_cast<int>(
-                                     static_cast<unsigned char>(character))));
-    }
-    CHECK_EQ(scene.surface->project_wizard_description(), std::string("demo"));
-    CHECK(scene.send_key(krdbg::platform::key::Backspace));
-    CHECK_EQ(scene.surface->project_wizard_description(), std::string("dem"));
-
-    CHECK(scene.send_key(krdbg::platform::key::Enter));  // page 2: SOURCES
-    CHECK_EQ(scene.surface->project_wizard_page(), 1);
-    CHECK(scene.send_key(0, ' '));
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 0);
-    CHECK(scene.send_key(0, ' '));
-    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 1);
-    CHECK(scene.send_key(krdbg::platform::key::Enter));  // page 3: TARGETS
     CHECK_EQ(scene.surface->project_wizard_page(), 2);
-    CHECK(scene.send_key(krdbg::platform::key::Down));
-    CHECK(scene.send_key(0, ' '));  // kr216 off
-    CHECK(!scene.surface->project_wizard_target_enabled(1));
-    CHECK(scene.send_key(krdbg::platform::key::Enter));  // CREATE
-    CHECK(!scene.surface->project_wizard_visible());
-
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(root);
-    CHECK(loaded.ok);
-    if (loaded.ok) {
-        CHECK_EQ(loaded.project.name, std::string("x"));
-        CHECK_EQ(loaded.project.description, std::string("dem"));
-        CHECK(loaded.project.targets.count("kr216") == 0U);
-    }
-}
-
-// CHOOSE FOLDER re-runs the host picker and rescans the new folder.
-KRDBG_TEST(surface_new_project_wizard_can_change_the_folder) {
-    SurfaceTempDir first;
-    first.write("one.cpp", "int a(void) { return 0; }\n");
-    SurfaceTempDir second;
-    second.write("one.cpp", "int a(void) { return 0; }\n");
-    second.write("two.c", "int b(void) { return 0; }\n");
-    const std::string second_root =
-        krdbg::project::canonical_project_root(second.text());
-
-    krdbg::test::TestScene scene(false);
-    scene.surface->tick();
-    open_new_project_wizard(
-        scene, krdbg::project::canonical_project_root(first.text()));
-    scene.host.new_project_root = second_root;
-    click_rect(scene, scene.surface->layout().wizard_choose_folder);
-    CHECK_EQ(scene.host.new_project_calls, 2);
-    CHECK_EQ(scene.surface->project_wizard_root(), second_root);
-    CHECK_EQ(scene.surface->project_wizard_name(),
-             std::filesystem::path(second_root).filename().generic_string());
-    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("SOURCES"));
     CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
+    // The review block names the target and its extension.
+    const std::vector<std::string> review = scene.surface->project_wizard_review();
+    CHECK(std::any_of(review.begin(), review.end(),
+                      [](const std::string& line) {
+                          return line.find("target    kr32") != std::string::npos;
+                      }));
+    CHECK(std::any_of(review.begin(), review.end(),
+                      [](const std::string& line) {
+                          return line.find(".kr32proj") != std::string::npos;
+                      }));
+    // Excluding one source updates the row and count.
+    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 1);
+
+    // CREATE writes the v2 target-extension document and opens the editor with
+    // the Build card visible (section 4, scrolled to it).
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK(!scene.surface->project_wizard_visible());
+    CHECK_EQ(scene.host.save_project_as_calls, 1);
+    CHECK(scene.surface->project_editor_visible());
+    CHECK_EQ(scene.surface->project_editor_section(), 4);
+    CHECK_EQ(scene.surface->project_editor_target(), std::string("kr32"));
+    CHECK(scene.surface->project_editor_scroll() > 0);
+    CHECK(!scene.surface->layout().project_editor_build.empty());
+    CHECK(!scene.host.opened_location.file.empty());
+    CHECK(scene.host.opened_location.file.find(".kr32proj") !=
+          std::string::npos);
+    CHECK(std::filesystem::exists(scene.host.opened_location.file));
+    CHECK(!std::filesystem::exists(root + "/project.krproj"));
+    CHECK_EQ(scene.surface->project_editor_error(), std::string());
 }
 
-// A name that would turn an artifact name into a directory tree is a field error,
-// not a silently odd output path.
-KRDBG_TEST(surface_new_project_wizard_rejects_a_path_separator_in_the_name) {
+KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
     SurfaceTempDir directory;
     directory.write("main.cpp", "int main() { return 0; }\n");
+    directory.write("util.c", "int util(void) { return 0; }\n");
     const std::string root =
         krdbg::project::canonical_project_root(directory.text());
-
     krdbg::test::TestScene scene(false);
     scene.surface->tick();
     open_new_project_wizard(scene, root);
+    // Go to SOURCES and back to PROJECT to edit the name: a path separator is
+    // refused on CREATE.
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    click_rect(scene, scene.surface->layout().wizard_back);
+    click_rect(scene, scene.surface->layout().wizard_back);
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
     click_rect(scene, scene.surface->layout().wizard_name);
-    CHECK(scene.send_key(0, '/'));
-    CHECK_EQ(scene.surface->project_wizard_name(), std::string("/"));
+    for (int index = 0; index < 80; ++index) {
+        scene.send_key(krdbg::platform::key::Backspace);
+    }
+    for (char character : std::string("bad/name")) {
+        scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
+    }
     click_rect(scene, scene.surface->layout().wizard_next);
     click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.host.save_project_as_calls, 0);
     CHECK(scene.surface->project_wizard_visible());
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
     CHECK(scene.surface->project_wizard_error().find("name") !=
           std::string::npos);
-    CHECK(!std::filesystem::exists(directory.child("project.krproj")));
-}
 
-// ---------------------------------------------------------------------------
-// Project manager editor (docs/project-manager-plan.md §5.3, Phase 3)
-// ---------------------------------------------------------------------------
-
-namespace {
-
-constexpr std::string_view kSurfaceEditorProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "editor-project",
-  "sources": ["main.cpp", "lib/util.c"],
-  "targets": {"kr32": {}, "kr232": {}}
-})json";
-
-// The editor's host entry is the loaded project surface's PROJECT toolbar button
-// (or BUILD, which opens the Build tab). The host has to be told about the open
-// project first; the resize recomputes the toolbar with the new entry.
-void attach_open_project(krdbg::test::TestScene& scene,
-                         const krdbg::project::Project& project,
-                         const krdbg::project::ProjectLocation& location) {
-    scene.host.opened_project = project;
-    scene.host.opened_location = location;
-    scene.surface->resize(scene.surface->width(), scene.surface->height());
-}
-
-void open_editor_from_toolbar(krdbg::test::TestScene& scene) {
-    const krdbg::Rect project = scene.surface->layout().toolbar_project;
-    CHECK(!project.empty());
-    click_rect(scene, project);
-    CHECK(scene.surface->project_editor_visible());
-}
-
-void click_editor_tab(krdbg::test::TestScene& scene, int tab) {
-    click_rect(scene, scene.surface->layout().project_editor_tabs[
-                          static_cast<std::size_t>(tab)]);
-}
-
-void click_editor_row(krdbg::test::TestScene& scene, int row) {
-    CHECK(row < scene.surface->layout().project_editor_row_count);
-    click_rect(scene, scene.surface->layout().project_editor_rows[
-                          static_cast<std::size_t>(row)]);
-}
-
-void editor_type(krdbg::test::TestScene& scene, std::string_view text) {
-    for (const char character : text) {
-        CHECK(scene.send_key(0, static_cast<unsigned char>(character)));
+    // Fix the name and try again with no source selected: CREATE is refused
+    // before any write.
+    click_rect(scene, scene.surface->layout().wizard_back);
+    click_rect(scene, scene.surface->layout().wizard_back);
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    click_rect(scene, scene.surface->layout().wizard_name);
+    for (int index = 0; index < 80; ++index) {
+        scene.send_key(krdbg::platform::key::Backspace);
     }
-}
-
-// Replaces the focused field's text: BEGIN opened the editor with the old value
-// in the buffer, so clear it first (Backspace on an empty buffer is a no-op).
-void editor_replace(krdbg::test::TestScene& scene, std::string_view text) {
-    for (int count = 0; count < 40; ++count) {
-        CHECK(scene.send_key(krdbg::platform::key::Backspace));
+    for (char character : std::string("good-name")) {
+        scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
     }
-    editor_type(scene, text);
-}
-
-// A loaded project for the cases that only need the editor visible.
-struct EditorScene {
-    SurfaceTempDir directory;
-
-    EditorScene() {
-        directory.write("project.krproj", kSurfaceEditorProject);
-        directory.write("main.cpp", "int main() { return 0; }\n");
-        directory.write("lib/util.c", "int util(void) { return 0; }\n");
-    }
-
-    [[nodiscard]] std::string root() const {
-        return krdbg::project::canonical_project_root(directory.text());
-    }
-};
-
-} // namespace
-
-// The PROJECT toolbar entry opens the manager on the loaded project; every tab
-// is reachable and each renders its own rows. BUILD opens the manager's Build tab
-// instead of the single-source rebuild.
-KRDBG_TEST(surface_project_editor_opens_from_toolbar_and_switches_tabs) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    CHECK_EQ(scene.surface->project_editor_tab(), 0);
-    CHECK_EQ(scene.surface->project_editor_tab_title(), std::string("GENERAL"));
-    CHECK_EQ(scene.surface->project_editor_root(), loaded.location.root);
-    CHECK_EQ(scene.surface->project_editor_name(), std::string("editor-project"));
-    const std::vector<std::string> general = scene.surface->project_editor_rows();
-    CHECK_EQ(general.size(), 3U);
-    CHECK_EQ(general.at(0), std::string("name: editor-project"));
-    CHECK_EQ(general.at(2), std::string("build root: .krdbg/build"));
-
-    const char* const titles[] = {"GENERAL", "SOURCES", "TARGETS", "LIBRARIES",
-                                  "BUILD"};
-    for (int tab = 0; tab < 5; ++tab) {
-        click_editor_tab(scene, tab);
-        CHECK_EQ(scene.surface->project_editor_tab(), tab);
-        CHECK_EQ(scene.surface->project_editor_tab_title(),
-                 std::string(titles[tab]));
-        // The Build tab has no result rows before the first build; the other
-        // tabs always show their content.
-        if (tab != 4) {
-            CHECK(!scene.surface->project_editor_rows().empty());
-        }
-    }
-
-    // A clean draft closes on Escape without asking, and the loaded program is
-    // still on screen.
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-    CHECK(!scene.surface->project_editor_visible());
-    CHECK(scene.surface->program_info().loaded);
-
-    // BUILD on an open project opens the Build tab rather than rebuilding the
-    // single-source program.
-    const int reloads = scene.host.reload_calls;
-    click_rect(scene, scene.surface->layout().toolbar_build);
-    CHECK(scene.surface->project_editor_visible());
-    CHECK_EQ(scene.surface->project_editor_tab(), 4);
-    CHECK_EQ(scene.host.reload_calls, reloads);
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-}
-
-// OPEN PROJECT in the startup chooser opens the manager on the host's new open
-// project, so the user lands on the project rather than an empty debugger.
-KRDBG_TEST(surface_project_editor_opens_from_chooser_open_project) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(false);
-    scene.surface->tick();
-    CHECK(scene.surface->chooser_visible());
-    scene.host.project_open_project = loaded.project;
-    scene.host.project_open_location = loaded.location;
-    click_rect(scene, scene.surface->layout().chooser_open_project);
-    CHECK(scene.surface->project_editor_visible());
-    CHECK_EQ(scene.surface->project_editor_root(), loaded.location.root);
-    CHECK_EQ(scene.surface->project_editor_tab(), 0);
-    CHECK(!scene.surface->chooser_visible());
-}
-
-// Add Files, Move Up/Down, Remove and Save: the ordered list is the document's
-// order, and Save round-trips through the shared writer.
-KRDBG_TEST(surface_project_editor_edits_sources_and_saves_ordered_list) {
-    EditorScene fixture;
-    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 1);
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-    CHECK(scene.surface->project_editor_source_rows() ==
-          std::vector<std::string>({"main.cpp", "lib/util.c"}));
-
-    // Add Files goes through the host picker and stores a root-relative path.
-    scene.host.choose_source_file_ok = true;
-    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
-    click_rect(scene, scene.surface->layout().project_editor_add_files);
-    CHECK_EQ(scene.host.choose_source_file_calls, 1);
-    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
-    CHECK(scene.surface->project_editor_source_rows().back() ==
-          std::string("extra.cpp"));
-
-    // Select the new unit and move it to the front: the document keeps the
-    // editor's order.
-    click_editor_row(scene, 2);
-    click_rect(scene, scene.surface->layout().project_editor_move_up);
-    click_rect(scene, scene.surface->layout().project_editor_move_up);
-    CHECK_EQ(scene.surface->project_editor_source_rows().at(0),
-             std::string("extra.cpp"));
-    // Remove the selected unit (now the first row) and save the rest.
-    click_rect(scene, scene.surface->layout().project_editor_remove);
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_dirty());
-    CHECK(scene.surface->project_editor_error().empty());
-
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(reloaded.ok);
-    CHECK(reloaded.project.sources ==
-          std::vector<std::string>({"main.cpp", "lib/util.c"}));
-}
-
-// The target checkboxes and the per-target override rows write through to the
-// draft, survive Save, and reload as the same profile.
-KRDBG_TEST(surface_project_editor_target_overrides_persist) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    CHECK(scene.surface->project_editor_target_rows() ==
-          std::vector<std::string>({"[x] kr32", "[ ] kr216", "[x] kr232"}));
-
-    // Disable kr232; kr216 was already off.
-    click_rect(scene, scene.surface->layout().project_editor_target_checks[2]);
-    CHECK(scene.surface->project_editor_target_rows() ==
-          std::vector<std::string>({"[x] kr32", "[ ] kr216", "[ ] kr232"}));
-    const std::vector<std::string> overrides =
-        scene.surface->project_editor_override_rows();
-    CHECK_EQ(overrides.size(), 7U);
-    CHECK_EQ(overrides.at(1), std::string("optimization: -O2"));
-    CHECK_EQ(overrides.at(4), std::string("far_calls: off"));
-
-    // output
-    click_editor_row(scene, 3);
-    editor_replace(scene, "out/kr32.img");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    // optimization
-    click_editor_row(scene, 4);
-    editor_replace(scene, "-O1");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    // far_calls is a checkbox row: a click toggles it.
-    click_editor_row(scene, 7);
-    // includes and defines are comma-separated lists.
-    click_editor_row(scene, 8);
-    editor_replace(scene, "include, generated");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    click_editor_row(scene, 9);
-    editor_replace(scene, "KR32=1, DEBUG=1");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    const std::vector<std::string> edited =
-        scene.surface->project_editor_override_rows();
-    CHECK_EQ(edited.at(0), std::string("output: out/kr32.img"));
-    CHECK_EQ(edited.at(1), std::string("optimization: -O1"));
-    CHECK_EQ(edited.at(4), std::string("far_calls: on"));
-    CHECK_EQ(edited.at(5), std::string("includes: include, generated"));
-    CHECK_EQ(edited.at(6), std::string("defines: KR32=1, DEBUG=1"));
-
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_dirty());
-
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(reloaded.ok);
-    if (reloaded.ok) {
-        CHECK(reloaded.project.targets.count("kr32") == 1U);
-        CHECK(reloaded.project.targets.count("kr216") == 0U);
-        CHECK(reloaded.project.targets.count("kr232") == 0U);
-        const krdbg::project::TargetProfile& profile =
-            reloaded.project.targets.at("kr32");
-        CHECK_EQ(profile.output, std::string("out/kr32.img"));
-        CHECK_EQ(profile.optimization, std::string("-O1"));
-        CHECK(profile.far_calls);
-        CHECK(profile.include_paths ==
-              std::vector<std::string>({"include", "generated"}));
-        CHECK(profile.defines ==
-              std::vector<std::string>({"KR32=1", "DEBUG=1"}));
-    }
-}
-
-// A field error names the offending JSON path, blocks Save, and blocks Build
-// before the host is asked to do anything.
-KRDBG_TEST(surface_project_editor_validation_blocks_save_and_build) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    click_editor_row(scene, 3);  // output
-    editor_replace(scene, "C:/outside/out.kr32");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK(scene.surface->project_editor_error().find("targets.kr32.output") !=
+    click_rect(scene, scene.surface->layout().wizard_next);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
+    click_rect(scene, scene.surface->layout().wizard_source_rows[1]);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 0);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK(scene.surface->project_wizard_error().find("source") !=
           std::string::npos);
-
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 0);
-    // A blocked save leaves the invalid draft in place: the change is still
-    // unsaved, which is what the close prompt must protect.
-    CHECK(scene.surface->project_editor_dirty());
-
-    click_editor_tab(scene, 4);
-    click_rect(scene, scene.surface->layout().project_editor_build_all);
-    CHECK_EQ(scene.host.build_project_calls, 0);
-    CHECK(scene.surface->project_editor_error().find("targets.kr32.output") !=
-          std::string::npos);
-
-    // Fix the field; both actions become available again.
-    click_editor_tab(scene, 2);
-    click_editor_row(scene, 3);
-    editor_replace(scene, "out/kr32.img");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK(scene.surface->project_editor_error().empty());
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-}
-
-// A dirty draft asks before closing; Cancel keeps the editor, Discard drops the
-// draft, and reopening reads the saved document again.
-KRDBG_TEST(surface_project_editor_dirty_close_prompts) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 0);
-    click_editor_row(scene, 0);
-    editor_replace(scene, "renamed-project");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK(scene.surface->project_editor_dirty());
-
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-    CHECK(scene.surface->project_editor_confirm_visible());
-    CHECK(scene.surface->project_editor_visible());
-    click_rect(scene, scene.surface->layout().project_editor_confirm_cancel);
-    CHECK(!scene.surface->project_editor_confirm_visible());
-    CHECK(scene.surface->project_editor_visible());
-    CHECK(scene.surface->project_editor_dirty());
-
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-    click_rect(scene, scene.surface->layout().project_editor_confirm_discard);
-    CHECK(!scene.surface->project_editor_visible());
-
-    open_editor_from_toolbar(scene);
-    CHECK_EQ(scene.surface->project_editor_name(),
-             std::string("editor-project"));
-    CHECK(!scene.surface->project_editor_dirty());
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-}
-
-// The dirty prompt's SAVE commits and closes when the draft is valid.
-KRDBG_TEST(surface_project_editor_dirty_close_can_save) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 0);
-    click_editor_row(scene, 0);
-    editor_replace(scene, "saved-project");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-    click_rect(scene, scene.surface->layout().project_editor_confirm_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_visible());
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(reloaded.ok);
-    if (reloaded.ok) {
-        CHECK_EQ(reloaded.project.name, std::string("saved-project"));
-    }
-}
-
-// Save As writes the draft into the picked folder, adopts the new root and
-// updates the host's open project.
-KRDBG_TEST(surface_project_editor_save_as_updates_the_root) {
-    EditorScene fixture;
-    fixture.directory.make_directory("copy");
-    const std::string new_root =
-        krdbg::project::canonical_project_root(fixture.directory.child("copy"));
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    scene.host.choose_folder_ok = true;
-    scene.host.chosen_folder = new_root;
-    click_rect(scene, scene.surface->layout().project_editor_save_as);
-    CHECK_EQ(scene.host.save_project_as_calls, 1);
-    CHECK_EQ(scene.host.save_as_writes, 1);
-    CHECK_EQ(scene.surface->project_editor_root(), new_root);
-    CHECK(!scene.surface->project_editor_dirty());
-    CHECK_EQ(scene.host.open_project_location().root, new_root);
-    CHECK(std::filesystem::exists(new_root + "/project.krproj"));
-
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(new_root);
-    CHECK(reloaded.ok);
-    if (reloaded.ok) {
-        CHECK_EQ(reloaded.project.name, std::string("editor-project"));
-        CHECK(reloaded.project.sources ==
-              std::vector<std::string>({"main.cpp", "lib/util.c"}));
-    }
-}
-
-// Save As validates every source against the new root: a unit that escapes it is
-// refused with its field and nothing is written.
-KRDBG_TEST(surface_project_editor_save_as_refuses_an_escaping_source) {
-    EditorScene fixture;
-    fixture.directory.make_directory("copy");
-    const std::string new_root =
-        krdbg::project::canonical_project_root(fixture.directory.child("copy"));
-    fixture.directory.write("project.krproj", R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "escape-project",
-  "sources": ["../shared.cpp"],
-  "targets": {"kr32": {}}
-})json");
-    const std::string root =
-        krdbg::project::canonical_project_root(fixture.directory.text());
-    krdbg::project::Project project;
-    project.name = "escape-project";
-    project.sources = {"../shared.cpp"};
-    project.targets["kr32"] = krdbg::project::default_target_profile("kr32");
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(
-        scene, project,
-        krdbg::project::ProjectLocation{root,
-                                        root + "/project.krproj"});
-    open_editor_from_toolbar(scene);
-    scene.host.choose_folder_ok = true;
-    scene.host.chosen_folder = new_root;
-    click_rect(scene, scene.surface->layout().project_editor_save_as);
     CHECK_EQ(scene.host.save_project_as_calls, 0);
-    CHECK(scene.surface->project_editor_error().find("sources[0]") !=
+
+    // A missing target catalog makes the target unavailable with a clear
+    // message instead of a silent fallback.
+    SurfaceTempDir empty_dir;
+    krdbg::test::TestScene no_catalog(false);
+    no_catalog.host.target_catalog_ok = false;
+    no_catalog.surface->tick();
+    open_new_project_wizard(
+        no_catalog,
+        krdbg::project::canonical_project_root(empty_dir.text()));
+    click_rect(no_catalog, no_catalog.surface->layout().wizard_next);
+    CHECK_EQ(no_catalog.surface->project_wizard_page(), 1);
+    CHECK(no_catalog.surface->project_wizard_target_rows().empty());
+    click_rect(no_catalog, no_catalog.surface->layout().wizard_next);
+    CHECK_EQ(no_catalog.surface->project_wizard_page(), 1);
+    CHECK(no_catalog.surface->project_wizard_error().find("catalog") !=
           std::string::npos);
-    CHECK(!std::filesystem::exists(new_root + "/project.krproj"));
-}
-
-// The LIBRARIES tab edits one target at a time: automatic is the default, the
-// mode rows toggle, and the two manual lists keep their order (the link order
-// inside runtime and library inputs). The edited values persist through the
-// document and are the ones the build host receives.
-KRDBG_TEST(surface_project_editor_libraries_edit_manual_lists_and_link_order) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 3);
-    // kr32 is the first enabled target; automatic is the default for every
-    // profile the document does not override.
-    std::vector<std::string> rows = scene.surface->project_editor_library_rows();
-    CHECK_EQ(rows.size(), 6U);
-    CHECK_EQ(rows.at(0), std::string("target: kr32   (click to switch target)"));
-    CHECK(rows.at(1).find("runtime: automatic (standard)") == 0U);
-    CHECK_EQ(rows.at(2), std::string("runtime units (link order): (automatic)"));
-    CHECK(rows.at(3).find("libraries: automatic (standard)") == 0U);
-    CHECK_EQ(rows.at(4),
-             std::string("library objects (link order): (automatic)"));
-
-    // The target row cycles the enabled targets: kr232 is second.
-    click_editor_row(scene, 0);
-    CHECK(scene.surface->project_editor_library_rows().at(0) ==
-          std::string("target: kr232   (click to switch target)"));
-    click_editor_row(scene, 0);
-    CHECK(scene.surface->project_editor_library_rows().at(0) ==
-          std::string("target: kr32   (click to switch target)"));
-
-    // runtime automatic -> manual, then type the ordered object list.
-    click_editor_row(scene, 1);
-    CHECK(scene.surface->project_editor_library_rows().at(1).find(
-              "runtime: manual") == 0U);
-    click_editor_row(scene, 2);
-    editor_replace(scene, "rt/crt0.o, rt/libc.o");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(2),
-             std::string("runtime units (link order): rt/crt0.o, rt/libc.o"));
-
-    // libraries automatic -> manual, same ordered-list editing.
-    click_editor_row(scene, 3);
-    CHECK(scene.surface->project_editor_library_rows().at(3).find(
-              "libraries: manual") == 0U);
-    click_editor_row(scene, 4);
-    editor_replace(scene, "lib/z.o, lib/a.o");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(4),
-             std::string("library objects (link order): lib/z.o, lib/a.o"));
-    CHECK(scene.surface->project_editor_error().empty());
-    CHECK(scene.surface->project_editor_dirty());
-
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_dirty());
-
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(reloaded.ok);
-    if (reloaded.ok) {
-        const krdbg::project::TargetProfile& profile =
-            reloaded.project.targets.at("kr32");
-        CHECK(profile.runtime == krdbg::project::AutoMode::Manual);
-        CHECK(profile.runtime_units ==
-              std::vector<std::string>({"rt/crt0.o", "rt/libc.o"}));
-        CHECK(profile.libraries == krdbg::project::AutoMode::Manual);
-        CHECK(profile.library_objects ==
-              std::vector<std::string>({"lib/z.o", "lib/a.o"}));
-        // An untouched target keeps the automatic default.
-        CHECK(reloaded.project.targets.at("kr232").runtime ==
-              krdbg::project::AutoMode::Auto);
-    }
-
-    // The build host receives the edited profile, in link order.
-    click_editor_tab(scene, 4);
-    click_rect(scene, scene.surface->layout().project_editor_build);
-    CHECK_EQ(scene.host.build_project_calls, 1);
-    const krdbg::project::TargetProfile& built =
-        scene.host.last_build_project.targets.at("kr32");
-    CHECK(built.runtime_units ==
-          std::vector<std::string>({"rt/crt0.o", "rt/libc.o"}));
-    CHECK(built.library_objects ==
-          std::vector<std::string>({"lib/z.o", "lib/a.o"}));
-    // The successful build auto-loads the target image.
-    CHECK_EQ(scene.host.load_project_image_calls, 1);
-    CHECK_EQ(scene.host.last_loaded_image,
-             krdbg::project::resolve_relative_path(
-                 loaded.location.root,
-                 krdbg::project::resolve_output(loaded.project, "kr32",
-                                                loaded.location.root)));
-
-    // Switching a manual list back to automatic discards it, because the model
-    // rejects objects listed while the mode is automatic.
-    click_editor_tab(scene, 3);
-    click_editor_row(scene, 1);
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(2),
-             std::string("runtime units (link order): (automatic)"));
-    CHECK(scene.surface->project_editor_error().empty());
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    const krdbg::project::LoadResult cleared =
-        krdbg::project::load_project(fixture.root());
-    CHECK(cleared.ok);
-    if (cleared.ok) {
-        const krdbg::project::TargetProfile& profile =
-            cleared.project.targets.at("kr32");
-        CHECK(profile.runtime == krdbg::project::AutoMode::Auto);
-        CHECK(profile.runtime_units.empty());
-        // The untouched library list is still manual.
-        CHECK(profile.libraries == krdbg::project::AutoMode::Manual);
-        CHECK(profile.library_objects ==
-              std::vector<std::string>({"lib/z.o", "lib/a.o"}));
-    }
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-}
-
-// Build/clean report per target; a later failed build keeps and names the last
-// good image instead of erasing it, and a successful build auto-loads the active
-// target's image through the host (a failure and a clean load nothing).
-KRDBG_TEST(surface_project_editor_build_status_and_last_good_image) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    click_rect(scene, scene.surface->layout().project_editor_build_all);
-    CHECK_EQ(scene.host.build_project_calls, 1);
-    CHECK(scene.host.last_build_targets ==
-          std::vector<std::string>({"kr32", "kr232"}));
-    CHECK(!scene.host.last_build_clean);
-    // Build All reports both targets but loads only the active one (kr32).
-    CHECK_EQ(scene.host.load_project_image_calls, 1);
-    CHECK_EQ(scene.host.last_loaded_image,
-             krdbg::project::resolve_relative_path(
-                 loaded.location.root,
-                 ".krdbg/build/kr32/debug/editor-project.kr32"));
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 2 ok, 0 failed; loaded "
-                         ".krdbg/build/kr32/debug/editor-project.kr32"));
-    const std::vector<std::string> built =
-        scene.surface->project_editor_build_rows();
-    CHECK_EQ(built.size(), 2U);
-    CHECK_EQ(built.at(0),
-             std::string("kr32: built .krdbg/build/kr32/debug/"
-                         "editor-project.kr32"));
-
-    // The next build fails. The host does not report a preserved image, so the
-    // editor names the one it recorded from the successful build. A failed build
-    // must not auto-load anything.
-    const int loads_before_failure = scene.host.load_project_image_calls;
-    scene.host.next_build_ok = false;
-    scene.host.next_build_error = "link failed";
-    scene.host.next_build_log =
-        "krc: game.cpp:12: error: unknown identifier\n"
-        "krld: unresolved symbol _start\n";
-    click_rect(scene, scene.surface->layout().project_editor_build_all);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 0 ok, 2 failed"));
-    CHECK_EQ(scene.host.load_project_image_calls, loads_before_failure);
-    const std::vector<std::string> failed =
-        scene.surface->project_editor_build_rows();
-    CHECK(failed.at(0).find("failed: link failed") != std::string::npos);
-    CHECK(failed.at(0).find("kept last good image") != std::string::npos);
-    CHECK(failed.at(0).find("editor-project.kr32") != std::string::npos);
-    // A failed build opens the wrapped, read-only log; COPY puts the complete
-    // compiler/linker output on the clipboard, not just the one-line error.
-    CHECK(scene.surface->project_editor_build_log_visible());
-    CHECK(scene.surface->project_editor_build_log_text().find(
-              "game.cpp:12") != std::string::npos);
-    CHECK(scene.surface->layout().project_editor_log_panel.width > 400);
-    CHECK(scene.render_hash() != 0U);
-    click_rect(scene, scene.surface->layout().project_editor_log_copy);
-    CHECK_EQ(scene.host.clipboard_writes, 1);
-    CHECK(scene.host.clipboard.find("unresolved symbol _start") !=
-          std::string::npos);
-    click_rect(scene, scene.surface->layout().project_editor_log_close);
-    CHECK(!scene.surface->project_editor_build_log_visible());
-
-    // BUILD without ALL builds only the selected target (kr32) and loads it.
-    scene.host.next_build_ok = true;
-    click_rect(scene, scene.surface->layout().project_editor_build);
-    CHECK(scene.host.last_build_targets ==
-          std::vector<std::string>({"kr32"}));
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 1 ok, 0 failed; loaded "
-                         ".krdbg/build/kr32/debug/editor-project.kr32"));
-    CHECK_EQ(scene.host.load_project_image_calls, loads_before_failure + 1);
-
-    // CLEAN reports a per-target clean row and loads nothing.
-    const int loads_before_clean = scene.host.load_project_image_calls;
-    click_rect(scene, scene.surface->layout().project_editor_clean);
-    CHECK(scene.host.last_build_clean);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("clean: 2 ok, 0 failed"));
-    CHECK_EQ(scene.host.load_project_image_calls, loads_before_clean);
-    const std::vector<std::string> cleaned =
-        scene.surface->project_editor_build_rows();
-    CHECK_EQ(cleaned.size(), 2U);
-    CHECK_EQ(cleaned.at(0), std::string("kr32: clean"));
-}
-
-// A successful project build stays in the editor for inspection; DEBUG closes
-// the modal and returns to the debugger with the loaded image.
-// A synchronous host build still drives the Build tab: the active action is
-// highlighted, each command/output chunk reaches the log, and the repaint hook
-// runs before the host call returns. Both states must be clear afterwards.
-KRDBG_TEST(surface_project_editor_build_reports_live_progress_and_highlight) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    scene.host.next_build_progress = {
-        "compiling main.c\n",
-        "> krc -c --target=kr32 main.c\n",
-        "compiled main.c\n",
-    };
-    int repaints = 0;
-    bool saw_running = false;
-    bool saw_command = false;
-    bool saw_unit_status = false;
-    scene.surface->set_repaint_callback([&]() {
-        ++repaints;
-        if (scene.surface->project_editor_build_running()) {
-            saw_running = true;
-        }
-        if (scene.surface->project_editor_build_log_text().find(
-                "> krc -c --target=kr32 main.c") != std::string::npos) {
-            saw_command = true;
-        }
-        if (scene.surface->project_editor_build_status().find(
-                "compiling main.c") != std::string::npos) {
-            saw_unit_status = true;
-        }
-    });
-
-    click_rect(scene, scene.surface->layout().project_editor_build);
-    CHECK(repaints > 0);
-    CHECK(saw_running);
-    CHECK(saw_command);
-    CHECK(saw_unit_status);
-    CHECK(!scene.surface->project_editor_build_running());
-    CHECK(scene.surface->project_editor_build_status().find("building:") ==
-          std::string::npos);
-    CHECK(scene.surface->project_editor_build_log_visible() == false);
-}
-
-KRDBG_TEST(surface_project_editor_debug_returns_to_the_surface_after_build) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    click_rect(scene, scene.surface->layout().project_editor_build);
-    CHECK_EQ(scene.host.load_project_image_calls, 1);
-    CHECK(scene.surface->project_editor_visible());
-    click_rect(scene, scene.surface->layout().project_editor_debug);
-    CHECK(!scene.surface->project_editor_visible());
-}
-
-// Settings Apply & Reload in a project session rebuilds through the same host
-// reload path. A failed rebuild opens the complete BUILD ERROR popup, leaves the
-// changed settings editable in the dialog, and leaves the open project intact.
-KRDBG_TEST(surface_settings_project_apply_reload_failure_opens_the_popup) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    scene.host.schema.groups = {
-        krdbg::SettingsGroup{"run", "Run", "Run settings", 10}};
-    scene.host.schema.settings.push_back(bool_setting("run.fast", "run", true));
-    scene.host.values.values["run.fast"] = true;
-    scene.host.values.origins["run.fast"] = krdbg::SettingOrigin::Default;
-    scene.host.reload_ok = false;
-    scene.host.reload_error =
-        "krc failed\n"
-        "krc: lib/util.c:2:1: error: expected ';'\n"
-        "krld: unresolved symbol _start\n";
-    attach_open_project(scene, loaded.project, loaded.location);
-
-    open_settings(scene);
-    click_rect(scene, scene.surface->layout().settings_apply_reload);
-    CHECK_EQ(scene.host.reload_calls, 1);
-    CHECK(scene.surface->settings_open());
-    CHECK(scene.surface->build_error_visible());
-    CHECK(scene.surface->build_error_text().find("expected ';'") !=
-          std::string::npos);
-    CHECK(scene.surface->build_error_text().find("unresolved symbol _start") !=
-          std::string::npos);
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-    CHECK(scene.surface->settings_open());
-    // The project session is untouched: closing the dialog and opening the
-    // editor still lands on the same document.
-    click_rect(scene, scene.surface->layout().settings_cancel);
-    CHECK(!scene.surface->settings_open());
-    open_editor_from_toolbar(scene);
-    CHECK_EQ(scene.surface->project_editor_root(), loaded.location.root);
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-}
-
-// The window close is one more editor exit path. A dirty draft raises the same
-// SAVE / DISCARD / CANCEL card DEBUG, CANCEL and Escape use; CANCEL keeps the
-// editor, DISCARD closes it and answers the window close.
-KRDBG_TEST(surface_project_editor_window_close_prompts_for_a_dirty_draft) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 0);
-    click_editor_row(scene, 0);
-    editor_replace(scene, "renamed-project");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK(scene.surface->project_editor_dirty());
-
-    // The close request is consumed while the confirmation is up.
-    CHECK(scene.close_window());
-    CHECK(scene.surface->project_editor_visible());
-    CHECK(scene.surface->project_editor_confirm_visible());
-    click_rect(scene, scene.surface->layout().project_editor_confirm_cancel);
-    CHECK(!scene.surface->project_editor_confirm_visible());
-    CHECK(scene.surface->project_editor_visible());
-    CHECK(scene.surface->project_editor_dirty());
-
-    // A second close request asks again; DISCARD closes the editor and the
-    // same click answers the window close (handle_event reports quit).
-    CHECK(scene.close_window());
-    const krdbg::Rect discard =
-        scene.surface->layout().project_editor_confirm_discard;
-    CHECK(!scene.click(center_x(discard), center_y(discard)));
-    CHECK(!scene.surface->project_editor_visible());
-}
-
-// A dirty window close can SAVE: the committed document is written and the
-// window close that raised the card is answered by the same Enter.
-KRDBG_TEST(surface_project_editor_window_close_can_save_and_quit) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 0);
-    click_editor_row(scene, 0);
-    editor_replace(scene, "saved-project");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-
-    CHECK(scene.close_window());
-    CHECK(scene.surface->project_editor_confirm_visible());
-    // Focus starts on SAVE; Enter commits the draft, closes the editor and asks
-    // the event loop to quit.
-    CHECK(!scene.send_key(krdbg::platform::key::Enter));
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_visible());
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(reloaded.ok);
-    if (reloaded.ok) {
-        CHECK_EQ(reloaded.project.name, std::string("saved-project"));
-    }
-}
-
-// A clean editor closes and lets the window close finish; nothing is written.
-KRDBG_TEST(surface_project_editor_window_close_exits_a_clean_editor) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    CHECK(!scene.surface->project_editor_dirty());
-    CHECK(!scene.close_window());
-    CHECK(!scene.surface->project_editor_visible());
-    CHECK_EQ(scene.host.save_project_calls, 0);
-    CHECK(scene.surface->program_info().loaded);
-}
-
-// The last build's results and complete log outlive the editor session: leaving
-// and returning to the Build tab, and closing and reopening the editor, keep the
-// failed build inspectable through the existing LOG view.
-KRDBG_TEST(surface_project_editor_retains_the_last_build_error_across_reopen) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    scene.host.next_build_ok = false;
-    scene.host.next_build_error = "link failed";
-    scene.host.next_build_log =
-        "krc: main.cpp:2: error: unknown identifier 'value'\n"
-        "krld: unresolved symbol _start\n";
-    click_rect(scene, scene.surface->layout().project_editor_build_all);
-    CHECK(scene.surface->project_editor_build_log_visible());
-    click_rect(scene, scene.surface->layout().project_editor_log_close);
-    CHECK(!scene.surface->project_editor_build_log_visible());
-
-    // Leaving the Build tab and returning keeps both the result rows and the
-    // complete log one LOG click away.
-    click_editor_tab(scene, 0);
-    click_editor_tab(scene, 4);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 0 ok, 2 failed"));
-    CHECK(!scene.surface->layout().project_editor_log_button.empty());
-    CHECK(scene.surface->project_editor_rows().at(0).find("failed: link failed") !=
-          std::string::npos);
-
-    // Closing the (clean) editor and reopening it restores the same build state.
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-    CHECK(!scene.surface->project_editor_visible());
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 0 ok, 2 failed"));
-    CHECK(scene.surface->project_editor_rows().at(0).find("failed: link failed") !=
-          std::string::npos);
-    const krdbg::Rect log_button =
-        scene.surface->layout().project_editor_log_button;
-    CHECK(!log_button.empty());
-    click_rect(scene, log_button);
-    CHECK(scene.surface->project_editor_build_log_visible());
-    CHECK(scene.surface->project_editor_build_log_text().find(
-              "unresolved symbol _start") != std::string::npos);
-    click_rect(scene, scene.surface->layout().project_editor_log_copy);
-    CHECK(scene.host.clipboard.find("unknown identifier") != std::string::npos);
-    click_rect(scene, scene.surface->layout().project_editor_log_close);
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-}
-
-// With no image loaded (a project opened from the chooser) the editor keeps the
-// session's last target selection across close/reopen instead of snapping back to
-// the first enabled target.
-KRDBG_TEST(surface_project_editor_preserves_the_selected_target_across_reopen) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 3);
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
-             std::string("target: kr32   (click to switch target)"));
-    // Select kr232 on the TARGETS tab, then close the clean editor.
-    click_editor_tab(scene, 2);
-    click_editor_row(scene, 2);
-    click_editor_tab(scene, 3);
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
-             std::string("target: kr232   (click to switch target)"));
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-    CHECK(!scene.surface->project_editor_visible());
-
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 3);
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
-             std::string("target: kr232   (click to switch target)"));
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-}
-
-// Reopening the editor after DEBUG reflects the machine on screen: a Build All
-// fallback loaded kr232, so the reopened editor selects kr232 and still shows the
-// build it came from.
-KRDBG_TEST(surface_project_editor_reopen_after_debug_reflects_the_loaded_target) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    scene.host.next_build_ok = false;
-    scene.host.next_build_ok_by_target = {{"kr32", false}, {"kr232", true}};
-    click_rect(scene, scene.surface->layout().project_editor_build_all);
-    CHECK_EQ(scene.host.active_target_value, std::string("kr232"));
-    // The failed selected target opened the read-only build log over the tab;
-    // close it before using the footer's DEBUG exit.
-    CHECK(scene.surface->project_editor_build_log_visible());
-    click_rect(scene, scene.surface->layout().project_editor_log_close);
-
-    click_rect(scene, scene.surface->layout().project_editor_debug);
-    CHECK(!scene.surface->project_editor_visible());
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 3);
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
-             std::string("target: kr232   (click to switch target)"));
-    click_editor_tab(scene, 4);
-    CHECK(scene.surface->project_editor_build_status().find(
-              "loaded kr232 .krdbg/build/kr232/debug/") != std::string::npos);
-    CHECK(scene.surface->project_editor_rows().at(0).find("failed") !=
-          std::string::npos);
-    CHECK(scene.send_key(krdbg::platform::key::Escape));
-}
-
-// A Build All whose selected target failed still loads another successful
-// target, rather than leaving the debugger empty after a usable image was
-// produced. The fallback load fixes another machine, so the active target, the
-// status and the editor's Target selection all name the loaded image: the demo
-// window title and settings target section derive from the same active target.
-KRDBG_TEST(surface_project_editor_build_all_loads_a_successful_fallback_target) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    scene.host.next_build_ok = false;
-    scene.host.next_build_ok_by_target = {{"kr32", false}, {"kr232", true}};
-    click_rect(scene, scene.surface->layout().project_editor_build_all);
-    CHECK_EQ(scene.host.load_project_image_calls, 1);
-    CHECK(scene.host.last_loaded_image.find("kr232") != std::string::npos);
-    const std::string status = scene.surface->project_editor_build_status();
-    CHECK(status.find("1 ok, 1 failed") != std::string::npos);
-    // The status names the loaded target, not just a path that contains it.
-    CHECK(status.find("loaded kr232 .krdbg/build/kr232/debug/") !=
-          std::string::npos);
-    // The active target follows the image on screen (window title, settings
-    // target section), and the editor's Target selection agrees with it.
-    CHECK_EQ(scene.host.note_active_target_calls, 1);
-    CHECK_EQ(scene.host.last_note_active_target, std::string("kr232"));
-    CHECK_EQ(scene.host.active_target_value, std::string("kr232"));
-    click_editor_tab(scene, 3);
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
-             std::string("target: kr232   (click to switch target)"));
-}
-
-// A successful selected target never switches: no active-target hand-off, and
-// the editor keeps presenting the target it built. This is the guard against a
-// silent switch the user did not ask for.
-KRDBG_TEST(surface_project_editor_build_all_does_not_switch_a_successful_target) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 4);
-    click_rect(scene, scene.surface->layout().project_editor_build_all);
-    CHECK_EQ(scene.host.load_project_image_calls, 1);
-    CHECK_EQ(scene.host.note_active_target_calls, 0);
-    CHECK(scene.host.active_target_value.empty());
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("build: 2 ok, 0 failed; loaded "
-                         ".krdbg/build/kr32/debug/editor-project.kr32"));
-    click_editor_tab(scene, 3);
-    CHECK_EQ(scene.surface->project_editor_library_rows().at(0),
-             std::string("target: kr32   (click to switch target)"));
-}
-
-// ---------------------------------------------------------------------------
-// External project build confirmation (docs/project-manager-plan.md §6.3,
-// Phase 4A).
-// ---------------------------------------------------------------------------
-
-namespace {
-
-// A project whose `build` section names an external command. The editor never
-// runs it: the host resolves the argv for display, the confirmation card shows
-// it, and only TRUST & RUN records the trust and executes it.
-constexpr std::string_view kExternalBuildProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "external-project",
-  "sources": ["main.cpp"],
-  "targets": {"kr32": {}},
-  "build": {
-    "kind": "external",
-    "command": ["cmake", "-DKRC=<krc>", "-P", "build.cmake"],
-    "image": "out/external.kr32"
-  }
-})json";
-
-struct ExternalScene {
-    SurfaceTempDir directory;
-    krdbg::project::LoadResult loaded;
-    krdbg::test::TestScene scene{true};
-
-    ExternalScene() {
-        directory.write("project.krproj", kExternalBuildProject);
-        directory.write("main.cpp", "int main() { return 0; }\n");
-        loaded = krdbg::project::load_project(
-            krdbg::project::canonical_project_root(directory.text()));
-        CHECK(loaded.ok);
-        scene.host.opened_project = loaded.project;
-        scene.host.opened_location = loaded.location;
-        scene.host.external_available = true;
-        scene.host.external_argv = {"cmake", "-DKRC=/tool/krc", "-P",
-                                    "build.cmake"};
-        scene.host.external_image = "out/external.kr32";
-        scene.surface->resize(scene.surface->width(), scene.surface->height());
-        const krdbg::Rect project = scene.surface->layout().toolbar_project;
-        CHECK(!project.empty());
-        click_rect(scene, project);
-        CHECK(scene.surface->project_editor_visible());
-        click_editor_tab(scene, 4);
-    }
-};
-
-} // namespace
-
-// The external command is displayed (expanded argv, no placeholders, its image)
-// without running; CANCEL runs nothing; TRUST & RUN records the trust, executes
-// the command, loads the image it produced, and later runs need no second prompt.
-KRDBG_TEST(surface_project_editor_external_build_confirms_then_runs_and_loads) {
-    ExternalScene fixture;
-    krdbg::test::TestScene& scene = fixture.scene;
-    // Entering the editor resolved the command once for the Build tab (opening
-    // the editor and switching tabs each refresh the display resolution); it did
-    // not run.
-    CHECK_EQ(scene.host.project_external_build_calls, 2);
-    CHECK_EQ(scene.host.build_project_external_calls, 0);
-    const krdbg::Rect external = scene.surface->layout().project_editor_external;
-    CHECK(!external.empty());
-    CHECK(scene.surface->project_editor_external_command() ==
-          std::vector<std::string>({"cmake", "-DKRC=/tool/krc", "-P",
-                                    "build.cmake"}));
-    CHECK_EQ(scene.surface->project_editor_external_image(),
-             std::string("out/external.kr32"));
-    CHECK(!scene.surface->project_editor_external_trusted());
-    CHECK(!scene.surface->project_editor_external_confirm_visible());
-
-    // First click: resolve again and show the confirmation; nothing executes.
-    click_rect(scene, external);
-    CHECK_EQ(scene.host.project_external_build_calls, 3);
-    CHECK(scene.surface->project_editor_external_confirm_visible());
-    CHECK_EQ(scene.host.confirm_external_build_calls, 0);
-    CHECK_EQ(scene.host.build_project_external_calls, 0);
-    CHECK_EQ(scene.host.load_project_image_calls, 0);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("external: waiting for confirmation"));
-    CHECK(!scene.surface->layout().project_editor_external_trust.empty());
-
-    // CANCEL: no trust recorded, no command run.
-    click_rect(scene, scene.surface->layout().project_editor_external_cancel);
-    CHECK(!scene.surface->project_editor_external_confirm_visible());
-    CHECK_EQ(scene.host.confirm_external_build_calls, 0);
-    CHECK_EQ(scene.host.build_project_external_calls, 0);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("external: cancelled; nothing ran"));
-
-    // Reopen and trust: the host records the trust, the command runs once and the
-    // built image auto-loads.
-    click_rect(scene, external);
-    CHECK(scene.surface->project_editor_external_confirm_visible());
-    click_rect(scene, scene.surface->layout().project_editor_external_trust);
-    CHECK(!scene.surface->project_editor_external_confirm_visible());
-    CHECK_EQ(scene.host.confirm_external_build_calls, 1);
-    CHECK_EQ(scene.host.build_project_external_calls, 1);
-    CHECK_EQ(scene.host.last_external_target, std::string("kr32"));
-    CHECK_EQ(scene.host.load_project_image_calls, 1);
-    CHECK_EQ(scene.host.last_loaded_image,
-             krdbg::project::resolve_relative_path(fixture.loaded.location.root,
-                                                   "out/external.kr32"));
-    CHECK_EQ(scene.surface->project_editor_build_rows(),
-             std::vector<std::string>({"kr32: built out/external.kr32"}));
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("external: 1 ok, 0 failed; loaded out/external.kr32"));
-    CHECK(scene.surface->project_editor_external_trusted());
-
-    // The trusted command runs without a second prompt in the same session.
-    click_rect(scene, external);
-    CHECK(!scene.surface->project_editor_external_confirm_visible());
-    CHECK_EQ(scene.host.build_project_external_calls, 2);
-}
-
-// A failed external build runs but does not load; the row names the failure and
-// the editor stays on the Build tab. A trust the host refuses keeps the command
-// from running at all.
-KRDBG_TEST(surface_project_editor_external_build_failure_and_refused_trust) {
-    ExternalScene fixture;
-    krdbg::test::TestScene& scene = fixture.scene;
-    const krdbg::Rect external = scene.surface->layout().project_editor_external;
-
-    // The host refuses the trust; the surface reports it and runs nothing.
-    scene.host.confirm_external_ok = false;
-    scene.host.confirm_external_error = "the command cannot be trusted";
-    click_rect(scene, external);
-    click_rect(scene, scene.surface->layout().project_editor_external_trust);
-    CHECK_EQ(scene.host.build_project_external_calls, 0);
-    CHECK(!scene.surface->project_editor_external_confirm_visible());
-    CHECK(scene.surface->project_editor_error().find("cannot be trusted") !=
-          std::string::npos);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("external: not trusted; nothing ran"));
-
-    // A trusted command that fails reports the failure and loads nothing.
-    scene.host.confirm_external_ok = true;
-    scene.host.external_build_ok = false;
-    scene.host.external_build_error = "build.cmake failed";
-    click_rect(scene, external);
-    CHECK(scene.surface->project_editor_external_confirm_visible());
-    click_rect(scene, scene.surface->layout().project_editor_external_trust);
-    CHECK_EQ(scene.host.build_project_external_calls, 1);
-    CHECK_EQ(scene.host.load_project_image_calls, 0);
-    CHECK(scene.surface->project_editor_error().find("build.cmake failed") !=
-          std::string::npos);
-    CHECK_EQ(scene.surface->project_editor_build_status(),
-             std::string("external: the command did not run"));
 }
 
 // ---------------------------------------------------------------------------
@@ -3817,9 +3666,11 @@ KRDBG_TEST(surface_chooser_open_external_project_confirms_before_loading) {
     scene.surface->tick();
     CHECK(scene.surface->chooser_visible());
     scene.host.next_project_load = staged_external_project_load();
-    click_rect(scene, scene.surface->layout().chooser_open_image);
+    scene.host.choose_open_file_ok = true;
+    scene.host.chosen_open_file = "examples/fake/fake.kr32";
+    click_rect(scene, scene.surface->layout().home_open_file);
     CHECK(scene.surface->project_load_confirm_visible());
-    CHECK(scene.surface->chooser_visible());
+    CHECK(scene.surface->home_visible());
     CHECK_EQ(scene.surface->project_load_confirm_command().size(), 5U);
 
     click_rect(scene, scene.surface->layout().load_confirm_trust);
@@ -3827,395 +3678,6 @@ KRDBG_TEST(surface_chooser_open_external_project_confirms_before_loading) {
     CHECK_EQ(scene.host.confirm_project_load_calls, 1);
     CHECK_EQ(scene.host.build_project_external_calls, 1);
 }
-
-// Clicking a target row (outside its checkbox) selects that target's override
-// profile, so one shared source list can carry different flags per machine.
-KRDBG_TEST(surface_project_editor_selects_a_target_for_overrides) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    // kr32 is the initial profile; select kr232's row body.
-    click_editor_row(scene, 2);
-    click_editor_row(scene, 3);  // its output row
-    editor_replace(scene, "out/kr232.img");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    click_editor_row(scene, 4);  // its optimization row
-    editor_replace(scene, "-O1");
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(reloaded.ok);
-    if (reloaded.ok) {
-        const krdbg::project::TargetProfile& kr32 =
-            reloaded.project.targets.at("kr32");
-        const krdbg::project::TargetProfile& kr232 =
-            reloaded.project.targets.at("kr232");
-        CHECK_EQ(kr32.optimization, std::string("-O2"));
-        CHECK(kr32.output.empty());
-        CHECK_EQ(kr232.optimization, std::string("-O1"));
-        CHECK_EQ(kr232.output, std::string("out/kr232.img"));
-    }
-}
-
-// The TARGETS tab's per-target source-override section edits the selected
-// target's additions/exclusions only: the shared SOURCES list keeps its units
-// and order, and both lists round-trip through Save.
-KRDBG_TEST(surface_project_editor_target_sources_add_exclude_and_persist) {
-    EditorScene fixture;
-    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
-    fixture.directory.write("tools/helper.c",
-                            "int helper(void) { return 0; }\n");
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    // With no overrides the section is just the effective shared set.
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>({"= main.cpp", "= lib/util.c"}));
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-    CHECK(!scene.surface->layout().project_editor_target_add_file.empty());
-    CHECK(!scene.surface->layout().project_editor_target_include.empty());
-
-    // ADD FILE stores a root-relative addition on the target profile only.
-    scene.host.choose_source_file_ok = true;
-    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-    CHECK_EQ(scene.host.choose_source_file_calls, 1);
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ extra.cpp", "= main.cpp", "= lib/util.c",
-               "= extra.cpp   (target addition)"}));
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-    CHECK(scene.surface->project_editor_error().empty());
-
-    // A second addition appends in order; MOVE UP / MOVE DOWN reorder the
-    // addition list (never the shared list).
-    scene.host.chosen_source_file = fixture.directory.child("tools/helper.c");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(0),
-             std::string("+ extra.cpp"));
-    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(1),
-             std::string("+ tools/helper.c"));
-    click_rect(scene, scene.surface->layout().project_editor_target_move_up);
-    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(0),
-             std::string("+ tools/helper.c"));
-    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(1),
-             std::string("+ extra.cpp"));
-    click_rect(scene, scene.surface->layout().project_editor_target_move_down);
-    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(0),
-             std::string("+ extra.cpp"));
-
-    // Select the first addition row and remove it.
-    click_editor_row(scene, 10);
-    click_rect(scene, scene.surface->layout().project_editor_target_remove);
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ tools/helper.c", "= main.cpp", "= lib/util.c",
-               "= tools/helper.c   (target addition)"}));
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-
-    // Excluding a shared unit removes it from the effective set while the
-    // SOURCES tab keeps it.
-    click_editor_row(scene, 12);  // "= lib/util.c"
-    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ tools/helper.c", "- lib/util.c", "= main.cpp",
-               "= tools/helper.c   (target addition)"}));
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-
-    // The new exclusion is selected, so INCLUDE returns the unit to the
-    // effective set and drops the exclusion.
-    click_rect(scene, scene.surface->layout().project_editor_target_include);
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ tools/helper.c", "= main.cpp", "= lib/util.c",
-               "= tools/helper.c   (target addition)"}));
-
-    // Re-exclude it and persist both lists through Save.
-    click_editor_row(scene, 12);
-    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
-    CHECK(scene.surface->project_editor_dirty());
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_dirty());
-    CHECK(scene.surface->project_editor_error().empty());
-
-    const krdbg::project::LoadResult reloaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(reloaded.ok);
-    if (reloaded.ok) {
-        // The shared list is untouched and keeps its order.
-        CHECK(reloaded.project.sources ==
-              std::vector<std::string>({"main.cpp", "lib/util.c"}));
-        const krdbg::project::TargetProfile& kr32 =
-            reloaded.project.targets.at("kr32");
-        CHECK(kr32.sources.add == std::vector<std::string>({"tools/helper.c"}));
-        CHECK(kr32.sources.exclude ==
-              std::vector<std::string>({"lib/util.c"}));
-        // The other enabled target was never edited.
-        CHECK(reloaded.project.targets.at("kr232").sources.add.empty());
-        CHECK(reloaded.project.targets.at("kr232").sources.exclude.empty());
-    }
-
-    // SAVE AS writes the same overrides (and the untouched shared list) under a
-    // new root and adopts it.
-    SurfaceTempDir moved;
-    scene.host.choose_folder_ok = true;
-    scene.host.chosen_folder = moved.text();
-    click_rect(scene, scene.surface->layout().project_editor_save_as);
-    CHECK_EQ(scene.host.save_project_as_calls, 1);
-    CHECK_EQ(scene.host.save_as_writes, 1);
-    CHECK(!scene.surface->project_editor_dirty());
-    CHECK_EQ(scene.surface->project_editor_root(),
-             krdbg::project::canonical_project_root(moved.text()));
-    const krdbg::project::LoadResult moved_project =
-        krdbg::project::load_project(moved.text());
-    CHECK(moved_project.ok);
-    if (moved_project.ok) {
-        CHECK(moved_project.project.sources ==
-              std::vector<std::string>({"main.cpp", "lib/util.c"}));
-        CHECK(moved_project.project.targets.at("kr32").sources.add ==
-              std::vector<std::string>({"tools/helper.c"}));
-        CHECK(moved_project.project.targets.at("kr32").sources.exclude ==
-              std::vector<std::string>({"lib/util.c"}));
-    }
-}
-
-// Additions that would repeat a shared unit, repeat an addition, or return an
-// excluded unit are refused with a diagnostic; the shared list is never touched
-// and external paths stay the explicit `external` list's business.
-KRDBG_TEST(surface_project_editor_target_sources_refuse_conflicting_additions) {
-    EditorScene fixture;
-    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
-    fixture.directory.write("more/a.c", "int a(void) { return 0; }\n");
-    fixture.directory.write("more/b.c", "int b(void) { return 0; }\n");
-    SurfaceTempDir outside;
-    outside.write("outside.c", "int outside(void) { return 0; }\n");
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    const std::vector<std::string> no_overrides = {
-        "= main.cpp", "= lib/util.c"};
-    scene.host.choose_source_file_ok = true;
-
-    // Outside the project root: refused, because the editor does not edit the
-    // document's `external` list.
-    scene.host.chosen_source_file = outside.child("outside.c");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-    CHECK(scene.surface->project_editor_error().find(
-              "outside the project root") != std::string::npos);
-    CHECK(scene.surface->project_editor_target_source_rows() == no_overrides);
-
-    // A unit that is already shared cannot become a target addition.
-    scene.host.chosen_source_file = fixture.directory.child("main.cpp");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-    CHECK(scene.surface->project_editor_error().find(
-              "already a shared source") != std::string::npos);
-    CHECK(scene.surface->project_editor_target_source_rows() == no_overrides);
-
-    // The same addition twice is refused and listed once.
-    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-    CHECK(scene.surface->project_editor_error().find(
-              "already added for kr32") != std::string::npos);
-    CHECK_EQ(scene.surface->project_editor_target_source_rows().size(), 4U);
-
-    // Re-adding an excluded shared unit is refused; INCLUDE is the way back.
-    click_editor_row(scene, 12);  // "= lib/util.c"
-    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
-    CHECK_EQ(scene.surface->project_editor_target_source_rows().at(1),
-             std::string("- lib/util.c"));
-    scene.host.chosen_source_file = fixture.directory.child("lib/util.c");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-    CHECK(scene.surface->project_editor_error().find(
-              "is excluded for kr32") != std::string::npos);
-
-    // ADD FOLDER adds each new in-root unit once, in scan order.
-    scene.host.choose_folder_ok = true;
-    scene.host.chosen_folder = fixture.directory.child("more");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_folder);
-    CHECK_EQ(scene.host.choose_folder_calls, 1);
-    const std::vector<std::string> added_folder_rows =
-        scene.surface->project_editor_target_source_rows();
-    CHECK_EQ(added_folder_rows.at(0), std::string("+ extra.cpp"));
-    CHECK_EQ(added_folder_rows.at(1), std::string("+ more/a.c"));
-    CHECK_EQ(added_folder_rows.at(2), std::string("+ more/b.c"));
-    CHECK_EQ(scene.surface->project_editor_source_count(), 2);
-
-    // A second scan of the same folder adds nothing.
-    click_rect(scene, scene.surface->layout().project_editor_target_add_folder);
-    CHECK(scene.surface->project_editor_error().find(
-              "only sources already in the shared list or added") !=
-          std::string::npos);
-
-    // A folder outside the root is refused with the external-path rule.
-    scene.host.chosen_folder = outside.text();
-    click_rect(scene, scene.surface->layout().project_editor_target_add_folder);
-    CHECK(scene.surface->project_editor_error().find(
-              "outside the project root") != std::string::npos);
-}
-
-// A conflict can be made from the SOURCES tab (add a unit globally that is also
-// a target addition): the TARGETS section shows it, and removing the addition
-// resolves the draft so Save works again.
-KRDBG_TEST(surface_project_editor_target_source_conflict_is_shown_and_resolved) {
-    EditorScene fixture;
-    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    scene.host.choose_source_file_ok = true;
-    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-
-    // The SOURCES tab does not know about target additions; adding the same
-    // unit globally makes the draft invalid (the shared model's Conflict).
-    click_editor_tab(scene, 1);
-    click_rect(scene, scene.surface->layout().project_editor_add_files);
-    CHECK_EQ(scene.surface->project_editor_source_count(), 3);
-    CHECK(scene.surface->project_editor_error().find(
-              "targets.kr32.sources.add") != std::string::npos);
-
-    // The TARGETS section names the conflict instead of hiding the unit.
-    click_editor_tab(scene, 2);
-    const std::vector<std::string> conflicting =
-        scene.surface->project_editor_target_source_rows();
-    CHECK_EQ(conflicting.at(0),
-             std::string("+ extra.cpp   conflict: also a shared source"));
-
-    // Removing the addition resolves the conflict; the unit now comes from the
-    // shared list, so the effective set still contains it.
-    click_editor_row(scene, 10);
-    click_rect(scene, scene.surface->layout().project_editor_target_remove);
-    CHECK(scene.surface->project_editor_error().empty());
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"= main.cpp", "= lib/util.c", "= extra.cpp"}));
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_dirty());
-}
-
-// Exclusions the model accepts but the build ignores (a shared unit removed from
-// the SOURCES tab after being excluded) are marked, saved, and removable.
-KRDBG_TEST(surface_project_editor_target_source_stale_exclusion_is_marked) {
-    EditorScene fixture;
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    // Exclude lib/util.c: source rows are "= main.cpp", "= lib/util.c".
-    click_editor_row(scene, 11);
-    click_rect(scene, scene.surface->layout().project_editor_target_exclude);
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>({"- lib/util.c", "= main.cpp"}));
-
-    // Drop the unit from the shared list; the exclusion becomes stale but the
-    // model still accepts (and persists) it, so Save is not blocked.
-    click_editor_tab(scene, 1);
-    click_editor_row(scene, 1);
-    click_rect(scene, scene.surface->layout().project_editor_remove);
-    CHECK_EQ(scene.surface->project_editor_source_count(), 1);
-    click_editor_tab(scene, 2);
-    const std::vector<std::string> stale =
-        scene.surface->project_editor_target_source_rows();
-    CHECK_EQ(stale.at(0),
-             std::string("- lib/util.c   not a shared source; ignored by the "
-                         "build"));
-    CHECK(scene.surface->project_editor_error().empty());
-    click_rect(scene, scene.surface->layout().project_editor_save);
-    CHECK_EQ(scene.host.save_project_calls, 1);
-    CHECK(!scene.surface->project_editor_dirty());
-
-    // INCLUDE drops the stale exclusion even though nothing re-enters the set.
-    click_rect(scene, scene.surface->layout().project_editor_target_include);
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>({"= main.cpp"}));
-}
-
-// The section is usable from the keyboard: Up/Down move through the target,
-// profile and source-override rows, and Enter on an effective shared row
-// excludes it while Enter on an exclusion includes it again.
-KRDBG_TEST(surface_project_editor_target_sources_keyboard_operates_the_section) {
-    EditorScene fixture;
-    fixture.directory.write("extra.cpp", "int extra(void) { return 0; }\n");
-    const krdbg::project::LoadResult loaded =
-        krdbg::project::load_project(fixture.root());
-    CHECK(loaded.ok);
-
-    krdbg::test::TestScene scene(true);
-    attach_open_project(scene, loaded.project, loaded.location);
-    open_editor_from_toolbar(scene);
-    click_editor_tab(scene, 2);
-    scene.host.choose_source_file_ok = true;
-    scene.host.chosen_source_file = fixture.directory.child("extra.cpp");
-    click_rect(scene, scene.surface->layout().project_editor_target_add_file);
-
-    // Down from the target rows reaches the source-override band: the addition
-    // row is selected first, then the effective rows.
-    for (int step = 0; step < 9; ++step) {
-        CHECK(scene.send_key(krdbg::platform::key::Down));
-    }
-    CHECK(scene.send_key(krdbg::platform::key::Down));  // row 10: "+ extra.cpp"
-    CHECK(scene.send_key(krdbg::platform::key::Down));  // row 11: "= main.cpp"
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ extra.cpp", "- main.cpp", "= lib/util.c",
-               "= extra.cpp   (target addition)"}));
-    CHECK(scene.surface->project_editor_error().empty());
-    // The exclusion is selected; Enter includes it again.
-    CHECK(scene.send_key(krdbg::platform::key::Enter));
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ extra.cpp", "= main.cpp", "= lib/util.c",
-               "= extra.cpp   (target addition)"}));
-
-    // Space acts like Enter on the source-override rows: move down to the
-    // effective shared row and exclude it.
-    CHECK(scene.send_key(krdbg::platform::key::Down));  // row 12: "= lib/util.c"
-    CHECK(scene.send_key(0, ' '));
-    CHECK(scene.surface->project_editor_target_source_rows() ==
-          std::vector<std::string>(
-              {"+ extra.cpp", "- lib/util.c", "= main.cpp",
-               "= extra.cpp   (target addition)"}));
-    CHECK(scene.surface->project_editor_error().empty());
-}
-
-// ---------------------------------------------------------------------------
-// Single-source BUILD ERROR popup. A failed BUILD/rebuild returns the host error
-// followed by the compiler/linker output; the status bar keeps one line and the
-// complete text lives in a read-only, word-wrapped, copyable popup.
-// ---------------------------------------------------------------------------
 
 namespace {
 

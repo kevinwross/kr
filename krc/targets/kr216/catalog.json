@@ -1,0 +1,47 @@
+{
+  "format": "krdbg-target-catalog",
+  "version": 1,
+  "target": "kr216",
+  "display_name": "KR216",
+  "project_extension": ".kr216proj",
+  "optimization_levels": ["-O0", "-O1", "-O2", "-Os"],
+  "default_optimization": "-O2",
+  "supports_listings": true,
+  "source_extensions": [".c", ".cc", ".cpp", ".cxx", ".s"],
+  "memory": {
+    "regions": [
+      { "id": "ram", "label": "RAM", "start": "0x0000", "size": "0xFF00", "kind": "ram" },
+      { "id": "io", "label": "I/O registers", "start": "0xFF00", "size": "0x0080", "kind": "device" },
+      { "id": "reserved", "label": "Reserved window", "start": "0xFF80", "size": "0x0080", "kind": "reserved" }
+    ]
+  },
+  "groups": [
+    {
+      "id": "runtime",
+      "label": "Runtime",
+      "section": "libraries",
+      "selection": "one",
+      "required": true,
+      "items": [
+        {
+          "id": "standard",
+          "label": "Standard runtime",
+          "description": "KR216 C runtime, startup, syscall stubs and the shared display device, compiled into the image with the program.",
+          "default": true,
+          "units": [
+            { "path": "runtime/crt0.s", "kind": "source" },
+            { "path": "runtime/syscalls.s", "kind": "source" },
+            { "path": "runtime/eh.s", "kind": "source" },
+            { "path": "runtime/libc.c", "kind": "source" },
+            { "path": "runtime/display.c", "kind": "source" }
+          ]
+        }
+      ]
+    }
+  ],
+  "examples": [
+    { "label": "Containers", "path": "examples/containers.cpp", "description": "C++ container use on KR216." },
+    { "label": "Exceptions", "path": "examples/exceptions.cpp", "description": "C++ exception handling on KR216." },
+    { "label": "Virtual calls", "path": "examples/virtual.cpp", "description": "C++ virtual dispatch on KR216." }
+  ]
+}

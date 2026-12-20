@@ -1,6 +1,7 @@
 #include "krdbg/surface.h"
 
 #include "krdbg/disassembly.h"
+#include "krdbg/image_map.h"
 #include "krdbg/project.h"
 #include "krdbg/source_text.h"
 
@@ -16,6 +17,7 @@
 #include <fstream>
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -60,19 +62,9 @@ constexpr int kPanelCount = 9;
 // The chooser shows this many most-recently loaded paths and this many recent
 // project roots. The card hides rows that do not fit its height, so these are
 // upper bounds, not promises.
-constexpr int kMaxRecentFiles = 5;
-constexpr int kMaxChooserProjects = 5;
 
 // Startup chooser hit results. The actions are low single digits; each row group
 // has its own base so a hit is both a class and an index.
-constexpr int kChooserHitNone = -1;
-constexpr int kChooserHitOpenProject = 0;
-constexpr int kChooserHitNewProject = 1;
-constexpr int kChooserHitOpenImage = 2;
-constexpr int kChooserHitOpenSource = 3;
-constexpr int kChooserHitQuit = 4;
-constexpr int kChooserHitProjectBase = 10;
-constexpr int kChooserHitRecentBase = 20;
 
 constexpr Color kRunGreen{96, 214, 126, 255};
 
@@ -319,6 +311,16 @@ std::string project_leaf_name(std::string_view root) {
     return leaf.empty() ? std::string("project") : leaf;
 }
 
+// Uppercase spelling for badges/headings ("KR232", "RUNTIME · CHOOSE ONE").
+std::string upper_text(std::string_view text) {
+    std::string out(text);
+    for (char& ch : out) {
+        ch = static_cast<char>(
+            std::toupper(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
 // The simple-path source extensions (docs/project-manager-plan.md §3): `.c`,
 // `.cc`, `.cpp`, `.cxx` and `.s`, case-insensitively.
 bool is_project_source_extension(std::string_view extension) {
@@ -399,18 +401,6 @@ std::string join_targets(const std::vector<std::string>& targets) {
     return text;
 }
 
-// The enabled target ids of a project in canonical order: the editor's target
-// checkboxes and its selected-target cursor both read this.
-std::vector<std::string> enabled_target_ids(const project::Project& model) {
-    std::vector<std::string> ids;
-    for (const std::string& id : project::target_ids()) {
-        if (model.targets.find(id) != model.targets.end()) {
-            ids.push_back(id);
-        }
-    }
-    return ids;
-}
-
 bool list_contains_normalized(const std::vector<std::string>& list,
                               std::string_view normalized) {
     if (normalized.empty()) {
@@ -424,155 +414,19 @@ bool list_contains_normalized(const std::vector<std::string>& list,
     return false;
 }
 
-// One row of the TARGETS tab's per-target source-override section. The model
-// already validates and persists `TargetProfile::sources`; this struct only
-// decides how an existing draft reads. A draft can be invalid because another
-// tab made it so (e.g. the SOURCES tab added a unit that is also a target
-// addition), so the conflict flags are shown rather than silently hidden.
-struct TargetSourceRow {
-    enum class Kind { Add, Exclude, Effective };
-    Kind kind = Kind::Effective;
-    std::string path;          // the document's spelling, so Save round-trips it
-    bool from_shared = false;  // Effective: supplied by the shared sources list
-    bool conflicts_shared = false;    // Add: an equal shared source exists
-    bool conflicts_excluded = false;  // Add: an equal exclusion exists
-    bool conflicts_added = false;     // Exclude: an equal addition exists
-    bool duplicate = false;           // duplicated inside its own list
-    bool stale = false;               // Exclude: no equal shared source
-};
-
-// The selected target's source overrides and the resulting effective unit set,
-// in draw order: additions, exclusions, then the units the project build would
-// compile. Effective resolution mirrors host::ProjectBuilder: shared sources in
-// document order minus this target's exclusions, then the target's additions in
-// document order, each normalized path appearing once.
-std::vector<TargetSourceRow> target_source_rows(
-    const project::Project& model, const project::TargetProfile& profile) {
-    const auto normalized = [](const std::string& path) {
-        return project::normalize_relative_path(path);
-    };
-    std::vector<TargetSourceRow> rows;
-    for (std::size_t index = 0; index < profile.sources.add.size(); ++index) {
-        const std::string& raw = profile.sources.add[index];
-        const std::string path = normalized(raw);
-        if (path.empty()) {
-            continue;
-        }
-        TargetSourceRow row;
-        row.kind = TargetSourceRow::Kind::Add;
-        row.path = raw;
-        row.conflicts_shared = list_contains_normalized(model.sources, path);
-        row.conflicts_excluded =
-            list_contains_normalized(profile.sources.exclude, path);
-        for (std::size_t earlier = 0; earlier < index; ++earlier) {
-            if (normalized(profile.sources.add[earlier]) == path) {
-                row.duplicate = true;
-                break;
-            }
-        }
-        rows.push_back(std::move(row));
-    }
-    for (std::size_t index = 0; index < profile.sources.exclude.size();
-         ++index) {
-        const std::string& raw = profile.sources.exclude[index];
-        const std::string path = normalized(raw);
-        if (path.empty()) {
-            continue;
-        }
-        TargetSourceRow row;
-        row.kind = TargetSourceRow::Kind::Exclude;
-        row.path = raw;
-        row.stale = !list_contains_normalized(model.sources, path);
-        row.conflicts_added =
-            list_contains_normalized(profile.sources.add, path);
-        for (std::size_t earlier = 0; earlier < index; ++earlier) {
-            if (normalized(profile.sources.exclude[earlier]) == path) {
-                row.duplicate = true;
-                break;
-            }
-        }
-        rows.push_back(std::move(row));
-    }
-    std::vector<std::string> units;
-    const auto append_effective = [&rows, &units](const std::string& raw,
-                                                  const std::string& path,
-                                                  bool from_shared) {
-        if (units.end() != std::find(units.begin(), units.end(), path)) {
-            return;
-        }
-        units.push_back(path);
-        TargetSourceRow row;
-        row.kind = TargetSourceRow::Kind::Effective;
-        row.path = raw;
-        row.from_shared = from_shared;
-        rows.push_back(std::move(row));
-    };
-    for (const std::string& raw : model.sources) {
-        const std::string path = normalized(raw);
-        if (path.empty() ||
-            list_contains_normalized(profile.sources.exclude, path)) {
-            continue;
-        }
-        append_effective(raw, path, true);
-    }
-    for (const std::string& raw : profile.sources.add) {
-        const std::string path = normalized(raw);
-        if (path.empty()) {
-            continue;
-        }
-        append_effective(raw, path, false);
-    }
-    return rows;
-}
-
-// A target-source row exactly as the TARGETS tab draws it. The prefix is the
-// only marker of its group ("+ add", "- exclude", "= effective"); a note names
-// a conflict the shared model would reject or a stale exclusion it ignores.
-std::string target_source_row_text(const TargetSourceRow& row) {
-    std::string text;
-    switch (row.kind) {
-    case TargetSourceRow::Kind::Add: text = "+ "; break;
-    case TargetSourceRow::Kind::Exclude: text = "- "; break;
-    case TargetSourceRow::Kind::Effective: text = "= "; break;
-    }
-    text += row.path;
-    const auto note = [&text](std::string_view value) {
-        text += "   ";
-        text += value;
-    };
-    if (row.kind == TargetSourceRow::Kind::Add) {
-        if (row.conflicts_shared) {
-            note("conflict: also a shared source");
-        }
-        if (row.conflicts_excluded) {
-            note("conflict: also excluded by this target");
-        }
-        if (row.duplicate) {
-            note("duplicate addition");
-        }
-    } else if (row.kind == TargetSourceRow::Kind::Exclude) {
-        if (row.conflicts_added) {
-            note("conflict: also added by this target");
-        }
-        if (row.stale) {
-            note("not a shared source; ignored by the build");
-        }
-        if (row.duplicate) {
-            note("duplicate exclusion");
-        }
-    } else if (!row.from_shared) {
-        note("(target addition)");
-    }
-    return text;
-}
-
 // The editor's field diagnostics are the shared model's, plus the one rule the
 // model deliberately leaves to the naming side: `name` is not a stored path, but
 // it names the default artifact (`<build_root>/<target>/debug/<name>.<target>`),
-// so a separator would turn one image name into a directory tree.
+// so a separator would turn one image name into a directory tree. With a
+// catalog the catalog-dependent rules (optimization, selections, listings)
+// are validated too; without one the structural rules run and the missing
+// catalog is reported on the field by the caller.
 project::Diagnostics validate_editor_draft(const project::Project& model,
-                                           std::string_view root) {
-    project::Diagnostics diagnostics = project::validate_project(model, root);
+                                           std::string_view root,
+                                           const TargetCatalog* catalog) {
+    project::Diagnostics diagnostics =
+        catalog != nullptr ? project::validate_project(model, *catalog, root)
+                           : project::validate_project(model, root);
     if (model.name.find('/') != std::string::npos ||
         model.name.find('\\') != std::string::npos) {
         diagnostics.add_error(
@@ -580,6 +434,149 @@ project::Diagnostics validate_editor_draft(const project::Project& model,
             "the project name must not contain a path separator");
     }
     return diagnostics;
+}
+
+// The absolute portable path of a build artifact the host reported: the editor
+// stores `image` project-relative (the document's spelling) and the map/kernel
+// fields absolute. Both spellings resolve here so one comparison and one
+// filesystem read cover either shape.
+std::string editor_artifact_path(std::string_view root, std::string_view path) {
+    if (path.empty()) {
+        return {};
+    }
+    if (project::is_absolute_path(path)) {
+        return std::string(path);
+    }
+    return project::resolve_relative_path(root, path);
+}
+
+// The map sibling of an image: the builder writes `<image>.map` next to the
+// image. Used only as a fallback when a host result does not name the map path.
+std::string map_path_for_image(std::string_view image) {
+    if (image.empty()) {
+        return {};
+    }
+    return std::string(image) + ".map";
+}
+
+bool project_file_exists(std::string_view root, std::string_view relative) {
+    if (relative.empty()) {
+        return false;
+    }
+    const std::string absolute = editor_artifact_path(root, relative);
+    if (absolute.empty()) {
+        return false;
+    }
+    std::error_code code;
+    const bool exists = std::filesystem::exists(host_path(absolute), code);
+    return exists && !code;
+}
+
+// Compare a loaded program's path with a built artifact's path. ProgramInfo's
+// path is the host's spelling (absolute in the windowed app, sometimes relative
+// in tests); both sides are made absolute and compared case-insensitively on
+// Windows, where a drive letter and directory spelling may differ in case.
+bool same_program_image(std::string_view program_path, std::string_view image) {
+    if (program_path.empty() || image.empty()) {
+        return false;
+    }
+    const auto canonical = [](std::string_view path) {
+        std::error_code code;
+        std::filesystem::path absolute =
+            std::filesystem::absolute(std::filesystem::path(host_path(path)),
+                                      code);
+        if (code) {
+            absolute = std::filesystem::path(host_path(path));
+        }
+        std::string text = absolute.lexically_normal().generic_string();
+#if defined(_WIN32)
+        for (char& ch : text) {
+            ch = static_cast<char>(
+                std::tolower(static_cast<unsigned char>(ch)));
+        }
+#endif
+        return text;
+    };
+    const std::string left = canonical(program_path);
+    const std::string right = canonical(image);
+    return !left.empty() && left == right;
+}
+
+// One row of a catalog group as the editor renders it: Runtime & Libraries
+// (`section == "libraries"`) and Boot (`section == "boot"`), in catalog order.
+// A one-of group with `allow_none` gets a leading None row; that is the only
+// row with an empty item_id. `selected` is what the draft's ProjectSelections
+// currently says, with the catalog defaults applied when the group is absent.
+struct CatalogItemRow {
+    std::string group_id;
+    std::string group_label;
+    std::string item_id;
+    std::string label;
+    std::string description;
+    bool one_of = false;
+    bool is_none = false;
+    bool selected = false;
+    bool is_default = false;
+    bool has_fallback = false;
+    std::string fallback;
+    bool far_calls = false;
+};
+
+std::vector<CatalogItemRow> catalog_section_rows(
+    const TargetCatalog& catalog, std::string_view section,
+    const project::ProjectSelections& selections) {
+    std::vector<CatalogItemRow> rows;
+    for (const TargetCatalogGroup& group : catalog.groups) {
+        if (group.section != section) {
+            continue;
+        }
+        const bool one_of = group.selection == TargetCatalogSelection::One;
+        std::vector<std::string> chosen;
+        if (selections.has_group(group.id)) {
+            chosen = selections.for_group(group.id);
+        } else if (one_of) {
+            if (const TargetCatalogItem* item = group.default_item()) {
+                chosen.push_back(item->id);
+            }
+        } else {
+            for (const TargetCatalogItem* item : group.default_items()) {
+                chosen.push_back(item->id);
+            }
+        }
+        const auto is_chosen = [&chosen](std::string_view id) {
+            return std::find(chosen.begin(), chosen.end(), id) != chosen.end();
+        };
+        if (one_of && group.allow_none) {
+            CatalogItemRow row;
+            row.group_id = group.id;
+            row.group_label = group.label;
+            row.is_none = true;
+            row.one_of = true;
+            row.label = "None";
+            row.description =
+                section == "boot"
+                    ? "Build and load the program image alone."
+                    : "No selection for this group.";
+            row.selected = chosen.empty();
+            rows.push_back(std::move(row));
+        }
+        for (const TargetCatalogItem& item : group.items) {
+            CatalogItemRow row;
+            row.group_id = group.id;
+            row.group_label = group.label;
+            row.item_id = item.id;
+            row.label = item.label;
+            row.description = item.description;
+            row.one_of = one_of;
+            row.selected = is_chosen(item.id);
+            row.is_default = item.is_default;
+            row.has_fallback = !item.fallback.empty();
+            row.fallback = item.fallback;
+            row.far_calls = item.far_calls;
+            rows.push_back(std::move(row));
+        }
+    }
+    return rows;
 }
 
 // The root-relative portable spelling of `absolute` when it stays under `root`;
@@ -929,37 +926,55 @@ struct DebuggerSurface::Impl {
     void draw_display_preview(Canvas& canvas, Rect content);
     void draw_video_preview(Canvas& canvas, Rect content);
     void draw_settings(Canvas& canvas);
-    void draw_chooser(Canvas& canvas);
+    // --- Recents-first Home (docs/project-workflow-implementation.md §3.1) ---
+    void draw_home(Canvas& canvas);
     [[nodiscard]] bool chooser_shown() const;
-    [[nodiscard]] int chooser_recent_count() const;
-    [[nodiscard]] int chooser_project_count() const;
-    [[nodiscard]] int chooser_hit(int x, int y) const;
-    void chooser_mouse(const platform::Event& event);
-    bool chooser_key(const platform::Event& event);
-    void chooser_open();
-    void chooser_open_project();
-    void chooser_open_project_at(int index);
-    void chooser_new_project();
-    void chooser_load_recent(int index);
-    void remember_recent(const std::string& path);
-
-    // --- PROJECTS rows and the New Project wizard (Phase 2B) -----------------
-    // A PROJECTS row: a canonical recent root described from the shared project
-    // model. `available` is false when the folder no longer holds a loadable
-    // project document; the row keeps its name so the chooser can still say where
-    // the project was.
-    struct ProjectRow {
-        std::string root;
-        std::string name;
-        std::string targets;
+    // A Home recents row: a host recent entry plus the display facts computed
+    // from it (file present, compatible with the model context). Present rows
+    // are drawn first in host order, then missing rows; `is_continue` marks the
+    // newest compatible entry even when it is missing.
+    struct HomeRowState {
+        RecentEntry entry;
         bool available = false;
+        bool compatible = true;
+        bool is_continue = false;
     };
-    void refresh_chooser_projects();
-    [[nodiscard]] std::vector<std::string> chooser_project_rows() const;
+    std::vector<HomeRowState> home_rows_cache;
+    std::vector<std::string> home_targets_cache;
+    std::vector<TargetCatalogExample> home_examples_cache;
+    std::string home_examples_target;
+    std::string home_target;
+    int home_selected = -1;
+    int home_continue_index = -1;
+    int home_missing_count = 0;
+    bool home_examples_expanded = false;
+    std::string home_message;
+    bool home_message_error = false;
+    bool home_dirty = true;
+    int home_hover = -1;
+    // Rebuilds rows/targets/examples from the host recents and catalogs. Keeps
+    // the selected row by identity when it is still present.
+    void refresh_home();
+    [[nodiscard]] bool home_target_locked_value() const;
+    [[nodiscard]] int home_row_at(int x, int y) const;
+    [[nodiscard]] std::vector<std::string> home_row_text() const;
+    void home_activate(int index);
+    void home_continue_recent(int index);
+    void home_edit_project(int index);
+    void home_locate(int index);
+    void home_remove(int index);
+    void home_open_file();
+    void home_open_path(const std::string& path);
+    void home_open_project();
+    void home_new_project();
+    void home_select_target(int index);
+    void home_open_example(int index);
+    void home_mouse(const platform::Event& event);
+    bool home_key(const platform::Event& event);
 
     struct ProjectWizardState {
         bool open = false;
-        int page = 0;  // 0 = PROJECT, 1 = SOURCES, 2 = TARGETS
+        int page = 0;  // 0 = PROJECT, 1 = TARGET (single select), 2 = SOURCES
         std::string root;
         std::string name;
         std::string description;
@@ -968,7 +983,10 @@ struct DebuggerSurface::Impl {
             bool selected = true;
         };
         std::vector<SourceRow> sources;
-        std::array<bool, 3> targets{{true, true, true}};
+        // The targets with a usable installed catalog, in canonical order. The
+        // target page is a single-select radio list over these; no checkboxes.
+        std::vector<std::string> targets;
+        int target_cursor = 0;
         // Page 0 focuses the name or the description field; pages 1 and 2 keep a
         // keyboard cursor over the rows so every page is usable without a mouse.
         int field = 0;
@@ -980,7 +998,6 @@ struct DebuggerSurface::Impl {
         // First source row visible in the fixed row window; a project can have
         // more source files than the wizard can draw at once.
         int source_scroll = 0;
-        int target_cursor = 0;
         std::string error;
     };
     [[nodiscard]] bool wizard_visible() const { return wizard.open; }
@@ -992,46 +1009,84 @@ struct DebuggerSurface::Impl {
     void wizard_choose_folder();
     void wizard_create_project();
     void wizard_toggle_source(int index);
-    void wizard_toggle_target(int index);
+    void wizard_select_target(int index);
+    void wizard_add_sources();
     [[nodiscard]] std::vector<std::string> wizard_source_rows() const;
     [[nodiscard]] std::vector<std::string> wizard_target_rows() const;
     [[nodiscard]] std::vector<std::string> wizard_review_lines() const;
     [[nodiscard]] project::Project wizard_project_model() const;
     [[nodiscard]] int wizard_selected_source_count() const;
+    [[nodiscard]] std::string wizard_selected_target() const;
     void draw_project_wizard(Canvas& canvas);
     bool wizard_key(const platform::Event& event);
     void wizard_click(const platform::Event& event);
     [[nodiscard]] const char* wizard_primary_label() const;
 
-    // --- Project manager editor (Phase 3) -----------------------------------
+    // --- Project workflow editor (docs/project-workflow-implementation.md §7) --
     //
     // The editor edits a copy of the open project: `saved` is the committed
     // document, `draft` the user's working copy, and the dirty state is the
     // model inequality. The document is re-parsed only by the host's load; this
     // layer reuses the model's validator and the host's writer, never a parser.
-    enum class TargetField {
-        Output = 0,
-        Optimization,
+    // The Project card's editable text fields (the advanced target fields live
+    // on the Build card's advanced row; both use this one edit buffer).
+    enum class EditorField {
+        Name = 0,
+        Description,
+        BuildRoot,
+        Output,
         Entry,
         Base,
-        FarCalls,
         Includes,
         Defines,
     };
-    // The LIBRARIES tab rows (Phase 4A). The selected target comes from
-    // `target_cursor` (shared with the TARGETS tab); the two manual lists keep
-    // the document's order, which is the link order inside its group.
-    enum class LibraryRow {
-        Target = 0,
-        RuntimeMode,
-        RuntimeUnits,
-        LibrariesMode,
-        LibraryObjects,
-        LinkOrder,
+    // One installed catalog, probed lazily through host->target_catalog() and
+    // cached for the lifetime of the surface (targets/catalogs are fixed for a
+    // run). A failed probe keeps the error so the editor can say why the target
+    // is unavailable instead of silently drawing no controls.
+    struct CatalogEntry {
+        bool probed = false;
+        bool ok = false;
+        TargetCatalog catalog;
+        std::string error;
+    };
+    mutable std::map<std::string, CatalogEntry> catalogs;
+    [[nodiscard]] const CatalogEntry& catalog_entry(const std::string& target) const;
+    [[nodiscard]] std::vector<std::string> available_targets() const;
+    // SAVE AS… modal: target radio list over available_targets().
+    struct SaveAsState {
+        bool open = false;
+        std::vector<std::string> targets;
+        int cursor = 0;
+    };
+    // The Build card's MEMORY MAP state. It is based on the last successful
+    // build: a later failed/clean build keeps the map but marks it stale. The
+    // generation counters are how live spans stay truthful: only a Build & Debug
+    // that loaded THIS build sets loaded_generation == generation, and only
+    // those spans are drawn.
+    struct EditorMapState {
+        bool has_build = false;
+        bool stale = false;
+        int generation = 0;
+        int loaded_generation = -1;
+        int tab = 0;  // 0 = Program, 1 = Kernel
+        bool program_ok = false;
+        ImageMap program;
+        std::string program_error;
+        std::string program_map_path;
+        std::string image;  // absolute built user image
+        bool kernel_present = false;
+        bool kernel_ok = false;
+        ImageMap kernel;
+        std::string kernel_error;
+        std::string kernel_map_path;
+        std::string kernel_image;  // absolute built kernel image
+        bool full_open = false;
+        int full_scroll = 0;
+        std::string notice;  // COPY MAP / diagnostics notice
     };
     struct ProjectEditorState {
         bool open = false;
-        int tab = 0;  // 0 General, 1 Sources, 2 Targets, 3 Libraries, 4 Build
         project::Project draft;
         project::Project saved;
         project::ProjectLocation location;
@@ -1039,29 +1094,33 @@ struct DebuggerSurface::Impl {
         // The last action failure or the first field diagnostic; empty while the
         // draft is clean and the last action succeeded.
         std::string error;
-        int general_field = 0;  // 0 name, 1 description, 2 build root
-        int source_cursor = 0;
-        int source_selected = -1;
-        int target_cursor = 0;  // index into enabled_target_ids(draft)
-        int target_row = 0;     // 0..2 enable, 3+ = TargetField override row
-        // The TARGETS tab's per-target source overrides: one selection over the
-        // combined additions/exclusions/effective rows, plus the first row drawn
-        // when the list needs its own scroll window. Kept separate from the
-        // SOURCES tab's `source_selected`, which edits the shared list.
-        int target_source_selected = -1;
-        int target_source_scroll = 0;
-        // Libraries tab keyboard cursor: a LibraryRow index.
-        int library_row = 1;
-        // One text edit in progress. `edit_field` is the tab-specific field index
-        // (general 0..2, targets TargetField, libraries LibraryRow) and
+        TargetCatalog catalog;
+        bool has_catalog = false;
+        std::string catalog_error;
+        // The one scrolling editor: `section` is the last anchor jumped to;
+        // `scroll` is the pixel offset of the card content; `content_height` is
+        // refreshed by layout().
+        int section = 0;
+        int scroll = 0;
+        int content_height = 0;
+        // One text edit in progress. `edit_field` is an EditorField index;
         // `edit_buffer` is what the user is typing; Enter commits, Escape reverts.
         bool editing = false;
         int edit_field = -1;
         std::string edit_buffer;
+        // SOURCES multi-select: indices into draft.sources, in row order. The
+        // bulk REMOVE SELECTED / MOVE actions act on this set; a row click (or
+        // its checkbox) toggles it.
+        std::set<int> source_selected;
+        int source_cursor = -1;
+        // Custom objects: one selected row index for remove / reorder.
+        int object_cursor = -1;
+        // SAVE AS… target selector.
+        SaveAsState save_as;
         // Dirty-close confirmation (SAVE / DISCARD / CANCEL).
         bool confirm = false;
         int confirm_focus = 0;
-        // Build tab state. `last_good_images` records the last image a target
+        // Build card state. `last_good_images` records the last image a target
         // built successfully, so a later failure can name what still loads.
         std::vector<ProjectBuildStatus> build_results;
         std::map<std::string, std::string> last_good_images;
@@ -1074,10 +1133,10 @@ struct DebuggerSurface::Impl {
         // The build action currently running. The matching button is drawn in
         // the success colour and the progress sink repaints the editor after
         // every command; both reset when the host returns.
-        enum class BuildAction { None, Build, BuildAll, Clean, External };
+        enum class BuildAction { None, Build, BuildDebug, Clean, External };
         BuildAction build_action = BuildAction::None;
         bool build_running = false;
-        // The external command (Phase 4A): what the host resolved without running
+        // The external command: what the host resolved without running
         // it, its resolution failure, and the confirmation card. `confirmed` in
         // the struct mirrors the host's session trust; the surface never runs the
         // command without it.
@@ -1085,17 +1144,28 @@ struct DebuggerSurface::Impl {
         std::string external_error;
         bool external_confirm = false;
         int external_focus = 0;  // 0 = TRUST & RUN, 1 = CANCEL
+        // Whether the pending external-build confirmation was raised by
+        // BUILD & DEBUG (it loads after the command succeeds) or plain BUILD.
+        bool external_debug = false;
+        EditorMapState map;
     };
     ProjectEditorState editor;
+    // Content-space Y of each section anchor, filled by layout_project_editor_cards.
+    std::array<int, 5> editor_anchor_offsets{};
+    // The scrolling-card layout pass. `scroll` is the content offset; with
+    // `assign` false it only measures (returns the total content height and
+    // refreshes editor_anchor_offsets), so recompute_layout can clamp the scroll
+    // before writing the visible rectangles.
+    int layout_project_editor_cards(int scroll, bool assign);
+    [[nodiscard]] int editor_map_panel_height() const;
     // Installed by the windowed host around a build so command progress can
     // redraw immediately instead of waiting for the build to return.
     std::function<void()> repaint_callback;
     // The parts of a closed editor session that outlive it for the same project:
-    // the last build's per-target results and complete log, and the target the
-    // user last selected. Reopening the editor restores them, so a failed build
-    // stays inspectable after DEBUG/CANCEL and the selection does not snap back
-    // to the first enabled target. The identity fields key the record: opening a
-    // different project starts clean instead of showing another project's log.
+    // the last build's results, complete log and memory map, and the build/load
+    // generation counters that decide whether live spans are current. Reopening
+    // the editor restores them, so a failed build stays inspectable after
+    // returning to the debugger and the map panel survives unchanged.
     struct ProjectEditorRetained {
         bool valid = false;
         std::string root;
@@ -1107,8 +1177,23 @@ struct DebuggerSurface::Impl {
         std::string build_status;
         std::string build_log;
         int build_log_scroll = 0;
+        EditorMapState map;
     };
     ProjectEditorRetained retained_editor;
+    // The PROJECT toolbar picker shown over the debugger when no project is
+    // open (Open Project / New Project / CANCEL).
+    bool project_picker_open = false;
+    int project_picker_focus = 0;
+    std::string project_picker_error;
+    // The legacy v1 migration prompt: target radio list + convert + Save As.
+    struct LegacyPromptState {
+        bool open = false;
+        std::string file;
+        std::vector<std::string> targets;
+        int cursor = 0;
+        std::string error;
+    };
+    LegacyPromptState legacy_prompt;
     [[nodiscard]] bool project_editor_available() const;
     [[nodiscard]] bool project_editor_visible() const { return editor.open; }
     [[nodiscard]] bool project_editor_dirty() const;
@@ -1136,12 +1221,10 @@ struct DebuggerSurface::Impl {
     // target before and after the load differ); the demo window title derives
     // from the same value.
     void note_load_result(const std::string& before_target);
-    void open_project_editor(int tab);
+    // --- Editor open/close and section anchors --------------------------------
+    void open_project_editor(int section);
     void close_project_editor();
-    // Records the closed editor's build history and target for the same project.
     void retain_project_editor_state();
-    // Restores the recorded build history and target selection for this project;
-    // the machine on screen (`active_target()`) still wins over the record.
     void restore_project_editor_state();
     void project_editor_request_close();
     // Window-close entry: a dirty draft raises the same SAVE / DISCARD / CANCEL
@@ -1150,70 +1233,80 @@ struct DebuggerSurface::Impl {
     // quit. A later DISCARD/SAVE sets `quit_requested`, so the event's return
     // value closes the window without a second confirmation.
     bool project_editor_request_quit();
-    void draw_project_editor(Canvas& canvas);
-    void draw_project_editor_confirm(Canvas& canvas);
-    void draw_project_editor_log(Canvas& canvas);
-    bool project_editor_key(const platform::Event& event);
-    void project_editor_click(const platform::Event& event);
-    void project_editor_toggle_target(int index);
-    void project_editor_add_sources();
-    void project_editor_add_folder();
-    void project_editor_remove_source();
-    void project_editor_move_source(int delta);
-    // The TARGETS tab's source-override section acts on the selected target's
-    // `TargetProfile::sources` only; the shared `draft.sources` list is never
-    // modified here.
-    [[nodiscard]] std::vector<TargetSourceRow>
-    editor_target_source_entries() const;
-    [[nodiscard]] std::vector<std::string> editor_target_source_rows() const;
-    [[nodiscard]] int target_source_max_rows() const;
-    [[nodiscard]] int target_source_visible_rows() const;
-    void clamp_target_source_state();
-    void project_editor_target_add_sources();
-    void project_editor_target_add_folder();
-    void project_editor_target_remove_source();
-    void project_editor_target_move_source(int delta);
-    void project_editor_target_exclude_source();
-    void project_editor_target_include_source();
-    void project_editor_toggle_library_mode(int row);
-    void project_editor_next_library_target();
-    void project_editor_refresh_external();
-    void project_editor_request_external_build();
-    void project_editor_run_external_build();
-    void draw_project_editor_external(Canvas& canvas);
+    // Jump the one scrolling editor to a section anchor (0..4).
+    void project_editor_jump_to(int section);
+    // The Project card / Build card text fields share one edit buffer.
+    [[nodiscard]] std::string editor_field_value(int field) const;
+    void editor_set_field(int field, const std::string& value);
     void project_editor_begin_edit(int field);
     void project_editor_commit_edit();
     void project_editor_cancel_edit();
-    // Loads the active target's successful image after a native/external build;
-    // returns the target and project-relative image it loaded (both empty when
-    // none: clean, a failed build, or no successful requested target). A fallback
-    // load also makes the loaded target the active one and selects it in the
-    // editor, so the window title, settings target section and Target selection
-    // agree with the image on screen.
-    struct ProjectAutoLoad {
-        std::string target;
-        std::string image;
-    };
-    [[nodiscard]] ProjectAutoLoad project_editor_auto_load(
-        const std::string& target);
-    // Selects `target` (when enabled) in the editor's TARGETS/LIBRARIES target
-    // selection, resetting the per-target source-override selection.
-    void project_editor_select_target(const std::string& target);
-    [[nodiscard]] std::string editor_field_value(int tab, int field) const;
-    void editor_set_field(int tab, int field, const std::string& value);
-    [[nodiscard]] std::vector<std::string> editor_rows() const;
-    [[nodiscard]] std::vector<std::string> editor_source_rows() const;
-    [[nodiscard]] std::vector<std::string> editor_target_rows() const;
-    [[nodiscard]] std::vector<std::string> editor_override_rows() const;
-    [[nodiscard]] std::vector<std::string> editor_library_rows() const;
-    [[nodiscard]] std::vector<std::string> editor_build_rows() const;
-    [[nodiscard]] std::string editor_target_id() const;
-    [[nodiscard]] const project::TargetProfile* editor_profile() const;
-    project::TargetProfile* editor_profile();
-    bool project_editor_validate();
+    [[nodiscard]] bool project_editor_validate();
+    // Sources card actions (multi-select add/remove, reorder).
+    void project_editor_add_sources();
+    void project_editor_add_folder();
+    void project_editor_toggle_source(int index);
+    void project_editor_remove_selected_sources();
+    void project_editor_move_source(int delta);
+    // Runtime & Libraries / Boot catalog groups.
+    void project_editor_toggle_group_item(const std::string& group_id,
+                                          const std::string& item_id);
+    void project_editor_select_none(const std::string& group_id);
+    // Custom objects (add/remove/reorder).
+    void project_editor_add_object();
+    void project_editor_remove_object();
+    void project_editor_move_object(int delta);
+    // Save / Save As target switch / build actions.
     bool project_editor_save();
     bool project_editor_save_as();
-    void project_editor_run_build(bool clean, bool all_targets);
+    void project_editor_open_save_as();
+    void project_editor_confirm_save_as();
+    void project_editor_run_build(bool clean, bool debug);
+    void project_editor_complete_build(
+        const std::vector<ProjectBuildStatus>& results,
+        const std::string& error, bool clean, bool debug, bool host_ok,
+        bool external);
+    void project_editor_refresh_external();
+    void project_editor_request_external_build();
+    void project_editor_run_external_build();
+    // Memory map panel state.
+    void project_editor_apply_build_map(
+        const std::vector<ProjectBuildStatus>& results, bool clean);
+    void project_editor_choose_map_tab(int tab);
+    void project_editor_open_full_map();
+    void project_editor_close_full_map();
+    void project_editor_copy_map(bool full);
+    [[nodiscard]] bool editor_map_live() const;
+    [[nodiscard]] std::vector<std::string> editor_map_lines() const;
+    [[nodiscard]] std::vector<std::string> editor_source_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_library_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_boot_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_custom_object_rows() const;
+    [[nodiscard]] std::vector<std::string> editor_build_rows() const;
+    [[nodiscard]] std::string editor_return_label() const;
+    [[nodiscard]] std::vector<std::string> editor_save_as_target_rows() const;
+    // PROJECT picker (no open project) and legacy v1 migration prompt.
+    void open_project_picker();
+    void close_project_picker();
+    void draw_project_picker(Canvas& canvas);
+    void project_picker_click(const platform::Event& event);
+    bool project_picker_key(const platform::Event& event);
+    [[nodiscard]] bool begin_legacy_prompt();
+    void legacy_prompt_select(int index);
+    void legacy_prompt_cancel();
+    void legacy_prompt_confirm();
+    void draw_legacy_prompt(Canvas& canvas);
+    void legacy_prompt_click(const platform::Event& event);
+    bool legacy_prompt_key(const platform::Event& event);
+    void draw_project_editor(Canvas& canvas);
+    void draw_project_editor_map(Canvas& canvas);
+    void draw_project_editor_full_map(Canvas& canvas);
+    void draw_project_editor_save_as(Canvas& canvas);
+    void draw_project_editor_confirm(Canvas& canvas);
+    void draw_project_editor_log(Canvas& canvas);
+    void draw_project_editor_external(Canvas& canvas);
+    bool project_editor_key(const platform::Event& event);
+    void project_editor_click(const platform::Event& event);
     // Repaint through the windowed host's installed callback, if any.
     void repaint_now();
     // Append one build-progress chunk and update the one-line status. A full
@@ -1521,20 +1614,7 @@ struct DebuggerSurface::Impl {
     // the card is answering the window close, so DISCARD/SAVE closes the window
     // instead of returning to the editor. CANCEL clears it.
     bool quit_after_editor_close = false;
-    int chooser_hover = -1;
-    // The PROJECTS rows are described from the host's recent roots on demand, not
-    // every frame: describing a root parses its project document. `projects_dirty`
-    // is set by every action that can change the history and by the first tick.
-    bool projects_dirty = true;
-    int chooser_project_selected = -1;
-    std::vector<ProjectRow> chooser_project_rows_cache;
-    // The chooser's inline message: the last project action's failure or the
-    // notice after a successful creation. It stays in the card, so a refusal does
-    // not drop the user out of the chooser.
-    std::string chooser_message;
-    bool chooser_message_error = false;
     ProjectWizardState wizard;
-    std::vector<std::string> recent_files;
     // Per-source text, so switching between files does not re-read the disk and
     // a source dropped from view keeps its scroll-independent text (M7.16).
     std::map<std::uint32_t, std::vector<std::string>> source_cache;
@@ -1627,19 +1707,16 @@ void DebuggerSurface::Impl::recompute_layout() {
     place(layout.toolbar_reset, "RESET");
     place(layout.toolbar_load, "LOAD");
     place(layout.toolbar_build, "BUILD");
+    // PROJECT is permanent and immediately after BUILD (docs/project-workflow-
+    // implementation.md §3.2): with an open project it opens the editor; with
+    // none it shows the Open Project / New Project picker.
+    place(layout.toolbar_project, "PROJECT");
     // ERROR appears only while a failed build's text is retained, so a healthy
     // session's toolbar keeps the committed layout.
     if (!build_error_text.empty()) {
         place(layout.toolbar_error, "ERROR");
     } else {
         layout.toolbar_error = Rect{};
-    }
-    // PROJECT is the manager's entry on a loaded project. Without an open
-    // project the button is absent and BUILD keeps its single-source meaning.
-    if (project_editor_available()) {
-        place(layout.toolbar_project, "PROJECT");
-    } else {
-        layout.toolbar_project = Rect{};
     }
     layout.kernel_visible = host->supports_kernel_load();
     if (layout.kernel_visible) {
@@ -1779,79 +1856,119 @@ void DebuggerSurface::Impl::recompute_layout() {
                                  footer_y, button_width("APPLY"),
                                  button_height};
 
-    // The startup chooser is a centred card independent of the debugger panels;
-    // its controls are fixed here so interaction tests hit-test the layout. The
-    // rows it cannot fit at the current window height are simply not drawn or
-    // hit-tested: the counts below are the contract for both.
-    const int chooser_width =
-        std::min(std::max(560, w * 60 / 100), w - 40);
-    // The card is as tall as its sections need (up to a modal maximum), so an
-    // empty history does not leave half a card of dead space.
-    const int chooser_natural_height =
-        276 + std::min(chooser_project_count(), kMaxChooserProjects) * 24 +
-        (chooser_project_count() == 0 ? 30 : 22) +
-        std::min(chooser_recent_count(), kMaxRecentFiles) * 26 + 74 +
-        (chooser_message.empty() ? 0 : 36);
-    const int chooser_height =
-        std::max(360, std::min({620, h - 40,
-                                std::max(420, chooser_natural_height)}));
-    layout.chooser_panel = Rect{(w - chooser_width) / 2,
-                                (h - chooser_height) / 2, chooser_width,
-                                chooser_height};
-    const int chooser_left = layout.chooser_panel.x + 36;
-    const int chooser_inner = chooser_width - 72;
-    const int chooser_button_y = layout.chooser_panel.y + 122;
-    const int chooser_half = (chooser_inner - 12) / 2;
-    layout.chooser_open_project =
-        Rect{chooser_left, chooser_button_y, chooser_half, 30};
-    layout.chooser_new_project =
-        Rect{chooser_left + chooser_half + 12, chooser_button_y,
-             chooser_inner - chooser_half - 12, 30};
-    layout.chooser_open_image =
-        Rect{chooser_left, chooser_button_y + 36, chooser_half, 30};
-    layout.chooser_open_source =
-        Rect{chooser_left + chooser_half + 12, chooser_button_y + 36,
-             chooser_inner - chooser_half - 12, 30};
-    layout.chooser_quit =
-        Rect{chooser_left, chooser_button_y + 72, 140, 30};
-    const int chooser_project_y = layout.chooser_panel.y + 276;
-    const int chooser_footer_top =
-        layout.chooser_panel.y + chooser_height -
-        (chooser_message.empty() ? 56 : 94);
-    // The rows fit the space between the fixed top section and the footer. The
-    // PROJECTS list keeps the rows it has and RECENT FILES takes what is left: a
-    // session list is easier to drop a row from than the project history.
-    const int chooser_span =
-        std::max(0, chooser_footer_top - chooser_project_y);
-    int project_rows =
-        std::min(chooser_project_count(), kMaxChooserProjects);
-    int project_height = project_rows * 24 + (project_rows == 0 ? 30 : 22);
-    if (project_height > chooser_span) {
-        project_rows = std::max(0, (chooser_span - 22) / 24);
-        project_height = project_rows * 24 + (project_rows == 0 ? 30 : 22);
-    }
-    const int recent_y = chooser_project_y + project_height;
-    layout.chooser_project_count = project_rows;
-    for (int index = 0; index < kMaxRecentFiles; ++index) {
-        layout.chooser_projects[static_cast<std::size_t>(index)] =
-            Rect{chooser_left, chooser_project_y + index * 24, chooser_inner,
-                 22};
-    }
-    layout.chooser_recent_count = std::min(
-        {chooser_recent_count(), kMaxRecentFiles,
-         std::max(0, (chooser_footer_top - recent_y) / 26)});
-    layout.chooser_recent_heading =
-        Rect{chooser_left, recent_y - 16, chooser_inner, 14};
-    for (int index = 0; index < kMaxRecentFiles; ++index) {
-        layout.chooser_recent[static_cast<std::size_t>(index)] =
-            Rect{chooser_left, recent_y + index * 26, chooser_inner, 22};
+    // Recents-first Home (docs/project-workflow-implementation.md §3.1): a
+    // full-screen surface with a recents column on the left and start actions,
+    // examples and model context on the right. The row arrays are filled only
+    // for rows that fit; the draw path and the hit tests read the same rects.
+    layout.home_panel = Rect{0, 0, w, h};
+    const int home_left = 64;
+    const int home_right_w = std::min(360, std::max(280, w * 25 / 100));
+    const int home_right_x = w - 64 - home_right_w;
+    const int home_left_w = std::max(320, home_right_x - 28 - home_left);
+    const int home_top = 48;
+    layout.home_row_count = 0;
+    layout.home_example_count = 0;
+    layout.home_target_count = 0;
+    for (Rect& rect : layout.home_rows) rect = Rect{};
+    for (Rect& rect : layout.home_row_primary) rect = Rect{};
+    for (Rect& rect : layout.home_row_secondary) rect = Rect{};
+    for (Rect& rect : layout.home_row_remove) rect = Rect{};
+    for (Rect& rect : layout.home_examples) rect = Rect{};
+    for (Rect& rect : layout.home_target_choices) rect = Rect{};
+    layout.home_examples_all = Rect{};
+
+    // Target selector chips in the right header (krdbg_demo only).
+    if (!home_target_locked_value()) {
+        const int count = std::min<int>(
+            static_cast<int>(home_targets_cache.size()), 3);
+        int chip_x = home_right_x + home_right_w;
+        for (int index = count - 1; index >= 0; --index) {
+            const std::string& id =
+                home_targets_cache[static_cast<std::size_t>(index)];
+            const int chip_w =
+                std::max(52, Canvas::text_width(id, FontRole::MonoSmall) + 18);
+            chip_x -= chip_w;
+            layout.home_target_choices[static_cast<std::size_t>(index)] =
+                Rect{chip_x, home_top + 34, chip_w, 22};
+            chip_x -= 6;
+        }
+        layout.home_target_count = count;
     }
 
-    // The New Project wizard is a modal card centred like the chooser. The
-    // per-page rects are computed once; only the row counts depend on the
-    // wizard's state, and both the draw path and the hit tests read them.
-    const int wizard_width = std::min(std::max(560, w * 52 / 100), w - 80);
-    const int wizard_height = std::min(560, h - 80);
+    // START SOMETHING card: unified Open File, Open Project, New Project.
+    const int start_y = home_top + 66;
+    const int start_h = 172;
+    layout.home_open_file =
+        Rect{home_right_x + 10, start_y + 10, home_right_w - 20, 36};
+    layout.home_open_project =
+        Rect{home_right_x + 10, start_y + 54, home_right_w - 20, 30};
+    layout.home_new_project =
+        Rect{home_right_x + 10, start_y + 92, home_right_w - 20, 30};
+    layout.home_quit = Rect{w - 64 - 72, h - 34, 72, 22};
+
+    // EXAMPLES card: three rows, or every catalog example when expanded.
+    const int examples_y = start_y + start_h + 14;
+    const int examples_h = 186;
+    layout.home_examples_all = Rect{home_right_x + 10, examples_y + examples_h - 30,
+                                    home_right_w - 20, 22};
+    const int shown_examples = std::min(
+        {static_cast<int>(home_examples_cache.size()),
+         home_examples_expanded ? 8 : 3, 8});
+    for (int index = 0; index < shown_examples; ++index) {
+        layout.home_examples[static_cast<std::size_t>(index)] =
+            Rect{home_right_x + 10, examples_y + 42 + index * 24,
+                 home_right_w - 20, 22};
+    }
+    layout.home_example_count = shown_examples;
+
+    // Left column: present recents first, then the MISSING group, each row a
+    // fixed height that fits the window; rows that would cross the footer are
+    // dropped from both draw and hit-testing.
+    int row_y = home_top + 106;
+    bool in_missing = false;
+    for (int index = 0;
+         index < static_cast<int>(home_rows_cache.size()) && index < 10;
+         ++index) {
+        const HomeRowState& row = home_rows_cache[static_cast<std::size_t>(index)];
+        const bool missing = !row.available;
+        if (missing && !in_missing) {
+            in_missing = true;
+            if (index > 0) {
+                row_y += 26;  // MISSING heading
+            }
+        }
+        const int row_h = missing ? 44 : 56;
+        if (row_y + row_h > h - 68) {
+            break;
+        }
+        const Rect rect{home_left, row_y, home_left_w, row_h};
+        layout.home_rows[static_cast<std::size_t>(index)] = rect;
+        if (missing) {
+            // LOCATE… / REMOVE are available even for another model's entry:
+            // history cleanup is not a cross-model open.
+            layout.home_row_primary[static_cast<std::size_t>(index)] =
+                Rect{rect.x + rect.width - 190, row_y + 8, 84, 26};
+            layout.home_row_remove[static_cast<std::size_t>(index)] =
+                Rect{rect.x + rect.width - 94, row_y + 8, 80, 26};
+        } else if (row.compatible) {
+            if (row.entry.kind == RecentEntryKind::Project) {
+                layout.home_row_primary[static_cast<std::size_t>(index)] =
+                    Rect{rect.x + rect.width - 252, row_y + 14, 138, 28};
+                layout.home_row_secondary[static_cast<std::size_t>(index)] =
+                    Rect{rect.x + rect.width - 102, row_y + 16, 92, 24};
+            } else {
+                layout.home_row_primary[static_cast<std::size_t>(index)] =
+                    Rect{rect.x + rect.width - 96, row_y + 14, 80, 28};
+            }
+        }
+        layout.home_row_count = index + 1;
+        row_y += row_h + 8;
+    }
+
+    // The New Project wizard is a modal card centred like the chooser. Pages:
+    // 0 PROJECT (folder/name/description), 1 TARGET (single select), 2 SOURCES.
+    const int wizard_width = std::min(std::max(620, w * 56 / 100), w - 80);
+    const int wizard_height = std::min(600, h - 80);
     layout.wizard_panel = Rect{(w - wizard_width) / 2,
                                (h - wizard_height) / 2, wizard_width,
                                wizard_height};
@@ -1860,27 +1977,34 @@ void DebuggerSurface::Impl::recompute_layout() {
     layout.wizard_choose_folder =
         Rect{wizard_left + wizard_inner - 132, layout.wizard_panel.y + 96, 132,
              26};
+    layout.wizard_add_files =
+        Rect{wizard_left, layout.wizard_panel.y + 72, 132, 26};
     layout.wizard_name =
         Rect{wizard_left, layout.wizard_panel.y + 144, wizard_inner, 24};
     layout.wizard_description =
         Rect{wizard_left, layout.wizard_panel.y + 190, wizard_inner, 24};
-    const int wizard_source_y = layout.wizard_panel.y + 100;
-    for (int index = 0; index < 10; ++index) {
+    const int wizard_source_y = layout.wizard_panel.y + 112;
+    for (int index = 0;
+         index < static_cast<int>(layout.wizard_source_rows.size()); ++index) {
         layout.wizard_source_rows[static_cast<std::size_t>(index)] =
             Rect{wizard_left, wizard_source_y + index * 22, wizard_inner, 20};
     }
-    for (int index = 0; index < 3; ++index) {
-        layout.wizard_target_checks[static_cast<std::size_t>(index)] =
-            Rect{wizard_left, layout.wizard_panel.y + 100 + index * 28,
-                 wizard_inner, 24};
+    for (int index = 0;
+         index < static_cast<int>(layout.wizard_target_rows.size()); ++index) {
+        layout.wizard_target_rows[static_cast<std::size_t>(index)] =
+            Rect{wizard_left, layout.wizard_panel.y + 112 + index * 40,
+                 wizard_inner, 34};
     }
-    const int wizard_footer_y =
-        layout.wizard_panel.y + wizard_height - 42;
+    layout.wizard_target_count =
+        std::min(static_cast<int>(wizard.targets.size()),
+                 static_cast<int>(layout.wizard_target_rows.size()));
+    const int wizard_footer_y = layout.wizard_panel.y + wizard_height - 42;
     const auto wizard_button = [&](Rect& rect, std::string_view label) {
-        const int width = std::max(96, Canvas::text_width(label, FontRole::Ui) + 28);
-        rect = Rect{wizard_left + wizard_inner - width, wizard_footer_y, width, 28};
+        const int width =
+            std::max(96, Canvas::text_width(label, FontRole::Ui) + 28);
+        rect = Rect{wizard_left + wizard_inner - width, wizard_footer_y, width,
+                    28};
     };
-    // Footer order from the right: CANCEL, the primary action, BACK.
     wizard_button(layout.wizard_cancel, "CANCEL");
     const int cancel_left = layout.wizard_cancel.x;
     const int primary_width =
@@ -1892,277 +2016,80 @@ void DebuggerSurface::Impl::recompute_layout() {
     layout.wizard_source_count = static_cast<int>(wizard.sources.size());
     layout.wizard_source_count = std::min(
         layout.wizard_source_count,
-        std::max(0, (wizard_footer_y - 44 - wizard_source_y) / 22));
-    // The row rectangles are a fixed-size array; the visible row count must be
-    // clamped to it or a large folder overruns the array during draw/hit.
+        std::max(0, (wizard_footer_y - 54 - wizard_source_y) / 22));
     layout.wizard_source_count = std::min(
         layout.wizard_source_count,
         static_cast<int>(layout.wizard_source_rows.size()));
+    // Leave room for the review block below the source window.
+    layout.wizard_source_count = std::min(layout.wizard_source_count, 9);
     const int max_source_scroll = std::max(
         0, static_cast<int>(wizard.sources.size()) - layout.wizard_source_count);
     wizard.source_scroll = std::min(std::max(0, wizard.source_scroll),
                                     max_source_scroll);
 
-    // The project manager editor is a modal card like the wizard. Its tab strip
-    // and action buttons are fixed; the content rows are the active tab's rows,
-    // and both the draw path and the hit tests read the same count.
-    const int editor_width = std::min(1040, w - 40);
-    const int editor_height = std::min(720, h - 40);
+    // The project workflow editor: ONE scrolling modal of cards. The header,
+    // section anchors (jump links, not tabs), pinned return control, footer and
+    // the overlays are fixed; the card rectangles are written by
+    // layout_project_editor_cards() from the same scroll offset the draw path
+    // reads, so a clipped/offscreen control has an empty rectangle.
+    const int editor_width = std::min(1312, w - 40);
+    const int editor_height = std::min(840, h - 24);
     layout.project_editor_panel =
         Rect{(w - editor_width) / 2, (h - editor_height) / 2, editor_width,
              editor_height};
     const int editor_left = layout.project_editor_panel.x + 28;
     const int editor_inner = editor_width - 56;
-    const std::array<std::string_view, 5> editor_tab_labels{
-        "GENERAL", "SOURCES", "TARGETS", "LIBRARIES", "BUILD"};
-    int editor_tab_x = editor_left;
-    for (std::size_t index = 0; index < editor_tab_labels.size(); ++index) {
-        const int tab_width =
-            Canvas::text_width(editor_tab_labels[index], FontRole::MonoSmall) +
-            24;
-        layout.project_editor_tabs[index] =
-            Rect{editor_tab_x, layout.project_editor_panel.y + 78, tab_width,
-                 26};
-        editor_tab_x += tab_width + 4;
+    const auto editor_boot_entries = [&]() {
+        if (!editor.open || !editor.has_catalog) {
+            return std::vector<CatalogItemRow>{};
+        }
+        return catalog_section_rows(editor.catalog, "boot",
+                                    editor.draft.selections);
+    };
+    const bool boot_present = !editor_boot_entries().empty();
+    const std::array<std::string_view, 5> editor_anchor_labels{
+        "01 PROJECT", "02 SOURCES", "03 RUNTIME & LIBRARIES", "04 BOOT",
+        "05 BUILD"};
+    int editor_anchor_x = editor_left;
+    for (std::size_t index = 0; index < editor_anchor_labels.size(); ++index) {
+        if (index == 3 && !boot_present) {
+            layout.project_editor_anchors[index] = Rect{};
+            continue;
+        }
+        const int anchor_width =
+            Canvas::text_width(editor_anchor_labels[index], FontRole::MonoSmall) +
+            22;
+        layout.project_editor_anchors[index] =
+            Rect{editor_anchor_x, layout.project_editor_panel.y + 86,
+                 anchor_width, 26};
+        editor_anchor_x += anchor_width + 6;
     }
     layout.project_editor_content =
-        Rect{editor_left, layout.project_editor_panel.y + 108, editor_inner,
-             editor_height - 164};
-    // The row origin depends on the tab: General/Sources/Targets keep a section
-    // label or action strip above their rows; Libraries and Build are lists.
-    int editor_row_y = layout.project_editor_panel.y + 118;
-    int editor_row_step = 26;
-    switch (editor.tab) {
-    case 1:
-        editor_row_y = layout.project_editor_panel.y + 148;
-        editor_row_step = 22;
-        break;
-    case 2:
-        editor_row_y = layout.project_editor_panel.y + 210;
-        editor_row_step = 22;
-        break;
-    case 3:
-        editor_row_y = layout.project_editor_panel.y + 126;
-        editor_row_step = 22;
-        break;
-    case 4:
-        editor_row_y = layout.project_editor_panel.y + 166;
-        editor_row_step = 22;
-        break;
-    default:
-        break;
-    }
-    if (editor.tab == 2) {
-        // The source-override selection and scroll window follow the draft, so
-        // clamp them before the rows are read (another tab or a target toggle
-        // can have changed the lists since the last layout).
-        clamp_target_source_state();
-    }
-    const std::vector<std::string> editor_content_rows = editor_rows();
-    // The TARGETS tab owns the larger rectangle array (its fixed bands plus the
-    // source-override window); every other tab keeps the historical row window.
-    const std::size_t editor_row_slots = editor.tab == 2 ? 24U : 16U;
-    layout.project_editor_row_count = std::min<int>(
-        static_cast<int>(editor_content_rows.size()),
-        static_cast<int>(std::min(editor_row_slots,
-                                  layout.project_editor_rows.size())));
-    if (editor.tab == 2) {
-        // The TARGETS tab has three fixed bands: target check rows, override
-        // rows, then the source-override strip and its rows. `editor_rows()`
-        // already limits the source rows to the window that fits, so the only
-        // cap here is the rectangle array's size.
-        const int override_y = layout.project_editor_panel.y + 218;
-        const int source_y = layout.project_editor_panel.y + 422;
-        for (int index = 0; index < layout.project_editor_row_count; ++index) {
-            const int y = index < 3
-                              ? layout.project_editor_panel.y + 114 + index * 28
-                              : (index < 10
-                                     ? override_y + (index - 3) * 22
-                                     : source_y + (index - 10) * 22);
-            layout.project_editor_rows[static_cast<std::size_t>(index)] =
-                Rect{editor_left, y, editor_inner, index < 3 ? 24 : 20};
-        }
+        Rect{editor_left, layout.project_editor_panel.y + 120, editor_inner,
+             editor_height - 120 - 56};
+    const std::string return_label = editor_return_label();
+    const int return_width =
+        std::max(150, Canvas::text_width(return_label, FontRole::MonoSmall) + 30);
+    layout.project_editor_return =
+        Rect{layout.project_editor_panel.x + editor_width - 28 - return_width,
+             layout.project_editor_panel.y + 18, return_width, 30};
+    if (editor.open) {
+        const int old_scroll = editor.scroll;
+        const int editor_content_height =
+            layout_project_editor_cards(old_scroll, false);
+        editor.content_height = editor_content_height;
+        const int max_scroll =
+            std::max(0, editor_content_height - layout.project_editor_content.height);
+        editor.scroll = std::clamp(old_scroll, 0, max_scroll);
+        layout_project_editor_cards(editor.scroll, true);
+        layout.project_editor_scroll = editor.scroll;
+        layout.project_editor_content_height = editor_content_height;
     } else {
-        layout.project_editor_row_count =
-            std::min(layout.project_editor_row_count,
-                     std::max(0, (layout.project_editor_panel.y + editor_height -
-                                  50 - editor_row_y) /
-                                     editor_row_step));
-        for (int index = 0; index < layout.project_editor_row_count; ++index) {
-            layout.project_editor_rows[static_cast<std::size_t>(index)] =
-                Rect{editor_left, editor_row_y + index * editor_row_step,
-                     editor_inner, editor_row_step - 2};
-        }
-    }
-    if (editor.tab == 2) {
-        // The enable checkbox is the small left-hand zone of each target row;
-        // clicking the rest of the row selects that target's override profile.
-        // The full row stays in `project_editor_rows` for the row highlight.
-        for (int index = 0; index < 3; ++index) {
-            layout.project_editor_target_checks[static_cast<std::size_t>(index)] =
-                Rect{editor_left, layout.project_editor_panel.y + 114 +
-                                      index * 28,
-                     26, 24};
-            layout.project_editor_rows[static_cast<std::size_t>(index)] =
-                Rect{editor_left, layout.project_editor_panel.y + 114 +
-                                      index * 28,
-                     editor_inner, 24};
-        }
-    } else {
-        for (Rect& check : layout.project_editor_target_checks) {
-            check = Rect{};
-        }
-    }
-    const auto editor_button = [](Rect& rect, int x, int y,
-                                  std::string_view label) {
-        const int width =
-            std::max(84, Canvas::text_width(label, FontRole::MonoSmall) + 20);
-        rect = Rect{x, y, width, 24};
-        return width;
-    };
-    int editor_x = editor_left;
-    if (editor.tab == 1) {
-        editor_x += editor_button(layout.project_editor_add_files, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "ADD FILES") + 8;
-        editor_x += editor_button(layout.project_editor_add_folder, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "ADD FOLDER") + 8;
-        editor_x += editor_button(layout.project_editor_remove, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "REMOVE") + 8;
-        editor_x += editor_button(layout.project_editor_move_up, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "MOVE UP") + 8;
-        editor_x += editor_button(layout.project_editor_move_down, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "MOVE DOWN") + 8;
-    } else {
-        layout.project_editor_add_files = Rect{};
-        layout.project_editor_add_folder = Rect{};
-        layout.project_editor_remove = Rect{};
-        layout.project_editor_move_up = Rect{};
-        layout.project_editor_move_down = Rect{};
-    }
-    if (editor.tab == 2 && editor_profile() != nullptr) {
-        // The source-override actions edit only the selected target's profile;
-        // the strip sits above its rows and is absent without an enabled target.
-        const int y = layout.project_editor_panel.y + 394;
-        int source_x = editor_left;
-        source_x += editor_button(layout.project_editor_target_add_file,
-                                  source_x, y, "ADD FILE") +
-                    8;
-        source_x += editor_button(layout.project_editor_target_add_folder,
-                                  source_x, y, "ADD FOLDER") +
-                    8;
-        source_x += editor_button(layout.project_editor_target_remove, source_x,
-                                  y, "REMOVE") +
-                    8;
-        source_x += editor_button(layout.project_editor_target_move_up,
-                                  source_x, y, "MOVE UP") +
-                    8;
-        source_x += editor_button(layout.project_editor_target_move_down,
-                                  source_x, y, "MOVE DOWN") +
-                    8;
-        source_x += editor_button(layout.project_editor_target_exclude,
-                                  source_x, y, "EXCLUDE") +
-                    8;
-        editor_button(layout.project_editor_target_include, source_x, y,
-                      "INCLUDE");
-    } else {
-        layout.project_editor_target_add_file = Rect{};
-        layout.project_editor_target_add_folder = Rect{};
-        layout.project_editor_target_remove = Rect{};
-        layout.project_editor_target_move_up = Rect{};
-        layout.project_editor_target_move_down = Rect{};
-        layout.project_editor_target_exclude = Rect{};
-        layout.project_editor_target_include = Rect{};
-    }
-    if (editor.tab == 4) {
-        editor_x += editor_button(layout.project_editor_build, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "BUILD") + 8;
-        editor_x += editor_button(layout.project_editor_build_all, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "BUILD ALL") + 8;
-        editor_x += editor_button(layout.project_editor_clean, editor_x,
-                                  layout.project_editor_panel.y + 114,
-                                  "CLEAN") + 8;
-        if (editor.draft.build.has_value()) {
-            editor_button(layout.project_editor_external, editor_x,
-                          layout.project_editor_panel.y + 114,
-                          "EXTERNAL BUILD");
-            editor_x = layout.project_editor_external.x +
-                       layout.project_editor_external.width + 8;
-        } else {
-            layout.project_editor_external = Rect{};
-        }
-        if (!editor.build_log.empty()) {
-            editor_button(layout.project_editor_log_button, editor_x,
-                          layout.project_editor_panel.y + 114, "LOG");
-        } else {
-            layout.project_editor_log_button = Rect{};
-        }
-    } else {
-        layout.project_editor_build = Rect{};
-        layout.project_editor_build_all = Rect{};
-        layout.project_editor_clean = Rect{};
-        layout.project_editor_external = Rect{};
-        layout.project_editor_log_button = Rect{};
-    }
-    if (editor.build_log_open) {
-        const int log_width = std::min(1000, w - 40);
-        const int log_height = std::min(680, h - 40);
-        layout.project_editor_log_panel =
-            Rect{(w - log_width) / 2, (h - log_height) / 2, log_width,
-                 log_height};
-        layout.project_editor_log_content =
-            Rect{layout.project_editor_log_panel.x + 18,
-                 layout.project_editor_log_panel.y + 42,
-                 log_width - 36, log_height - 100};
-        const int log_footer =
-            layout.project_editor_log_panel.y + log_height - 38;
-        editor_button(layout.project_editor_log_close,
-                      layout.project_editor_log_panel.x + log_width - 18 - 84,
-                      log_footer, "CLOSE");
-        editor_button(layout.project_editor_log_copy,
-                      layout.project_editor_log_close.x - 8 - 84, log_footer,
-                      "COPY");
-    } else {
-        layout.project_editor_log_panel = Rect{};
-        layout.project_editor_log_content = Rect{};
-        layout.project_editor_log_copy = Rect{};
-        layout.project_editor_log_close = Rect{};
-    }
-    // The BUILD ERROR popup is the single-source analogue of the editor's log
-    // overlay: the same card metrics keep the two read-only diagnostic views
-    // consistent, and the text area is where the word-wrapped output scrolls.
-    if (build_error_open) {
-        const int error_width = std::min(1000, w - 40);
-        const int error_height = std::min(680, h - 40);
-        layout.build_error_panel =
-            Rect{(w - error_width) / 2, (h - error_height) / 2, error_width,
-                 error_height};
-        layout.build_error_content =
-            Rect{layout.build_error_panel.x + 18,
-                 layout.build_error_panel.y + 42, error_width - 36,
-                 error_height - 100};
-        const int error_footer =
-            layout.build_error_panel.y + error_height - 38;
-        editor_button(layout.build_error_close,
-                      layout.build_error_panel.x + error_width - 18 - 84,
-                      error_footer, "CLOSE");
-        editor_button(layout.build_error_copy,
-                      layout.build_error_close.x - 8 - 84, error_footer,
-                      "COPY");
-    } else {
-        layout.build_error_panel = Rect{};
-        layout.build_error_content = Rect{};
-        layout.build_error_copy = Rect{};
-        layout.build_error_close = Rect{};
+        layout.project_editor_scroll = 0;
+        layout.project_editor_content_height = 0;
     }
     const int editor_footer_y =
-        layout.project_editor_panel.y + editor_height - 44;
+        layout.project_editor_panel.y + editor_height - 42;
     int editor_right = layout.project_editor_panel.x + editor_width - 28;
     const auto editor_footer_button = [&](Rect& rect, std::string_view label) {
         const int width =
@@ -2172,8 +2099,7 @@ void DebuggerSurface::Impl::recompute_layout() {
         editor_right -= 10;
     };
     editor_footer_button(layout.project_editor_cancel, "CANCEL");
-    editor_footer_button(layout.project_editor_debug, "DEBUG");
-    editor_footer_button(layout.project_editor_save_as, "SAVE AS");
+    editor_footer_button(layout.project_editor_save_as, "SAVE AS...");
     editor_footer_button(layout.project_editor_save, "SAVE");
 
     // The dirty-close confirmation is a smaller card centred over the editor.
@@ -2194,6 +2120,37 @@ void DebuggerSurface::Impl::recompute_layout() {
     confirm_button(layout.project_editor_confirm_cancel, "CANCEL");
     confirm_button(layout.project_editor_confirm_discard, "DISCARD");
     confirm_button(layout.project_editor_confirm_save, "SAVE");
+
+    // SAVE AS… target selector: a compact card with one radio row per installed
+    // catalog target, then CHOOSE FOLDER & SAVE / CANCEL.
+    {
+        const int save_width = std::min(540, editor_width - 80);
+        const int save_height = 300;
+        layout.project_editor_save_as_panel =
+            Rect{(w - save_width) / 2, (h - save_height) / 2, save_width,
+                 save_height};
+        for (int index = 0;
+             index < static_cast<int>(layout.project_editor_save_as_targets.size());
+             ++index) {
+            layout.project_editor_save_as_targets[static_cast<std::size_t>(index)] =
+                Rect{layout.project_editor_save_as_panel.x + 24,
+                     layout.project_editor_save_as_panel.y + 100 + index * 34,
+                     save_width - 48, 30};
+        }
+        int save_right =
+            layout.project_editor_save_as_panel.x + save_width - 24;
+        const int save_y =
+            layout.project_editor_save_as_panel.y + save_height - 48;
+        const auto save_button = [&](Rect& rect, std::string_view label) {
+            const int width =
+                std::max(96, Canvas::text_width(label, FontRole::MonoSmall) + 22);
+            save_right -= width;
+            rect = Rect{save_right, save_y, width, 28};
+            save_right -= 10;
+        };
+        save_button(layout.project_editor_save_as_cancel, "CANCEL");
+        save_button(layout.project_editor_save_as_confirm, "CHOOSE FOLDER & SAVE");
+    }
 
     // The external-build confirmation card shows the expanded argv before
     // anything runs; it is wider than the dirty-close card so one argv array
@@ -2217,6 +2174,127 @@ void DebuggerSurface::Impl::recompute_layout() {
     external_button(layout.project_editor_external_cancel, "CANCEL");
     external_button(layout.project_editor_external_trust, "TRUST & RUN");
 
+    // Read-only build-log overlay (the log viewer pattern the full-map modal
+    // reuses): panel, scrolled content, COPY and CLOSE.
+    const auto read_only_panel = [&](bool open, Rect& panel, Rect& content,
+                                     Rect& copy, Rect& close) {
+        if (!open) {
+            panel = Rect{};
+            content = Rect{};
+            copy = Rect{};
+            close = Rect{};
+            return;
+        }
+        const int panel_width = std::min(1000, w - 40);
+        const int panel_height = std::min(680, h - 40);
+        panel = Rect{(w - panel_width) / 2, (h - panel_height) / 2, panel_width,
+                     panel_height};
+        content = Rect{panel.x + 18, panel.y + 42, panel_width - 36,
+                       panel_height - 100};
+        const int footer = panel.y + panel_height - 38;
+        const auto button = [](Rect& rect, int x, int y, std::string_view label) {
+            const int width =
+                std::max(84, Canvas::text_width(label, FontRole::MonoSmall) + 20);
+            rect = Rect{x, y, width, 24};
+            return width;
+        };
+        const int close_width = button(close, 0, footer, "CLOSE");
+        button(close, panel.x + panel_width - 18 - close_width, footer, "CLOSE");
+        const int copy_width = button(copy, 0, footer, "COPY");
+        button(copy, close.x - 8 - copy_width, footer, "COPY");
+    };
+    read_only_panel(editor.open && editor.build_log_open,
+                    layout.project_editor_log_panel,
+                    layout.project_editor_log_content,
+                    layout.project_editor_log_copy,
+                    layout.project_editor_log_close);
+
+    // OPEN FULL MAP modal: the same read-only viewer over the raw map text.
+    {
+        if (editor.open && editor.map.full_open) {
+            const int map_width = std::min(1060, w - 40);
+            const int map_height = std::min(700, h - 40);
+            layout.project_editor_full_map_panel =
+                Rect{(w - map_width) / 2, (h - map_height) / 2, map_width,
+                     map_height};
+            layout.project_editor_full_map_content =
+                Rect{layout.project_editor_full_map_panel.x + 18,
+                     layout.project_editor_full_map_panel.y + 46,
+                     map_width - 36, map_height - 104};
+            const int footer =
+                layout.project_editor_full_map_panel.y + map_height - 38;
+            const auto map_button = [](Rect& rect, int x, int y,
+                                       std::string_view label) {
+                const int width = std::max(
+                    84, Canvas::text_width(label, FontRole::MonoSmall) + 20);
+                rect = Rect{x, y, width, 24};
+                return width;
+            };
+            const int close_width = map_button(layout.project_editor_full_map_close,
+                                               0, footer, "CLOSE");
+            map_button(layout.project_editor_full_map_close,
+                       layout.project_editor_full_map_panel.x + map_width - 18 -
+                           close_width,
+                       footer, "CLOSE");
+            const int copy_width = map_button(layout.project_editor_full_map_copy,
+                                              0, footer, "COPY MAP");
+            map_button(layout.project_editor_full_map_copy,
+                       layout.project_editor_full_map_close.x - 8 - copy_width,
+                       footer, "COPY MAP");
+        } else {
+            layout.project_editor_full_map_panel = Rect{};
+            layout.project_editor_full_map_content = Rect{};
+            layout.project_editor_full_map_copy = Rect{};
+            layout.project_editor_full_map_close = Rect{};
+        }
+    }
+
+    // The PROJECT toolbar picker: Open Project / New Project / CANCEL.
+    {
+        const int picker_width = std::min(460, w - 80);
+        const int picker_height = 224;
+        layout.project_picker_panel =
+            Rect{(w - picker_width) / 2, (h - picker_height) / 2, picker_width,
+                 picker_height};
+        const int row_x = layout.project_picker_panel.x + 24;
+        const int row_w = picker_width - 48;
+        layout.project_picker_open =
+            Rect{row_x, layout.project_picker_panel.y + 84, row_w, 30};
+        layout.project_picker_new =
+            Rect{row_x, layout.project_picker_panel.y + 122, row_w, 30};
+        layout.project_picker_cancel =
+            Rect{row_x, layout.project_picker_panel.y + 176, row_w, 28};
+    }
+
+    // Legacy v1 migration prompt: choose one target, convert, Save As.
+    {
+        const int prompt_width = std::min(540, w - 80);
+        const int prompt_height = 304;
+        layout.legacy_prompt_panel =
+            Rect{(w - prompt_width) / 2, (h - prompt_height) / 2, prompt_width,
+                 prompt_height};
+        for (int index = 0;
+             index < static_cast<int>(layout.legacy_prompt_targets.size());
+             ++index) {
+            layout.legacy_prompt_targets[static_cast<std::size_t>(index)] =
+                Rect{layout.legacy_prompt_panel.x + 24,
+                     layout.legacy_prompt_panel.y + 112 + index * 34,
+                     prompt_width - 48, 30};
+        }
+        const int prompt_footer =
+            layout.legacy_prompt_panel.y + prompt_height - 48;
+        int prompt_right = layout.legacy_prompt_panel.x + prompt_width - 24;
+        const auto prompt_button = [&](Rect& rect, std::string_view label) {
+            const int width =
+                std::max(96, Canvas::text_width(label, FontRole::MonoSmall) + 22);
+            prompt_right -= width;
+            rect = Rect{prompt_right, prompt_footer, width, 28};
+            prompt_right -= 10;
+        };
+        prompt_button(layout.legacy_prompt_cancel, "CANCEL");
+        prompt_button(layout.legacy_prompt_confirm, "CONVERT & SAVE");
+    }
+
     // The LOAD/OPEN confirmation is the same card for a project the user opened
     // through LOAD/OPEN; it is not tied to the editor, so it is centred over
     // whatever owns the screen (the startup chooser or the debugger).
@@ -2239,6 +2317,44 @@ void DebuggerSurface::Impl::recompute_layout() {
     load_confirm_button(layout.load_confirm_cancel, "CANCEL");
     load_confirm_button(layout.load_confirm_trust, "TRUST & RUN");
 
+    // The BUILD ERROR popup is the single-source analogue of the editor's log
+    // overlay: the same card metrics keep the two read-only diagnostic views
+    // consistent, and the text area is where the word-wrapped output scrolls.
+    if (build_error_open) {
+        const int error_width = std::min(1000, w - 40);
+        const int error_height = std::min(680, h - 40);
+        layout.build_error_panel =
+            Rect{(w - error_width) / 2, (h - error_height) / 2, error_width,
+                 error_height};
+        layout.build_error_content =
+            Rect{layout.build_error_panel.x + 18,
+                 layout.build_error_panel.y + 42, error_width - 36,
+                 error_height - 100};
+        const int error_footer =
+            layout.build_error_panel.y + error_height - 38;
+        const auto popup_button = [](Rect& rect, int x, int y,
+                                     std::string_view label) {
+            const int width =
+                std::max(84, Canvas::text_width(label, FontRole::MonoSmall) + 20);
+            rect = Rect{x, y, width, 24};
+            return width;
+        };
+        const int close_width = popup_button(layout.build_error_close, 0,
+                                             error_footer, "CLOSE");
+        popup_button(layout.build_error_close,
+                     layout.build_error_panel.x + error_width - 18 - close_width,
+                     error_footer, "CLOSE");
+        const int copy_width = popup_button(layout.build_error_copy, 0,
+                                            error_footer, "COPY");
+        popup_button(layout.build_error_copy,
+                     layout.build_error_close.x - 8 - copy_width, error_footer,
+                     "COPY");
+    } else {
+        layout.build_error_panel = Rect{};
+        layout.build_error_content = Rect{};
+        layout.build_error_copy = Rect{};
+        layout.build_error_close = Rect{};
+    }
     popup_rect = Rect{(w - 360) / 2, (h - 120) / 2, 360, 120};
     clamp_scrolls();
 }
@@ -3336,14 +3452,14 @@ void DebuggerSurface::Impl::draw_toolbar(Canvas& canvas) {
                 ui::theme::kBorder);
     draw_button(canvas, layout.toolbar_build, "BUILD", ui::theme::kText,
                 ui::theme::kBorder);
+    if (!layout.toolbar_project.empty()) {
+        draw_button(canvas, layout.toolbar_project, "PROJECT", ui::theme::kText,
+                    ui::theme::kBorder);
+    }
     if (!layout.toolbar_error.empty()) {
         // A retained build failure is still reachable after CLOSE.
         draw_button(canvas, layout.toolbar_error, "ERROR", ui::theme::kBad,
                     ui::theme::kBad);
-    }
-    if (!layout.toolbar_project.empty()) {
-        draw_button(canvas, layout.toolbar_project, "PROJECT", ui::theme::kText,
-                    ui::theme::kBorder);
     }
     if (layout.kernel_visible) {
         draw_button(canvas, layout.toolbar_kernel, "KERNEL", ui::theme::kText,
@@ -3458,109 +3574,629 @@ std::string DebuggerSurface::Impl::status_line() const {
 
 bool DebuggerSurface::Impl::chooser_shown() const {
     return interactive && !program.loaded && error_text.empty() && !wizard.open &&
-           !editor.open;
+           !editor.open && !legacy_prompt.open && !project_picker_open;
 }
 
-int DebuggerSurface::Impl::chooser_recent_count() const {
-    return std::min<int>(kMaxRecentFiles,
-                         static_cast<int>(recent_files.size()));
+bool DebuggerSurface::Impl::home_target_locked_value() const {
+    return host->target_locked();
 }
 
-int DebuggerSurface::Impl::chooser_project_count() const {
-    return std::min<int>(kMaxChooserProjects,
-                         static_cast<int>(chooser_project_rows_cache.size()));
+namespace {
+
+std::string home_entry_name(const RecentEntry& entry) {
+    if (entry.path.empty()) {
+        return "(unnamed)";
+    }
+    const std::filesystem::path path(host_path(entry.path));
+    const std::string stem = path.stem().generic_string();
+    return stem.empty() ? path.filename().generic_string() : stem;
 }
 
-int DebuggerSurface::Impl::chooser_hit(int x, int y) const {
-    if (layout.chooser_open_project.contains(x, y)) {
-        return kChooserHitOpenProject;
+std::string home_kind_badge(RecentEntryKind kind) {
+    switch (kind) {
+    case RecentEntryKind::Project: return "PROJECT";
+    case RecentEntryKind::Source: return "SOURCE";
+    case RecentEntryKind::Image: return "IMAGE";
     }
-    if (layout.chooser_new_project.contains(x, y)) {
-        return kChooserHitNewProject;
+    return "FILE";
+}
+
+} // namespace
+
+std::vector<std::string> DebuggerSurface::Impl::home_row_text() const {
+    std::vector<std::string> rows;
+    for (const HomeRowState& row : home_rows_cache) {
+        std::string line;
+        if (!row.available) {
+            line = "MISSING  ";
+        }
+        line += home_kind_badge(row.entry.kind) + "  " +
+                home_entry_name(row.entry) + "  " +
+                (row.entry.target.empty() ? std::string("?") : row.entry.target) +
+                "  " + row.entry.path;
+        if (row.is_continue) {
+            line += "  [continue]";
+        }
+        if (!row.compatible) {
+            line += "  disabled";
+        }
+        rows.push_back(std::move(line));
     }
-    if (layout.chooser_open_image.contains(x, y)) {
-        return kChooserHitOpenImage;
+    return rows;
+}
+
+void DebuggerSurface::Impl::refresh_home() {
+    std::string selected_path;
+    std::string selected_target;
+    if (home_selected >= 0 &&
+        home_selected < static_cast<int>(home_rows_cache.size())) {
+        const HomeRowState& selected =
+            home_rows_cache[static_cast<std::size_t>(home_selected)];
+        selected_path = selected.entry.path;
+        selected_target = selected.entry.target;
     }
-    if (layout.chooser_open_source.contains(x, y)) {
-        return kChooserHitOpenSource;
+
+    std::vector<HomeRowState> present;
+    std::vector<HomeRowState> missing;
+    std::string continue_path;
+    std::string continue_target;
+    const bool locked = host->target_locked();
+    const std::string active = host->active_target();
+    const std::string compatible_target =
+        locked && !active.empty() ? active : std::string();
+    const std::vector<RecentEntry>& entries = host->recent_entries();
+    for (std::size_t index = 0;
+         index < entries.size() && index < kMaxRecentEntries; ++index) {
+        HomeRowState row;
+        row.entry = entries[index];
+        std::error_code code;
+        row.available =
+            !row.entry.path.empty() &&
+            std::filesystem::exists(host_path(row.entry.path), code) && !code;
+        row.compatible = recent_entry_compatible(row.entry, compatible_target);
+        if (row.compatible && continue_path.empty()) {
+            continue_path = row.entry.path;
+            continue_target = row.entry.target;
+        }
+        (row.available ? present : missing).push_back(std::move(row));
     }
-    if (layout.chooser_quit.contains(x, y)) {
-        return kChooserHitQuit;
-    }
-    for (int index = 0; index < layout.chooser_project_count; ++index) {
-        if (layout.chooser_projects[static_cast<std::size_t>(index)].contains(x,
-                                                                             y)) {
-            return kChooserHitProjectBase + index;
+    home_rows_cache.clear();
+    home_rows_cache.insert(home_rows_cache.end(), present.begin(), present.end());
+    home_rows_cache.insert(home_rows_cache.end(), missing.begin(), missing.end());
+    home_continue_index = -1;
+    home_missing_count = static_cast<int>(missing.size());
+    for (std::size_t index = 0; index < home_rows_cache.size(); ++index) {
+        HomeRowState& row = home_rows_cache[index];
+        row.is_continue = !continue_path.empty() &&
+                          same_recent_identity(row.entry.path, row.entry.target,
+                                               continue_path, continue_target);
+        if (row.is_continue) {
+            home_continue_index = static_cast<int>(index);
         }
     }
-    for (int index = 0; index < layout.chooser_recent_count; ++index) {
-        if (layout.chooser_recent[static_cast<std::size_t>(index)].contains(x, y)) {
-            return kChooserHitRecentBase + index;
+
+    // Targets with a usable catalog; a locked host offers only its own model.
+    // The host's active target is the last-used model (or the loaded image /
+    // project's target), so the selector follows it; with no active target the
+    // demo starts on kr232 when its catalog loads.
+    home_targets_cache = available_targets();
+    const std::string active_target = host->active_target();
+    if (!active_target.empty() &&
+        std::find(home_targets_cache.begin(), home_targets_cache.end(),
+                  active_target) != home_targets_cache.end()) {
+        home_target = active_target;
+    }
+    if (!home_target.empty() &&
+        std::find(home_targets_cache.begin(), home_targets_cache.end(),
+                  home_target) == home_targets_cache.end()) {
+        home_target.clear();
+    }
+    if (home_target.empty()) {
+        if (std::find(home_targets_cache.begin(), home_targets_cache.end(),
+                      "kr232") != home_targets_cache.end()) {
+            home_target = "kr232";
+        } else if (!home_targets_cache.empty()) {
+            home_target = home_targets_cache.front();
         }
     }
-    return kChooserHitNone;
+    home_examples_cache.clear();
+    home_examples_target.clear();
+    if (!home_target.empty()) {
+        const CatalogEntry& entry = catalog_entry(home_target);
+        if (entry.ok) {
+            home_examples_target = home_target;
+            home_examples_cache = entry.catalog.examples;
+        }
+    }
+
+    int selected = -1;
+    if (!selected_path.empty()) {
+        for (std::size_t index = 0; index < home_rows_cache.size(); ++index) {
+            const HomeRowState& row = home_rows_cache[index];
+            if (same_recent_identity(row.entry.path, row.entry.target,
+                                     selected_path, selected_target)) {
+                selected = static_cast<int>(index);
+                break;
+            }
+        }
+    }
+    if (selected < 0) {
+        selected = home_continue_index >= 0
+                       ? home_continue_index
+                       : (home_rows_cache.empty() ? -1 : 0);
+    }
+    home_selected = selected;
+    home_dirty = false;
+    recompute_layout();
 }
 
-void DebuggerSurface::Impl::chooser_mouse(const platform::Event& event) {
+int DebuggerSurface::Impl::home_row_at(int x, int y) const {
+    for (int index = 0; index < layout.home_row_count; ++index) {
+        if (layout.home_rows[static_cast<std::size_t>(index)].contains(x, y)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+void DebuggerSurface::Impl::home_continue_recent(int index) {
+    if (index < 0 || index >= static_cast<int>(home_rows_cache.size())) {
+        return;
+    }
+    const HomeRowState row = home_rows_cache[static_cast<std::size_t>(index)];
+    if (!row.compatible) {
+        home_message =
+            "this entry targets " +
+            (row.entry.target.empty() ? std::string("an unknown model")
+                                      : row.entry.target) +
+            "; this debugger cannot open it";
+        home_message_error = true;
+        recompute_layout();
+        return;
+    }
+    if (!row.available) {
+        home_locate(index);
+        return;
+    }
+    home_message.clear();
+    home_message_error = false;
+    error_text.clear();
+    running = false;
+    session->pause();
+    const std::string before = host->active_target();
+    std::string error;
+    if (host->load_recent(row.entry, error)) {
+        clear_build_error();
+        note_load_result(before);
+        home_dirty = true;
+        home_selected = -1;
+        recompute_layout();
+        return;
+    }
+    if (begin_legacy_prompt()) {
+        return;
+    }
+    if (project_load_confirm_begin()) {
+        return;
+    }
+    if (!error.empty()) {
+        home_message = error;
+        home_message_error = true;
+    }
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::home_edit_project(int index) {
+    if (index < 0 || index >= static_cast<int>(home_rows_cache.size())) {
+        return;
+    }
+    const HomeRowState row = home_rows_cache[static_cast<std::size_t>(index)];
+    if (row.entry.kind != RecentEntryKind::Project) {
+        return;
+    }
+    if (!row.compatible) {
+        home_message = "this project targets " +
+                       (row.entry.target.empty() ? std::string("an unknown model")
+                                                 : row.entry.target) +
+                       "; this debugger is locked to " + host->active_target();
+        home_message_error = true;
+        recompute_layout();
+        return;
+    }
+    if (!row.available) {
+        home_locate(index);
+        return;
+    }
+    home_message.clear();
+    home_message_error = false;
+    std::string error;
+    if (!host->open_project(row.entry.path, error)) {
+        if (begin_legacy_prompt()) {
+            return;
+        }
+        if (!project_load_confirm_begin() && !error.empty()) {
+            home_message = error;
+            home_message_error = true;
+        }
+        recompute_layout();
+        return;
+    }
+    if (project_editor_available()) {
+        open_project_editor(0);
+    } else {
+        home_message = "the project could not be opened";
+        home_message_error = true;
+        recompute_layout();
+    }
+}
+
+void DebuggerSurface::Impl::home_locate(int index) {
+    if (index < 0 || index >= static_cast<int>(home_rows_cache.size())) {
+        return;
+    }
+    const RecentEntry entry = home_rows_cache[static_cast<std::size_t>(index)].entry;
+    std::string new_path;
+    std::string error;
+    if (!host->choose_recent_replacement(entry, new_path, error)) {
+        if (!error.empty()) {
+            home_message = error;
+            home_message_error = true;
+            recompute_layout();
+        }
+        return;
+    }
+    if (new_path.empty()) {
+        return;
+    }
+    home_message.clear();
+    home_message_error = false;
+    if (!host->relocate_recent(entry.path, entry.target, new_path, error)) {
+        home_message = error.empty() ? "the recent entry could not be relocated"
+                                     : error;
+        home_message_error = true;
+        recompute_layout();
+        return;
+    }
+    home_message = "located " + home_entry_name(entry);
+    home_message_error = false;
+    home_dirty = true;
+    refresh_home();
+}
+
+void DebuggerSurface::Impl::home_remove(int index) {
+    if (index < 0 || index >= static_cast<int>(home_rows_cache.size())) {
+        return;
+    }
+    const RecentEntry entry = home_rows_cache[static_cast<std::size_t>(index)].entry;
+    std::string error;
+    if (!host->forget_recent(entry.path, entry.target, error)) {
+        if (!error.empty()) {
+            home_message = error;
+            home_message_error = true;
+            recompute_layout();
+            return;
+        }
+    }
+    home_message = "removed " + home_entry_name(entry);
+    home_message_error = false;
+    home_dirty = true;
+    refresh_home();
+}
+
+void DebuggerSurface::Impl::home_open_file() {
+    home_message.clear();
+    home_message_error = false;
+    std::string path;
+    std::string error;
+    if (!host->choose_open_file(path, error)) {
+        if (!error.empty()) {
+            home_message = error;
+            home_message_error = true;
+            recompute_layout();
+        }
+        return;
+    }
+    if (path.empty()) {
+        return;
+    }
+    home_open_path(path);
+}
+
+void DebuggerSurface::Impl::home_open_path(const std::string& path) {
+    home_message.clear();
+    home_message_error = false;
+    error_text.clear();
+    const std::string filename =
+        std::filesystem::path(host_path(path)).filename().generic_string();
+    if (project::is_project_file_name(filename)) {
+        std::string error;
+        if (host->open_project(path, error)) {
+            if (project_editor_available()) {
+                open_project_editor(0);
+            } else {
+                home_message = "the project could not be opened";
+                home_message_error = true;
+                recompute_layout();
+            }
+            return;
+        }
+        if (begin_legacy_prompt()) {
+            return;
+        }
+        if (!error.empty()) {
+            home_message = error;
+            home_message_error = true;
+        }
+        recompute_layout();
+        return;
+    }
+    // A source/image picked through Open File builds for the Home target
+    // selector (a locked host ignores the selector; the host validates).
+    if (!home_target_locked_value() && !home_target.empty() &&
+        host->active_target() != home_target) {
+        std::string select_error;
+        if (!host->select_target(home_target, select_error)) {
+            home_message = select_error.empty()
+                               ? "cannot select target " + home_target
+                               : select_error;
+            home_message_error = true;
+            recompute_layout();
+            return;
+        }
+    }
+    running = false;
+    session->pause();
+    const std::string before = host->active_target();
+    std::string error;
+    if (host->load_path(path, error)) {
+        clear_build_error();
+        note_load_result(before);
+        home_dirty = true;
+        home_selected = -1;
+        recompute_layout();
+        return;
+    }
+    if (begin_legacy_prompt()) {
+        return;
+    }
+    if (project_load_confirm_begin()) {
+        return;
+    }
+    if (!error.empty()) {
+        home_message = error;
+        home_message_error = true;
+    }
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::home_open_project() {
+    home_message.clear();
+    home_message_error = false;
+    std::string error;
+    if (!host->open_project_dialog(error)) {
+        if (begin_legacy_prompt()) {
+            return;
+        }
+        if (!error.empty()) {
+            home_message = error;
+            home_message_error = true;
+            recompute_layout();
+        }
+        return;
+    }
+    if (project_editor_available()) {
+        open_project_editor(0);
+    } else {
+        home_message = "the project could not be opened";
+        home_message_error = true;
+        recompute_layout();
+    }
+}
+
+void DebuggerSurface::Impl::home_new_project() {
+    home_message.clear();
+    home_message_error = false;
+    std::string root;
+    std::string error;
+    if (!host->choose_new_project_folder(root, error)) {
+        if (!error.empty()) {
+            home_message = error;
+            home_message_error = true;
+            recompute_layout();
+        }
+        return;
+    }
+    start_project_wizard(std::move(root));
+}
+
+void DebuggerSurface::Impl::home_select_target(int index) {
+    if (home_target_locked_value() || index < 0 ||
+        index >= static_cast<int>(home_targets_cache.size())) {
+        return;
+    }
+    const std::string target =
+        home_targets_cache[static_cast<std::size_t>(index)];
+    if (target == home_target) {
+        return;
+    }
+    std::string error;
+    if (!host->select_target(target, error)) {
+        home_message = error.empty() ? "cannot select target " + target : error;
+        home_message_error = true;
+        recompute_layout();
+        return;
+    }
+    home_target = target;
+    home_examples_expanded = false;
+    home_message.clear();
+    home_message_error = false;
+    home_dirty = true;
+    refresh_home();
+}
+
+void DebuggerSurface::Impl::home_open_example(int index) {
+    if (index < 0 || index >= static_cast<int>(home_examples_cache.size())) {
+        return;
+    }
+    const TargetCatalogExample example =
+        home_examples_cache[static_cast<std::size_t>(index)];
+    home_message.clear();
+    home_message_error = false;
+    error_text.clear();
+    if (!home_target_locked_value()) {
+        std::string select_error;
+        if (!host->select_target(home_target, select_error)) {
+            home_message = select_error.empty() ? "cannot select target " + home_target
+                                                : select_error;
+            home_message_error = true;
+            recompute_layout();
+            return;
+        }
+    }
+    running = false;
+    session->pause();
+    const std::string before = host->active_target();
+    std::string error;
+    if (host->load_path(example.path, error)) {
+        clear_build_error();
+        note_load_result(before);
+        home_dirty = true;
+        home_selected = -1;
+        recompute_layout();
+        return;
+    }
+    if (begin_legacy_prompt()) {
+        return;
+    }
+    if (project_load_confirm_begin()) {
+        return;
+    }
+    if (!error.empty()) {
+        home_message = error;
+        home_message_error = true;
+    }
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::home_mouse(const platform::Event& event) {
     if (event.button != 0) {
         return;
     }
-    const int hit = chooser_hit(event.x, event.y);
-    if (hit == kChooserHitQuit) {
+    if (layout.home_quit.contains(event.x, event.y)) {
         quit_requested = true;
-    } else if (hit == kChooserHitOpenProject) {
-        chooser_open_project();
-    } else if (hit == kChooserHitNewProject) {
-        chooser_new_project();
-    } else if (hit == kChooserHitOpenImage ||
-               hit == kChooserHitOpenSource) {
-        chooser_open();
-    } else if (hit >= kChooserHitRecentBase) {
-        chooser_load_recent(hit - kChooserHitRecentBase);
-    } else if (hit >= kChooserHitProjectBase) {
-        chooser_open_project_at(hit - kChooserHitProjectBase);
+        return;
+    }
+    if (layout.home_open_file.contains(event.x, event.y)) {
+        home_open_file();
+        return;
+    }
+    if (layout.home_open_project.contains(event.x, event.y)) {
+        home_open_project();
+        return;
+    }
+    if (layout.home_new_project.contains(event.x, event.y)) {
+        home_new_project();
+        return;
+    }
+    for (int index = 0; index < layout.home_target_count; ++index) {
+        if (layout.home_target_choices[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            home_select_target(index);
+            return;
+        }
+    }
+    for (int index = 0; index < layout.home_example_count; ++index) {
+        if (layout.home_examples[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            home_open_example(index);
+            return;
+        }
+    }
+    if (layout.home_examples_all.contains(event.x, event.y)) {
+        home_examples_expanded = !home_examples_expanded;
+        recompute_layout();
+        return;
+    }
+    for (int index = 0; index < layout.home_row_count; ++index) {
+        if (layout.home_row_primary[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            home_activate(index);
+            return;
+        }
+        if (layout.home_row_secondary[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            home_edit_project(index);
+            return;
+        }
+        if (layout.home_row_remove[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            home_remove(index);
+            return;
+        }
+        if (layout.home_rows[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            home_selected = index;
+            const HomeRowState& row =
+                home_rows_cache[static_cast<std::size_t>(index)];
+            if (!row.compatible) {
+                home_message =
+                    "this entry targets " +
+                    (row.entry.target.empty() ? std::string("an unknown model")
+                                              : row.entry.target) +
+                    "; this debugger cannot open it";
+                home_message_error = true;
+            } else if (!row.available) {
+                home_message =
+                    "the newest entry is missing - use LOCATE... or REMOVE";
+                home_message_error = true;
+            }
+            recompute_layout();
+            return;
+        }
     }
 }
 
-bool DebuggerSurface::Impl::chooser_key(const platform::Event& event) {
+bool DebuggerSurface::Impl::home_key(const platform::Event& event) {
     if (event.key == platform::key::Escape) {
         return false;
     }
-    // Up/Down walk the PROJECTS rows and Enter opens the selected one; with no
-    // selection Enter keeps its old meaning and opens an image or source.
     if (event.key == platform::key::Up || event.key == platform::key::Down) {
-        const int count = layout.chooser_project_count;
+        const int count = layout.home_row_count;
         if (count > 0) {
-            if (chooser_project_selected < 0) {
-                chooser_project_selected = 0;
+            if (home_selected < 0) {
+                home_selected = 0;
             } else if (event.key == platform::key::Down) {
-                chooser_project_selected = (chooser_project_selected + 1) % count;
+                home_selected = (home_selected + 1) % count;
             } else {
-                chooser_project_selected = (chooser_project_selected + count - 1) % count;
+                home_selected = (home_selected + count - 1) % count;
             }
+            recompute_layout();
         }
         return true;
     }
     if (event.key == platform::key::Enter) {
-        if (chooser_project_selected >= 0 &&
-            chooser_project_selected < layout.chooser_project_count) {
-            chooser_open_project_at(chooser_project_selected);
-        } else {
-            chooser_open();
+        if (home_selected >= 0) {
+            home_activate(home_selected);
+        }
+        return true;
+    }
+    if (event.key == platform::key::Delete) {
+        if (home_selected >= 0) {
+            home_remove(home_selected);
         }
         return true;
     }
     const int character = event_character(event);
     if (is_letter(character, 'P')) {
-        chooser_open_project();
+        home_open_project();
         return true;
     }
     if (is_letter(character, 'N')) {
-        chooser_new_project();
+        home_new_project();
         return true;
     }
     if (is_letter(character, 'O')) {
-        chooser_open();
+        home_open_file();
         return true;
     }
     if (is_letter(character, 'Q')) {
@@ -3569,317 +4205,405 @@ bool DebuggerSurface::Impl::chooser_key(const platform::Event& event) {
     return true;
 }
 
-void DebuggerSurface::Impl::chooser_open() {
-    running = false;
-    session->pause();
-    error_text.clear();
-    chooser_message.clear();
-    chooser_message_error = false;
-    load_notice.clear();
-    std::string error;
-    const std::string before = host->active_target();
-    if (host->choose_and_load(error)) {
-        clear_build_error();
-        note_load_result(before);
-    } else if (project_load_confirm_begin()) {
-        // The picked project's external build command needs trust; the card is
-        // drawn in front of the chooser and nothing has run.
-    } else if (!error.empty()) {
-        show_action_error(error, false);
-    }
-}
-
-void DebuggerSurface::Impl::refresh_chooser_projects() {
-    chooser_project_rows_cache.clear();
-    const std::vector<std::string>& roots = host->recent_project_roots();
-    for (const std::string& root : roots) {
-        if (chooser_project_rows_cache.size() >=
-            static_cast<std::size_t>(kMaxChooserProjects)) {
-            break;
-        }
-        ProjectRow row;
-        row.root = root;
-        row.name = project_leaf_name(root);
-        const project::LoadResult loaded = project::load_project(root);
-        row.available = loaded.ok;
-        if (loaded.ok) {
-            row.name = project::resolve_name(loaded.project, root);
-            std::vector<std::string> targets;
-            for (const std::string& id : project::target_ids()) {
-                if (loaded.project.targets.find(id) !=
-                    loaded.project.targets.end()) {
-                    targets.push_back(id);
-                }
-            }
-            row.targets = join_targets(targets);
-        }
-        chooser_project_rows_cache.push_back(std::move(row));
-    }
-    if (chooser_project_selected >=
-        static_cast<int>(chooser_project_rows_cache.size())) {
-        chooser_project_selected = -1;
-    }
-    projects_dirty = false;
-    recompute_layout();
-}
-
-std::vector<std::string> DebuggerSurface::Impl::chooser_project_rows() const {
-    std::vector<std::string> rows;
-    for (const ProjectRow& row : chooser_project_rows_cache) {
-        if (!row.available) {
-            rows.push_back(row.name + "  unavailable");
-        } else if (row.targets.empty()) {
-            rows.push_back(row.name);
-        } else {
-            rows.push_back(row.name + "  " + row.targets);
-        }
-    }
-    return rows;
-}
-
-void DebuggerSurface::Impl::chooser_open_project() {
-    chooser_message.clear();
-    chooser_message_error = false;
-    std::string error;
-    if (!host->open_project_dialog(error)) {
-        if (!error.empty()) {
-            chooser_message = error;
-            chooser_message_error = true;
-        }
+void DebuggerSurface::Impl::home_activate(int index) {
+    if (index < 0 || index >= static_cast<int>(home_rows_cache.size())) {
         return;
     }
-    // The surface does not build or load the project here (Phase 1's project
-    // build/CLI path owns that); a successful open updates the history row and
-    // opens the project manager so the user lands on the project, not the empty
-    // debugger surface.
-    chooser_message = "project opened";
-    projects_dirty = true;
-    refresh_chooser_projects();
-    if (project_editor_available()) {
-        open_project_editor(0);
-    }
-}
-
-void DebuggerSurface::Impl::chooser_open_project_at(int index) {
-    if (index < 0 || index >= layout.chooser_project_count) {
+    const HomeRowState& row = home_rows_cache[static_cast<std::size_t>(index)];
+    if (!row.compatible) {
+        home_continue_recent(index);
         return;
     }
-    const ProjectRow row =
-        chooser_project_rows_cache[static_cast<std::size_t>(index)];
-    chooser_message.clear();
-    chooser_message_error = false;
-    std::string error;
-    if (!host->open_project(row.root, error)) {
-        chooser_message = error.empty()
-                              ? "cannot open \"" + display_folder(row.root) + "\""
-                              : error;
-        chooser_message_error = true;
+    if (!row.available) {
+        // The newest compatible entry is missing: tell the user and open the
+        // LOCATE picker; never fall through to a different present row.
+        home_message = "the entry is missing - use LOCATE... or REMOVE";
+        home_message_error = true;
+        home_locate(index);
+        recompute_layout();
         return;
     }
-    chooser_message = "opened " + row.name;
-    projects_dirty = true;
-    refresh_chooser_projects();
-    if (project_editor_available()) {
-        open_project_editor(0);
-    }
+    home_continue_recent(index);
 }
 
-void DebuggerSurface::Impl::chooser_new_project() {
-    chooser_message.clear();
-    chooser_message_error = false;
-    std::string root;
-    std::string error;
-    if (!host->choose_new_project_folder(root, error)) {
-        if (!error.empty()) {
-            chooser_message = error;
-            chooser_message_error = true;
-        }
-        return;
-    }
-    start_project_wizard(std::move(root));
-}
-
-void DebuggerSurface::Impl::chooser_load_recent(int index) {
-    if (index < 0 || index >= chooser_recent_count()) {
-        return;
-    }
-    // A successful load reports back through set_program_info, which reorders
-    // the recent list; copy the path before the host runs.
-    const std::string path = recent_files[static_cast<std::size_t>(index)];
-    running = false;
-    session->pause();
-    error_text.clear();
-    chooser_message.clear();
-    chooser_message_error = false;
-    load_notice.clear();
-    const std::string before = host->active_target();
-    std::string error;
-    if (host->load_path(path, error)) {
-        note_load_result(before);
-    } else if (!project_load_confirm_begin() && !error.empty()) {
-        show_action_error(error, false);
-    }
-}
-
-void DebuggerSurface::Impl::remember_recent(const std::string& path) {
-    const auto found = std::find(recent_files.begin(), recent_files.end(), path);
-    if (found != recent_files.end()) {
-        recent_files.erase(found);
-    }
-    recent_files.insert(recent_files.begin(), path);
-    if (static_cast<int>(recent_files.size()) > kMaxRecentFiles) {
-        recent_files.resize(static_cast<std::size_t>(kMaxRecentFiles));
-    }
-    layout.chooser_recent_count = chooser_recent_count();
-}
-
-void DebuggerSurface::Impl::draw_chooser(Canvas& canvas) {
+void DebuggerSurface::Impl::draw_home(Canvas& canvas) {
     canvas.fill(Rect{0, 0, width, height}, ui::theme::kBackground);
-    const Rect card = layout.chooser_panel;
-    canvas.fill(card, ui::theme::kPanel);
-    canvas.frame(card, ui::theme::kBorder);
-    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = 64;
+    const int right_w = std::min(360, std::max(280, width * 25 / 100));
+    const int right_x = width - 64 - right_w;
+    const int left_w = std::max(320, right_x - 28 - left);
+    const int top = 48;
+    const bool locked = home_target_locked_value();
+    const std::string target_label =
+        locked && !host->active_target().empty() ? host->active_target()
+                                                   : home_target;
+    const std::string display_target = [&]() {
+        if (!target_label.empty()) {
+            const CatalogEntry& entry = catalog_entry(target_label);
+            if (entry.ok && !entry.catalog.display_name.empty()) {
+                return entry.catalog.display_name;
+            }
+        }
+        return upper_text(target_label);
+    }();
 
-    const int pad = 36;
-    const int left = card.x + pad;
-    const int inner = card.width - pad * 2;
-
-    canvas.text(left, card.y + 16, "krdbg", ui::theme::kText, FontRole::UiBold, 3);
-    canvas.text(left + 2, card.y + 62, "KR virtual-machine debugger",
-                ui::theme::kDim, FontRole::Ui);
-    canvas.fill(Rect{left, card.y + 90, inner, 1}, ui::theme::kBorder);
-
-    canvas.text(left, card.y + 100, "START A SESSION", ui::theme::kDim,
+    // --- Header ---------------------------------------------------------------
+    canvas.text(left, top - 4, "START A SESSION", ui::theme::kDim,
                 FontRole::MonoSmall);
-    draw_chooser_button(canvas, layout.chooser_open_project, "OPEN PROJECT",
-                        chooser_hover == kChooserHitOpenProject);
-    draw_chooser_button(canvas, layout.chooser_new_project, "NEW PROJECT",
-                        chooser_hover == kChooserHitNewProject);
-    draw_chooser_button(canvas, layout.chooser_open_image, "OPEN IMAGE",
-                        chooser_hover == kChooserHitOpenImage);
-    draw_chooser_button(canvas, layout.chooser_open_source, "OPEN SOURCE",
-                        chooser_hover == kChooserHitOpenSource);
-    draw_chooser_button(canvas, layout.chooser_quit, "QUIT",
-                        chooser_hover == kChooserHitQuit);
-    canvas.text(left, card.y + 232,
-                clip("P project   N new project   O file   Q quit", inner,
-                     FontRole::MonoSmall),
-                ui::theme::kDim, FontRole::MonoSmall);
+    canvas.text(left, top + 10, "krdbg", ui::theme::kText, FontRole::UiBold, 3);
+    canvas.text(left + Canvas::text_width("krdbg", FontRole::UiBold, 3) + 16,
+                top + 36, "KR virtual-machine debugger", ui::theme::kDim,
+                FontRole::Ui);
+    if (locked) {
+        const std::string title = display_target + " debugger";
+        const std::string badge = display_target;
+        const std::string lock = "target locked";
+        int x = right_x + right_w;
+        x -= Canvas::text_width(lock, FontRole::MonoSmall);
+        canvas.text(x, top + 34, lock, ui::theme::kDim, FontRole::MonoSmall);
+        x -= 12 + Canvas::text_width(badge, FontRole::MonoSmall) + 16;
+        canvas.fill(Rect{x, top + 31, Canvas::text_width(badge, FontRole::MonoSmall) + 16, 20},
+                    ui::theme::kPanelAlt);
+        canvas.frame(Rect{x, top + 31, Canvas::text_width(badge, FontRole::MonoSmall) + 16, 20},
+                     ui::theme::kAccent);
+        canvas.text(x + 8, top + 34, badge, ui::theme::kAccent,
+                    FontRole::MonoSmall);
+        x -= 10 + Canvas::text_width(title, FontRole::UiBold);
+        canvas.text(x, top + 33, title, ui::theme::kText, FontRole::UiBold);
+    } else {
+        canvas.text(right_x, top + 12, "krdbg_demo", ui::theme::kText,
+                    FontRole::UiBold);
+        canvas.text(right_x, top + 36, "target selector", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        for (int index = 0; index < layout.home_target_count; ++index) {
+            const Rect chip =
+                layout.home_target_choices[static_cast<std::size_t>(index)];
+            if (chip.empty()) {
+                continue;
+            }
+            const std::string& id =
+                home_targets_cache[static_cast<std::size_t>(index)];
+            const bool selected = id == home_target;
+            canvas.fill(chip, selected ? ui::theme::kAccent : ui::theme::kPanel);
+            canvas.frame(chip, selected ? ui::theme::kAccent : ui::theme::kBorder);
+            canvas.text(chip.x + 9, chip.y + 4, upper_text(id),
+                        selected ? ui::theme::kBackground : ui::theme::kStats,
+                        FontRole::MonoSmall);
+        }
+    }
+    canvas.fill(Rect{left, top + 74, width - 128, 1}, ui::theme::kBorder);
 
-    canvas.fill(Rect{left, card.y + 252, inner, 1}, ui::theme::kBorder);
-    canvas.text(left, card.y + 260, "PROJECTS", ui::theme::kDim,
-                FontRole::MonoSmall);
-    if (layout.chooser_project_count == 0) {
-        canvas.text(left, layout.chooser_projects[0].y, "(no recent projects)",
+    // --- Recents column -------------------------------------------------------
+    const int recent_count = static_cast<int>(home_rows_cache.size());
+    int missing_heading_y = -1;
+    if (layout.home_row_count == 0) {
+        canvas.text(left, top + 98, "RECENT  0", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(left, top + 124,
+                    "(no recent files yet — open a file or project to begin)",
                     ui::theme::kDim, FontRole::MonoSmall);
     } else {
-        for (int index = 0; index < layout.chooser_project_count; ++index) {
-            const Rect row =
-                layout.chooser_projects[static_cast<std::size_t>(index)];
-            const bool selected = chooser_project_selected == index;
-            if (chooser_hover == kChooserHitProjectBase + index || selected) {
-                canvas.fill(row, ui::theme::kPanelAlt);
-            }
-            if (selected) {
-                canvas.frame(row, ui::theme::kAccent);
-            }
-            const ProjectRow& project =
-                chooser_project_rows_cache[static_cast<std::size_t>(index)];
-            // The row text is drawn as "<name>  <targets>" (or "unavailable");
-            // the name and the status column are clipped separately so a long
-            // name never pushes the status off the card.
-            const std::string status = project.available
-                                           ? (project.targets.empty()
-                                                  ? std::string()
-                                                  : project.targets)
-                                           : std::string("unavailable");
-            const int status_width =
-                status.empty()
-                    ? 0
-                    : Canvas::text_width(status, FontRole::MonoSmall) + 12;
-            canvas.text(row.x + 6, row.y + 3,
-                        clip(project.name, row.width - status_width - 12,
-                             FontRole::MonoSmall),
-                        project.available ? ui::theme::kText : ui::theme::kDim,
-                        FontRole::MonoSmall);
-            if (!status.empty()) {
-                canvas.text(row.x + row.width - status_width + 6, row.y + 3,
-                            status,
-                            project.available ? ui::theme::kStats
-                                              : ui::theme::kBad,
-                            FontRole::MonoSmall);
-            }
-        }
-    }
-
-    canvas.fill(Rect{left, layout.chooser_recent_heading.y - 4, inner, 1},
-                ui::theme::kBorder);
-    canvas.text(left, layout.chooser_recent_heading.y, "RECENT FILES",
-                ui::theme::kDim, FontRole::MonoSmall);
-    if (recent_files.empty()) {
-        canvas.text(left, layout.chooser_recent[0].y + 3,
-                    "(no files loaded in this session)", ui::theme::kDim,
+        const int first_y = layout.home_rows[0].y;
+        canvas.text(left, first_y - 22, "RECENT  " + std::to_string(recent_count),
+                    ui::theme::kDim, FontRole::MonoSmall);
+        const std::string legend = "LAST 5 UNIQUE · PATH + TARGET";
+        canvas.text(left + left_w -
+                        Canvas::text_width(legend, FontRole::MonoSmall),
+                    first_y - 22, legend, ui::theme::kDim,
                     FontRole::MonoSmall);
-    } else {
-        for (int index = 0; index < layout.chooser_recent_count; ++index) {
-            const Rect row = layout.chooser_recent[static_cast<std::size_t>(index)];
-            if (chooser_hover == kChooserHitRecentBase + index) {
-                canvas.fill(row, ui::theme::kPanelAlt);
+    }
+    bool seen_missing = false;
+    for (int index = 0; index < layout.home_row_count; ++index) {
+        const HomeRowState& row = home_rows_cache[static_cast<std::size_t>(index)];
+        const Rect rect = layout.home_rows[static_cast<std::size_t>(index)];
+        const bool selected = home_selected == index;
+        const bool hovered = home_hover == index;
+        const bool missing = !row.available;
+        if (missing && !seen_missing) {
+            seen_missing = true;
+            missing_heading_y = rect.y - 22;
+            canvas.text(left, missing_heading_y,
+                        "MISSING  " + std::to_string(home_missing_count),
+                        ui::theme::kDim, FontRole::MonoSmall);
+            const std::string note =
+                "missing entries stay until you locate or remove them";
+            canvas.text(right_x - 20 -
+                            Canvas::text_width(note, FontRole::MonoSmall),
+                        missing_heading_y, note, ui::theme::kDim,
+                        FontRole::MonoSmall);
+        }
+        canvas.fill(rect, (selected || hovered) ? ui::theme::kPanelAlt
+                                                : ui::theme::kPanel);
+        if (row.is_continue && !missing) {
+            canvas.fill(Rect{rect.x, rect.y, 3, rect.height}, ui::theme::kAccent);
+        }
+        canvas.frame(rect, (selected || row.is_continue) ? ui::theme::kAccent
+                                                         : ui::theme::kBorder);
+        const std::string badge = home_kind_badge(row.entry.kind);
+        const Color badge_color =
+            row.entry.kind == RecentEntryKind::Project
+                ? ui::theme::kAccent
+                : (row.entry.kind == RecentEntryKind::Source
+                       ? ui::theme::kGood
+                       : Color{214, 172, 86, 255});
+        const Rect badge_rect{rect.x + 16, rect.y + (missing ? 12 : 16),
+                              Canvas::text_width(badge, FontRole::MonoSmall) + 14,
+                              20};
+        canvas.fill(badge_rect, ui::theme::kBackground);
+        canvas.frame(badge_rect,
+                     row.compatible ? badge_color : ui::theme::kBorder);
+        canvas.text(badge_rect.x + 7, badge_rect.y + 3, badge,
+                    row.compatible ? badge_color : ui::theme::kDim,
+                    FontRole::MonoSmall);
+
+        const std::string name = home_entry_name(row.entry);
+        const int name_x = rect.x + 100;
+        canvas.text(name_x, rect.y + (missing ? 8 : 12),
+                    clip(name, rect.width - 470, FontRole::UiBold),
+                    row.compatible ? ui::theme::kText : ui::theme::kDim,
+                    FontRole::UiBold);
+        if (row.is_continue) {
+            const std::string tag =
+                missing ? "CONTINUE UNAVAILABLE" : "CONTINUE";
+            const int tag_x =
+                name_x + Canvas::text_width(clip(name, rect.width - 470,
+                                                 FontRole::UiBold),
+                                            FontRole::UiBold) + 12;
+            const int tag_w =
+                Canvas::text_width(tag, FontRole::MonoSmall) + 12;
+            const Rect tag_rect{tag_x, rect.y + (missing ? 9 : 13), tag_w, 17};
+            if (!missing) {
+                canvas.fill(tag_rect, ui::theme::kAccent);
+                canvas.text(tag_rect.x + 6, tag_rect.y + 2, tag,
+                            ui::theme::kBackground, FontRole::MonoSmall);
+            } else {
+                canvas.frame(tag_rect, ui::theme::kBad);
+                canvas.text(tag_rect.x + 6, tag_rect.y + 2, tag,
+                            ui::theme::kBad, FontRole::MonoSmall);
             }
-            canvas.text(row.x + 6, row.y + 3,
-                        clip(recent_files[static_cast<std::size_t>(index)],
-                             row.width - 12, FontRole::MonoSmall),
-                        ui::theme::kText, FontRole::MonoSmall);
+        }
+        canvas.text(name_x, rect.y + (missing ? 27 : 33),
+                    clip(display_folder(row.entry.path), rect.width - 340,
+                         FontRole::MonoSmall),
+                    row.compatible ? ui::theme::kDim : ui::theme::kBad,
+                    FontRole::MonoSmall);
+        // Target badge.
+        const std::string target =
+            row.entry.target.empty() ? std::string("?") : upper_text(row.entry.target);
+        const Rect target_rect{rect.x + rect.width - 330,
+                               rect.y + (missing ? 12 : 18),
+                               Canvas::text_width(target, FontRole::MonoSmall) + 14,
+                               19};
+        canvas.fill(target_rect, ui::theme::kPanel);
+        canvas.frame(target_rect,
+                     row.compatible ? ui::theme::kAccent : ui::theme::kBorder);
+        canvas.text(target_rect.x + 7, target_rect.y + 2, target,
+                    row.compatible ? ui::theme::kAccent : ui::theme::kDim,
+                    FontRole::MonoSmall);
+        if (!row.compatible) {
+            const std::string note = "other model";
+            canvas.text(rect.x + rect.width - 122, rect.y + (missing ? 17 : 23),
+                        note, ui::theme::kDim, FontRole::MonoSmall);
+        }
+        const Rect primary =
+            layout.home_row_primary[static_cast<std::size_t>(index)];
+        if (!primary.empty()) {
+            std::string label;
+            if (missing) {
+                label = "LOCATE...";
+            } else if (row.entry.kind == RecentEntryKind::Project) {
+                label = "BUILD & DEBUG";
+            } else {
+                label = "OPEN";
+            }
+            const bool primary_highlight =
+                !missing && row.entry.kind == RecentEntryKind::Project &&
+                row.is_continue;
+            if (primary_highlight) {
+                canvas.fill(primary, hovered ? ui::theme::kAccent
+                                             : ui::theme::kAccent);
+                canvas.frame(primary, ui::theme::kAccent);
+                const int tw = Canvas::text_width(label, FontRole::Ui);
+                canvas.text(primary.x + (primary.width - tw) / 2,
+                            primary.y + (primary.height -
+                                         Canvas::text_height(FontRole::Ui)) / 2,
+                            label, ui::theme::kBackground, FontRole::Ui);
+            } else if (missing) {
+                canvas.fill(primary, ui::theme::kPanel);
+                canvas.frame(primary, hovered ? ui::theme::kAccent
+                                              : ui::theme::kBorder);
+                const int tw = Canvas::text_width(label, FontRole::MonoSmall);
+                canvas.text(primary.x + (primary.width - tw) / 2,
+                            primary.y + 6, label, ui::theme::kText,
+                            FontRole::MonoSmall);
+            } else {
+                draw_chooser_button(canvas, primary, label, hovered);
+            }
+        }
+        const Rect secondary =
+            layout.home_row_secondary[static_cast<std::size_t>(index)];
+        if (!secondary.empty() && !missing) {
+            canvas.text(secondary.x, secondary.y + 6, "EDIT PROJECT...",
+                        hovered ? ui::theme::kAccent : ui::theme::kStats,
+                        FontRole::MonoSmall);
+        }
+        const Rect remove =
+            layout.home_row_remove[static_cast<std::size_t>(index)];
+        if (!remove.empty()) {
+            canvas.fill(remove, ui::theme::kPanel);
+            canvas.frame(remove, hovered ? ui::theme::kBad : ui::theme::kBorder);
+            const int tw = Canvas::text_width("REMOVE", FontRole::MonoSmall);
+            canvas.text(remove.x + (remove.width - tw) / 2, remove.y + 7,
+                        "REMOVE", ui::theme::kBad, FontRole::MonoSmall);
         }
     }
 
-    if (!chooser_message.empty()) {
-        // Wrap long diagnostics (usually a settings-file path) instead of
-        // clipping them at the card edge. Two lines are reserved by the layout;
-        // a third is allowed to use the gap above them.
-        std::vector<std::string> lines;
-        std::string current;
-        std::size_t begin = 0;
-        while (begin < chooser_message.size() && lines.size() < 3) {
-            const std::size_t space = chooser_message.find(' ', begin);
-            const std::size_t end =
-                space == std::string::npos ? chooser_message.size() : space;
-            const std::string word = chooser_message.substr(begin, end - begin);
-            const std::string candidate =
-                current.empty() ? word : current + " " + word;
-            if (!current.empty() &&
-                Canvas::text_width(candidate, FontRole::MonoSmall) > inner) {
-                lines.push_back(current);
-                current = word;
-            } else {
-                current = candidate;
-            }
-            if (space == std::string::npos) {
+    // --- Right column: START SOMETHING card -----------------------------------
+    const int start_y = top + 66;
+    const int start_h = 172;
+    const Rect start_card{right_x, start_y, right_w, start_h};
+    canvas.fill(start_card, ui::theme::kPanel);
+    canvas.frame(start_card, ui::theme::kBorder);
+    canvas.text(right_x + 16, start_y + 12, "START SOMETHING", ui::theme::kDim,
+                FontRole::MonoSmall);
+    {
+        const Rect open_file = layout.home_open_file;
+        canvas.fill(open_file, ui::theme::kAccent);
+        canvas.frame(open_file, ui::theme::kAccent);
+        canvas.text(open_file.x + 14, open_file.y + 10, "Open File...",
+                    ui::theme::kBackground, FontRole::UiBold);
+        const std::string key = "O";
+        canvas.text(open_file.x + open_file.width - 24, open_file.y + 11, key,
+                    ui::theme::kBackground, FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.home_open_project, "Open Project...",
+                        false);
+    draw_chooser_button(canvas, layout.home_new_project, "New Project...", false);
+    {
+        const std::string key_p = "P";
+        const std::string key_n = "N";
+        canvas.text(layout.home_open_project.x + layout.home_open_project.width - 22,
+                    layout.home_open_project.y + 8, key_p, ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(layout.home_new_project.x + layout.home_new_project.width - 22,
+                    layout.home_new_project.y + 8, key_n, ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    canvas.text(right_x + 16, start_y + 136,
+                clip("One picker opens C/C++/assembly sources, kr32/kr216/kr232 "
+                     "images, or a target project file.",
+                     right_w - 32, FontRole::MonoSmall),
+                ui::theme::kDim, FontRole::MonoSmall);
+
+    // --- EXAMPLES card --------------------------------------------------------
+    const int examples_y = start_y + start_h + 14;
+    const int examples_h = 186;
+    const Rect examples_card{right_x, examples_y, right_w, examples_h};
+    canvas.fill(examples_card, ui::theme::kPanel);
+    canvas.frame(examples_card, ui::theme::kBorder);
+    canvas.text(right_x + 16, examples_y + 14,
+                "EXAMPLES · " + display_target, ui::theme::kDim,
+                FontRole::MonoSmall);
+    if (layout.home_example_count == 0) {
+        canvas.text(right_x + 16, examples_y + 48,
+                    "(no catalog examples for this target)", ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    for (int index = 0; index < layout.home_example_count; ++index) {
+        const Rect row = layout.home_examples[static_cast<std::size_t>(index)];
+        const TargetCatalogExample& example =
+            home_examples_cache[static_cast<std::size_t>(index)];
+        canvas.text(row.x + 6, row.y + 3, ">", ui::theme::kAccent,
+                    FontRole::MonoSmall);
+        canvas.text(row.x + 22, row.y + 3,
+                    clip(example.label, row.width - 80, FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+        const std::string id = home_target;
+        canvas.text(row.x + row.width -
+                        Canvas::text_width(id, FontRole::MonoSmall) - 6,
+                    row.y + 3, id, ui::theme::kDim, FontRole::MonoSmall);
+    }
+    if (!home_examples_cache.empty()) {
+        canvas.text(layout.home_examples_all.x + 6,
+                    layout.home_examples_all.y + 4,
+                    home_examples_expanded ? "Fewer examples" : "All examples ->",
+                    ui::theme::kAccent, FontRole::MonoSmall);
+    }
+
+    // --- Target context card --------------------------------------------------
+    const int target_y = examples_y + examples_h + 14;
+    const int target_h = locked ? 126 : 104;
+    const Rect target_card{right_x, target_y, right_w, target_h};
+    canvas.fill(target_card, ui::theme::kPanel);
+    canvas.frame(target_card, ui::theme::kBorder);
+    if (locked) {
+        canvas.text(right_x + 16, target_y + 12,
+                    display_target + " debugger", ui::theme::kText,
+                    FontRole::UiBold);
+        const Rect fixed_badge{right_x + right_w - 100, target_y + 12, 86, 18};
+        canvas.fill(fixed_badge, ui::theme::kPanelAlt);
+        canvas.frame(fixed_badge, ui::theme::kAccent);
+        canvas.text(fixed_badge.x + 6, fixed_badge.y + 2, "FIXED TARGET",
+                    ui::theme::kAccent, FontRole::MonoSmall);
+        const std::string text =
+            "This executable opens " + display_target +
+            " projects, sources and images only. Use krdbg_demo to choose "
+            "between KR32, KR216 and KR232.";
+        const std::vector<std::string> lines =
+            wrap_log_lines(text, right_w - 32, FontRole::MonoSmall);
+        int y = target_y + 42;
+        for (const std::string& line : lines) {
+            if (y > target_y + target_h - 16) {
                 break;
             }
-            begin = space + 1;
-        }
-        if (!current.empty() && lines.size() < 3) {
-            lines.push_back(current);
-        }
-        const int line_step =
-            Canvas::text_height(FontRole::MonoSmall) + 2;
-        const int last_y = card.y + card.height - 52;
-        const int first_y = last_y - static_cast<int>(lines.size() - 1) * line_step;
-        for (std::size_t index = 0; index < lines.size(); ++index) {
-            canvas.text(left,
-                        first_y + static_cast<int>(index) * line_step,
-                        clip(lines[index], inner, FontRole::MonoSmall),
-                        chooser_message_error ? ui::theme::kBad
-                                              : ui::theme::kStats,
+            canvas.text(right_x + 16, y, line, ui::theme::kDim,
                         FontRole::MonoSmall);
+            y += 16;
         }
+    } else {
+        canvas.text(right_x + 16, target_y + 12, "TARGET · CHOOSE ONE",
+                    ui::theme::kDim, FontRole::MonoSmall);
+        canvas.text(right_x + 16, target_y + 36,
+                    clip("krdbg_demo opens all three models. The selector above "
+                         "sets the target for source builds, examples and new "
+                         "projects; a loaded image or project makes its target "
+                         "authoritative.",
+                         right_w - 32, FontRole::MonoSmall),
+                    ui::theme::kDim, FontRole::MonoSmall);
+        canvas.text(right_x + 16, target_y + target_h - 42,
+                    "current: " + home_target, ui::theme::kStats,
+                    FontRole::MonoSmall);
     }
-    const std::string footer =
-        "--load <path> on the command line also starts a session";
-    canvas.text(left, card.y + card.height - 28,
-                clip(footer, inner, FontRole::MonoSmall), ui::theme::kDim,
-                FontRole::MonoSmall);
+
+    // --- Footer ---------------------------------------------------------------
+    const int footer_y = height - 32;
+    canvas.fill(Rect{left, height - 54, width - 128, 1}, ui::theme::kBorder);
+    const std::string hints =
+        "UP/DOWN select   ENTER continue / open   O open file   P open project   "
+        "N new   Q quit";
+    canvas.text(left, footer_y, hints, ui::theme::kDim, FontRole::MonoSmall);
+    const std::string note =
+        "Recents are saved to your krdbg settings · missing entries stay until "
+        "you locate or remove them";
+    const int note_w = Canvas::text_width(note, FontRole::MonoSmall);
+    if (left + Canvas::text_width(hints, FontRole::MonoSmall) + 30 <
+        width - 64 - 80 - note_w) {
+        canvas.text(width - 64 - 80 - note_w, footer_y, note, ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    {
+        const Rect quit = layout.home_quit;
+        canvas.fill(quit, ui::theme::kPanel);
+        canvas.frame(quit, ui::theme::kBorder);
+        canvas.text(quit.x + 10, quit.y + 4, "QUIT", ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    if (!home_message.empty()) {
+        canvas.text(left, height - 74,
+                    clip(home_message, width - 128 - 100, FontRole::MonoSmall),
+                    home_message_error ? ui::theme::kBad : ui::theme::kAccent,
+                    FontRole::MonoSmall);
+    }
 }
 
 const char* DebuggerSurface::Impl::wizard_primary_label() const {
@@ -3893,8 +4617,23 @@ void DebuggerSurface::Impl::start_project_wizard(std::string root) {
     wizard.name = project_leaf_name(wizard.root);
     wizard.page = 0;
     wizard.field = 0;
+    wizard.targets = available_targets();
+    const std::string active = host->active_target();
+    const auto found = std::find(wizard.targets.begin(), wizard.targets.end(),
+                                 active);
+    if (found != wizard.targets.end()) {
+        wizard.target_cursor =
+            static_cast<int>(found - wizard.targets.begin());
+    } else {
+        const auto preferred =
+            std::find(wizard.targets.begin(), wizard.targets.end(), "kr232");
+        wizard.target_cursor =
+            preferred == wizard.targets.end()
+                ? 0
+                : static_cast<int>(preferred - wizard.targets.begin());
+    }
     wizard_rescan_sources();
-    refresh_chooser_projects();
+    home_dirty = true;
     recompute_layout();
 }
 
@@ -3918,6 +4657,16 @@ int DebuggerSurface::Impl::wizard_selected_source_count() const {
                       }));
 }
 
+std::string DebuggerSurface::Impl::wizard_selected_target() const {
+    if (wizard.targets.empty()) {
+        return {};
+    }
+    const int cursor = std::clamp(
+        wizard.target_cursor, 0,
+        static_cast<int>(wizard.targets.size()) - 1);
+    return wizard.targets[static_cast<std::size_t>(cursor)];
+}
+
 std::vector<std::string> DebuggerSurface::Impl::wizard_source_rows() const {
     std::vector<std::string> rows;
     for (const ProjectWizardState::SourceRow& source : wizard.sources) {
@@ -3929,10 +4678,18 @@ std::vector<std::string> DebuggerSurface::Impl::wizard_source_rows() const {
 
 std::vector<std::string> DebuggerSurface::Impl::wizard_target_rows() const {
     std::vector<std::string> rows;
-    const std::vector<std::string>& ids = project::target_ids();
-    for (std::size_t index = 0; index < ids.size() && index < 3; ++index) {
-        rows.push_back(std::string(wizard.targets[index] ? "[x] " : "[ ] ") +
-                       ids[index]);
+    for (std::size_t index = 0; index < wizard.targets.size(); ++index) {
+        const std::string& id = wizard.targets[index];
+        const CatalogEntry& entry = catalog_entry(id);
+        rows.push_back(std::string(static_cast<int>(index) ==
+                                           wizard.target_cursor
+                                       ? "(o) "
+                                       : "( ) ") +
+                       id + "   " +
+                       (entry.ok && !entry.catalog.display_name.empty()
+                            ? entry.catalog.display_name
+                            : id) +
+                       "   " + std::string(project::project_extension_for(id)));
     }
     return rows;
 }
@@ -3947,11 +4704,15 @@ project::Project DebuggerSurface::Impl::wizard_project_model() const {
             model.sources.push_back(source.path);
         }
     }
-    const std::vector<std::string>& ids = project::target_ids();
-    for (std::size_t index = 0; index < ids.size() && index < 3; ++index) {
-        if (wizard.targets[index]) {
-            model.targets[ids[index]] =
-                project::default_target_profile(ids[index]);
+    const std::string target = wizard_selected_target();
+    model.target = target;
+    if (!target.empty()) {
+        const CatalogEntry& entry = catalog_entry(target);
+        if (entry.ok) {
+            if (!entry.catalog.default_optimization.empty()) {
+                model.optimization = entry.catalog.default_optimization;
+            }
+            project::apply_catalog_defaults(model, entry.catalog);
         }
     }
     return model;
@@ -3966,17 +4727,12 @@ std::vector<std::string> DebuggerSurface::Impl::wizard_review_lines() const {
     rows.push_back("sources   " +
                    std::to_string(wizard_selected_source_count()) +
                    " selected");
-    std::vector<std::string> enabled;
-    const std::vector<std::string>& ids = project::target_ids();
-    for (std::size_t index = 0; index < ids.size() && index < 3; ++index) {
-        if (wizard.targets[index]) {
-            enabled.push_back(ids[index]);
-        }
-    }
-    rows.push_back("targets   " + join_targets(enabled));
-    rows.push_back("project   project.krproj at the folder root");
-    for (const std::string& id : enabled) {
-        rows.push_back("artifact  " + project::resolve_output(model, id));
+    rows.push_back("target    " + (model.target.empty() ? "(none)" : model.target));
+    if (!model.target.empty()) {
+        rows.push_back("project   " +
+                       project::project_file_name(name, model.target) +
+                       " at the folder root");
+        rows.push_back("artifact  " + project::resolve_output(model, wizard.root));
     }
     return rows;
 }
@@ -3990,13 +4746,77 @@ void DebuggerSurface::Impl::wizard_toggle_source(int index) {
     wizard.error.clear();
 }
 
-void DebuggerSurface::Impl::wizard_toggle_target(int index) {
-    if (index < 0 || index >= 3) {
+void DebuggerSurface::Impl::wizard_select_target(int index) {
+    if (index < 0 || index >= static_cast<int>(wizard.targets.size())) {
         return;
     }
-    wizard.targets[static_cast<std::size_t>(index)] =
-        !wizard.targets[static_cast<std::size_t>(index)];
+    wizard.target_cursor = index;
     wizard.error.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::wizard_add_sources() {
+    std::vector<std::string> files;
+    std::string error;
+    if (!host->choose_source_files_dialog(files, error)) {
+        if (!error.empty()) {
+            wizard.error = error;
+            recompute_layout();
+        }
+        return;
+    }
+    int added = 0;
+    int outside = 0;
+    int unsupported = 0;
+    const CatalogEntry& target_entry =
+        catalog_entry(wizard_selected_target());
+    for (const std::string& file : files) {
+        std::string relative = relative_to_root(wizard.root, file);
+        if (relative.empty()) {
+            ++outside;
+            continue;
+        }
+        relative = project::normalize_relative_path(relative);
+        if (relative.empty()) {
+            continue;
+        }
+        if (target_entry.ok &&
+            !target_entry.catalog.supports_source_extension(relative)) {
+            ++unsupported;
+            continue;
+        }
+        const bool known = std::any_of(
+            wizard.sources.begin(), wizard.sources.end(),
+            [&relative](const ProjectWizardState::SourceRow& row) {
+                return row.path == relative;
+            });
+        if (known) {
+            continue;
+        }
+        ProjectWizardState::SourceRow row;
+        row.path = relative;
+        row.selected = true;
+        wizard.sources.push_back(std::move(row));
+        ++added;
+    }
+    if (added == 0) {
+        if (outside > 0) {
+            wizard.error = "files: the selected file is outside the project "
+                           "folder";
+        } else if (unsupported > 0) {
+            wizard.error = "files: the selected file has an extension this "
+                           "target does not accept as a source";
+        } else {
+            wizard.error = "files: the selected file is already listed";
+        }
+    } else {
+        wizard.error.clear();
+        if (outside > 0) {
+            wizard.error = std::to_string(outside) +
+                           " selected file(s) were outside the project folder "
+                           "and not added";
+        }
+    }
     recompute_layout();
 }
 
@@ -4006,6 +4826,7 @@ void DebuggerSurface::Impl::wizard_choose_folder() {
     if (!host->choose_new_project_folder(root, error)) {
         if (!error.empty()) {
             wizard.error = error;
+            recompute_layout();
         }
         return;
     }
@@ -4022,10 +4843,16 @@ void DebuggerSurface::Impl::wizard_next() {
     if (wizard.page == 0) {
         if (wizard.root.empty()) {
             wizard.error = "folder: choose a project folder";
+            recompute_layout();
             return;
         }
         wizard.page = 1;
     } else if (wizard.page == 1) {
+        if (wizard.targets.empty()) {
+            wizard.error = "target: no target catalog is installed";
+            recompute_layout();
+            return;
+        }
         wizard.page = 2;
     } else {
         wizard_create_project();
@@ -4044,64 +4871,65 @@ void DebuggerSurface::Impl::wizard_back() {
 
 void DebuggerSurface::Impl::wizard_cancel() {
     wizard = ProjectWizardState{};
-    chooser_message.clear();
-    chooser_message_error = false;
+    home_message.clear();
+    home_message_error = false;
+    home_dirty = true;
     recompute_layout();
 }
 
 void DebuggerSurface::Impl::wizard_create_project() {
     wizard.error.clear();
-    // The wizard's own rule first: a project with no source unit is not a
-    // project the simple path can build. The project model then validates the
-    // document itself (targets, paths, values); save_project_file() adds the
-    // root-aware checks and writes atomically, so nothing is written on failure.
+    const std::string target = wizard_selected_target();
+    if (target.empty()) {
+        wizard.error = "target: no target catalog is installed";
+        return;
+    }
+    const CatalogEntry& entry = catalog_entry(target);
+    if (!entry.ok) {
+        wizard.error = "target: " + entry.error;
+        return;
+    }
     project::Project model = wizard_project_model();
-    project::Diagnostics diagnostics = project::validate_project(model, wizard.root);
+    project::Diagnostics diagnostics =
+        validate_editor_draft(model, wizard.root, &entry.catalog);
     if (wizard_selected_source_count() == 0) {
         diagnostics.add_error(
             project::DiagnosticCode::InvalidValue, "sources",
             "select at least one source file for the project");
-    }
-    // The name is not a stored path, but it names the default artifacts
-    // (`<build_root>/<target>/debug/<name>.<target>`), so a separator would turn
-    // one image name into an unexpected directory tree.
-    if (wizard.name.find('/') != std::string::npos ||
-        wizard.name.find('\\') != std::string::npos) {
-        diagnostics.add_error(
-            project::DiagnosticCode::InvalidValue, "name",
-            "the project name must not contain a path separator");
     }
     if (diagnostics.has_errors()) {
         wizard.error = first_project_error_text(diagnostics);
         return;
     }
     const std::string root = wizard.root;
-    const std::string file = project::resolve_project_file(root);
-    if (!project::save_project_file(file, model, diagnostics)) {
-        wizard.error = first_project_error_text(diagnostics);
-        if (wizard.error.empty()) {
-            wizard.error = "cannot write " + std::string(project::kProjectFileName);
-        }
+    const std::string name = project::resolve_name(model, root);
+    project::ProjectLocation location;
+    std::string error;
+    if (!host->save_project_as(model, root, location, diagnostics, error)) {
+        wizard.error = diagnostics.has_errors()
+                           ? first_project_error_text(diagnostics)
+                           : (error.empty() ? "cannot write the project file"
+                                            : error);
         return;
     }
-    const std::string name = project::resolve_name(model, root);
-
-    // The document is written; the wizard is done. Recording the root in the
-    // user's recent-project history is the host's step, and a failure there is
-    // reported but does not undo the project just created.
+    // The document is written and exposed by the host; the wizard is done and
+    // the editor opens on the Build card so the new project can be built at once.
     wizard = ProjectWizardState{};
-    projects_dirty = true;
-    chooser_message = "created " + name + " (" + std::string(project::kProjectFileName) + ")";
-    chooser_message_error = false;
-    std::string remember_error;
-    if (!host->remember_project_root(root, remember_error)) {
-        if (!remember_error.empty()) {
-            chooser_message = "project created; recent projects: " + remember_error;
-            chooser_message_error = true;
+    home_dirty = true;
+    home_message = "created " + name;
+    home_message_error = false;
+    if (!project_editor_available()) {
+        std::string open_error;
+        if (!host->open_project(root, open_error) && !open_error.empty()) {
+            home_message = "project created; " + open_error;
+            home_message_error = true;
         }
     }
-    refresh_chooser_projects();
-    recompute_layout();
+    if (project_editor_available()) {
+        open_project_editor(4);
+    } else {
+        recompute_layout();
+    }
 }
 
 bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
@@ -4145,45 +4973,50 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
         return true;
     }
     if (wizard.page == 1) {
-        const int count = static_cast<int>(wizard.sources.size());
-        const auto keep_cursor_visible = [&]() {
-            if (wizard.source_cursor < wizard.source_scroll) {
-                wizard.source_scroll = wizard.source_cursor;
-            } else if (layout.wizard_source_count > 0 &&
-                       wizard.source_cursor >=
-                           wizard.source_scroll + layout.wizard_source_count) {
-                wizard.source_scroll =
-                    wizard.source_cursor - layout.wizard_source_count + 1;
-            }
-            recompute_layout();
-        };
-        if (event.key == platform::key::Up && count > 0) {
-            wizard.source_cursor = std::max(0, wizard.source_cursor - 1);
-            keep_cursor_visible();
+        const int count = static_cast<int>(wizard.targets.size());
+        if (count == 0) {
             return true;
         }
-        if (event.key == platform::key::Down && count > 0) {
-            wizard.source_cursor =
-                std::min(count - 1, wizard.source_cursor + 1);
-            keep_cursor_visible();
+        if (event.key == platform::key::Up) {
+            wizard_select_target(std::max(0, wizard.target_cursor - 1));
+            return true;
+        }
+        if (event.key == platform::key::Down) {
+            wizard_select_target(
+                std::min(count - 1, wizard.target_cursor + 1));
             return true;
         }
         if (event_character(event) == ' ') {
-            wizard_toggle_source(wizard.source_cursor);
+            wizard_select_target(wizard.target_cursor);
             return true;
         }
         return true;
     }
-    if (event.key == platform::key::Up) {
-        wizard.target_cursor = std::max(0, wizard.target_cursor - 1);
+    const int count = static_cast<int>(wizard.sources.size());
+    const auto keep_cursor_visible = [&]() {
+        if (wizard.source_cursor < wizard.source_scroll) {
+            wizard.source_scroll = wizard.source_cursor;
+        } else if (layout.wizard_source_count > 0 &&
+                   wizard.source_cursor >=
+                       wizard.source_scroll + layout.wizard_source_count) {
+            wizard.source_scroll =
+                wizard.source_cursor - layout.wizard_source_count + 1;
+        }
+        recompute_layout();
+    };
+    if (event.key == platform::key::Up && count > 0) {
+        wizard.source_cursor = std::max(0, wizard.source_cursor - 1);
+        keep_cursor_visible();
         return true;
     }
-    if (event.key == platform::key::Down) {
-        wizard.target_cursor = std::min(2, wizard.target_cursor + 1);
+    if (event.key == platform::key::Down && count > 0) {
+        wizard.source_cursor = std::min(count - 1, wizard.source_cursor + 1);
+        keep_cursor_visible();
         return true;
     }
-    if (event_character(event) == ' ') {
-        wizard_toggle_target(wizard.target_cursor);
+    if (event_character(event) == ' ' && count > 0) {
+        wizard_toggle_source(wizard.source_cursor);
+        recompute_layout();
         return true;
     }
     return true;
@@ -4201,8 +5034,7 @@ void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
         wizard_next();
         return;
     }
-    if (wizard.page > 0 &&
-        layout.wizard_back.contains(event.x, event.y)) {
+    if (wizard.page > 0 && layout.wizard_back.contains(event.x, event.y)) {
         wizard_back();
         return;
     }
@@ -4222,25 +5054,29 @@ void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
         return;
     }
     if (wizard.page == 1) {
-        for (int index = 0; index < layout.wizard_source_count; ++index) {
-            const int source_index = wizard.source_scroll + index;
-            if (source_index >= static_cast<int>(wizard.sources.size())) {
-                break;
-            }
-            if (layout.wizard_source_rows[static_cast<std::size_t>(index)]
+        for (int index = 0; index < layout.wizard_target_count; ++index) {
+            if (layout.wizard_target_rows[static_cast<std::size_t>(index)]
                     .contains(event.x, event.y)) {
-                wizard.source_cursor = source_index;
-                wizard_toggle_source(source_index);
+                wizard_select_target(index);
                 return;
             }
         }
         return;
     }
-    for (int index = 0; index < 3; ++index) {
-        if (layout.wizard_target_checks[static_cast<std::size_t>(index)]
+    if (layout.wizard_add_files.contains(event.x, event.y)) {
+        wizard_add_sources();
+        return;
+    }
+    for (int index = 0; index < layout.wizard_source_count; ++index) {
+        const int source_index = wizard.source_scroll + index;
+        if (source_index >= static_cast<int>(wizard.sources.size())) {
+            break;
+        }
+        if (layout.wizard_source_rows[static_cast<std::size_t>(index)]
                 .contains(event.x, event.y)) {
-            wizard.target_cursor = index;
-            wizard_toggle_target(index);
+            wizard.source_cursor = source_index;
+            wizard_toggle_source(source_index);
+            recompute_layout();
             return;
         }
     }
@@ -4260,8 +5096,8 @@ void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
     std::string page_label;
     switch (wizard.page) {
     case 0: page_label = "1/3  PROJECT"; break;
-    case 1: page_label = "2/3  SOURCES"; break;
-    default: page_label = "3/3  TARGETS"; break;
+    case 1: page_label = "2/3  TARGET"; break;
+    default: page_label = "3/3  SOURCES"; break;
     }
     canvas.text(card.x + card.width - 28 -
                     Canvas::text_width(page_label, FontRole::MonoSmall),
@@ -4315,24 +5151,53 @@ void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
                     "build artifacts stay under the project folder",
                     ui::theme::kDim, FontRole::MonoSmall);
     } else if (wizard.page == 1) {
+        canvas.text(left, card.y + 64, "TARGET", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(left, card.y + 82,
+                    "A project has one target. Choose the installed catalog the "
+                    "project builds for; Save As can retarget it later.",
+                    ui::theme::kDim, FontRole::MonoSmall);
+        const std::vector<std::string> rows = wizard_target_rows();
+        if (rows.empty()) {
+            canvas.text(left, card.y + 122,
+                        "(no target catalog is installed; install a target "
+                        "catalog before creating a project)",
+                        ui::theme::kBad, FontRole::MonoSmall);
+        }
+        for (int index = 0; index < layout.wizard_target_count; ++index) {
+            const Rect row =
+                layout.wizard_target_rows[static_cast<std::size_t>(index)];
+            const bool selected = wizard.target_cursor == index;
+            canvas.fill(row, selected ? ui::theme::kPanelAlt : ui::theme::kPanel);
+            canvas.frame(row, selected ? ui::theme::kAccent : ui::theme::kBorder);
+            canvas.text(row.x + 10, row.y + 9,
+                        clip(rows[static_cast<std::size_t>(index)],
+                             row.width - 20, FontRole::MonoSmall),
+                        selected ? ui::theme::kText : ui::theme::kDim,
+                        FontRole::MonoSmall);
+        }
+        const std::string hint =
+            "one target only; New Project and Save As are the target-switch paths";
+        canvas.text(left, layout.wizard_next.y - 46,
+                    clip(hint, inner, FontRole::MonoSmall), ui::theme::kDim,
+                    FontRole::MonoSmall);
+    } else {
         const std::string count =
             std::to_string(wizard_selected_source_count()) + " / " +
             std::to_string(wizard.sources.size()) + " selected";
-        canvas.text(left, card.y + 64, "SOURCES", ui::theme::kDim,
+        canvas.text(left, card.y + 62, "SOURCES", ui::theme::kDim,
                     FontRole::MonoSmall);
         canvas.text(card.x + card.width - 28 -
                         Canvas::text_width(count, FontRole::MonoSmall),
-                    card.y + 64, count, ui::theme::kStats,
+                    card.y + 62, count, ui::theme::kStats,
                     FontRole::MonoSmall);
-        canvas.text(left, card.y + 82,
-                    clip("EVERY .c .cc .cpp .cxx .s FILE UNDER " +
-                             display_folder(wizard.root),
-                         inner, FontRole::MonoSmall),
-                    ui::theme::kDim, FontRole::MonoSmall);
+        draw_chooser_button(canvas, layout.wizard_add_files, "+ ADD FILES...",
+                            false);
         const std::vector<std::string> rows = wizard_source_rows();
         if (layout.wizard_source_count == 0) {
-            canvas.text(left, card.y + 100,
-                        "(no supported source files found in this folder)",
+            canvas.text(left, card.y + 124,
+                        "(no supported source files found in this folder; use "
+                        "ADD FILES...)",
                         ui::theme::kDim, FontRole::MonoSmall);
         } else {
             for (int index = 0; index < layout.wizard_source_count; ++index) {
@@ -4356,54 +5221,34 @@ void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
                             FontRole::MonoSmall);
             }
         }
-        // The page hint sits one line above the footer's keyboard hint; the two
-        // are separate rows so they never overdraw.
-        canvas.text(left, layout.wizard_next.y - 46,
-                    "click a file, or Space, to include or exclude it",
-                    ui::theme::kDim, FontRole::MonoSmall);
-    } else {
-        canvas.text(left, card.y + 64, "TARGETS", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        canvas.text(left, card.y + 82,
-                    "all three machines are enabled by default",
-                    ui::theme::kDim, FontRole::MonoSmall);
-        const std::vector<std::string> rows = wizard_target_rows();
-        for (std::size_t index = 0;
-             index < rows.size() &&
-             index < layout.wizard_target_checks.size();
-             ++index) {
-            const Rect row =
-                layout.wizard_target_checks[index];
-            if (wizard.target_cursor == static_cast<int>(index)) {
-                canvas.frame(row, ui::theme::kAccent);
-            }
-            canvas.text(row.x + 6, row.y + 4,
-                        clip(rows[index], row.width - 12, FontRole::MonoSmall),
-                        wizard.targets[index] ? ui::theme::kText
-                                             : ui::theme::kDim,
+        // Review block below the source window.
+        const int review_y = layout.wizard_next.y - 46 - 130;
+        if (review_y > layout.wizard_panel.y + 230) {
+            canvas.fill(Rect{left, review_y - 8, inner, 1},
+                        ui::theme::kBorder);
+            canvas.text(left, review_y, "REVIEW", ui::theme::kDim,
                         FontRole::MonoSmall);
-        }
-        canvas.fill(Rect{left, card.y + 196, inner, 1}, ui::theme::kBorder);
-        canvas.text(left, card.y + 204, "REVIEW", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        const std::vector<std::string> review = wizard_review_lines();
-        int y = card.y + 224;
-        for (const std::string& line : review) {
-            canvas.text(left, y, clip(line, inner, FontRole::MonoSmall),
-                        ui::theme::kText, FontRole::MonoSmall);
-            y += 16;
-            if (y > layout.wizard_next.y - 24) {
-                break;
+            int y = review_y + 20;
+            for (const std::string& line : wizard_review_lines()) {
+                canvas.text(left, y, clip(line, inner, FontRole::MonoSmall),
+                            ui::theme::kText, FontRole::MonoSmall);
+                y += 16;
+                if (y > layout.wizard_next.y - 48) {
+                    break;
+                }
             }
         }
+        canvas.text(left, layout.wizard_next.y - 46,
+                    "click a file, or Space, to include or exclude it; CREATE "
+                    "opens the editor on the Build card",
+                    ui::theme::kDim, FontRole::MonoSmall);
     }
 
     // The banner sits above the footer so the field that failed never moves; the
     // footer's primary label already names the action that failed.
     if (!wizard.error.empty()) {
         canvas.text(left, layout.wizard_next.y - 26,
-                    clip("error: " + wizard.error, inner,
-                         FontRole::MonoSmall),
+                    clip("error: " + wizard.error, inner, FontRole::MonoSmall),
                     ui::theme::kBad, FontRole::MonoSmall);
     } else {
         canvas.text(left, layout.wizard_next.y - 26,
@@ -4420,8 +5265,94 @@ void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
 }
 
 // ---------------------------------------------------------------------------
-// Project manager editor (docs/project-manager-plan.md §5.3, Phase 3)
+// Project workflow editor (docs/project-workflow-implementation.md §7, task-220)
 // ---------------------------------------------------------------------------
+
+namespace {
+
+bool read_file_text(const std::string& path, std::string& text) {
+    std::ifstream input(host_path(path), std::ios::binary);
+    if (!input) {
+        return false;
+    }
+    text.assign(std::istreambuf_iterator<char>(input),
+                std::istreambuf_iterator<char>());
+    return true;
+}
+
+std::string path_basename(std::string_view path) {
+    if (path.empty()) {
+        return {};
+    }
+    const std::filesystem::path file(host_path(path));
+    const std::string name = file.filename().generic_string();
+    return name.empty() ? std::string(path) : name;
+}
+
+std::string format_byte_count(std::uint64_t bytes) {
+    char buffer[48] = {};
+    if (bytes >= 1024ULL * 1024ULL) {
+        std::snprintf(buffer, sizeof(buffer), "%.2f MiB",
+                      static_cast<double>(bytes) / (1024.0 * 1024.0));
+    } else if (bytes >= 1024ULL) {
+        std::snprintf(buffer, sizeof(buffer), "%.1f KiB",
+                      static_cast<double>(bytes) / 1024.0);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%llu B",
+                      static_cast<unsigned long long>(bytes));
+    }
+    return buffer;
+}
+
+// A build artifact path as the editor shows it: project-relative when it lives
+// under the project root (so screenshots/goldens never embed a checkout or temp
+// directory), otherwise the absolute path the host reported.
+std::string display_artifact_path(std::string_view root,
+                                  std::string_view path) {
+    if (path.empty()) {
+        return {};
+    }
+    const std::string relative = relative_to_root(root, path);
+    return relative.empty() ? std::string(path) : relative;
+}
+
+} // namespace
+
+const DebuggerSurface::Impl::CatalogEntry&
+DebuggerSurface::Impl::catalog_entry(const std::string& target) const {
+    CatalogEntry& entry = catalogs[target];
+    if (!entry.probed) {
+        entry.probed = true;
+        std::string error;
+        entry.ok = host->target_catalog(target, entry.catalog, error);
+        if (entry.ok && entry.catalog.target != target) {
+            entry.ok = false;
+            error = "catalog target \"" + entry.catalog.target +
+                    "\" does not match \"" + target + "\"";
+        }
+        entry.error =
+            entry.ok ? std::string()
+                     : (error.empty()
+                            ? "no target catalog is installed for " + target
+                            : error);
+    }
+    return entry;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::available_targets() const {
+    std::vector<std::string> ids;
+    const bool locked = host->target_locked();
+    const std::string locked_to = host->active_target();
+    for (const std::string& id : project::target_ids()) {
+        if (locked && !locked_to.empty() && id != locked_to) {
+            continue;
+        }
+        if (catalog_entry(id).ok) {
+            ids.push_back(id);
+        }
+    }
+    return ids;
+}
 
 bool DebuggerSurface::Impl::project_editor_available() const {
     return host->open_project() != nullptr;
@@ -4431,7 +5362,11 @@ bool DebuggerSurface::Impl::project_editor_dirty() const {
     return !(editor.draft == editor.saved);
 }
 
-void DebuggerSurface::Impl::open_project_editor(int tab) {
+std::string DebuggerSurface::Impl::editor_return_label() const {
+    return program.loaded ? "RETURN TO DEBUGGER" : "BACK TO HOME";
+}
+
+void DebuggerSurface::Impl::open_project_editor(int section) {
     const project::Project* open = host->open_project();
     if (open == nullptr) {
         return;
@@ -4444,34 +5379,42 @@ void DebuggerSurface::Impl::open_project_editor(int tab) {
     clear_build_error();
     editor = ProjectEditorState{};
     editor.open = true;
-    editor.tab = std::clamp(tab, 0, 4);
     editor.draft = *open;
-    editor.saved = *open;
     editor.location = host->open_project_location();
+    editor.section = std::clamp(section, 0, 4);
     quit_after_editor_close = false;
-    // The last build's rows/log and the target selection are keyed by the
-    // project identity: reopening the same project restores them (so a failed
-    // build stays inspectable after DEBUG/CANCEL), a different project starts
-    // clean rather than showing another document's log.
+    project_picker_open = false;
+    legacy_prompt = LegacyPromptState{};
+
+    const CatalogEntry& entry = catalog_entry(editor.draft.target);
+    editor.has_catalog = entry.ok;
+    editor.catalog = entry.ok ? entry.catalog : TargetCatalog{};
+    editor.catalog_error = entry.error;
+    if (entry.ok) {
+        // A v2 document is loaded with defaults already applied by the host;
+        // filling again is idempotent and keeps an older opened project's
+        // controls from drawing nothing.
+        project::apply_catalog_defaults(editor.draft, editor.catalog);
+        if (!editor.catalog.default_optimization.empty() &&
+            !editor.catalog.supports_optimization(editor.draft.optimization)) {
+            editor.draft.optimization = editor.catalog.default_optimization;
+        }
+    }
+    editor.saved = editor.draft;
     restore_project_editor_state();
-    // The program on screen fixed a machine (a LOAD/OPEN or a build auto-load),
-    // so the target selection follows it: the editor never presents a different
-    // target as the one being debugged. With no image loaded the session's last
-    // selection for this project is kept instead of snapping to the first target.
-    const std::string active = host->active_target();
-    if (!active.empty()) {
-        project_editor_select_target(active);
-    } else if (retained_editor.valid && !retained_editor.target.empty()) {
-        project_editor_select_target(retained_editor.target);
+    if (!editor.has_catalog) {
+        editor.error = editor.catalog_error.empty()
+                           ? "the target catalog for \"" + editor.draft.target +
+                                 "\" is unavailable"
+                           : editor.catalog_error;
+    } else {
+        (void)project_editor_validate();
     }
-    if (!editor_target_id().empty()) {
-        retained_editor.target = editor_target_id();
-    }
+    project_editor_refresh_external();
     // The editor is the active modal, so a stale wizard cannot draw behind it.
     wizard = ProjectWizardState{};
-    project_editor_validate();
-    project_editor_refresh_external();
     recompute_layout();
+    project_editor_jump_to(editor.section);
 }
 
 void DebuggerSurface::Impl::retain_project_editor_state() {
@@ -4481,19 +5424,21 @@ void DebuggerSurface::Impl::retain_project_editor_state() {
     retained_editor.valid = true;
     retained_editor.root = editor.location.root;
     retained_editor.file = editor.location.file;
-    retained_editor.target = editor_target_id();
+    retained_editor.target = editor.draft.target;
     retained_editor.build_results = editor.build_results;
     retained_editor.last_good_images = editor.last_good_images;
     retained_editor.build_error = editor.build_error;
     retained_editor.build_status = editor.build_status;
     retained_editor.build_log = editor.build_log;
     retained_editor.build_log_scroll = editor.build_log_scroll;
+    retained_editor.map = editor.map;
 }
 
 void DebuggerSurface::Impl::restore_project_editor_state() {
     const bool matches = retained_editor.valid &&
                          retained_editor.root == editor.location.root &&
-                         retained_editor.file == editor.location.file;
+                         retained_editor.file == editor.location.file &&
+                         retained_editor.target == editor.draft.target;
     if (!matches) {
         retained_editor = ProjectEditorRetained{};
         return;
@@ -4504,9 +5449,12 @@ void DebuggerSurface::Impl::restore_project_editor_state() {
     editor.build_status = retained_editor.build_status;
     editor.build_log = retained_editor.build_log;
     editor.build_log_scroll = retained_editor.build_log_scroll;
-    // The wrapped log stays closed on reopen: the Build tab's retained rows and
-    // LOG button make the complete text one click away without a modal popping
-    // up over the restored editor.
+    editor.map = retained_editor.map;
+    editor.map.full_open = false;
+    editor.map.notice.clear();
+    editor.map.tab = editor.map.kernel_present ? editor.map.tab : 0;
+    // The wrapped log stays closed on reopen: the Build card retains the log
+    // text and its LOG button.
     editor.build_log_open = false;
 }
 
@@ -4535,13 +5483,13 @@ bool DebuggerSurface::Impl::project_editor_request_quit() {
         return false;
     }
     // The window close is a close request like any other: a dirty draft gets the
-    // same SAVE / DISCARD / CANCEL card the DEBUG, CANCEL and Escape exits use,
-    // and a dirty-less draft returns to the debugger and lets the window close.
-    // A pending decision or read-only overlay is drawn above that card, so drop
-    // it first (nothing has run for a pending external build).
-    if (editor.build_log_open) {
-        editor.build_log_open = false;
-    }
+    // same SAVE / DISCARD / CANCEL card the return control, CANCEL and Escape
+    // exits use, and a clean draft closes the editor and lets the window close.
+    // A pending read-only overlay is drawn above the editor, so drop it first
+    // (nothing has run for a pending external build).
+    editor.build_log_open = false;
+    editor.map.full_open = false;
+    editor.save_as.open = false;
     if (editor.external_confirm) {
         editor.external_confirm = false;
         editor.build_status = "external: cancelled; nothing ran";
@@ -4560,142 +5508,54 @@ bool DebuggerSurface::Impl::project_editor_request_quit() {
     return false;
 }
 
-std::string DebuggerSurface::Impl::editor_target_id() const {
-    const std::vector<std::string> ids = enabled_target_ids(editor.draft);
-    if (ids.empty()) {
-        return {};
+void DebuggerSurface::Impl::project_editor_jump_to(int section) {
+    editor.section = std::clamp(section, 0, 4);
+    if (!editor.open) {
+        return;
     }
-    const int index =
-        std::clamp(editor.target_cursor, 0, static_cast<int>(ids.size()) - 1);
-    return ids[static_cast<std::size_t>(index)];
+    recompute_layout();
+    const int target = editor_anchor_offsets[static_cast<std::size_t>(
+        editor.section)];
+    const int viewport = layout.project_editor_content.height;
+    const int max_scroll = std::max(0, editor.content_height - viewport);
+    editor.scroll = std::clamp(target, 0, max_scroll);
+    recompute_layout();
 }
 
-const project::TargetProfile* DebuggerSurface::Impl::editor_profile() const {
-    const std::string id = editor_target_id();
-    if (id.empty()) {
-        return nullptr;
-    }
-    const auto found = editor.draft.targets.find(id);
-    return found == editor.draft.targets.end() ? nullptr : &found->second;
-}
-
-project::TargetProfile* DebuggerSurface::Impl::editor_profile() {
-    const std::string id = editor_target_id();
-    if (id.empty()) {
-        return nullptr;
-    }
-    const auto found = editor.draft.targets.find(id);
-    return found == editor.draft.targets.end() ? nullptr : &found->second;
-}
-
-std::string DebuggerSurface::Impl::editor_field_value(int tab, int field) const {
-    if (tab == 0) {
-        switch (field) {
-        case 0: return editor.draft.name;
-        case 1: return editor.draft.description;
-        case 2: return editor.draft.build_root;
-        default: return {};
-        }
-    }
-    if (tab == 2) {
-        const project::TargetProfile* profile = editor_profile();
-        if (profile == nullptr) {
-            return {};
-        }
-        switch (static_cast<TargetField>(field)) {
-        case TargetField::Output: return profile->output;
-        case TargetField::Optimization: return profile->optimization;
-        case TargetField::Entry: return profile->entry;
-        case TargetField::Base: return profile->base;
-        case TargetField::FarCalls: return profile->far_calls ? "on" : "off";
-        case TargetField::Includes:
-            return join_list_field(profile->include_paths);
-        case TargetField::Defines: return join_list_field(profile->defines);
-        }
-        return {};
-    }
-    if (tab == 3) {
-        const project::TargetProfile* profile = editor_profile();
-        if (profile == nullptr) {
-            return {};
-        }
-        switch (static_cast<LibraryRow>(field)) {
-        case LibraryRow::RuntimeUnits:
-            return join_list_field(profile->runtime_units);
-        case LibraryRow::LibraryObjects:
-            return join_list_field(profile->library_objects);
-        default:
-            return {};
-        }
+std::string DebuggerSurface::Impl::editor_field_value(int field) const {
+    switch (static_cast<EditorField>(field)) {
+    case EditorField::Name: return editor.draft.name;
+    case EditorField::Description: return editor.draft.description;
+    case EditorField::BuildRoot: return editor.draft.build_root;
+    case EditorField::Output: return editor.draft.output;
+    case EditorField::Entry: return editor.draft.entry;
+    case EditorField::Base: return editor.draft.base;
+    case EditorField::Includes:
+        return join_list_field(editor.draft.include_paths);
+    case EditorField::Defines: return join_list_field(editor.draft.defines);
     }
     return {};
 }
 
-void DebuggerSurface::Impl::editor_set_field(int tab, int field,
-                                             const std::string& value) {
-    if (tab == 0) {
-        switch (field) {
-        case 0: editor.draft.name = value; break;
-        case 1: editor.draft.description = value; break;
-        case 2: editor.draft.build_root = value; break;
-        default: break;
-        }
-        return;
+void DebuggerSurface::Impl::editor_set_field(int field, const std::string& value) {
+    switch (static_cast<EditorField>(field)) {
+    case EditorField::Name: editor.draft.name = value; break;
+    case EditorField::Description: editor.draft.description = value; break;
+    case EditorField::BuildRoot: editor.draft.build_root = value; break;
+    case EditorField::Output: editor.draft.output = value; break;
+    case EditorField::Entry: editor.draft.entry = value; break;
+    case EditorField::Base: editor.draft.base = value; break;
+    case EditorField::Includes:
+        editor.draft.include_paths = split_list_field(value);
+        break;
+    case EditorField::Defines: editor.draft.defines = split_list_field(value); break;
     }
-    if (tab == 2) {
-        project::TargetProfile* profile = editor_profile();
-        if (profile == nullptr) {
-            return;
-        }
-        switch (static_cast<TargetField>(field)) {
-        case TargetField::Output: profile->output = value; break;
-        case TargetField::Optimization: profile->optimization = value; break;
-        case TargetField::Entry: profile->entry = value; break;
-        case TargetField::Base: profile->base = value; break;
-        case TargetField::FarCalls:
-            profile->far_calls =
-                value == "on" || value == "true" || value == "1";
-            break;
-        case TargetField::Includes:
-            profile->include_paths = split_list_field(value);
-            break;
-        case TargetField::Defines: profile->defines = split_list_field(value); break;
-        }
-        return;
-    }
-    if (tab == 3) {
-        project::TargetProfile* profile = editor_profile();
-        if (profile == nullptr) {
-            return;
-        }
-        switch (static_cast<LibraryRow>(field)) {
-        case LibraryRow::RuntimeUnits:
-            profile->runtime_units = split_list_field(value);
-            break;
-        case LibraryRow::LibraryObjects:
-            profile->library_objects = split_list_field(value);
-            break;
-        default:
-            break;
-        }
-    }
-}
-
-bool DebuggerSurface::Impl::project_editor_validate() {
-    editor.diagnostics =
-        validate_editor_draft(editor.draft, editor.location.root);
-    if (editor.diagnostics.has_errors()) {
-        editor.error = first_project_error_text(editor.diagnostics);
-        return false;
-    }
-    editor.error.clear();
-    return true;
 }
 
 void DebuggerSurface::Impl::project_editor_begin_edit(int field) {
     editor.editing = true;
     editor.edit_field = field;
-    editor.edit_buffer = editor_field_value(editor.tab, field);
+    editor.edit_buffer = editor_field_value(field);
     recompute_layout();
 }
 
@@ -4703,14 +5563,13 @@ void DebuggerSurface::Impl::project_editor_commit_edit() {
     if (!editor.editing) {
         return;
     }
-    const int tab = editor.tab;
     const int field = editor.edit_field;
     const std::string value = editor.edit_buffer;
     editor.editing = false;
     editor.edit_field = -1;
     editor.edit_buffer.clear();
-    editor_set_field(tab, field, value);
-    project_editor_validate();
+    editor_set_field(field, value);
+    (void)project_editor_validate();
     recompute_layout();
 }
 
@@ -4721,156 +5580,109 @@ void DebuggerSurface::Impl::project_editor_cancel_edit() {
     recompute_layout();
 }
 
+bool DebuggerSurface::Impl::project_editor_validate() {
+    if (!editor.has_catalog) {
+        editor.diagnostics = project::Diagnostics{};
+        editor.error = editor.catalog_error.empty()
+                           ? "the target catalog for \"" + editor.draft.target +
+                                 "\" is unavailable"
+                           : editor.catalog_error;
+        return false;
+    }
+    editor.diagnostics = validate_editor_draft(editor.draft, editor.location.root,
+                                               &editor.catalog);
+    if (editor.diagnostics.has_errors()) {
+        editor.error = first_project_error_text(editor.diagnostics);
+        return false;
+    }
+    editor.error.clear();
+    return true;
+}
+
 std::vector<std::string> DebuggerSurface::Impl::editor_source_rows() const {
-    return editor.draft.sources;
-}
-
-std::vector<std::string> DebuggerSurface::Impl::editor_target_rows() const {
     std::vector<std::string> rows;
-    for (const std::string& id : project::target_ids()) {
-        rows.push_back(std::string(editor.draft.targets.find(id) !=
-                                           editor.draft.targets.end()
-                                       ? "[x] "
-                                       : "[ ] ") +
-                       id);
-    }
-    return rows;
-}
-
-std::vector<std::string> DebuggerSurface::Impl::editor_override_rows() const {
-    const std::string id = editor_target_id();
-    if (id.empty()) {
-        return {"(no enabled target)"};
-    }
-    const project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return {"(no enabled target)"};
-    }
-    const auto field_row = [&](const char* label, TargetField field) {
-        const bool active =
-            editor.editing && editor.edit_field == static_cast<int>(field);
-        std::string value = active
-                                ? editor.edit_buffer + "_"
-                                : editor_field_value(2, static_cast<int>(field));
-        if (field == TargetField::Entry || field == TargetField::Base) {
-            if (value.empty()) {
-                value = "(toolchain default)";
-            }
-        } else if (field == TargetField::Output) {
-            if (value.empty()) {
-                value = "(default) " + project::resolve_output(editor.draft, id);
-            }
-        } else if (field == TargetField::Includes ||
-                   field == TargetField::Defines) {
-            if (value.empty()) {
-                value = "(none)";
-            }
+    for (std::size_t index = 0; index < editor.draft.sources.size(); ++index) {
+        const std::string& path = editor.draft.sources[index];
+        const bool selected =
+            editor.source_selected.find(static_cast<int>(index)) !=
+            editor.source_selected.end();
+        std::string text = std::string(selected ? "[x] " : "[ ] ") +
+                           path_basename(path) + "   " + path;
+        if (!project_file_exists(editor.location.root, path)) {
+            text += "   missing";
         }
-        return std::string(label) + ": " + value;
-    };
-    std::vector<std::string> rows;
-    rows.push_back(field_row("output", TargetField::Output));
-    rows.push_back(field_row("optimization", TargetField::Optimization));
-    rows.push_back(field_row("entry", TargetField::Entry));
-    rows.push_back(field_row("base", TargetField::Base));
-    rows.push_back(field_row("far_calls", TargetField::FarCalls));
-    rows.push_back(field_row("includes", TargetField::Includes));
-    rows.push_back(field_row("defines", TargetField::Defines));
+        rows.push_back(std::move(text));
+    }
     return rows;
 }
 
-// The LIBRARIES tab (Phase 4A): one target at a time, its runtime/libraries
-// automatic-or-manual mode, and the manual object lists in link order. The row
-// order is the enum order because the click/key code indexes rows by LibraryRow.
 std::vector<std::string> DebuggerSurface::Impl::editor_library_rows() const {
-    const std::string id = editor_target_id();
-    if (id.empty()) {
-        return {"(no enabled target; enable one on the Targets tab)"};
+    std::vector<std::string> rows;
+    if (!editor.has_catalog) {
+        return rows;
     }
-    const project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return {"(no enabled target; enable one on the Targets tab)"};
+    std::string last_group;
+    for (const CatalogItemRow& entry :
+         catalog_section_rows(editor.catalog, "libraries",
+                              editor.draft.selections)) {
+        if (entry.group_id != last_group) {
+            last_group = entry.group_id;
+            rows.push_back(upper_text(entry.group_label) + " · " +
+                           (entry.one_of ? "CHOOSE ONE" : "MULTI-SELECT"));
+        }
+        std::string line = entry.one_of ? (entry.selected ? "(o) " : "( ) ")
+                                       : (entry.selected ? "[x] " : "[ ] ");
+        line += entry.label;
+        if (entry.is_default) {
+            line += "  [default]";
+        }
+        if (entry.has_fallback) {
+            line += "  [fallback: " + entry.fallback + "]";
+        }
+        if (entry.far_calls) {
+            line += "  [far calls]";
+        }
+        rows.push_back(std::move(line));
     }
-    const bool runtime_auto = profile->runtime == project::AutoMode::Auto;
-    const bool libraries_auto = profile->libraries == project::AutoMode::Auto;
-    // A list row shows the edit buffer with a cursor while it is being typed.
-    const auto list_value = [&](LibraryRow row, const std::vector<std::string>& list,
-                                std::string_view automatic_text) {
-        const bool active =
-            editor.editing && editor.edit_field == static_cast<int>(row);
-        if (active) {
-            return editor.edit_buffer + "_";
-        }
-        if ((row == LibraryRow::RuntimeUnits && runtime_auto) ||
-            (row == LibraryRow::LibraryObjects && libraries_auto)) {
-            return std::string(automatic_text);
-        }
-        return list.empty() ? std::string("(none)") : join_list_field(list);
-    };
-    const auto mode_text = [](bool automatic) {
-        return automatic ? std::string("automatic (standard)")
-                         : std::string("manual");
-    };
-    return {
-        "target: " + id + "   (click to switch target)",
-        "runtime: " + mode_text(runtime_auto) + "   (click to toggle)",
-        "runtime units (link order): " +
-            list_value(LibraryRow::RuntimeUnits, profile->runtime_units,
-                       "(automatic)"),
-        "libraries: " + mode_text(libraries_auto) + "   (click to toggle)",
-        "library objects (link order): " +
-            list_value(LibraryRow::LibraryObjects, profile->library_objects,
-                       "(automatic)"),
-        "link order: runtime, then project units, then libraries",
-    };
+    return rows;
 }
 
-void DebuggerSurface::Impl::project_editor_toggle_library_mode(int row) {
-    project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return;
+std::vector<std::string> DebuggerSurface::Impl::editor_boot_rows() const {
+    std::vector<std::string> rows;
+    if (!editor.has_catalog) {
+        return rows;
     }
-    if (row == static_cast<int>(LibraryRow::RuntimeMode)) {
-        if (profile->runtime == project::AutoMode::Auto) {
-            profile->runtime = project::AutoMode::Manual;
-        } else {
-            // The model rejects objects listed while the mode is automatic, so
-            // returning to automatic discards the manual list it replaced.
-            profile->runtime = project::AutoMode::Auto;
-            profile->runtime_units.clear();
+    std::string last_group;
+    for (const CatalogItemRow& entry :
+         catalog_section_rows(editor.catalog, "boot", editor.draft.selections)) {
+        if (entry.group_id != last_group) {
+            last_group = entry.group_id;
+            rows.push_back(upper_text(entry.group_label) + " · CHOOSE ONE");
         }
-    } else if (row == static_cast<int>(LibraryRow::LibrariesMode)) {
-        if (profile->libraries == project::AutoMode::Auto) {
-            profile->libraries = project::AutoMode::Manual;
-        } else {
-            profile->libraries = project::AutoMode::Auto;
-            profile->library_objects.clear();
+        std::string line = entry.one_of ? (entry.selected ? "(o) " : "( ) ")
+                                       : (entry.selected ? "[x] " : "[ ] ");
+        line += entry.label;
+        if (entry.is_default) {
+            line += "  [default]";
         }
+        if (entry.far_calls) {
+            line += "  [far calls]";
+        }
+        rows.push_back(std::move(line));
     }
-    // The Libraries tab's row cursor follows the mode row it toggled, so a
-    // repeated Enter toggles the same setting instead of editing a list.
-    editor.library_row = row;
-    project_editor_validate();
-    recompute_layout();
+    return rows;
 }
 
-// The Libraries tab's target row cycles the enabled targets: one target's
-// profile is edited at a time, exactly like the Targets tab's override rows.
-void DebuggerSurface::Impl::project_editor_next_library_target() {
-    const std::vector<std::string> ids = enabled_target_ids(editor.draft);
-    if (ids.empty()) {
-        return;
+std::vector<std::string> DebuggerSurface::Impl::editor_custom_object_rows() const {
+    std::vector<std::string> rows;
+    for (const std::string& path : editor.draft.custom_objects) {
+        std::string line = path;
+        if (!project_file_exists(editor.location.root, path)) {
+            line += "   missing";
+        }
+        rows.push_back(std::move(line));
     }
-    editor.target_cursor =
-        (std::clamp(editor.target_cursor, 0, static_cast<int>(ids.size()) - 1) +
-         1) %
-        static_cast<int>(ids.size());
-    // The Targets tab's source-override selection refers to the profile that was
-    // selected before this switch, so start it over rather than reinterpreting
-    // the index against a different target.
-    editor.target_source_selected = -1;
-    editor.target_source_scroll = 0;
-    recompute_layout();
+    return rows;
 }
 
 std::vector<std::string> DebuggerSurface::Impl::editor_build_rows() const {
@@ -4882,7 +5694,11 @@ std::vector<std::string> DebuggerSurface::Impl::editor_build_rows() const {
             continue;
         }
         if (status.ok) {
-            rows.push_back(status.target + ": built " + status.image);
+            std::string row = status.target + ": built " + status.image;
+            if (!status.kernel.empty()) {
+                row += " + kernel " + status.kernel;
+            }
+            rows.push_back(std::move(row));
             continue;
         }
         std::string preserved = status.preserved_image;
@@ -4902,118 +5718,145 @@ std::vector<std::string> DebuggerSurface::Impl::editor_build_rows() const {
     return rows;
 }
 
-std::vector<std::string> DebuggerSurface::Impl::editor_rows() const {
-    switch (editor.tab) {
-    case 0: {
-        const auto general_row = [&](const char* label, int field) {
-            const bool active = editor.editing && editor.edit_field == field;
-            return std::string(label) + ": " +
-                   (active ? editor.edit_buffer + "_"
-                           : editor_field_value(0, field));
-        };
-        return {general_row("name", 0), general_row("description", 1),
-                general_row("build root", 2)};
+std::vector<std::string>
+DebuggerSurface::Impl::editor_save_as_target_rows() const {
+    std::vector<std::string> rows;
+    for (std::size_t index = 0; index < editor.save_as.targets.size(); ++index) {
+        const std::string& id = editor.save_as.targets[index];
+        const CatalogEntry& entry = catalog_entry(id);
+        std::string label = entry.ok && !entry.catalog.display_name.empty()
+                                ? entry.catalog.display_name
+                                : id;
+        rows.push_back(std::string(static_cast<int>(index) == editor.save_as.cursor
+                                       ? "(o) "
+                                       : "( ) ") +
+                       id + "   " + label + "   " +
+                       std::string(project::project_extension_for(id)));
     }
-    case 1:
-        return editor_source_rows();
-    case 2: {
-        std::vector<std::string> rows = editor_target_rows();
-        const std::vector<std::string> overrides = editor_override_rows();
-        rows.insert(rows.end(), overrides.begin(), overrides.end());
-        // The source-override section follows the profile rows for the selected
-        // target. It exists for every enabled target, even when both lists are
-        // empty, so the draw path can always label it; the rows themselves are
-        // the additions, exclusions and effective set in draw order.
-        if (editor_profile() != nullptr) {
-            const std::vector<std::string> sources =
-                editor_target_source_rows();
-            rows.insert(rows.end(), sources.begin(), sources.end());
-        }
-        return rows;
-    }
-    case 3:
-        return editor_library_rows();
-    default:
-        return editor_build_rows();
-    }
+    return rows;
 }
 
-void DebuggerSurface::Impl::project_editor_toggle_target(int index) {
-    const std::vector<std::string>& ids = project::target_ids();
-    if (index < 0 || index >= static_cast<int>(ids.size())) {
+// --- Sources card actions ---------------------------------------------------
+
+void DebuggerSurface::Impl::project_editor_toggle_source(int index) {
+    if (index < 0 || index >= static_cast<int>(editor.draft.sources.size())) {
         return;
     }
-    const std::string& id = ids[static_cast<std::size_t>(index)];
-    if (editor.draft.targets.find(id) != editor.draft.targets.end()) {
-        editor.draft.targets.erase(id);
+    if (editor.source_selected.find(index) != editor.source_selected.end()) {
+        editor.source_selected.erase(index);
     } else {
-        editor.draft.targets[id] = project::default_target_profile(id);
+        editor.source_selected.insert(index);
     }
-    const std::vector<std::string> enabled = enabled_target_ids(editor.draft);
-    editor.target_cursor =
-        enabled.empty()
-            ? 0
-            : std::clamp(editor.target_cursor, 0,
-                         static_cast<int>(enabled.size()) - 1);
-    if (editor.target_row >= 3 &&
-        static_cast<std::size_t>(editor.target_row - 3) >=
-            static_cast<std::size_t>(TargetField::Defines) + 1) {
-        editor.target_row = 0;
-    }
-    // Enabling/disabling a target changes which profile the source-override
-    // section edits, so its selection starts over.
-    editor.target_source_selected = -1;
-    editor.target_source_scroll = 0;
-    project_editor_validate();
+    editor.source_cursor = index;
     recompute_layout();
 }
 
 void DebuggerSurface::Impl::project_editor_add_sources() {
-    std::string file;
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    std::vector<std::string> files;
     std::string error;
-    if (!host->choose_source_file_dialog(file, error)) {
+    if (!host->choose_source_files_dialog(files, error)) {
         if (!error.empty()) {
             editor.error = error;
-        }
-        return;
-    }
-    const std::string relative = relative_to_root(editor.location.root, file);
-    if (relative.empty()) {
-        editor.error = "\"" + host_path(file) +
-                       "\" is outside the project root; external sources need "
-                       "an explicit external entry";
-        return;
-    }
-    if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
-                  relative) != editor.draft.sources.end()) {
-        editor.error = "sources: \"" + relative + "\" is already listed";
-        return;
-    }
-    editor.draft.sources.push_back(relative);
-    editor.source_selected = static_cast<int>(editor.draft.sources.size()) - 1;
-    editor.source_cursor = editor.source_selected;
-    project_editor_validate();
-    recompute_layout();
-}
-
-void DebuggerSurface::Impl::project_editor_add_folder() {
-    std::string folder;
-    std::string error;
-    if (!host->choose_folder_dialog(folder, error)) {
-        if (!error.empty()) {
-            editor.error = error;
+            recompute_layout();
         }
         return;
     }
     int added = 0;
     int outside = 0;
+    int unsupported = 0;
+    int duplicate = 0;
+    std::vector<int> added_indices;
+    for (const std::string& file : files) {
+        std::string relative = relative_to_root(editor.location.root, file);
+        if (relative.empty()) {
+            ++outside;
+            continue;
+        }
+        relative = project::normalize_relative_path(relative);
+        if (relative.empty()) {
+            continue;
+        }
+        if (editor.has_catalog &&
+            !editor.catalog.supports_source_extension(relative)) {
+            ++unsupported;
+            continue;
+        }
+        if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
+                      relative) != editor.draft.sources.end()) {
+            ++duplicate;
+            continue;
+        }
+        editor.draft.sources.push_back(relative);
+        added_indices.push_back(
+            static_cast<int>(editor.draft.sources.size()) - 1);
+        ++added;
+    }
+    if (added == 0) {
+        if (outside > 0) {
+            editor.error = "the selected file is outside the project root; "
+                           "external sources need an explicit external entry";
+        } else if (unsupported > 0) {
+            editor.error = "the selected file has an extension this target does "
+                           "not accept as a source";
+        } else if (duplicate > 0) {
+            editor.error = "the selected source is already listed";
+        }
+        recompute_layout();
+        return;
+    }
+    editor.source_selected.clear();
+    for (int index : added_indices) {
+        editor.source_selected.insert(index);
+    }
+    editor.source_cursor = added_indices.back();
+    (void)project_editor_validate();
+    if (outside > 0) {
+        editor.error = std::to_string(outside) +
+                       " selected file(s) were outside the project root and not "
+                       "added; external sources need an explicit external entry";
+    } else if (unsupported > 0) {
+        editor.error = std::to_string(unsupported) +
+                       " selected file(s) have an extension this target does not "
+                       "accept as a source";
+    }
+    project_editor_jump_to(1);
+}
+
+void DebuggerSurface::Impl::project_editor_add_folder() {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    std::string folder;
+    std::string error;
+    if (!host->choose_folder_dialog(folder, error)) {
+        if (!error.empty()) {
+            editor.error = error;
+            recompute_layout();
+        }
+        return;
+    }
+    int added = 0;
+    int outside = 0;
+    int unsupported = 0;
+    std::vector<int> added_indices;
     for (const std::string& unit : scan_project_sources(folder)) {
         const std::string absolute =
             project::resolve_relative_path(folder, unit);
-        const std::string relative =
-            relative_to_root(editor.location.root, absolute);
+        std::string relative = relative_to_root(editor.location.root, absolute);
         if (relative.empty()) {
             ++outside;
+            continue;
+        }
+        relative = project::normalize_relative_path(relative);
+        if (relative.empty()) {
+            continue;
+        }
+        if (editor.has_catalog &&
+            !editor.catalog.supports_source_extension(relative)) {
+            ++unsupported;
             continue;
         }
         if (std::find(editor.draft.sources.begin(), editor.draft.sources.end(),
@@ -5021,410 +5864,256 @@ void DebuggerSurface::Impl::project_editor_add_folder() {
             continue;
         }
         editor.draft.sources.push_back(relative);
+        added_indices.push_back(
+            static_cast<int>(editor.draft.sources.size()) - 1);
         ++added;
     }
     if (added == 0) {
-        editor.error = outside > 0
-                           ? "the selected folder is outside the project root; "
-                             "external sources need an explicit external entry"
-                           : "the selected folder holds no new supported sources";
+        if (outside > 0) {
+            editor.error = "the selected folder is outside the project root; "
+                           "external sources need an explicit external entry";
+        } else if (unsupported > 0) {
+            editor.error = "the selected folder holds no source extensions this "
+                           "target accepts";
+        } else {
+            editor.error = "the selected folder holds no new supported sources";
+        }
+        recompute_layout();
         return;
     }
-    editor.source_selected = static_cast<int>(editor.draft.sources.size()) - 1;
-    editor.source_cursor = editor.source_selected;
-    project_editor_validate();
-    recompute_layout();
+    editor.source_selected.clear();
+    for (int index : added_indices) {
+        editor.source_selected.insert(index);
+    }
+    editor.source_cursor = added_indices.back();
+    (void)project_editor_validate();
+    if (outside > 0) {
+        editor.error = std::to_string(outside) +
+                       " file(s) in the selected folder were outside the project "
+                       "root and not added; external sources need an explicit "
+                       "external entry";
+    } else if (unsupported > 0) {
+        editor.error = std::to_string(unsupported) +
+                       " file(s) in the selected folder have an extension this "
+                       "target does not accept as a source";
+    }
+    project_editor_jump_to(1);
 }
 
-void DebuggerSurface::Impl::project_editor_remove_source() {
-    int index = editor.source_selected >= 0 ? editor.source_selected
-                                            : editor.source_cursor;
-    if (index < 0 ||
-        index >= static_cast<int>(editor.draft.sources.size())) {
-        return;
+void DebuggerSurface::Impl::project_editor_remove_selected_sources() {
+    if (editor.editing) {
+        project_editor_commit_edit();
     }
-    editor.draft.sources.erase(editor.draft.sources.begin() + index);
-    editor.source_selected = -1;
-    editor.source_cursor =
-        editor.draft.sources.empty()
-            ? 0
-            : std::min(index,
-                       static_cast<int>(editor.draft.sources.size()) - 1);
-    project_editor_validate();
+    std::vector<int> indices(editor.source_selected.begin(),
+                             editor.source_selected.end());
+    if (indices.empty()) {
+        if (editor.source_cursor >= 0 &&
+            editor.source_cursor < static_cast<int>(editor.draft.sources.size())) {
+            indices.push_back(editor.source_cursor);
+        } else {
+            editor.error = "sources: select one or more files to remove";
+            recompute_layout();
+            return;
+        }
+    }
+    std::sort(indices.begin(), indices.end());
+    indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+    for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+        if (*it >= 0 &&
+            *it < static_cast<int>(editor.draft.sources.size())) {
+            editor.draft.sources.erase(editor.draft.sources.begin() + *it);
+        }
+    }
+    editor.source_selected.clear();
+    editor.source_cursor = editor.draft.sources.empty()
+                               ? -1
+                               : std::min(indices.front(),
+                                          static_cast<int>(
+                                              editor.draft.sources.size()) -
+                                              1);
+    (void)project_editor_validate();
     recompute_layout();
 }
 
 void DebuggerSurface::Impl::project_editor_move_source(int delta) {
-    int index = editor.source_selected >= 0 ? editor.source_selected
-                                            : editor.source_cursor;
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    std::vector<int> indices(editor.source_selected.begin(),
+                             editor.source_selected.end());
+    if (indices.empty() && editor.source_cursor >= 0) {
+        indices.push_back(editor.source_cursor);
+    }
+    if (indices.empty()) {
+        return;
+    }
+    std::sort(indices.begin(), indices.end());
     const int count = static_cast<int>(editor.draft.sources.size());
-    if (index < 0 || index >= count) {
+    const int first = indices.front();
+    const int last = indices.back();
+    const int delta_step = delta < 0 ? -1 : 1;
+    if (delta == 0 || first + delta_step < 0 || last + delta_step >= count) {
+        return;
+    }
+    if (delta < 0) {
+        // Rotate the selected block one row up.
+        std::rotate(editor.draft.sources.begin() + first - 1,
+                    editor.draft.sources.begin() + first,
+                    editor.draft.sources.begin() + last + 1);
+    } else {
+        std::rotate(editor.draft.sources.begin() + first,
+                    editor.draft.sources.begin() + last + 1,
+                    editor.draft.sources.begin() + last + 2);
+    }
+    std::set<int> moved;
+    for (int index : indices) {
+        moved.insert(index + delta_step);
+    }
+    editor.source_selected = std::move(moved);
+    editor.source_cursor += delta_step;
+    recompute_layout();
+}
+
+// --- Runtime & Libraries / Boot catalog groups ------------------------------
+
+void DebuggerSurface::Impl::project_editor_toggle_group_item(
+    const std::string& group_id, const std::string& item_id) {
+    if (!editor.has_catalog) {
+        return;
+    }
+    const TargetCatalogGroup* group = editor.catalog.find_group(group_id);
+    if (group == nullptr) {
+        return;
+    }
+    if (group->selection == TargetCatalogSelection::One) {
+        if (item_id.empty()) {
+            if (!group->allow_none) {
+                return;
+            }
+            editor.draft.selections.set(group_id, {});
+        } else {
+            if (group->find_item(item_id) == nullptr) {
+                return;
+            }
+            editor.draft.selections.set_single(group_id, item_id);
+        }
+    } else {
+        std::vector<std::string> current;
+        if (editor.draft.selections.has_group(group_id)) {
+            current = editor.draft.selections.for_group(group_id);
+        } else {
+            for (const TargetCatalogItem* item : group->default_items()) {
+                current.push_back(item->id);
+            }
+        }
+        const auto found =
+            std::find(current.begin(), current.end(), item_id);
+        if (found != current.end()) {
+            current.erase(found);
+        } else {
+            if (group->find_item(item_id) == nullptr) {
+                return;
+            }
+            current.push_back(item_id);
+        }
+        editor.draft.selections.set(group_id, current);
+    }
+    editor.error.clear();
+    (void)project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_select_none(const std::string& group_id) {
+    if (!editor.has_catalog) {
+        return;
+    }
+    const TargetCatalogGroup* group = editor.catalog.find_group(group_id);
+    if (group == nullptr || group->selection != TargetCatalogSelection::One ||
+        !group->allow_none) {
+        return;
+    }
+    editor.draft.selections.set(group_id, {});
+    (void)project_editor_validate();
+    recompute_layout();
+}
+
+// --- Custom objects ---------------------------------------------------------
+
+void DebuggerSurface::Impl::project_editor_add_object() {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    std::string file;
+    std::string error;
+    if (!host->choose_source_file_dialog(file, error)) {
+        if (!error.empty()) {
+            editor.error = error;
+            recompute_layout();
+        }
+        return;
+    }
+    std::string relative = relative_to_root(editor.location.root, file);
+    if (relative.empty()) {
+        editor.error = "\"" + host_path(file) +
+                       "\" is outside the project root; external custom objects "
+                       "need an explicit external entry";
+        recompute_layout();
+        return;
+    }
+    relative = project::normalize_relative_path(relative);
+    if (relative.empty()) {
+        return;
+    }
+    if (std::find(editor.draft.custom_objects.begin(),
+                  editor.draft.custom_objects.end(),
+                  relative) != editor.draft.custom_objects.end()) {
+        editor.error = "custom objects: \"" + relative + "\" is already listed";
+        recompute_layout();
+        return;
+    }
+    editor.draft.custom_objects.push_back(relative);
+    editor.object_cursor =
+        static_cast<int>(editor.draft.custom_objects.size()) - 1;
+    (void)project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_remove_object() {
+    if (editor.object_cursor < 0 ||
+        editor.object_cursor >=
+            static_cast<int>(editor.draft.custom_objects.size())) {
+        editor.error = "custom objects: select an object to remove";
+        recompute_layout();
+        return;
+    }
+    editor.draft.custom_objects.erase(editor.draft.custom_objects.begin() +
+                                      editor.object_cursor);
+    editor.object_cursor =
+        editor.draft.custom_objects.empty()
+            ? -1
+            : std::min(editor.object_cursor,
+                       static_cast<int>(editor.draft.custom_objects.size()) - 1);
+    (void)project_editor_validate();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_move_object(int delta) {
+    const int count = static_cast<int>(editor.draft.custom_objects.size());
+    const int index = editor.object_cursor;
+    if (index < 0 || index >= count || delta == 0) {
         return;
     }
     const int destination = index + delta;
     if (destination < 0 || destination >= count) {
         return;
     }
-    std::swap(editor.draft.sources[static_cast<std::size_t>(index)],
-              editor.draft.sources[static_cast<std::size_t>(destination)]);
-    editor.source_selected = destination;
-    editor.source_cursor = destination;
+    std::swap(editor.draft.custom_objects[static_cast<std::size_t>(index)],
+              editor.draft.custom_objects[static_cast<std::size_t>(destination)]);
+    editor.object_cursor = destination;
     recompute_layout();
 }
 
-// --- TARGETS tab: per-target source overrides ------------------------------
-//
-// This section edits the selected target's `TargetProfile::sources` only. The
-// shared list stays the SOURCES tab's job: an addition that duplicates a shared
-// unit is a model `Conflict`, so it is refused here with a diagnostic instead of
-// silently changing the shared list. The rows show the effective set the build
-// engine derives, including markers for a conflict another tab produced (a
-// global source added after a target addition) and for stale exclusions the
-// model accepts but the build ignores.
-
-std::vector<TargetSourceRow>
-DebuggerSurface::Impl::editor_target_source_entries() const {
-    if (editor_target_id().empty()) {
-        return {};
-    }
-    const project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return {};
-    }
-    return target_source_rows(editor.draft, *profile);
-}
-
-int DebuggerSurface::Impl::target_source_max_rows() const {
-    // The TARGETS tab's fixed bands, mirroring recompute_layout: three target
-    // check rows, seven override rows, then the source-override strip and its
-    // rows at a fixed origin. The last source row must clear the footer hint
-    // line drawn 24 px above the footer.
-    const int editor_height = std::min(720, height - 40);
-    const int panel_y = (height - editor_height) / 2;
-    const int first_row_y = panel_y + 422;
-    const int limit_y = panel_y + editor_height - 68;
-    // A row is 22 px apart and 20 px tall.
-    const int available = limit_y - first_row_y - 20;
-    if (available < 0) {
-        return 0;
-    }
-    return available / 22 + 1;
-}
-
-int DebuggerSurface::Impl::target_source_visible_rows() const {
-    return std::min(static_cast<int>(editor_target_source_entries().size()),
-                    target_source_max_rows());
-}
-
-void DebuggerSurface::Impl::clamp_target_source_state() {
-    const int count = static_cast<int>(editor_target_source_entries().size());
-    const int visible = std::min(count, target_source_max_rows());
-    if (count == 0) {
-        editor.target_source_selected = -1;
-        editor.target_source_scroll = 0;
-        return;
-    }
-    editor.target_source_selected =
-        std::clamp(editor.target_source_selected, -1, count - 1);
-    int scroll = std::max(0, editor.target_source_scroll);
-    if (editor.target_source_selected >= 0) {
-        if (editor.target_source_selected < scroll) {
-            scroll = editor.target_source_selected;
-        }
-        if (visible > 0 && editor.target_source_selected >= scroll + visible) {
-            scroll = editor.target_source_selected - visible + 1;
-        }
-    }
-    editor.target_source_scroll =
-        std::clamp(scroll, 0, std::max(0, count - visible));
-}
-
-std::vector<std::string>
-DebuggerSurface::Impl::editor_target_source_rows() const {
-    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
-    const int count = static_cast<int>(entries.size());
-    const int visible = std::min(count, target_source_max_rows());
-    if (visible <= 0) {
-        return {};
-    }
-    const int first =
-        std::clamp(editor.target_source_scroll, 0, std::max(0, count - visible));
-    std::vector<std::string> rows;
-    for (int index = first; index < std::min(count, first + visible); ++index) {
-        rows.push_back(
-            target_source_row_text(entries[static_cast<std::size_t>(index)]));
-    }
-    return rows;
-}
-
-void DebuggerSurface::Impl::project_editor_target_add_sources() {
-    project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return;
-    }
-    const std::string id = editor_target_id();
-    std::string file;
-    std::string error;
-    if (!host->choose_source_file_dialog(file, error)) {
-        if (!error.empty()) {
-            editor.error = error;
-        }
-        return;
-    }
-    const std::string relative = relative_to_root(editor.location.root, file);
-    if (relative.empty()) {
-        editor.error = "\"" + host_path(file) +
-                       "\" is outside the project root; external sources need "
-                       "an explicit external entry";
-        return;
-    }
-    const std::string normalized = project::normalize_relative_path(relative);
-    if (list_contains_normalized(profile->sources.exclude, normalized)) {
-        editor.error = "target sources: \"" + relative + "\" is excluded for " +
-                       id + "; select the exclusion row and use INCLUDE";
-        return;
-    }
-    if (list_contains_normalized(editor.draft.sources, normalized)) {
-        editor.error = "target sources: \"" + relative +
-                       "\" is already a shared source; remove it from the "
-                       "SOURCES tab first";
-        return;
-    }
-    if (list_contains_normalized(profile->sources.add, normalized)) {
-        editor.error =
-            "target sources: \"" + relative + "\" is already added for " + id;
-        return;
-    }
-    profile->sources.add.push_back(relative);
-    int additions = 0;
-    for (const std::string& entry : profile->sources.add) {
-        if (!project::normalize_relative_path(entry).empty()) {
-            ++additions;
-        }
-    }
-    editor.target_source_selected = additions - 1;
-    project_editor_validate();
-    recompute_layout();
-}
-
-void DebuggerSurface::Impl::project_editor_target_add_folder() {
-    project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return;
-    }
-    const std::string id = editor_target_id();
-    std::string folder;
-    std::string error;
-    if (!host->choose_folder_dialog(folder, error)) {
-        if (!error.empty()) {
-            editor.error = error;
-        }
-        return;
-    }
-    int added = 0;
-    int outside = 0;
-    int known = 0;
-    int excluded = 0;
-    for (const std::string& unit : scan_project_sources(folder)) {
-        const std::string absolute =
-            project::resolve_relative_path(folder, unit);
-        const std::string relative =
-            relative_to_root(editor.location.root, absolute);
-        if (relative.empty()) {
-            ++outside;
-            continue;
-        }
-        const std::string normalized =
-            project::normalize_relative_path(relative);
-        if (normalized.empty()) {
-            continue;
-        }
-        if (list_contains_normalized(profile->sources.exclude, normalized)) {
-            ++excluded;
-            continue;
-        }
-        if (list_contains_normalized(editor.draft.sources, normalized) ||
-            list_contains_normalized(profile->sources.add, normalized)) {
-            ++known;
-            continue;
-        }
-        profile->sources.add.push_back(relative);
-        ++added;
-    }
-    if (added == 0) {
-        if (outside > 0) {
-            editor.error =
-                "the selected folder is outside the project root; external "
-                "sources need an explicit external entry";
-        } else if (excluded > 0) {
-            editor.error = "the selected folder's sources are excluded for " +
-                           id + "; select an exclusion row and use INCLUDE";
-        } else if (known > 0) {
-            editor.error =
-                "the selected folder holds only sources already in the shared "
-                "list or added for " +
-                id;
-        } else {
-            editor.error = "the selected folder holds no new supported sources";
-        }
-        return;
-    }
-    int additions = 0;
-    for (const std::string& entry : profile->sources.add) {
-        if (!project::normalize_relative_path(entry).empty()) {
-            ++additions;
-        }
-    }
-    editor.target_source_selected = additions - 1;
-    project_editor_validate();
-    recompute_layout();
-}
-
-void DebuggerSurface::Impl::project_editor_target_remove_source() {
-    project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return;
-    }
-    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
-    const int selected = editor.target_source_selected;
-    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
-        entries[static_cast<std::size_t>(selected)].kind !=
-            TargetSourceRow::Kind::Add) {
-        editor.error = "target sources: select a target addition to remove";
-        recompute_layout();
-        return;
-    }
-    const std::string path =
-        project::normalize_relative_path(entries[static_cast<std::size_t>(
-            selected)].path);
-    for (auto it = profile->sources.add.begin();
-         it != profile->sources.add.end(); ++it) {
-        if (project::normalize_relative_path(*it) == path) {
-            profile->sources.add.erase(it);
-            break;
-        }
-    }
-    project_editor_validate();
-    recompute_layout();
-}
-
-void DebuggerSurface::Impl::project_editor_target_move_source(int delta) {
-    project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return;
-    }
-    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
-    const int selected = editor.target_source_selected;
-    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
-        entries[static_cast<std::size_t>(selected)].kind !=
-            TargetSourceRow::Kind::Add) {
-        editor.error = "target sources: select a target addition to reorder";
-        recompute_layout();
-        return;
-    }
-    const std::string path =
-        project::normalize_relative_path(entries[static_cast<std::size_t>(
-            selected)].path);
-    int index = -1;
-    for (std::size_t candidate = 0; candidate < profile->sources.add.size();
-         ++candidate) {
-        if (project::normalize_relative_path(profile->sources.add[candidate]) ==
-            path) {
-            index = static_cast<int>(candidate);
-            break;
-        }
-    }
-    if (index < 0) {
-        return;
-    }
-    const int destination = index + delta;
-    if (destination < 0 ||
-        destination >= static_cast<int>(profile->sources.add.size())) {
-        return;
-    }
-    std::swap(profile->sources.add[static_cast<std::size_t>(index)],
-              profile->sources.add[static_cast<std::size_t>(destination)]);
-    int addition_row = 0;
-    for (int earlier = 0; earlier < destination; ++earlier) {
-        if (!project::normalize_relative_path(
-                 profile->sources.add[static_cast<std::size_t>(earlier)])
-                 .empty()) {
-            ++addition_row;
-        }
-    }
-    editor.target_source_selected = addition_row;
-    recompute_layout();
-}
-
-void DebuggerSurface::Impl::project_editor_target_exclude_source() {
-    project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return;
-    }
-    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
-    const int selected = editor.target_source_selected;
-    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
-        entries[static_cast<std::size_t>(selected)].kind !=
-            TargetSourceRow::Kind::Effective ||
-        !entries[static_cast<std::size_t>(selected)].from_shared) {
-        editor.error =
-            "target sources: select an effective shared source to exclude";
-        recompute_layout();
-        return;
-    }
-    const TargetSourceRow& row = entries[static_cast<std::size_t>(selected)];
-    const std::string path = project::normalize_relative_path(row.path);
-    if (path.empty() ||
-        list_contains_normalized(profile->sources.exclude, path)) {
-        recompute_layout();
-        return;
-    }
-    profile->sources.exclude.push_back(row.path);
-    int additions = 0;
-    for (const std::string& entry : profile->sources.add) {
-        if (!project::normalize_relative_path(entry).empty()) {
-            ++additions;
-        }
-    }
-    int exclusions = 0;
-    for (const std::string& entry : profile->sources.exclude) {
-        if (!project::normalize_relative_path(entry).empty()) {
-            ++exclusions;
-        }
-    }
-    editor.target_source_selected = additions + exclusions - 1;
-    project_editor_validate();
-    recompute_layout();
-}
-
-void DebuggerSurface::Impl::project_editor_target_include_source() {
-    project::TargetProfile* profile = editor_profile();
-    if (profile == nullptr) {
-        return;
-    }
-    const std::vector<TargetSourceRow> entries = editor_target_source_entries();
-    const int selected = editor.target_source_selected;
-    if (selected < 0 || selected >= static_cast<int>(entries.size()) ||
-        entries[static_cast<std::size_t>(selected)].kind !=
-            TargetSourceRow::Kind::Exclude) {
-        editor.error =
-            "target sources: select an excluded shared source to include";
-        recompute_layout();
-        return;
-    }
-    const std::string path =
-        project::normalize_relative_path(entries[static_cast<std::size_t>(
-            selected)].path);
-    for (auto it = profile->sources.exclude.begin();
-         it != profile->sources.exclude.end(); ++it) {
-        if (project::normalize_relative_path(*it) == path) {
-            profile->sources.exclude.erase(it);
-            break;
-        }
-    }
-    project_editor_validate();
-    recompute_layout();
-}
+// --- Save / Save As ---------------------------------------------------------
 
 bool DebuggerSurface::Impl::project_editor_save() {
     if (editor.editing) {
@@ -5440,110 +6129,185 @@ bool DebuggerSurface::Impl::project_editor_save() {
             editor.diagnostics = std::move(diagnostics);
             editor.error = first_project_error_text(editor.diagnostics);
         } else {
-            editor.error =
-                error.empty() ? "cannot save the project" : error;
-        }
-        recompute_layout();
-        return false;
-    }
-    editor.saved = editor.draft;
-    editor.error.clear();
-    editor.build_status =
-        "saved " + std::string(project::kProjectFileName);
-    recompute_layout();
-    return true;
-}
-
-bool DebuggerSurface::Impl::project_editor_save_as() {
-    if (editor.editing) {
-        project_editor_commit_edit();
-    }
-    std::string root;
-    std::string pick_error;
-    if (!host->choose_folder_dialog(root, pick_error)) {
-        if (!pick_error.empty()) {
-            editor.error = pick_error;
-            recompute_layout();
-        }
-        return false;
-    }
-    if (root.empty()) {
-        editor.error = "save as: choose a project folder";
-        recompute_layout();
-        return false;
-    }
-    project::Diagnostics diagnostics =
-        validate_editor_draft(editor.draft, root);
-    if (diagnostics.has_errors()) {
-        editor.diagnostics = std::move(diagnostics);
-        editor.error = first_project_error_text(editor.diagnostics);
-        recompute_layout();
-        return false;
-    }
-    project::ProjectLocation location;
-    std::string error;
-    if (!host->save_project_as(editor.draft, root, location, diagnostics,
-                               error)) {
-        if (diagnostics.has_errors()) {
-            editor.diagnostics = std::move(diagnostics);
-            editor.error = first_project_error_text(editor.diagnostics);
-        } else {
             editor.error = error.empty() ? "cannot save the project" : error;
         }
         recompute_layout();
         return false;
     }
-    editor.location = location;
     editor.saved = editor.draft;
     editor.error.clear();
-    editor.build_status = "saved as " + display_folder(location.root);
-    project_editor_validate();
+    editor.build_status =
+        "saved " + path_basename(editor.location.file.empty()
+                                     ? editor.location.root
+                                     : editor.location.file);
     recompute_layout();
     return true;
 }
 
-void DebuggerSurface::Impl::repaint_now() {
-    if (repaint_callback) {
-        repaint_callback();
+void DebuggerSurface::Impl::project_editor_open_save_as() {
+    if (editor.editing) {
+        project_editor_commit_edit();
     }
-}
-
-void DebuggerSurface::Impl::project_editor_apply_progress(
-    std::string_view progress) {
-    if (progress.empty()) {
-        return;
-    }
-    editor.build_log.append(progress);
-    if (editor.build_log.back() != '\n') {
-        editor.build_log.push_back('\n');
-    }
-    std::string_view tail = progress;
-    while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
-        tail.remove_suffix(1);
-    }
-    const std::size_t line_start = tail.find_last_of("\r\n");
-    const std::string_view last =
-        line_start == std::string_view::npos ? tail : tail.substr(line_start + 1);
-    if (last.empty()) {
-        return;
-    }
-    // Command lines are complete in the log; the status line keeps the
-    // preceding `compiling <unit>` / `linking <image>` label readable.
-    if (last.rfind("> ", 0) == 0) {
+    editor.save_as = SaveAsState{};
+    editor.save_as.targets = available_targets();
+    if (editor.save_as.targets.empty()) {
+        editor.error = "save as: no target catalog is installed";
         recompute_layout();
-        repaint_now();
         return;
     }
-    const bool external =
-        editor.build_action == ProjectEditorState::BuildAction::External;
-    editor.build_status =
-        (external ? "external: " : "building: ") + std::string(last);
+    const auto found = std::find(editor.save_as.targets.begin(),
+                                 editor.save_as.targets.end(),
+                                 editor.draft.target);
+    editor.save_as.cursor =
+        found == editor.save_as.targets.end()
+            ? 0
+            : static_cast<int>(found - editor.save_as.targets.begin());
+    editor.save_as.open = true;
     recompute_layout();
-    repaint_now();
 }
 
-void DebuggerSurface::Impl::project_editor_run_build(bool clean,
-                                                     bool all_targets) {
+void DebuggerSurface::Impl::project_editor_confirm_save_as() {
+    if (!editor.save_as.open) {
+        return;
+    }
+    if (editor.save_as.targets.empty()) {
+        editor.error = "save as: no target catalog is installed";
+        editor.save_as.open = false;
+        recompute_layout();
+        return;
+    }
+    const int cursor = std::clamp(editor.save_as.cursor, 0,
+                                  static_cast<int>(editor.save_as.targets.size()) -
+                                      1);
+    const std::string chosen = editor.save_as.targets[static_cast<std::size_t>(cursor)];
+    const CatalogEntry& target_entry = catalog_entry(chosen);
+    if (!target_entry.ok) {
+        editor.error = "save as: " + target_entry.error;
+        editor.save_as.open = false;
+        recompute_layout();
+        return;
+    }
+    project::Project candidate = editor.draft;
+    project::Diagnostics retarget_diagnostics;
+    const bool target_changed = candidate.target != chosen;
+    if (target_changed) {
+        retarget_diagnostics = project::retarget_project(candidate, target_entry.catalog);
+    }
+    project::Diagnostics diagnostics =
+        validate_editor_draft(candidate, editor.location.root,
+                              &target_entry.catalog);
+    for (const project::Diagnostic& item : retarget_diagnostics.items) {
+        diagnostics.items.push_back(item);
+    }
+    if (diagnostics.has_errors()) {
+        editor.diagnostics = std::move(diagnostics);
+        editor.error = first_project_error_text(editor.diagnostics);
+        editor.save_as.open = false;
+        recompute_layout();
+        return;
+    }
+    std::string root;
+    std::string pick_error;
+    if (!host->choose_folder_dialog(root, pick_error)) {
+        editor.save_as.open = false;
+        if (!pick_error.empty()) {
+            editor.error = pick_error;
+        }
+        recompute_layout();
+        return;
+    }
+    if (root.empty()) {
+        editor.save_as.open = false;
+        editor.error = "save as: choose a project folder";
+        recompute_layout();
+        return;
+    }
+    project::Diagnostics root_diagnostics =
+        validate_editor_draft(candidate, root, &target_entry.catalog);
+    for (const project::Diagnostic& item : retarget_diagnostics.items) {
+        root_diagnostics.items.push_back(item);
+    }
+    if (root_diagnostics.has_errors()) {
+        editor.diagnostics = std::move(root_diagnostics);
+        editor.error = first_project_error_text(editor.diagnostics);
+        editor.save_as.open = false;
+        recompute_layout();
+        return;
+    }
+    project::ProjectLocation location;
+    std::string error;
+    if (!host->save_project_as(candidate, root, location, root_diagnostics,
+                               error)) {
+        editor.save_as.open = false;
+        if (root_diagnostics.has_errors()) {
+            editor.diagnostics = std::move(root_diagnostics);
+            editor.error = first_project_error_text(editor.diagnostics);
+        } else {
+            editor.error = error.empty() ? "cannot save the project" : error;
+        }
+        recompute_layout();
+        return;
+    }
+    const bool root_changed = location.root != editor.location.root ||
+                              location.file != editor.location.file;
+    editor.save_as.open = false;
+    editor.draft = candidate;
+    editor.saved = candidate;
+    editor.location = location;
+    editor.catalog = target_entry.catalog;
+    editor.has_catalog = true;
+    editor.catalog_error.clear();
+    // A retarget replaces the machine (and its build artifacts); a new root
+    // changes where the artifacts live. Neither may leave the previous target's
+    // map labelled as current.
+    if (target_changed || root_changed) {
+        editor.map = EditorMapState{};
+        editor.build_results.clear();
+        editor.last_good_images.clear();
+        editor.build_log.clear();
+        editor.build_log_scroll = 0;
+        editor.build_log_open = false;
+        editor.build_error.clear();
+        editor.build_status.clear();
+    }
+    std::string warning;
+    for (const project::Diagnostic& item : retarget_diagnostics.items) {
+        if (item.severity == project::DiagnosticSeverity::Warning) {
+            warning = project::format_diagnostic(item);
+            break;
+        }
+    }
+    editor.error.clear();
+    editor.build_status =
+        "saved as " + path_basename(location.file) +
+        (warning.empty() ? std::string() : "   (retarget: " + warning + ")");
+    (void)project_editor_validate();
+    recompute_layout();
+}
+
+// --- Build card actions and memory map --------------------------------------
+
+void DebuggerSurface::Impl::project_editor_refresh_external() {
+    editor.external = ProjectExternalBuild{};
+    editor.external_error.clear();
+    editor.external_confirm = false;
+    if (!editor.draft.build.has_value()) {
+        return;
+    }
+    std::string error;
+    if (!host->project_external_build(editor.draft, editor.location,
+                                      editor.external, error)) {
+        editor.external = ProjectExternalBuild{};
+        editor.external_error =
+            error.empty() ? "cannot resolve the external build command" : error;
+        return;
+    }
+    if (!editor.external.available) {
+        editor.external = ProjectExternalBuild{};
+    }
+}
+
+void DebuggerSurface::Impl::project_editor_request_external_build() {
     if (editor.editing) {
         project_editor_commit_edit();
     }
@@ -5551,40 +6315,92 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
         editor.build_status = "not built: fix the field errors first";
         return;
     }
-    std::vector<std::string> targets;
-    if (all_targets) {
-        targets = enabled_target_ids(editor.draft);
-    } else {
-        const std::string id = editor_target_id();
-        if (!id.empty()) {
-            targets.push_back(id);
-        }
+    if (!editor.draft.build.has_value()) {
+        editor.error = "the project declares no external build command";
+        recompute_layout();
+        return;
     }
-    if (targets.empty()) {
-        editor.error = "targets: enable at least one target";
+    project_editor_refresh_external();
+    if (!editor.external_error.empty()) {
+        editor.error = "external build: " + editor.external_error;
+        editor.build_status = "external: the command could not be resolved";
+        recompute_layout();
+        return;
+    }
+    if (!editor.external.available || editor.external.argv.empty()) {
+        editor.error = "the project declares no external build command";
+        recompute_layout();
+        return;
+    }
+    if (editor.external.confirmed) {
+        // This session already trusted the command: run it without a second
+        // prompt (the Build card still shows the argv it will run).
+        project_editor_run_external_build();
+        return;
+    }
+    editor.external_debug = false;
+    editor.external_confirm = true;
+    editor.external_focus = 0;
+    editor.build_status = "external: waiting for confirmation";
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_run_build(bool clean, bool debug) {
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    if (!project_editor_validate()) {
+        editor.build_status = "not built: fix the field errors first";
+        recompute_layout();
+        return;
+    }
+    const std::string target = editor.draft.target;
+    if (target.empty()) {
+        editor.error = "target: the project names no target";
         editor.build_status = "nothing to build";
         recompute_layout();
         return;
     }
+    // An external build command is arbitrary code from the document: it goes
+    // through the trust card before it runs. CLEAN is the safe directory removal
+    // and does not run the command.
+    if (!clean && editor.draft.build.has_value()) {
+        editor.external_debug = debug;
+        project_editor_refresh_external();
+        if (!editor.external_error.empty()) {
+            editor.error = "external build: " + editor.external_error;
+            editor.build_status = "external: the command could not be resolved";
+            recompute_layout();
+            return;
+        }
+        if (!editor.external.available || editor.external.argv.empty()) {
+            editor.error = "the project's external build command could not be "
+                           "resolved";
+            editor.build_status = "external: the command could not be resolved";
+            recompute_layout();
+            return;
+        }
+        if (!editor.external.confirmed) {
+            editor.external_confirm = true;
+            editor.external_focus = 0;
+            editor.build_status = "external: waiting for confirmation";
+            recompute_layout();
+            return;
+        }
+        project_editor_run_external_build();
+        return;
+    }
 
-    // The action stays highlighted and the LOG stays open while the synchronous
-    // host call runs. The progress sink below updates the last command line and
-    // asks the windowed host to repaint, so the Build tab is live rather than
-    // looking frozen until the call returns.
     editor.build_action = clean
                               ? ProjectEditorState::BuildAction::Clean
-                              : (all_targets
-                                     ? ProjectEditorState::BuildAction::BuildAll
-                                     : ProjectEditorState::BuildAction::Build);
+                              : (debug ? ProjectEditorState::BuildAction::BuildDebug
+                                       : ProjectEditorState::BuildAction::Build);
     editor.build_running = true;
     editor.build_log.clear();
     editor.build_log_scroll = 0;
     editor.build_log_open = false;
-    editor.build_status = clean ? "cleaning" : "building";
-    for (const std::string& target : targets) {
-        editor.build_status += " " + target;
-    }
-    editor.build_status += "...";
+    editor.build_status = clean ? "cleaning..."
+                                : (debug ? "building and loading..." : "building...");
     recompute_layout();
     repaint_now();
 
@@ -5592,41 +6408,67 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
         [this](std::string_view progress) {
             project_editor_apply_progress(progress);
         });
-
     std::vector<ProjectBuildStatus> results;
     std::string error;
-    host->build_project(editor.draft, editor.location, targets, clean, results,
-                        error);
+    const bool ok = host->build_project(editor.draft, editor.location, {target},
+                                        clean, results, error);
     host->set_project_build_progress({});
     editor.build_running = false;
     editor.build_action = ProjectEditorState::BuildAction::None;
+    project_editor_complete_build(results, error, clean, debug, ok, false);
+}
+
+void DebuggerSurface::Impl::project_editor_run_external_build() {
+    editor.external_confirm = false;
+    // Reaching this method means the confirmation (or an earlier session trust)
+    // accepted the command; keep the displayed trust state in step.
+    editor.external.confirmed = true;
+    const std::string target = editor.draft.target;
+    const bool debug = editor.external_debug;
+    editor.build_action = ProjectEditorState::BuildAction::External;
+    editor.build_running = true;
+    editor.build_log.clear();
+    editor.build_log_scroll = 0;
+    editor.build_log_open = false;
+    editor.build_status = "external: building " + target + "...";
+    recompute_layout();
+    repaint_now();
+    host->set_project_build_progress(
+        [this](std::string_view progress) {
+            project_editor_apply_progress(progress);
+        });
+    std::vector<ProjectBuildStatus> results;
+    std::string error;
+    const bool ok = host->build_project_external(editor.draft, editor.location,
+                                                 target, results, error);
+    host->set_project_build_progress({});
+    editor.build_running = false;
+    editor.build_action = ProjectEditorState::BuildAction::None;
+    project_editor_complete_build(results, error, false, debug, ok, true);
+}
+
+void DebuggerSurface::Impl::project_editor_complete_build(
+    const std::vector<ProjectBuildStatus>& results, const std::string& error,
+    bool clean, bool debug, bool host_ok, bool external) {
+    const std::string prefix = external ? "external: " : "";
     editor.build_results = results;
     editor.build_error = error;
-    if (results.empty()) {
-        editor.error = error.empty() ? "the project build produced no result"
-                                     : error;
-        editor.build_status = "nothing was built";
-        recompute_layout();
-        return;
-    }
+    editor.last_good_images.clear();
     int succeeded = 0;
+    const ProjectBuildStatus* good = nullptr;
     for (const ProjectBuildStatus& status : results) {
         if (status.ok) {
             ++succeeded;
-        }
-        if (clean) {
-            if (status.ok) {
-                editor.last_good_images.erase(status.target);
+            if (!status.clean && !status.image.empty()) {
+                editor.last_good_images[status.target] = status.image;
+                if (good == nullptr) {
+                    good = &status;
+                }
             }
-        } else if (status.ok) {
-            editor.last_good_images[status.target] = status.image;
         }
     }
-    editor.error = error;
-    const int failed = static_cast<int>(results.size()) - succeeded;
-    editor.build_status =
-        std::string(clean ? "clean" : "build") + ": " +
-        std::to_string(succeeded) + " ok, " + std::to_string(failed) + " failed";
+    // The log is the document-wide error followed by every row's own error and
+    // the complete compiler/linker/external output.
     editor.build_log.clear();
     if (!error.empty()) {
         editor.build_log += error + "\n";
@@ -5645,96 +6487,692 @@ void DebuggerSurface::Impl::project_editor_run_build(bool clean,
         }
     }
     editor.build_log_scroll = 0;
-    editor.build_log_open = failed > 0 && !editor.build_log.empty();
-    // Load-after-build: a successful native build of the active target replaces
-    // the debug session's program, so BUILD and BUILD ALL reach the same state a
-    // --build CLI run does. A clean loads nothing, a failed build keeps the last
-    // good image (and the session's current program) untouched.
-    if (!clean) {
-        // Capture the requested target before the auto-load: a fallback selects
-        // the loaded target in the editor, so the comparison below has to name
-        // what BUILD ALL actually asked for.
-        const std::string requested = editor_target_id();
-        const ProjectAutoLoad loaded = project_editor_auto_load(requested);
-        if (!loaded.image.empty()) {
-            // A load that fixed another machine names that target in the status;
-            // a success on the selected target keeps the existing image-only
-            // phrasing (the image path already carries the target directory).
-            editor.build_status += requested == loaded.target
-                                       ? "; loaded " + loaded.image
-                                       : "; loaded " + loaded.target + " " +
-                                             loaded.image;
+    editor.build_log_open = false;
+
+    if (!host_ok || results.empty()) {
+        editor.error = error.empty() ? (external
+                                             ? "the external build produced no result"
+                                             : "the project build produced no result")
+                                     : error;
+        editor.build_status = prefix + "build failed";
+        if (editor.map.has_build) {
+            editor.map.stale = true;
         }
+        recompute_layout();
+        return;
+    }
+    if (clean) {
+        editor.error = error;
+        const int failed = static_cast<int>(results.size()) - succeeded;
+        editor.build_status = prefix + "clean: " +
+                              std::to_string(succeeded) + " ok, " +
+                              std::to_string(failed) + " failed";
+        if (editor.map.has_build) {
+            editor.map.stale = true;
+        }
+        recompute_layout();
+        return;
+    }
+
+    const int failed = static_cast<int>(results.size()) - succeeded;
+    project_editor_apply_build_map(results, false);
+    if (good == nullptr || failed > 0) {
+        const std::string first_error =
+            !error.empty() ? error
+                           : (!results.empty() && !results.front().error.empty()
+                                  ? results.front().error
+                                  : std::string("build failed"));
+        editor.error = error.empty() ? first_error : error;
+        editor.build_status = prefix + "build failed: " + first_error;
+        if (editor.map.has_build) {
+            editor.map.stale = true;
+        }
+        recompute_layout();
+        return;
+    }
+
+    editor.error.clear();
+    const std::string built_image = good->image;
+    std::string status = prefix + "build succeeded: " + built_image;
+    if (!good->kernel.empty()) {
+        status += " + kernel " + good->kernel;
+    }
+    if (debug) {
+        std::string load_error;
+        if (host->load_project_build(*good, load_error)) {
+            editor.map.loaded_generation = editor.map.generation;
+            status += "; loaded " + built_image;
+            if (!good->kernel.empty()) {
+                status += " + kernel";
+            }
+            editor.error.clear();
+        } else {
+            status += "; load failed: " +
+                      (load_error.empty() ? std::string("the built image could not be loaded")
+                                          : load_error);
+            editor.error = load_error.empty()
+                               ? "the built image could not be loaded"
+                               : load_error;
+        }
+    }
+    editor.build_status = std::move(status);
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_apply_build_map(
+    const std::vector<ProjectBuildStatus>& results, bool clean) {
+    EditorMapState& map = editor.map;
+    if (clean) {
+        if (map.has_build) {
+            map.stale = true;
+        }
+        return;
+    }
+    const ProjectBuildStatus* good = nullptr;
+    for (const ProjectBuildStatus& status : results) {
+        if (status.ok && !status.clean && !status.image.empty()) {
+            good = &status;
+            break;
+        }
+    }
+    if (good == nullptr) {
+        if (map.has_build) {
+            map.stale = true;
+        }
+        return;
+    }
+    const auto load_map = [&](const std::string& path, ImageMap& model, bool& ok,
+                              std::string& error_text) {
+        ok = false;
+        error_text.clear();
+        if (path.empty()) {
+            error_text = "map: no map path was reported";
+            model = ImageMap{};
+            return;
+        }
+        std::string text;
+        if (!read_file_text(path, text)) {
+            error_text = "map not found: " + path;
+            model = ImageMap{};
+            return;
+        }
+        ImageMapParseResult parsed = parse_image_map(text);
+        model = std::move(parsed.map);
+        ok = parsed.ok;
+        if (!parsed.ok) {
+            error_text = "map: " +
+                         format_image_map_diagnostic(parsed.diagnostic);
+        }
+    };
+    map.has_build = true;
+    map.stale = false;
+    map.generation += 1;
+    map.notice.clear();
+    map.image = editor_artifact_path(editor.location.root, good->image);
+    map.program_map_path =
+        good->map.empty() ? map_path_for_image(map.image)
+                          : editor_artifact_path(editor.location.root, good->map);
+    load_map(map.program_map_path, map.program, map.program_ok,
+             map.program_error);
+    if (!good->kernel.empty()) {
+        map.kernel_present = true;
+        map.kernel_image =
+            editor_artifact_path(editor.location.root, good->kernel);
+        map.kernel_map_path =
+            good->kernel_map.empty()
+                ? map_path_for_image(map.kernel_image)
+                : editor_artifact_path(editor.location.root, good->kernel_map);
+        load_map(map.kernel_map_path, map.kernel, map.kernel_ok,
+                 map.kernel_error);
+    } else {
+        map.kernel_present = false;
+        map.kernel_ok = false;
+        map.kernel = ImageMap{};
+        map.kernel_error.clear();
+        map.kernel_image.clear();
+        map.kernel_map_path.clear();
+    }
+    if (map.tab == 1 && !map.kernel_present) {
+        map.tab = 0;
+    }
+}
+
+bool DebuggerSurface::Impl::editor_map_live() const {
+    const EditorMapState& map = editor.map;
+    if (!program.loaded || map.generation == 0 ||
+        map.loaded_generation != map.generation) {
+        return false;
+    }
+    const std::string& selected_image =
+        map.tab == 1 ? map.kernel_image : map.image;
+    if (selected_image.empty()) {
+        return false;
+    }
+    if (same_program_image(program.path, selected_image)) {
+        return true;
+    }
+    // A kernel+user pair loads both images into one session; the loaded program
+    // info may name either member of the pair.
+    if (!map.image.empty() && same_program_image(program.path, map.image)) {
+        return true;
+    }
+    if (!map.kernel_image.empty() &&
+        same_program_image(program.path, map.kernel_image)) {
+        return true;
+    }
+    return false;
+}
+
+std::vector<std::string> DebuggerSurface::Impl::editor_map_lines() const {
+    std::vector<std::string> lines;
+    const EditorMapState& map = editor.map;
+    if (!map.has_build) {
+        return lines;
+    }
+    const bool kernel_tab = map.tab == 1 && map.kernel_present;
+    const ImageMap& model = kernel_tab ? map.kernel : map.program;
+    const bool ok = kernel_tab ? map.kernel_ok : map.program_ok;
+    const std::string& map_error = kernel_tab ? map.kernel_error : map.program_error;
+    const std::string& map_path =
+        kernel_tab ? map.kernel_map_path : map.program_map_path;
+    const std::string& image = kernel_tab ? map.kernel_image : map.image;
+    const std::string label = map.stale ? "last successful build (latest build is not current)"
+                                        : "last successful build";
+    lines.push_back("MEMORY MAP · " + label + " · " + editor.draft.target +
+                    " · " + path_basename(image));
+    if (map.kernel_present) {
+        lines.push_back(std::string("tab: ") + (kernel_tab ? "KERNEL" : "PROGRAM"));
+    }
+    lines.push_back("map: " +
+                    display_artifact_path(editor.location.root, map_path));
+    lines.push_back("loaded: " +
+                    std::string(editor_map_live() ? "yes" : "no"));
+    if (map.kernel_present) {
+        lines.push_back("kernel: " +
+                        display_artifact_path(editor.location.root,
+                                              map.kernel_image) +
+                        "   kernel map: " +
+                        display_artifact_path(editor.location.root,
+                                              map.kernel_map_path));
+    }
+    if (!ok) {
+        lines.push_back("map diagnostic: " + map_error);
+        return lines;
+    }
+    unsigned bits = target_address_bits(editor.draft.target);
+    if (bits == 0) {
+        bits = 32;
+    }
+    const auto hex = [bits](std::uint64_t value) {
+        return "0x" + hex_value(value, bits);
+    };
+    lines.push_back("base " + hex(model.base) + "   entry " +
+                    hex(model.entry) + "   load span " +
+                    hex(model.base) + "-" + hex(model.load_end) +
+                    "   allocated " +
+                    std::to_string(model.loaded_bytes) + " B   debug-only " +
+                    std::to_string(model.debug_only_bytes) + " B");
+    if (editor.has_catalog && !editor.catalog.memory_regions.empty()) {
+        for (const TargetMemoryRegion& region : editor.catalog.memory_regions) {
+            std::string line = "region " + region.label + "  " +
+                               hex(region.start) + "-" +
+                               hex(region.start + region.size) + "  " +
+                               format_byte_count(region.size);
+            const bool image_here =
+                model.load_end > region.start && model.base < region.start + region.size;
+            if (image_here) {
+                line += "  [image]";
+            }
+            lines.push_back(std::move(line));
+        }
+    } else {
+        lines.push_back("region (the target catalog declares no memory regions)");
+    }
+    if (editor_map_live()) {
+        const std::vector<MemorySpan> spans = session->memory_usage();
+        if (spans.empty()) {
+            lines.push_back("live spans: (the loaded session reports no spans)");
+        } else {
+            for (const MemorySpan& span : spans) {
+                std::string line = "live " + span.name + "  " +
+                                   hex(span.base) + "-" +
+                                   hex(span.base + span.reserved) +
+                                   "  used " +
+                                   (span.used_known
+                                        ? format_byte_count(span.used)
+                                        : std::string("?"));
+                lines.push_back(std::move(line));
+            }
+        }
+    } else {
+        lines.push_back("live spans: not loaded - use Build & Debug for live "
+                        "stack/heap");
+    }
+    lines.push_back("image detail " + hex(model.base) + "-" +
+                    hex(model.load_end) + " · " +
+                    std::to_string(model.loaded_bytes) + " B loaded");
+    for (const ImageMapSection& section : model.sections) {
+        std::string line = "section " + section.name + "  ";
+        if (section.loaded) {
+            line += hex(section.address) + "-" +
+                    hex(section.address + section.size) + "  " +
+                    std::to_string(section.size) + " B  loaded";
+        } else {
+            line += "-  " + std::to_string(section.size) + " B  debug-only";
+        }
+        lines.push_back(std::move(line));
+    }
+    return lines;
+}
+
+void DebuggerSurface::Impl::project_editor_choose_map_tab(int tab) {
+    if (tab == 1 && !editor.map.kernel_present) {
+        return;
+    }
+    editor.map.tab = tab == 1 ? 1 : 0;
+    editor.map.notice.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_open_full_map() {
+    if (!editor.map.has_build) {
+        return;
+    }
+    editor.map.full_open = true;
+    editor.map.full_scroll = 0;
+    editor.map.notice.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_close_full_map() {
+    editor.map.full_open = false;
+    editor.map.notice.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_copy_map(bool full) {
+    const EditorMapState& map = editor.map;
+    const bool kernel_tab = map.tab == 1 && map.kernel_present;
+    const ImageMap& model = kernel_tab ? map.kernel : map.program;
+    (void)full;
+    const std::string& text = model.raw;
+    if (text.empty()) {
+        editor.map.notice = "map: nothing to copy";
+        recompute_layout();
+        return;
+    }
+    if (!host->set_clipboard_text(text)) {
+        editor.map.notice = "map: clipboard unavailable";
+    } else {
+        editor.map.notice = "map copied";
     }
     recompute_layout();
 }
 
-// The image a successful build reported is loaded through the normal host load
-// path, which is what makes BUILD and BUILD ALL usable without a separate LOAD.
-// The selected target is preferred. If it was not requested or failed while
-// another requested target succeeded, load that successful image instead: a
-// Build All run that produced a usable binary should not leave the debugger
-// empty just because the selected target could not build. Such a fallback also
-// switches the active target and the editor's Target selection, because the load
-// fixed another machine; a successful selected target never switches.
-DebuggerSurface::Impl::ProjectAutoLoad
-DebuggerSurface::Impl::project_editor_auto_load(const std::string& target) {
-    const auto load = [&](const ProjectBuildStatus& status) {
-        const std::string absolute =
-            project::resolve_relative_path(editor.location.root, status.image);
-        std::string load_error;
-        if (host->load_project_image(absolute, load_error)) {
-            return status.image;
-        }
-        editor.build_error =
-            load_error.empty() ? "the built image could not be loaded"
-                               : load_error;
-        return std::string{};
+int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) {
+    const Rect content = layout.project_editor_content;
+    const int content_top = content.y;
+    const int left = content.x;
+    const int inner = content.width;
+    const int card_left = left + 18;
+    const int card_inner = inner - 36;
+    const int viewport_h = content.height;
+    const auto fully_visible = [&](int y, int h) {
+        return y >= scroll && y + h <= scroll + viewport_h;
     };
-    for (const ProjectBuildStatus& status : editor.build_results) {
-        if (status.target != target) {
-            continue;
+    const auto set = [&](Rect& target, int x, int y, int w, int h) {
+        if (!assign) {
+            return;
         }
-        if (status.ok && !status.clean && !status.image.empty()) {
-            const std::string image = load(status);
-            if (!image.empty()) {
-                return ProjectAutoLoad{status.target, image};
+        target = fully_visible(y, h)
+                     ? Rect{x, content_top + y - scroll, w, h}
+                     : Rect{};
+    };
+    auto clear = [&](Rect& target) {
+        if (assign) {
+            target = Rect{};
+        }
+    };
+    if (assign) {
+        layout.project_editor_name = Rect{};
+        layout.project_editor_description = Rect{};
+        layout.project_editor_build_root = Rect{};
+        layout.project_editor_output = Rect{};
+        layout.project_editor_build_output = Rect{};
+        layout.project_editor_entry = Rect{};
+        layout.project_editor_base = Rect{};
+        layout.project_editor_includes = Rect{};
+        layout.project_editor_defines = Rect{};
+        layout.project_editor_optimization = Rect{};
+        layout.project_editor_listings = Rect{};
+        layout.project_editor_far_calls = Rect{};
+        layout.project_editor_add_files = Rect{};
+        layout.project_editor_add_folder = Rect{};
+        layout.project_editor_remove = Rect{};
+        layout.project_editor_move_up = Rect{};
+        layout.project_editor_move_down = Rect{};
+        layout.project_editor_add_object = Rect{};
+        layout.project_editor_move_object_up = Rect{};
+        layout.project_editor_move_object_down = Rect{};
+        layout.project_editor_remove_object = Rect{};
+        layout.project_editor_build_debug = Rect{};
+        layout.project_editor_build = Rect{};
+        layout.project_editor_clean = Rect{};
+        layout.project_editor_external = Rect{};
+        layout.project_editor_log_button = Rect{};
+        layout.project_editor_map_panel = Rect{};
+        layout.project_editor_map_program_tab = Rect{};
+        layout.project_editor_map_kernel_tab = Rect{};
+        layout.project_editor_open_map = Rect{};
+        layout.project_editor_copy_map = Rect{};
+        layout.project_editor_source_row_count = 0;
+        layout.project_editor_source_first = 0;
+        layout.project_editor_object_row_count = 0;
+        layout.project_editor_object_first = 0;
+        layout.project_editor_library_items.clear();
+        layout.project_editor_boot_items.clear();
+    }
+    const auto button = [&](Rect& target, int x, int y, std::string_view label,
+                            int height = 26) {
+        const int width =
+            std::max(84, Canvas::text_width(label, FontRole::MonoSmall) + 20);
+        set(target, x, y, width, height);
+        return width;
+    };
+
+    const int gap = 14;
+    int y = 0;
+
+    // ---- Card 1: PROJECT ---------------------------------------------------
+    editor_anchor_offsets[0] = y;
+    const int project_top = y;
+    set(layout.project_editor_name, card_left, project_top + 62, 236, 24);
+    set(layout.project_editor_build_root, card_left + 640, project_top + 62,
+        std::max(120, card_inner - 640), 24);
+    set(layout.project_editor_description, card_left, project_top + 114, 620, 24);
+    set(layout.project_editor_output, card_left + 660, project_top + 114,
+        std::max(120, card_inner - 660), 24);
+    y = project_top + 152 + gap;
+
+    // ---- Card 2: SOURCES ---------------------------------------------------
+    editor_anchor_offsets[1] = y;
+    const int sources_top = y;
+    {
+        int bx = card_left;
+        bx += button(layout.project_editor_add_files, bx, sources_top + 46,
+                     "+ ADD FILES...") + 8;
+        bx += button(layout.project_editor_add_folder, bx, sources_top + 46,
+                     "ADD FOLDER...") + 8;
+        bx += button(layout.project_editor_remove, bx, sources_top + 46,
+                     "REMOVE SELECTED") + 8;
+        bx += button(layout.project_editor_move_up, bx, sources_top + 46,
+                     "MOVE UP") + 8;
+        button(layout.project_editor_move_down, bx, sources_top + 46,
+               "MOVE DOWN");
+    }
+    {
+        const int row_start = sources_top + 84;
+        const int row_step = 26;
+        const int count = static_cast<int>(editor.draft.sources.size());
+        int first = count;
+        for (int index = 0; index < count; ++index) {
+            const int row_y = row_start + index * row_step;
+            if (fully_visible(row_y, 24)) {
+                first = index;
+                break;
             }
         }
-        break;
-    }
-    for (const ProjectBuildStatus& status : editor.build_results) {
-        if (!status.target.empty() && status.target != target && status.ok &&
-            !status.clean && !status.image.empty()) {
-            const std::string image = load(status);
-            if (!image.empty()) {
-                // The loaded image is another target's machine: the window
-                // title and the settings target section follow the active target,
-                // and the editor selects it so its Target row names the image.
-                project_editor_select_target(status.target);
-                host->note_active_target(status.target);
-                return ProjectAutoLoad{status.target, image};
+        if (first < count) {
+            const int max_rows =
+                static_cast<int>(layout.project_editor_source_rows.size());
+            int written = 0;
+            for (int index = first;
+                 index < count && written < max_rows; ++index) {
+                const int row_y = row_start + index * row_step;
+                if (!fully_visible(row_y, 24)) {
+                    break;
+                }
+                if (assign) {
+                    layout.project_editor_source_rows[static_cast<std::size_t>(
+                        written)] =
+                        Rect{card_left, content_top + row_y - scroll, card_inner,
+                             24};
+                }
+                ++written;
+            }
+            if (assign) {
+                layout.project_editor_source_first = first;
+                layout.project_editor_source_row_count = written;
             }
         }
     }
-    return {};
+    y = sources_top + 84 + static_cast<int>(editor.draft.sources.size()) * 26 + 36;
+
+    // ---- Card 3: RUNTIME & LIBRARIES --------------------------------------
+    editor_anchor_offsets[2] = y;
+    {
+        const int libraries_top = y;
+        const auto entries =
+            editor.has_catalog
+                ? catalog_section_rows(editor.catalog, "libraries",
+                                       editor.draft.selections)
+                : std::vector<CatalogItemRow>{};
+        layout.project_editor_library_items.assign(entries.size(), Rect{});
+        int cy = libraries_top + 46;
+        std::string last_group;
+        for (std::size_t index = 0; index < entries.size(); ++index) {
+            const CatalogItemRow& entry = entries[index];
+            if (entry.group_id != last_group) {
+                last_group = entry.group_id;
+                cy += 26;
+            }
+            set(layout.project_editor_library_items[index], card_left - 6, cy,
+                card_inner + 12, 46);
+            cy += 52;
+        }
+        if (entries.empty()) {
+            cy += 24;
+        }
+        // Custom objects block.
+        cy += 26;
+        {
+            const int object_start = cy;
+            const int count =
+                static_cast<int>(editor.draft.custom_objects.size());
+            int first = count;
+            for (int index = 0; index < count; ++index) {
+                const int row_y = object_start + index * 24;
+                if (fully_visible(row_y, 22)) {
+                    first = index;
+                    break;
+                }
+            }
+            if (first < count) {
+                const int max_rows =
+                    static_cast<int>(layout.project_editor_object_rows.size());
+                int written = 0;
+                for (int index = first;
+                     index < count && written < max_rows; ++index) {
+                    const int row_y = object_start + index * 24;
+                    if (!fully_visible(row_y, 22)) {
+                        break;
+                    }
+                    if (assign) {
+                        layout.project_editor_object_rows[static_cast<std::size_t>(
+                            written)] =
+                            Rect{card_left, content_top + row_y - scroll,
+                                 card_inner, 22};
+                    }
+                    ++written;
+                }
+                if (assign) {
+                    layout.project_editor_object_first = first;
+                    layout.project_editor_object_row_count = written;
+                }
+            }
+            cy = object_start + count * 24 + 10;
+            int bx = card_left;
+            bx += button(layout.project_editor_add_object, bx, cy,
+                         "+ ADD OBJECT...") + 8;
+            bx += button(layout.project_editor_move_object_up, bx, cy,
+                         "MOVE UP") + 8;
+            bx += button(layout.project_editor_move_object_down, bx, cy,
+                         "MOVE DOWN") + 8;
+            button(layout.project_editor_remove_object, bx, cy, "REMOVE");
+            cy += 26 + 24;
+        }
+        y = cy + 10;
+    }
+
+    // ---- Card 4: BOOT (absent when the catalog declares no boot groups) ----
+    editor_anchor_offsets[3] = y;
+    {
+        const int boot_top = y;
+        const auto entries =
+            editor.has_catalog
+                ? catalog_section_rows(editor.catalog, "boot",
+                                       editor.draft.selections)
+                : std::vector<CatalogItemRow>{};
+        layout.project_editor_boot_items.assign(entries.size(), Rect{});
+        if (!entries.empty()) {
+            int cy = boot_top + 46;
+            std::string last_group;
+            for (std::size_t index = 0; index < entries.size(); ++index) {
+                const CatalogItemRow& entry = entries[index];
+                if (entry.group_id != last_group) {
+                    last_group = entry.group_id;
+                    cy += 26;
+                }
+                set(layout.project_editor_boot_items[index], card_left - 6, cy,
+                    card_inner + 12, 46);
+                cy += 52;
+            }
+            y = cy + 28;
+        }
+    }
+
+    // ---- Card 5: BUILD -----------------------------------------------------
+    editor_anchor_offsets[4] = y;
+    {
+        const int build_top = y;
+        int cy = build_top + 46;
+        // Row 1: optimization + listings.
+        set(layout.project_editor_optimization, card_left + 130, cy, 150, 24);
+        set(layout.project_editor_listings, card_left + 640, cy, 70, 24);
+        cy += 36;
+        // Row 2: output + far calls.
+        set(layout.project_editor_build_output, card_left + 130, cy, 360, 24);
+        set(layout.project_editor_far_calls, card_left + 640, cy, 70, 24);
+        cy += 36;
+        // Row 3: entry + base.
+        set(layout.project_editor_entry, card_left + 130, cy, 200, 24);
+        set(layout.project_editor_base, card_left + 390, cy, 200, 24);
+        cy += 36;
+        // Row 4: includes.
+        set(layout.project_editor_includes, card_left + 130, cy, card_inner - 130,
+            24);
+        cy += 36;
+        // Row 5: defines.
+        set(layout.project_editor_defines, card_left + 130, cy, card_inner - 130,
+            24);
+        cy += 36;
+        // Status line, then action buttons.
+        cy += 28;
+        int bx = card_left;
+        bx += button(layout.project_editor_build_debug, bx, cy,
+                     "BUILD & DEBUG") + 8;
+        bx += button(layout.project_editor_build, bx, cy, "BUILD") + 8;
+        bx += button(layout.project_editor_clean, bx, cy, "CLEAN") + 8;
+        if (editor.draft.build.has_value()) {
+            bx += button(layout.project_editor_external, bx, cy,
+                         "EXTERNAL BUILD") + 8;
+        }
+        if (!editor.build_log.empty()) {
+            button(layout.project_editor_log_button, bx, cy, "LOG");
+        }
+        cy += 26 + 22;
+        // Inline log preview (the complete text is one click away via LOG).
+        if (!editor.build_log.empty()) {
+            const std::vector<std::string> lines =
+                wrap_log_lines(editor.build_log, card_inner - 20,
+                               FontRole::MonoSmall);
+            const int shown = std::min<int>(static_cast<int>(lines.size()), 8);
+            const int box_height = shown * 16 + 14;
+            cy += box_height + 12;
+        }
+        // MEMORY MAP panel.
+        if (editor.map.has_build) {
+            const int map_height = editor_map_panel_height();
+            const int map_top = cy;
+            set(layout.project_editor_map_panel, card_left, map_top, card_inner,
+                map_height);
+            if (fully_visible(map_top, map_height)) {
+                const int map_screen_y = content_top + map_top - scroll;
+                const int map_x = card_left + 18;
+                if (editor.map.kernel_present) {
+                    set(layout.project_editor_map_program_tab, map_x,
+                        map_top + 40, 84, 24);
+                    set(layout.project_editor_map_kernel_tab, map_x + 90,
+                        map_top + 40, 84, 24);
+                }
+                const int buttons_y = map_top + map_height - 38;
+                set(layout.project_editor_open_map, map_x, buttons_y, 124, 24);
+                set(layout.project_editor_copy_map, map_x + 132, buttons_y, 100,
+                    24);
+                (void)map_screen_y;
+            }
+            cy += map_height + 12;
+        }
+        y = cy + 18;
+    }
+
+    if (assign) {
+        layout.project_editor_content_height = y;
+    }
+    return y;
 }
 
-void DebuggerSurface::Impl::project_editor_select_target(
-    const std::string& target) {
-    if (target.empty()) {
-        return;
+int DebuggerSurface::Impl::editor_map_panel_height() const {
+    const EditorMapState& map = editor.map;
+    if (!map.has_build) {
+        return 0;
     }
-    const std::vector<std::string> ids = enabled_target_ids(editor.draft);
-    const auto found = std::find(ids.begin(), ids.end(), target);
-    if (found == ids.end()) {
-        return;
+    const bool kernel_tab = map.tab == 1 && map.kernel_present;
+    const bool ok = kernel_tab ? map.kernel_ok : map.program_ok;
+    const ImageMap& model = kernel_tab ? map.kernel : map.program;
+    int h = 12;
+    h += 28;  // heading row
+    if (map.kernel_present) {
+        h += 34;  // Program/Kernel tabs
     }
-    editor.target_cursor = static_cast<int>(found - ids.begin());
-    // The per-target source-override rows belong to the previously selected
-    // profile; start that selection over instead of reinterpreting the index.
-    editor.target_source_selected = -1;
-    editor.target_source_scroll = 0;
+    h += 20;  // summary line 1
+    h += 24;  // summary line 2 (map path + loaded)
+    if (!ok) {
+        h += 24;  // diagnostic
+    } else {
+        h += 22;  // regions heading
+        int regions = editor.has_catalog
+                          ? static_cast<int>(editor.catalog.memory_regions.size())
+                          : 0;
+        regions = std::min(regions, 8);
+        h += (regions > 0 ? regions : 1) * 22;
+        h += 22;  // live heading
+        h += 24;  // live line
+        h += 24;  // image detail heading
+        h += 32;  // strip
+        h += 22;  // legend
+        h += 22;  // sections heading
+        int rows = std::min<int>(static_cast<int>(model.sections.size()), 14);
+        h += rows * 20;
+        if (static_cast<int>(model.sections.size()) > 14) {
+            h += 20;
+        }
+        h += 22;  // totals
+    }
+    h += 10;  // gap above buttons
+    h += 26;  // buttons
+    h += 12;  // bottom pad
+    return h;
 }
 
 // --- LOAD/OPEN external-project trust (Phase 4A) ----------------------------
@@ -5758,8 +7196,8 @@ bool DebuggerSurface::Impl::project_load_confirm_begin() {
     // The waiting confirmation owns the screen; a background failure message
     // would only distract from the decision.
     error_text.clear();
-    chooser_message.clear();
-    chooser_message_error = false;
+    home_message.clear();
+    home_message_error = false;
     load_notice.clear();
     recompute_layout();
     return true;
@@ -5908,153 +7346,1588 @@ void DebuggerSurface::Impl::project_load_confirm_click(
     }
 }
 
-// --- External project build (Phase 4A) -------------------------------------
-//
-// The external command is arbitrary code named by a document, so it never runs
-// from a click: the host first resolves its argv (without executing it), the
-// surface shows that argv in the confirmation card, and only TRUST & RUN records
-// the host's session trust and executes the command. Cancelling runs nothing.
+// --- External project build trust and execution -----------------------------
 
-void DebuggerSurface::Impl::project_editor_refresh_external() {
-    editor.external = ProjectExternalBuild{};
-    editor.external_error.clear();
-    editor.external_confirm = false;
-    if (!editor.draft.build.has_value()) {
+void DebuggerSurface::Impl::project_editor_apply_progress(
+    std::string_view progress) {
+    if (progress.empty()) {
         return;
     }
-    std::string error;
-    if (!host->project_external_build(editor.draft, editor.location,
-                                      editor.external, error)) {
-        editor.external = ProjectExternalBuild{};
-        editor.external_error = error.empty()
-                                    ? "cannot resolve the external build command"
-                                    : error;
+    editor.build_log.append(progress);
+    if (editor.build_log.back() != '\n') {
+        editor.build_log.push_back('\n');
+    }
+    std::string_view tail = progress;
+    while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
+        tail.remove_suffix(1);
+    }
+    const std::size_t line_start = tail.find_last_of("\r\n");
+    const std::string_view last =
+        line_start == std::string_view::npos ? tail : tail.substr(line_start + 1);
+    if (last.empty()) {
         return;
     }
-    if (!editor.external.available) {
-        editor.external = ProjectExternalBuild{};
-    }
-}
-
-void DebuggerSurface::Impl::project_editor_request_external_build() {
-    if (editor.editing) {
-        project_editor_commit_edit();
-    }
-    if (!project_editor_validate()) {
-        editor.build_status = "not built: fix the field errors first";
-        return;
-    }
-    if (!editor.draft.build.has_value()) {
-        editor.error = "the project declares no external build command";
+    // Command lines are complete in the log; the status line keeps the
+    // preceding `compiling <unit>` / `linking <image>` label readable.
+    if (last.rfind("> ", 0) == 0) {
         recompute_layout();
+        repaint_now();
         return;
     }
-    project_editor_refresh_external();
-    if (!editor.external_error.empty()) {
-        editor.error = "external build: " + editor.external_error;
-        editor.build_status = "external: the command could not be resolved";
-        recompute_layout();
-        return;
-    }
-    if (!editor.external.available || editor.external.argv.empty()) {
-        editor.error = "the project declares no external build command";
-        recompute_layout();
-        return;
-    }
-    if (editor.external.confirmed) {
-        // This session already trusted the command, so it runs without a second
-        // prompt; the Build tab still shows the argv it will run.
-        project_editor_run_external_build();
-        return;
-    }
-    editor.external_confirm = true;
-    editor.external_focus = 0;
-    editor.build_status = "external: waiting for confirmation";
-    recompute_layout();
-}
-
-void DebuggerSurface::Impl::project_editor_run_external_build() {
-    editor.external_confirm = false;
-    // Reaching this method means the confirmation (or an earlier session trust)
-    // accepted the command; keep the displayed trust state in step.
-    editor.external.confirmed = true;
-    const std::string target = editor_target_id();
-    if (target.empty()) {
-        editor.error = "targets: enable at least one target";
-        editor.build_status = "external: nothing to build";
-        recompute_layout();
-        return;
-    }
-    editor.build_action = ProjectEditorState::BuildAction::External;
-    editor.build_running = true;
-    editor.build_log.clear();
-    editor.build_log_scroll = 0;
-    editor.build_log_open = false;
-    editor.build_status = "external: building " + target + "...";
+    const bool external =
+        editor.build_action == ProjectEditorState::BuildAction::External;
+    editor.build_status =
+        (external ? "external: " : "building: ") + std::string(last);
     recompute_layout();
     repaint_now();
-    host->set_project_build_progress(
-        [this](std::string_view progress) {
-            project_editor_apply_progress(progress);
-        });
-    std::vector<ProjectBuildStatus> results;
-    std::string error;
-    const bool ok = host->build_project_external(editor.draft, editor.location,
-                                                 target, results, error);
-    host->set_project_build_progress({});
-    editor.build_running = false;
-    editor.build_action = ProjectEditorState::BuildAction::None;
-    editor.build_results = results;
-    editor.build_error = error;
-    if (!ok || results.empty()) {
-        editor.error = error.empty() ? "the external build produced no result"
-                                     : error;
-        editor.build_status = "external: the command did not run";
-        recompute_layout();
+}
+
+void DebuggerSurface::Impl::repaint_now() {
+    if (repaint_callback) {
+        repaint_callback();
+    }
+}
+
+// --- Painting ---------------------------------------------------------------
+
+void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
+    if (layout.project_editor_map_panel.empty()) {
         return;
     }
-    int succeeded = 0;
-    for (const ProjectBuildStatus& status : results) {
-        if (status.ok) {
-            ++succeeded;
-            editor.last_good_images[status.target] = status.image;
+    const Rect panel = layout.project_editor_map_panel;
+    canvas.fill(panel, ui::theme::kBackground);
+    canvas.frame(panel, ui::theme::kBorder);
+    const EditorMapState& map = editor.map;
+    const bool kernel_tab = map.tab == 1 && map.kernel_present;
+    const ImageMap& model = kernel_tab ? map.kernel : map.program;
+    const bool ok = kernel_tab ? map.kernel_ok : map.program_ok;
+    const std::string& map_error = kernel_tab ? map.kernel_error : map.program_error;
+    const std::string& map_path =
+        kernel_tab ? map.kernel_map_path : map.program_map_path;
+    const std::string& image = kernel_tab ? map.kernel_image : map.image;
+    const unsigned bits = [&]() {
+        unsigned value = target_address_bits(editor.draft.target);
+        return value == 0 ? 32U : value;
+    }();
+    const auto hex = [bits](std::uint64_t value) {
+        return "0x" + hex_value(value, bits);
+    };
+    const int x0 = panel.x + 18;
+    const int w = panel.width - 36;
+    int y = panel.y + 12;
+
+    canvas.text(x0, y, "MEMORY MAP", ui::theme::kText, FontRole::UiBold);
+    const std::string right =
+        std::string(map.stale ? "last successful build · latest build is not current"
+                              : "last successful build") +
+        " · " + editor.draft.target + " · " + path_basename(image);
+    const int right_width = Canvas::text_width(right, FontRole::MonoSmall);
+    canvas.text(x0 + std::max(0, w - right_width), y + 3,
+                clip(right, std::max(0, w - 150), FontRole::MonoSmall),
+                map.stale ? ui::theme::kBad : ui::theme::kStats,
+                FontRole::MonoSmall);
+    y += 28;
+
+    if (map.kernel_present) {
+        const auto tab = [&](const Rect& rect, std::string_view label, bool active) {
+            if (rect.empty()) {
+                return;
+            }
+            canvas.fill(rect, active ? ui::theme::kPanelAlt : ui::theme::kPanel);
+            canvas.frame(rect, active ? ui::theme::kAccent : ui::theme::kBorder);
+            canvas.text(rect.x + 10, rect.y + 5, label,
+                        active ? ui::theme::kText : ui::theme::kDim,
+                        FontRole::MonoSmall);
+        };
+        tab(layout.project_editor_map_program_tab, "PROGRAM", map.tab == 0);
+        tab(layout.project_editor_map_kernel_tab, "KERNEL", map.tab == 1);
+        y += 34;
+    }
+
+    if (ok) {
+        canvas.text(x0, y,
+                    clip("base " + hex(model.base) + "   entry " +
+                             hex(model.entry) + "   load span " + hex(model.base) +
+                             "-" + hex(model.load_end) + "   allocated " +
+                             format_byte_count(model.loaded_bytes) +
+                             "   debug-only " +
+                             format_byte_count(model.debug_only_bytes),
+                         w, FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+    }
+    y += 20;
+    const bool live = editor_map_live();
+    canvas.text(x0, y,
+                clip("map: " +
+                         display_artifact_path(editor.location.root, map_path) +
+                         "   " +
+                         (live ? "LIVE · loaded program is this image"
+                               : "not loaded - use Build & Debug for live stack/heap"),
+                     w, FontRole::MonoSmall),
+                live ? ui::theme::kGood : ui::theme::kDim, FontRole::MonoSmall);
+    y += 24;
+
+    if (!ok) {
+        canvas.text(x0, y,
+                    clip((map_error.empty() ? "map diagnostic: the map is unavailable"
+                                            : map_error),
+                         w, FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+        y += 24;
+    } else {
+        canvas.text(x0, y,
+                    "ADDRESS REGIONS · FROM " + editor.draft.target +
+                        " CATALOG",
+                    ui::theme::kDim, FontRole::MonoSmall);
+        y += 22;
+        std::vector<MemorySpan> spans;
+        if (live) {
+            spans = session->memory_usage();
+        }
+        if (!editor.has_catalog || editor.catalog.memory_regions.empty()) {
+            canvas.text(x0, y,
+                        "(the target catalog declares no memory regions; "
+                        "showing the binary-only map)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            y += 22;
+        } else {
+            int shown = 0;
+            for (const TargetMemoryRegion& region : editor.catalog.memory_regions) {
+                if (shown >= 8) {
+                    break;
+                }
+                ++shown;
+                const std::uint64_t region_end = region.start + region.size;
+                const bool image_here = model.load_end > region.start &&
+                                        model.base < region_end;
+                bool live_here = false;
+                for (const MemorySpan& span : spans) {
+                    if (span.base + span.reserved > region.start &&
+                        span.base < region_end) {
+                        live_here = true;
+                        break;
+                    }
+                }
+                std::string marker;
+                if (image_here) {
+                    marker += " [image]";
+                }
+                if (live_here) {
+                    marker += " [live]";
+                }
+                canvas.text(x0, y,
+                            clip(region.label + "  " + hex(region.start) + "-" +
+                                     hex(region_end) + "  " +
+                                     format_byte_count(region.size) + marker,
+                                 w, FontRole::MonoSmall),
+                            (image_here || live_here) ? ui::theme::kText
+                                                      : ui::theme::kStats,
+                            FontRole::MonoSmall);
+                y += 22;
+            }
+        }
+        canvas.text(x0, y, "LIVE SPANS · AFTER BUILD & DEBUG", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        y += 22;
+        if (live) {
+            if (spans.empty()) {
+                canvas.text(x0, y,
+                            "(the loaded session reports no memory spans)",
+                            ui::theme::kDim, FontRole::MonoSmall);
+            } else {
+                std::string line;
+                for (std::size_t index = 0; index < spans.size(); ++index) {
+                    if (index != 0) {
+                        line += "  ·  ";
+                    }
+                    const MemorySpan& span = spans[index];
+                    line += span.name + " " + hex(span.base) + "-" +
+                            hex(span.base + span.reserved) + " used " +
+                            (span.used_known ? format_byte_count(span.used)
+                                             : std::string("?"));
+                }
+                canvas.text(x0, y, clip(line, w, FontRole::MonoSmall),
+                            ui::theme::kStats, FontRole::MonoSmall);
+            }
+        } else {
+            canvas.text(x0, y,
+                        "not loaded - use Build & Debug for live stack/heap; "
+                        "no spans from a different image are shown",
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+        y += 24;
+
+        canvas.text(x0, y,
+                    "IMAGE DETAIL · " + hex(model.base) + "-" +
+                        hex(model.load_end) + " · " +
+                        format_byte_count(model.loaded_bytes) + " LOADED",
+                    ui::theme::kDim, FontRole::MonoSmall);
+        y += 24;
+        const Rect strip{x0, y, w, 24};
+        canvas.fill(strip, ui::theme::kPanel);
+        canvas.frame(strip, ui::theme::kBorder);
+        const std::uint64_t span_bytes =
+            std::max<std::uint64_t>(1, model.load_end - model.base);
+        std::vector<std::string> legend_names;
+        for (const ImageMapSection& section : model.sections) {
+            if (!section.loaded) {
+                continue;
+            }
+            legend_names.push_back(section.name);
+            const int sx = static_cast<int>(
+                static_cast<std::uint64_t>(w) *
+                (section.address - model.base) / span_bytes);
+            const int sw = std::max(
+                2, static_cast<int>(static_cast<std::uint64_t>(w) *
+                                    section.size / span_bytes));
+            const int segment_left = std::min(x0 + w - 2, x0 + sx);
+            const int segment_right = std::min(x0 + w, segment_left + sw);
+            const int colour_index =
+                static_cast<int>(legend_names.size()) % 4;
+            static const Color kPalette[4] = {
+                ui::theme::kAccent, ui::theme::kGood, ui::theme::kStats,
+                Color{180, 132, 86, 255}};
+            canvas.fill(
+                Rect{segment_left, y + 1,
+                     std::max(1, segment_right - segment_left), 22},
+                kPalette[colour_index]);
+            if (segment_right - segment_left > 56) {
+                canvas.text(segment_left + 6, y + 5,
+                            clip(section.name, segment_right - segment_left - 10,
+                                 FontRole::MonoSmall),
+                            ui::theme::kBackground, FontRole::MonoSmall);
+            }
+        }
+        y += 32;
+        int legend_x = x0;
+        static const Color kLegend[4] = {ui::theme::kAccent, ui::theme::kGood,
+                                         ui::theme::kStats,
+                                         Color{180, 132, 86, 255}};
+        for (std::size_t index = 0;
+             index < legend_names.size() && index < 5; ++index) {
+            const std::string label = legend_names[index];
+            if (legend_x + Canvas::text_width(label, FontRole::MonoSmall) + 28 >
+                x0 + w - 250) {
+                break;
+            }
+            canvas.fill(Rect{legend_x, y + 4, 9, 9}, kLegend[index % 4]);
+            canvas.text(legend_x + 14, y, label, ui::theme::kStats,
+                        FontRole::MonoSmall);
+            legend_x += Canvas::text_width(label, FontRole::MonoSmall) + 28;
+        }
+        const std::string no_debug =
+            "debug-only sections are not loaded";
+        canvas.text(x0 + std::max(0, w -
+                                    Canvas::text_width(no_debug,
+                                                       FontRole::MonoSmall)),
+                    y, no_debug, ui::theme::kDim, FontRole::MonoSmall);
+        y += 22;
+
+        canvas.text(x0, y, "SECTIONS", ui::theme::kDim, FontRole::MonoSmall);
+        y += 22;
+        const int sections_total = static_cast<int>(model.sections.size());
+        const int shown_sections = std::min(sections_total, 14);
+        for (int index = 0; index < shown_sections; ++index) {
+            const ImageMapSection& section =
+                model.sections[static_cast<std::size_t>(index)];
+            std::string start = "-";
+            std::string end = "-";
+            if (section.loaded) {
+                start = hex(section.address);
+                end = hex(section.address + section.size);
+            }
+            canvas.text(x0, y, clip(section.name, 210, FontRole::MonoSmall),
+                        ui::theme::kText, FontRole::MonoSmall);
+            canvas.text(x0 + 220, y, start, ui::theme::kStats,
+                        FontRole::MonoSmall);
+            canvas.text(x0 + 350, y, end, ui::theme::kStats,
+                        FontRole::MonoSmall);
+            const std::string size_text = std::to_string(section.size);
+            canvas.text(x0 + w - 120 - Canvas::text_width(size_text, FontRole::MonoSmall),
+                        y, size_text, ui::theme::kText, FontRole::MonoSmall);
+            canvas.text(x0 + w - 100, y,
+                        section.loaded ? "loaded" : "debug-only",
+                        section.loaded ? ui::theme::kGood : ui::theme::kDim,
+                        FontRole::MonoSmall);
+            y += 20;
+        }
+        if (sections_total > shown_sections) {
+            canvas.text(x0, y,
+                        "… +" + std::to_string(sections_total - shown_sections) +
+                            " more sections (OPEN FULL MAP)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            y += 20;
+        }
+        canvas.text(x0, y,
+                    clip(std::to_string(sections_total) + " sections · loaded " +
+                             format_byte_count(model.loaded_bytes) +
+                             " · debug-only " +
+                             format_byte_count(model.debug_only_bytes) +
+                             " · load extent " + hex(model.base) + "-" +
+                             hex(model.load_end),
+                         w, FontRole::MonoSmall),
+                    ui::theme::kStats, FontRole::MonoSmall);
+        y += 22;
+    }
+
+    // Footer buttons and the copy/diagnostic notice.
+    const Rect open_rect = layout.project_editor_open_map;
+    const Rect copy_rect = layout.project_editor_copy_map;
+    const auto draw_map_button = [&](const Rect& rect, std::string_view label) {
+        if (rect.empty()) {
+            return;
+        }
+        draw_chooser_button(canvas, rect, label, false);
+    };
+    draw_map_button(open_rect, "OPEN FULL MAP");
+    draw_map_button(copy_rect, "COPY MAP");
+    if (!map.notice.empty()) {
+        const int notice_width =
+            Canvas::text_width(map.notice, FontRole::MonoSmall);
+        canvas.text(panel.x + panel.width - 18 - notice_width,
+                    panel.y + panel.height - 31, map.notice,
+                    ui::theme::kAccent, FontRole::MonoSmall);
+    }
+}
+
+void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
+    canvas.fill(Rect{0, 0, width, height}, ui::theme::kBackground);
+    const Rect panel = layout.project_editor_panel;
+    canvas.fill(panel, ui::theme::kPanel);
+    canvas.frame(panel, ui::theme::kBorder);
+    canvas.fill(Rect{panel.x, panel.y, panel.width, 3}, ui::theme::kAccent);
+
+    const int left = panel.x + 28;
+    const int inner = panel.width - 56;
+    const int card_left = left + 18;
+    const int card_inner = inner - 36;
+    const Rect content = layout.project_editor_content;
+
+    // Header: PROJECT label, name, target badge, path, pinned return control.
+    canvas.text(left, panel.y + 12, "PROJECT", ui::theme::kDim,
+                FontRole::MonoSmall);
+    const std::string name =
+        project::resolve_name(editor.draft, editor.location.root);
+    canvas.text(left, panel.y + 26, clip(name, inner - 360, FontRole::UiBold),
+                ui::theme::kText, FontRole::UiBold, 2);
+    {
+        const std::string badge_text =
+            editor.has_catalog && !editor.catalog.display_name.empty()
+                ? editor.catalog.display_name
+                : editor.draft.target;
+        const int badge_x =
+            left + Canvas::text_width(name, FontRole::UiBold, 2) + 16;
+        const int badge_w =
+            Canvas::text_width(badge_text, FontRole::MonoSmall) + 16;
+        const Rect badge{badge_x, panel.y + 31, badge_w, 20};
+        canvas.fill(badge, ui::theme::kPanelAlt);
+        canvas.frame(badge, editor.has_catalog ? ui::theme::kAccent
+                                               : ui::theme::kBad);
+        canvas.text(badge.x + 8, badge.y + 3, badge_text,
+                    editor.has_catalog ? ui::theme::kAccent : ui::theme::kBad,
+                    FontRole::MonoSmall);
+    }
+    {
+        const std::string path =
+            editor.location.file.empty()
+                ? display_folder(editor.location.root)
+                : display_folder(editor.location.root) + "/" +
+                      path_basename(editor.location.file);
+        canvas.text(left, panel.y + 58,
+                    clip(path + "   " +
+                             (project_editor_dirty() ? "UNSAVED CHANGES" : "saved"),
+                         inner - 280, FontRole::MonoSmall),
+                    project_editor_dirty() ? ui::theme::kBad : ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.project_editor_return,
+                        editor_return_label(), false);
+    canvas.fill(Rect{left, panel.y + 74, inner, 1}, ui::theme::kBorder);
+
+    // Section jump anchors (not mode tabs): clicking one scrolls the editor.
+    const std::array<std::string_view, 5> anchor_labels{
+        "01 PROJECT", "02 SOURCES", "03 RUNTIME & LIBRARIES", "04 BOOT",
+        "05 BUILD"};
+    for (std::size_t index = 0; index < anchor_labels.size(); ++index) {
+        const Rect& anchor = layout.project_editor_anchors[index];
+        if (anchor.empty()) {
+            continue;
+        }
+        const bool active = editor.section == static_cast<int>(index);
+        canvas.fill(anchor, active ? ui::theme::kPanelAlt : ui::theme::kPanel);
+        canvas.frame(anchor, active ? ui::theme::kAccent : ui::theme::kBorder);
+        canvas.text(anchor.x + 8, anchor.y + 6, anchor_labels[index],
+                    active ? ui::theme::kText : ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    canvas.fill(Rect{left, panel.y + 114, inner, 1}, ui::theme::kBorder);
+
+    // Card backgrounds: one per visible card slice, drawn inside the viewport.
+    for (int index = 0; index < 5; ++index) {
+        if (index == 3 && editor_anchor_offsets[3] == editor_anchor_offsets[4]) {
+            continue;  // no Boot card for this target
+        }
+        const int top = editor_anchor_offsets[static_cast<std::size_t>(index)];
+        int bottom = index < 4
+                         ? editor_anchor_offsets[static_cast<std::size_t>(index + 1)]
+                         : editor.content_height;
+        bottom -= 14;
+        if (index == 3) {
+            bottom = editor_anchor_offsets[4] - 14;
+        }
+        if (bottom <= top) {
+            continue;
+        }
+        const int screen_top = content.y + top - editor.scroll;
+        const int screen_bottom = content.y + bottom - editor.scroll;
+        const int y0 = std::max(content.y, screen_top);
+        const int y1 = std::min(content.y + content.height, screen_bottom);
+        if (y1 <= y0) {
+            continue;
+        }
+        canvas.fill(Rect{left, y0, inner, y1 - y0}, ui::theme::kBackground);
+        if (screen_top >= content.y &&
+            screen_bottom <= content.y + content.height) {
+            canvas.frame(Rect{left, screen_top, inner, screen_bottom - screen_top},
+                         ui::theme::kBorder);
         }
     }
-    const int failed = static_cast<int>(results.size()) - succeeded;
-    editor.error = error;
-    editor.build_status = "external: " + std::to_string(succeeded) + " ok, " +
-                          std::to_string(failed) + " failed";
-    editor.build_log.clear();
-    if (!error.empty()) {
-        editor.build_log += error + "\n";
-    }
-    for (const ProjectBuildStatus& status : results) {
-        editor.build_log += status.target + ": " +
-                            (status.ok ? "ok" : "failed") + "\n";
-        if (!status.error.empty()) {
-            editor.build_log += status.error + "\n";
+
+    const auto card_top_screen = [&](int index) {
+        return content.y +
+               editor_anchor_offsets[static_cast<std::size_t>(index)] -
+               editor.scroll;
+    };
+    const auto draw_card_heading = [&](int index, std::string_view title,
+                                       std::string_view right_text) {
+        const int y = card_top_screen(index);
+        if (y < content.y || y + 20 > content.y + content.height) {
+            return;
         }
-        if (!status.log.empty()) {
-            editor.build_log += status.log;
-            if (editor.build_log.back() != '\n') {
-                editor.build_log.push_back('\n');
+        canvas.text(card_left, y + 14, title, ui::theme::kText,
+                    FontRole::UiBold);
+        if (!right_text.empty()) {
+            const int rw = Canvas::text_width(right_text, FontRole::MonoSmall);
+            canvas.text(card_left + card_inner - rw, y + 16, right_text,
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+    };
+    const auto field = [&](const Rect& rect, int field_id) {
+        if (rect.empty()) {
+            return;
+        }
+        const bool active = editor.editing && editor.edit_field == field_id;
+        canvas.fill(rect, ui::theme::kPanelAlt);
+        canvas.frame(rect, active ? ui::theme::kAccent : ui::theme::kBorder);
+        std::string value = active ? editor.edit_buffer + "_"
+                                   : editor_field_value(field_id);
+        if (value.empty()) {
+            if (field_id == static_cast<int>(EditorField::Output) ||
+                field_id == static_cast<int>(EditorField::Entry) ||
+                field_id == static_cast<int>(EditorField::Base)) {
+                value = "(default)";
+            } else if (field_id == static_cast<int>(EditorField::Includes) ||
+                       field_id == static_cast<int>(EditorField::Defines)) {
+                value = "(none)";
+            }
+        }
+        canvas.text(rect.x + 8, rect.y + 4,
+                    clip(value, rect.width - 16, FontRole::MonoSmall),
+                    value == "(default)" || value == "(none)" ? ui::theme::kDim
+                                                              : ui::theme::kText,
+                    FontRole::MonoSmall);
+    };
+    const auto small_label = [&](const Rect& rect, std::string_view text) {
+        if (rect.empty() || rect.y - 15 < content.y) {
+            return;
+        }
+        canvas.text(rect.x, rect.y - 15, text, ui::theme::kDim,
+                    FontRole::MonoSmall);
+    };
+
+    // ---- PROJECT card ------------------------------------------------------
+    draw_card_heading(
+        0, "PROJECT",
+        "single target · " +
+            (editor.has_catalog && !editor.catalog.display_name.empty()
+                 ? editor.catalog.display_name
+                 : editor.draft.target));
+    small_label(layout.project_editor_name, "NAME");
+    field(layout.project_editor_name, static_cast<int>(EditorField::Name));
+    small_label(layout.project_editor_description, "DESCRIPTION");
+    field(layout.project_editor_description,
+          static_cast<int>(EditorField::Description));
+    small_label(layout.project_editor_build_root, "BUILD ROOT");
+    field(layout.project_editor_build_root,
+          static_cast<int>(EditorField::BuildRoot));
+    small_label(layout.project_editor_output, "OUTPUT");
+    field(layout.project_editor_output, static_cast<int>(EditorField::Output));
+    if (!layout.project_editor_name.empty()) {
+        // TARGET badge and ROOT sit in the same summary row as NAME, as on the
+        // approved mockup: target is a badge, not an editable field.
+        const Rect name_rect = layout.project_editor_name;
+        canvas.text(name_rect.x + 284, name_rect.y - 15, "TARGET",
+                    ui::theme::kDim, FontRole::MonoSmall);
+        {
+            const std::string badge_text =
+                editor.has_catalog && !editor.catalog.display_name.empty()
+                    ? editor.catalog.display_name
+                    : editor.draft.target;
+            const Rect badge{name_rect.x + 284, name_rect.y,
+                             Canvas::text_width(badge_text, FontRole::MonoSmall) + 16,
+                             24};
+            canvas.fill(badge, ui::theme::kPanelAlt);
+            canvas.frame(badge, ui::theme::kAccent);
+            canvas.text(badge.x + 8, badge.y + 4, badge_text,
+                        ui::theme::kAccent, FontRole::MonoSmall);
+        }
+        canvas.text(name_rect.x + 454, name_rect.y - 15, "ROOT", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(name_rect.x + 454, name_rect.y + 4,
+                    clip(display_folder(editor.location.root), 170,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+    }
+    if (!editor.has_catalog && !editor.catalog_error.empty()) {
+        canvas.text(card_left, layout.project_editor_description.y + 34,
+                    clip("target catalog: " + editor.catalog_error, card_inner,
+                         FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+    }
+
+    // ---- SOURCES card ------------------------------------------------------
+    draw_card_heading(
+        1, "SOURCES",
+        std::to_string(editor.draft.sources.size()) + " files · " +
+            std::to_string(editor.source_selected.size()) + " selected");
+    if (!layout.project_editor_add_files.empty()) {
+        const auto source_button = [&](const Rect& rect, std::string_view label,
+                                       bool primary = false) {
+            if (rect.empty()) {
+                return;
+            }
+            if (primary) {
+                canvas.fill(rect, ui::theme::kAccent);
+                canvas.text(rect.x + 10, rect.y + 5, label,
+                            ui::theme::kBackground, FontRole::MonoSmall);
+            } else {
+                draw_chooser_button(canvas, rect, label, false);
+            }
+        };
+        source_button(layout.project_editor_add_files, "+ ADD FILES...", true);
+        source_button(layout.project_editor_add_folder, "ADD FOLDER...");
+        source_button(layout.project_editor_remove, "REMOVE SELECTED");
+        source_button(layout.project_editor_move_up, "MOVE UP");
+        source_button(layout.project_editor_move_down, "MOVE DOWN");
+        const std::string hint = "Click rows or the boxes to multi-select";
+        const int hint_w = Canvas::text_width(hint, FontRole::MonoSmall);
+        if (layout.project_editor_add_files.y + 8 >= content.y) {
+            canvas.text(card_left + card_inner - hint_w,
+                        layout.project_editor_add_files.y + 8, hint,
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+    }
+    for (int row = 0; row < layout.project_editor_source_row_count; ++row) {
+        const Rect rect =
+            layout.project_editor_source_rows[static_cast<std::size_t>(row)];
+        if (rect.empty()) {
+            continue;
+        }
+        const int index = layout.project_editor_source_first + row;
+        if (index < 0 ||
+            index >= static_cast<int>(editor.draft.sources.size())) {
+            continue;
+        }
+        const std::string& path = editor.draft.sources[static_cast<std::size_t>(index)];
+        const bool selected =
+            editor.source_selected.find(index) != editor.source_selected.end();
+        const bool missing = !project_file_exists(editor.location.root, path);
+        if (selected || editor.source_cursor == index) {
+            canvas.fill(rect, ui::theme::kPanelAlt);
+        }
+        if (selected) {
+            canvas.frame(rect, ui::theme::kAccent);
+        }
+        canvas.text(rect.x + 6, rect.y + 4, "≡", ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(rect.x + 26, rect.y + 4, selected ? "[x]" : "[ ]",
+                    selected ? ui::theme::kAccent : ui::theme::kDim,
+                    FontRole::MonoSmall);
+        canvas.text(rect.x + 60, rect.y + 4,
+                    clip(path_basename(path), 180, FontRole::MonoSmall),
+                    missing ? ui::theme::kBad : ui::theme::kText,
+                    FontRole::MonoSmall);
+        canvas.text(rect.x + 260, rect.y + 4,
+                    clip(path, rect.width - 400, FontRole::MonoSmall),
+                    ui::theme::kStats, FontRole::MonoSmall);
+        if (missing) {
+            canvas.text(rect.x + rect.width - 80, rect.y + 4, "missing",
+                        ui::theme::kBad, FontRole::MonoSmall);
+        }
+        canvas.text(rect.x + rect.width - 22, rect.y + 4, "×",
+                    ui::theme::kDim, FontRole::MonoSmall);
+    }
+    {
+        const int count = static_cast<int>(editor.draft.sources.size());
+        const int rows_y = card_top_screen(1) + 84 + count * 26 + 10;
+        if (rows_y >= content.y && rows_y + 18 <= content.y + content.height) {
+            const int selected_count =
+                static_cast<int>(editor.source_selected.size());
+            std::string note;
+            if (count == 0) {
+                note = "No sources yet. Use ADD FILES... or ADD FOLDER...; "
+                       "files are referenced, never copied or deleted.";
+            } else {
+                note = "ADD FILES opens a multi-select picker - select several "
+                       "units at once. Files are referenced, never copied or "
+                       "deleted.";
+                if (selected_count > 0) {
+                    note += "   " + std::to_string(selected_count) + " selected.";
+                }
+            }
+            canvas.text(card_left, rows_y, clip(note, card_inner, FontRole::MonoSmall),
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+    }
+
+    // ---- RUNTIME & LIBRARIES card -----------------------------------------
+    draw_card_heading(
+        2, "RUNTIME & LIBRARIES",
+        editor.has_catalog
+            ? "rendered from the " + upper_text(editor.draft.target) +
+                  " target catalog"
+            : "target catalog unavailable");
+    {
+        const std::vector<CatalogItemRow> entries =
+            editor.has_catalog
+                ? catalog_section_rows(editor.catalog, "libraries",
+                                       editor.draft.selections)
+                : std::vector<CatalogItemRow>{};
+        const auto draw_group_rows = [&](const std::vector<CatalogItemRow>& rows,
+                                         const std::vector<Rect>& rects) {
+            for (std::size_t index = 0;
+                 index < rows.size() && index < rects.size(); ++index) {
+                const Rect& rect = rects[index];
+                if (rect.empty()) {
+                    continue;
+                }
+                const CatalogItemRow& entry = rows[index];
+                const bool first_in_group =
+                    index == 0 || rows[index - 1].group_id != entry.group_id;
+                if (first_in_group && rect.y - 24 >= content.y) {
+                    canvas.text(rect.x + 12, rect.y - 24,
+                                upper_text(entry.group_label) + " · " +
+                                    (entry.one_of ? "CHOOSE ONE"
+                                                  : "MULTI-SELECT"),
+                                ui::theme::kDim, FontRole::MonoSmall);
+                }
+                canvas.fill(rect, entry.selected ? ui::theme::kPanelAlt
+                                                 : ui::theme::kPanel);
+                canvas.frame(rect, entry.selected ? ui::theme::kAccent
+                                                  : ui::theme::kBorder);
+                const std::string marker =
+                    entry.one_of ? (entry.selected ? "(o)" : "( )")
+                                 : (entry.selected ? "[x]" : "[ ]");
+                canvas.text(rect.x + 14, rect.y + 8, marker,
+                            entry.selected ? ui::theme::kAccent
+                                           : ui::theme::kDim,
+                            FontRole::MonoSmall);
+                std::string label = entry.label;
+                if (entry.is_default) {
+                    label += "   [default]";
+                }
+                if (entry.has_fallback) {
+                    label += "   [fallback: " + entry.fallback + "]";
+                }
+                if (entry.far_calls) {
+                    label += "   [far calls]";
+                }
+                canvas.text(rect.x + 48, rect.y + 8,
+                            clip(label, rect.width - 64, FontRole::MonoSmall),
+                            ui::theme::kText, FontRole::MonoSmall);
+                canvas.text(rect.x + 48, rect.y + 27,
+                            clip(entry.description, rect.width - 64,
+                                 FontRole::MonoSmall),
+                            ui::theme::kDim, FontRole::MonoSmall);
+            }
+        };
+        if (entries.empty()) {
+            const int y = card_top_screen(2) + 50;
+            if (y >= content.y && y + 18 <= content.y + content.height) {
+                canvas.text(card_left, y,
+                            editor.has_catalog
+                                ? "(the catalog declares no library groups)"
+                                : "(the target catalog is unavailable; no library "
+                                  "groups can be drawn)",
+                            ui::theme::kDim, FontRole::MonoSmall);
+            }
+        } else {
+            draw_group_rows(entries, layout.project_editor_library_items);
+        }
+    }
+    {
+        // CUSTOM OBJECTS heading, rows and hint.
+        int heading_y = -1;
+        if (layout.project_editor_object_row_count > 0 &&
+            !layout.project_editor_object_rows[0].empty()) {
+            heading_y = layout.project_editor_object_rows[0].y - 26;
+        } else if (!layout.project_editor_add_object.empty()) {
+            heading_y = layout.project_editor_add_object.y - 36;
+        }
+        if (heading_y >= content.y &&
+            heading_y + 18 <= content.y + content.height) {
+            canvas.text(card_left, heading_y, "CUSTOM OBJECTS · ORDERED",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            const std::string right =
+                std::to_string(editor.draft.custom_objects.size()) +
+                " object(s) · linked after the selected libraries";
+            const int rw = Canvas::text_width(right, FontRole::MonoSmall);
+            canvas.text(card_left + card_inner - rw, heading_y, right,
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+        for (int row = 0; row < layout.project_editor_object_row_count; ++row) {
+            const Rect rect =
+                layout.project_editor_object_rows[static_cast<std::size_t>(row)];
+            if (rect.empty()) {
+                continue;
+            }
+            const int index = layout.project_editor_object_first + row;
+            if (index < 0 ||
+                index >= static_cast<int>(editor.draft.custom_objects.size())) {
+                continue;
+            }
+            const std::string& path =
+                editor.draft.custom_objects[static_cast<std::size_t>(index)];
+            const bool selected = editor.object_cursor == index;
+            if (selected) {
+                canvas.fill(rect, ui::theme::kPanelAlt);
+                canvas.frame(rect, ui::theme::kAccent);
+            }
+            canvas.text(rect.x + 6, rect.y + 4, "≡", ui::theme::kDim,
+                        FontRole::MonoSmall);
+            canvas.text(rect.x + 28, rect.y + 4,
+                        clip(path, rect.width - 160, FontRole::MonoSmall),
+                        ui::theme::kText, FontRole::MonoSmall);
+            canvas.text(rect.x + rect.width - 100, rect.y + 4, "custom",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            canvas.text(rect.x + rect.width - 22, rect.y + 4, "×",
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+        if (!layout.project_editor_add_object.empty()) {
+            draw_chooser_button(canvas, layout.project_editor_add_object,
+                                "+ ADD OBJECT...", false);
+            draw_chooser_button(canvas, layout.project_editor_move_object_up,
+                                "MOVE UP", false);
+            draw_chooser_button(canvas, layout.project_editor_move_object_down,
+                                "MOVE DOWN", false);
+            draw_chooser_button(canvas, layout.project_editor_remove_object,
+                                "REMOVE", false);
+            const int note_y = layout.project_editor_add_object.y + 34;
+            if (note_y >= content.y && note_y + 18 <= content.y + content.height) {
+                canvas.text(card_left, note_y,
+                            "Custom objects are linked after the selected "
+                            "libraries. A path outside the project root requires "
+                            "an explicit external entry.",
+                            ui::theme::kDim, FontRole::MonoSmall);
             }
         }
     }
-    editor.build_log_scroll = 0;
-    editor.build_log_open = failed > 0 && !editor.build_log.empty();
-    const ProjectAutoLoad loaded = project_editor_auto_load(target);
-    if (!loaded.image.empty()) {
-        editor.build_status += loaded.target == target
-                                   ? "; loaded " + loaded.image
-                                   : "; loaded " + loaded.target + " " +
-                                         loaded.image;
+
+    // ---- BOOT card ---------------------------------------------------------
+    if (editor_anchor_offsets[3] != editor_anchor_offsets[4]) {
+        draw_card_heading(3, "BOOT",
+                          editor.draft.target +
+                              " catalog · kernel + user image pair");
+        const std::vector<CatalogItemRow> entries =
+            editor.has_catalog
+                ? catalog_section_rows(editor.catalog, "boot",
+                                       editor.draft.selections)
+                : std::vector<CatalogItemRow>{};
+        for (std::size_t index = 0;
+             index < entries.size() && index < layout.project_editor_boot_items.size();
+             ++index) {
+            const Rect& rect = layout.project_editor_boot_items[index];
+            if (rect.empty()) {
+                continue;
+            }
+            const CatalogItemRow& entry = entries[index];
+            const bool first_in_group =
+                index == 0 || entries[index - 1].group_id != entry.group_id;
+            if (first_in_group && rect.y - 24 >= content.y) {
+                canvas.text(rect.x + 12, rect.y - 24,
+                            upper_text(entry.group_label) + " · CHOOSE ONE",
+                            ui::theme::kDim, FontRole::MonoSmall);
+            }
+            canvas.fill(rect, entry.selected ? ui::theme::kPanelAlt
+                                             : ui::theme::kPanel);
+            canvas.frame(rect, entry.selected ? ui::theme::kAccent
+                                              : ui::theme::kBorder);
+            canvas.text(rect.x + 14, rect.y + 8,
+                        entry.selected ? "(o)" : "( )",
+                        entry.selected ? ui::theme::kAccent : ui::theme::kDim,
+                        FontRole::MonoSmall);
+            canvas.text(rect.x + 48, rect.y + 8,
+                        clip(entry.label, rect.width - 64, FontRole::MonoSmall),
+                        ui::theme::kText, FontRole::MonoSmall);
+            canvas.text(rect.x + 48, rect.y + 27,
+                        clip(entry.description, rect.width - 64,
+                             FontRole::MonoSmall),
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
     }
+
+    // ---- BUILD card --------------------------------------------------------
+    draw_card_heading(4, "BUILD",
+                      editor.draft.target + " · " +
+                          ((editor.has_catalog &&
+                            editor.draft.selections.single("kernel") == "minimal")
+                               ? "user image + kernel"
+                               : "user image"));
+    {
+        const Rect opt = layout.project_editor_optimization;
+        if (!opt.empty()) {
+            canvas.text(opt.x - 112, opt.y + 4, "OPTIMIZATION",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            canvas.fill(opt, ui::theme::kPanelAlt);
+            canvas.frame(opt, ui::theme::kBorder);
+            canvas.text(opt.x + 8, opt.y + 4, editor.draft.optimization,
+                        ui::theme::kText, FontRole::MonoSmall);
+            canvas.text(opt.x + opt.width - 14, opt.y + 4, "v",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            if (editor.has_catalog) {
+                std::string levels;
+                for (const std::string& level : editor.catalog.optimization_levels) {
+                    if (!levels.empty()) {
+                        levels += " ";
+                    }
+                    levels += level;
+                }
+                const std::string hint = "catalog: " + levels;
+                if (opt.x + opt.width + 12 + Canvas::text_width(hint, FontRole::MonoSmall) <
+                    card_left + card_inner - 150) {
+                    canvas.text(opt.x + opt.width + 12, opt.y + 4, hint,
+                                ui::theme::kDim, FontRole::MonoSmall);
+                }
+            }
+        }
+        const auto toggle = [&](const Rect& rect, std::string_view label,
+                                bool on, bool available = true) {
+            if (rect.empty()) {
+                return;
+            }
+            canvas.text(rect.x - 78, rect.y + 4, label,
+                        available ? ui::theme::kDim : ui::theme::kBad,
+                        FontRole::MonoSmall);
+            canvas.fill(rect, ui::theme::kPanelAlt);
+            canvas.frame(rect, on ? ui::theme::kAccent : ui::theme::kBorder);
+            canvas.text(rect.x + 8, rect.y + 4, on ? "ON" : "OFF",
+                        on ? ui::theme::kAccent : ui::theme::kDim,
+                        FontRole::MonoSmall);
+        };
+        toggle(layout.project_editor_listings, "LISTINGS",
+               editor.draft.listings,
+               !editor.has_catalog || editor.catalog.supports_listings);
+        toggle(layout.project_editor_far_calls, "FAR CALLS",
+               editor.draft.far_calls);
+        small_label(layout.project_editor_build_output, "OUTPUT");
+        field(layout.project_editor_build_output,
+              static_cast<int>(EditorField::Output));
+        small_label(layout.project_editor_entry, "ENTRY");
+        field(layout.project_editor_entry, static_cast<int>(EditorField::Entry));
+        small_label(layout.project_editor_base, "BASE");
+        field(layout.project_editor_base, static_cast<int>(EditorField::Base));
+        small_label(layout.project_editor_includes, "INCLUDES");
+        field(layout.project_editor_includes,
+              static_cast<int>(EditorField::Includes));
+        small_label(layout.project_editor_defines, "DEFINES");
+        field(layout.project_editor_defines, static_cast<int>(EditorField::Defines));
+    }
+    {
+        const auto active = [this](ProjectEditorState::BuildAction action) {
+            return editor.build_running && editor.build_action == action;
+        };
+        if (!layout.project_editor_build_debug.empty()) {
+            const bool build_active = editor.build_running &&
+                                      (editor.build_action ==
+                                           ProjectEditorState::BuildAction::Build ||
+                                       editor.build_action ==
+                                           ProjectEditorState::BuildAction::BuildDebug ||
+                                       editor.build_action ==
+                                           ProjectEditorState::BuildAction::External);
+            if (build_active) {
+                canvas.fill(layout.project_editor_build_debug,
+                            ui::theme::kAccent);
+                canvas.text(layout.project_editor_build_debug.x + 10,
+                            layout.project_editor_build_debug.y + 5,
+                            "BUILD & DEBUG", ui::theme::kBackground,
+                            FontRole::MonoSmall);
+            } else {
+                draw_chooser_button(canvas, layout.project_editor_build_debug,
+                                    "BUILD & DEBUG", false);
+            }
+        }
+        if (!layout.project_editor_build.empty()) {
+            const bool build_active =
+                editor.build_running &&
+                (editor.build_action == ProjectEditorState::BuildAction::Build ||
+                 editor.build_action == ProjectEditorState::BuildAction::BuildDebug);
+            draw_chooser_button(canvas, layout.project_editor_build, "BUILD",
+                                build_active);
+        }
+        if (!layout.project_editor_clean.empty()) {
+            draw_chooser_button(canvas, layout.project_editor_clean, "CLEAN",
+                                active(ProjectEditorState::BuildAction::Clean));
+        }
+        if (!layout.project_editor_external.empty()) {
+            draw_chooser_button(canvas, layout.project_editor_external,
+                                "EXTERNAL BUILD", false,
+                                active(ProjectEditorState::BuildAction::External));
+        }
+        if (!layout.project_editor_log_button.empty()) {
+            draw_chooser_button(canvas, layout.project_editor_log_button, "LOG",
+                                false);
+        }
+    }
+    {
+        // One-line status: sits just above the action strip when that strip is
+        // visible; the inline log preview follows the buttons.
+        const Rect first_button = layout.project_editor_build_debug;
+        if (!first_button.empty()) {
+            std::string status = editor.build_status;
+            if (status.empty()) {
+                status = "not built yet";
+            }
+            Color colour = ui::theme::kDim;
+            if (status.find("succeeded") != std::string::npos) {
+                colour = ui::theme::kGood;
+            } else if (status.find("failed") != std::string::npos ||
+                       status.find("not built") != std::string::npos ||
+                       status.find("load failed") != std::string::npos) {
+                colour = ui::theme::kBad;
+            } else if (!status.empty()) {
+                colour = ui::theme::kText;
+            }
+            canvas.text(card_left, first_button.y - 28,
+                        clip(status, card_inner, FontRole::MonoSmall), colour,
+                        FontRole::MonoSmall);
+            const int preview_y = first_button.y + 26 + 22;
+            if (!editor.build_log.empty()) {
+                const std::vector<std::string> lines =
+                    wrap_log_lines(editor.build_log, card_inner - 20,
+                                   FontRole::MonoSmall);
+                const int shown = std::min<int>(static_cast<int>(lines.size()), 8);
+                const int box_height = shown * 16 + 14;
+                const Rect box{card_left, preview_y, card_inner, box_height};
+                if (box.y + box.height <= content.y + content.height) {
+                    canvas.fill(box, ui::theme::kBackground);
+                    canvas.frame(box, ui::theme::kBorder);
+                    for (int index = 0; index < shown; ++index) {
+                        canvas.text(box.x + 8, box.y + 6 + index * 16,
+                                    lines[static_cast<std::size_t>(index)],
+                                    ui::theme::kText, FontRole::MonoSmall);
+                    }
+                }
+            }
+        }
+    }
+    draw_project_editor_map(canvas);
+
+    // Footer: error/status line on the left, SAVE / SAVE AS... / CANCEL.
+    {
+        const int footer_y = layout.project_editor_save.y;
+        const int hint_y = footer_y - 20;
+        if (!editor.error.empty()) {
+            canvas.text(left, hint_y,
+                        clip("error: " + editor.error, inner - 300,
+                             FontRole::MonoSmall),
+                        ui::theme::kBad, FontRole::MonoSmall);
+        } else if (!editor.build_error.empty()) {
+            canvas.text(left, hint_y,
+                        clip("build: " + editor.build_error, inner - 300,
+                             FontRole::MonoSmall),
+                        ui::theme::kBad, FontRole::MonoSmall);
+        } else if (!editor.build_status.empty()) {
+            canvas.text(left, hint_y,
+                        clip(editor.build_status, inner - 300,
+                             FontRole::MonoSmall),
+                        ui::theme::kDim, FontRole::MonoSmall);
+        } else {
+            canvas.text(left, hint_y,
+                        "scroll or click a section anchor · Esc: close (asks to "
+                        "save)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+        }
+    }
+    draw_chooser_button(canvas, layout.project_editor_cancel, "CANCEL", false);
+    draw_chooser_button(canvas, layout.project_editor_save_as, "SAVE AS...",
+                        false);
+    draw_chooser_button(canvas, layout.project_editor_save, "SAVE", false);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_full_map(Canvas& canvas) {
+    if (!editor.map.full_open) {
+        return;
+    }
+    const Rect card = layout.project_editor_full_map_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = card.x + 20;
+    const bool kernel_tab = editor.map.tab == 1 && editor.map.kernel_present;
+    const ImageMap& model = kernel_tab ? editor.map.kernel : editor.map.program;
+    const std::string title =
+        std::string("MEMORY MAP · FULL MAP") +
+        (editor.map.kernel_present
+             ? (kernel_tab ? " · KERNEL" : " · PROGRAM")
+             : std::string());
+    canvas.text(left, card.y + 14, title, ui::theme::kText, FontRole::UiBold);
+    canvas.text(left + Canvas::text_width(title, FontRole::UiBold) + 16,
+                card.y + 17,
+                "read-only; raw linker map; Ctrl+C or COPY MAP copies all",
+                ui::theme::kDim, FontRole::MonoSmall);
+
+    const Rect content = layout.project_editor_full_map_content;
+    canvas.fill(content, ui::theme::kBackground);
+    canvas.frame(content, ui::theme::kBorder);
+    const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+    const int visible_lines = std::max(1, content.height / line_step);
+    const std::vector<std::string> lines =
+        model.raw.empty()
+            ? std::vector<std::string>{"(the raw map is unavailable)"}
+            : wrap_log_lines(model.raw, content.width - 16, FontRole::MonoSmall);
+    const int max_scroll =
+        std::max(0, static_cast<int>(lines.size()) - visible_lines);
+    editor.map.full_scroll = std::clamp(editor.map.full_scroll, 0, max_scroll);
+    const int first = editor.map.full_scroll;
+    const int last = std::min(static_cast<int>(lines.size()),
+                              first + visible_lines);
+    for (int index = first; index < last; ++index) {
+        const int y = content.y + 6 + (index - first) * line_step;
+        canvas.text(content.x + 8, y, lines[static_cast<std::size_t>(index)],
+                    ui::theme::kText, FontRole::MonoSmall);
+    }
+    if (max_scroll > 0) {
+        const int track_x = content.x + content.width - 8;
+        const int track_height = content.height - 8;
+        const int thumb_height = std::max(
+            18, track_height * visible_lines /
+                    static_cast<int>(lines.size()));
+        const int thumb_y =
+            content.y + 4 +
+            (track_height - thumb_height) * first / std::max(1, max_scroll);
+        canvas.fill(Rect{track_x, content.y + 4, 3, track_height},
+                    ui::theme::kBorder);
+        canvas.fill(Rect{track_x, thumb_y, 3, thumb_height},
+                    ui::theme::kAccent);
+    }
+    const int hint_y = card.y + card.height - 62;
+    if (!editor.map.notice.empty()) {
+        canvas.text(left, hint_y,
+                    clip(editor.map.notice, card.width - 40, FontRole::MonoSmall),
+                    ui::theme::kAccent, FontRole::MonoSmall);
+    } else {
+        canvas.text(left, hint_y,
+                    "PageUp/PageDown or Up/Down scrolls. COPY MAP puts the raw "
+                    "map text on the clipboard.",
+                    ui::theme::kDim, FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.project_editor_full_map_close, "CLOSE",
+                        false);
+    draw_chooser_button(canvas, layout.project_editor_full_map_copy, "COPY MAP",
+                        false);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_save_as(Canvas& canvas) {
+    if (!editor.save_as.open) {
+        return;
+    }
+    const Rect card = layout.project_editor_save_as_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = card.x + 24;
+    canvas.text(left, card.y + 18, "SAVE AS PROJECT", ui::theme::kText,
+                FontRole::UiBold);
+    canvas.text(left, card.y + 46,
+                "Choose the target, then the folder. The file extension follows "
+                "the target.",
+                ui::theme::kDim, FontRole::MonoSmall);
+    const std::vector<std::string> rows = editor_save_as_target_rows();
+    if (rows.empty()) {
+        canvas.text(left, card.y + 100, "(no target catalogs are installed)",
+                    ui::theme::kBad, FontRole::MonoSmall);
+    }
+    for (std::size_t index = 0;
+         index < rows.size() && index < layout.project_editor_save_as_targets.size();
+         ++index) {
+        const Rect row = layout.project_editor_save_as_targets[index];
+        const bool selected =
+            static_cast<int>(index) == editor.save_as.cursor;
+        canvas.fill(row, selected ? ui::theme::kPanelAlt : ui::theme::kPanel);
+        canvas.frame(row, selected ? ui::theme::kAccent : ui::theme::kBorder);
+        canvas.text(row.x + 10, row.y + 7, rows[index],
+                    selected ? ui::theme::kText : ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    if (!editor.save_as.targets.empty()) {
+        const int cursor = std::clamp(
+            editor.save_as.cursor, 0,
+            static_cast<int>(editor.save_as.targets.size()) - 1);
+        const std::string chosen =
+            editor.save_as.targets[static_cast<std::size_t>(cursor)];
+        std::string file;
+        if (const std::string_view ext = project::project_extension_for(chosen);
+            !ext.empty()) {
+            file = project::resolve_name(editor.draft, editor.location.root) +
+                   std::string(ext);
+        }
+        canvas.text(left, layout.project_editor_save_as_confirm.y - 24,
+                    clip("file: " + file +
+                             "   (selections are revalidated against the chosen "
+                             "target; unknown IDs reset with a warning)",
+                         card.width - 48, FontRole::MonoSmall),
+                    ui::theme::kDim, FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.project_editor_save_as_cancel, "CANCEL",
+                        false);
+    draw_chooser_button(canvas, layout.project_editor_save_as_confirm,
+                        "CHOOSE FOLDER & SAVE", true);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_confirm(Canvas& canvas) {
+    if (!editor.confirm) {
+        return;
+    }
+    const Rect card = layout.project_editor_confirm_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    canvas.text(card.x + 24, card.y + 20, "UNSAVED PROJECT CHANGES",
+                ui::theme::kText, FontRole::UiBold);
+    canvas.text(card.x + 24, card.y + 50,
+                "Save your changes before leaving the project editor?",
+                ui::theme::kDim, FontRole::MonoSmall);
+    const std::string detail =
+        "dirty draft: " +
+        project::resolve_name(editor.draft, editor.location.root);
+    canvas.text(card.x + 24, card.y + 70,
+                clip(detail, card.width - 48, FontRole::MonoSmall),
+                ui::theme::kStats, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.project_editor_confirm_save, "SAVE",
+                        editor.confirm_focus == 0);
+    draw_chooser_button(canvas, layout.project_editor_confirm_discard,
+                        "DISCARD", editor.confirm_focus == 1);
+    draw_chooser_button(canvas, layout.project_editor_confirm_cancel, "CANCEL",
+                        editor.confirm_focus == 2);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_external(Canvas& canvas) {
+    if (!editor.external_confirm) {
+        return;
+    }
+    const Rect card = layout.project_editor_external_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kBad);
+    canvas.text(card.x + 24, card.y + 20, "RUN EXTERNAL BUILD COMMAND?",
+                ui::theme::kText, FontRole::UiBold);
+    canvas.text(card.x + 24, card.y + 46,
+                clip("This argv comes from the project file and runs as "
+                     "arbitrary code.",
+                     card.width - 48, FontRole::MonoSmall),
+                ui::theme::kDim, FontRole::MonoSmall);
+    canvas.text(card.x + 24, card.y + 66, "argv (no shell):", ui::theme::kAccent,
+                FontRole::MonoSmall);
+    constexpr int kMaxArgvLines = 4;
+    int y = card.y + 88;
+    for (std::size_t index = 0; index < editor.external.argv.size(); ++index) {
+        if (index == static_cast<std::size_t>(kMaxArgvLines)) {
+            canvas.text(card.x + 24, y,
+                        "... (+" +
+                            std::to_string(editor.external.argv.size() -
+                                           kMaxArgvLines) +
+                            " more)",
+                        ui::theme::kDim, FontRole::MonoSmall);
+            break;
+        }
+        canvas.text(card.x + 24, y,
+                    clip("  " + editor.external.argv[index], card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kText, FontRole::MonoSmall);
+        y += 18;
+    }
+    if (!editor.external.image.empty()) {
+        canvas.text(card.x + 24, card.y + 172,
+                    clip("image: " + editor.external.image, card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kStats, FontRole::MonoSmall);
+    }
+    canvas.text(card.x + 24, card.y + 192,
+                std::string("TRUST & RUN records the trust and executes the "
+                            "command; CANCEL runs nothing.") +
+                    (editor.external_debug ? " This is BUILD & DEBUG: the image "
+                                             "loads after it succeeds."
+                                           : ""),
+                ui::theme::kBad, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.project_editor_external_trust,
+                        "TRUST & RUN", editor.external_focus == 0);
+    draw_chooser_button(canvas, layout.project_editor_external_cancel, "CANCEL",
+                        editor.external_focus == 1);
+}
+
+void DebuggerSurface::Impl::draw_project_editor_log(Canvas& canvas) {
+    if (!editor.build_log_open) {
+        return;
+    }
+    const Rect card = layout.project_editor_log_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = card.x + 20;
+    canvas.text(left, card.y + 14, "BUILD LOG", ui::theme::kText,
+                FontRole::UiBold);
+    canvas.text(left + Canvas::text_width("BUILD LOG", FontRole::UiBold) + 16,
+                card.y + 17, "read-only; Ctrl+C copies all", ui::theme::kDim,
+                FontRole::MonoSmall);
+
+    const Rect content = layout.project_editor_log_content;
+    canvas.fill(content, ui::theme::kBackground);
+    canvas.frame(content, ui::theme::kBorder);
+    const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+    const int visible_lines = std::max(1, content.height / line_step);
+    const std::vector<std::string> lines =
+        wrap_log_lines(editor.build_log, content.width - 16,
+                       FontRole::MonoSmall);
+    const int max_scroll = std::max(
+        0, static_cast<int>(lines.size()) - visible_lines);
+    editor.build_log_scroll = std::clamp(editor.build_log_scroll, 0, max_scroll);
+    const int first = editor.build_log_scroll;
+    const int last =
+        std::min(static_cast<int>(lines.size()), first + visible_lines);
+    for (int index = first; index < last; ++index) {
+        const int y = content.y + 6 + (index - first) * line_step;
+        canvas.text(content.x + 8, y, lines[static_cast<std::size_t>(index)],
+                    ui::theme::kText, FontRole::MonoSmall);
+    }
+    if (max_scroll > 0) {
+        const int track_x = content.x + content.width - 8;
+        const int track_height = content.height - 8;
+        const int thumb_height = std::max(
+            18, track_height * visible_lines /
+                    static_cast<int>(lines.size()));
+        const int thumb_y =
+            content.y + 4 +
+            (track_height - thumb_height) * first / std::max(1, max_scroll);
+        canvas.fill(Rect{track_x, content.y + 4, 3, track_height},
+                    ui::theme::kBorder);
+        canvas.fill(Rect{track_x, thumb_y, 3, thumb_height},
+                    ui::theme::kAccent);
+    }
+    canvas.text(left, card.y + card.height - 62,
+                "PageUp/PageDown or Up/Down scrolls. COPY puts the complete log "
+                "on the clipboard.",
+                ui::theme::kDim, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.project_editor_log_close, "CLOSE",
+                        false);
+    draw_chooser_button(canvas, layout.project_editor_log_copy, "COPY", false);
+}
+
+// --- PROJECT picker ---------------------------------------------------------
+
+void DebuggerSurface::Impl::open_project_picker() {
+    if (project_editor_available()) {
+        open_project_editor(0);
+        return;
+    }
+    project_picker_error.clear();
+    project_picker_open = true;
+    project_picker_focus = 0;
     recompute_layout();
 }
 
+void DebuggerSurface::Impl::close_project_picker() {
+    project_picker_open = false;
+    project_picker_error.clear();
+    project_picker_focus = 0;
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::draw_project_picker(Canvas& canvas) {
+    if (!project_picker_open) {
+        return;
+    }
+    const Rect card = layout.project_picker_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = card.x + 24;
+    canvas.text(left, card.y + 18, "PROJECT", ui::theme::kText,
+                FontRole::UiBold);
+    canvas.text(left, card.y + 44,
+                "No project is open. Open one or create a new project.",
+                ui::theme::kDim, FontRole::MonoSmall);
+    draw_chooser_button(canvas, layout.project_picker_open, "OPEN PROJECT...",
+                        project_picker_focus == 0);
+    draw_chooser_button(canvas, layout.project_picker_new, "NEW PROJECT...",
+                        project_picker_focus == 1);
+    draw_chooser_button(canvas, layout.project_picker_cancel, "CANCEL",
+                        project_picker_focus == 2);
+    if (!project_picker_error.empty()) {
+        canvas.text(left, layout.project_picker_cancel.y - 24,
+                    clip("error: " + project_picker_error, card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+    }
+}
+
+void DebuggerSurface::Impl::project_picker_click(const platform::Event& event) {
+    if (event.button != 0) {
+        return;
+    }
+    if (layout.project_picker_cancel.contains(event.x, event.y)) {
+        close_project_picker();
+        return;
+    }
+    if (layout.project_picker_open.contains(event.x, event.y)) {
+        project_picker_error.clear();
+        std::string error;
+        if (host->open_project_dialog(error)) {
+            if (project_editor_available()) {
+                project_picker_open = false;
+                open_project_editor(0);
+            }
+            return;
+        }
+        if (begin_legacy_prompt()) {
+            return;
+        }
+        project_picker_error =
+            error.empty() ? "the project was not opened" : error;
+        recompute_layout();
+        return;
+    }
+    if (layout.project_picker_new.contains(event.x, event.y)) {
+        project_picker_open = false;
+        home_new_project();
+        if (!wizard.open) {
+            // The folder picker was cancelled; keep the debugger unchanged.
+            recompute_layout();
+        }
+    }
+}
+
+bool DebuggerSurface::Impl::project_picker_key(const platform::Event& event) {
+    if (event.key == platform::key::Escape) {
+        close_project_picker();
+        return true;
+    }
+    if (event.key == platform::key::Tab || event.key == platform::key::Up ||
+        event.key == platform::key::Down ||
+        event.key == platform::key::Left || event.key == platform::key::Right) {
+        project_picker_focus = (project_picker_focus + 3 +
+                                (event.key == platform::key::Up ||
+                                         event.key == platform::key::Left
+                                     ? 2
+                                     : 1)) %
+                               3;
+        recompute_layout();
+        return true;
+    }
+    if (event.key == platform::key::Enter) {
+        if (project_picker_focus == 2) {
+            close_project_picker();
+            return true;
+        }
+        platform::Event synthetic;
+        synthetic.kind = platform::Event::Kind::MouseDown;
+        const Rect target = project_picker_focus == 0
+                                ? layout.project_picker_open
+                                : layout.project_picker_new;
+        synthetic.x = target.x + 4;
+        synthetic.y = target.y + 4;
+        synthetic.button = 0;
+        project_picker_click(synthetic);
+        return true;
+    }
+    return true;
+}
+
+// --- Legacy v1 migration prompt --------------------------------------------
+
+bool DebuggerSurface::Impl::begin_legacy_prompt() {
+    std::string file;
+    std::vector<std::string> choices;
+    if (!host->pending_legacy_migration(file, choices)) {
+        return false;
+    }
+    if (choices.empty()) {
+        choices = project::target_ids();
+    }
+    legacy_prompt = LegacyPromptState{};
+    legacy_prompt.open = true;
+    legacy_prompt.file = file;
+    legacy_prompt.targets = std::move(choices);
+    legacy_prompt.cursor = 0;
+    project_picker_open = false;
+    project_picker_error.clear();
+    recompute_layout();
+    return true;
+}
+
+void DebuggerSurface::Impl::legacy_prompt_select(int index) {
+    if (index < 0 ||
+        index >= static_cast<int>(legacy_prompt.targets.size())) {
+        return;
+    }
+    legacy_prompt.cursor = index;
+    legacy_prompt.error.clear();
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::legacy_prompt_cancel() {
+    host->cancel_legacy_migration();
+    legacy_prompt = LegacyPromptState{};
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::legacy_prompt_confirm() {
+    if (!legacy_prompt.open ||
+        legacy_prompt.targets.empty()) {
+        return;
+    }
+    const int cursor = std::clamp(
+        legacy_prompt.cursor, 0,
+        static_cast<int>(legacy_prompt.targets.size()) - 1);
+    const std::string target = legacy_prompt.targets[static_cast<std::size_t>(cursor)];
+    std::string error;
+    if (!host->migrate_legacy_project(legacy_prompt.file, target, error)) {
+        legacy_prompt.error =
+            error.empty() ? "the legacy project could not be converted" : error;
+        recompute_layout();
+        return;
+    }
+    legacy_prompt = LegacyPromptState{};
+    project_picker_open = false;
+    if (project_editor_available()) {
+        open_project_editor(0);
+    } else {
+        recompute_layout();
+    }
+}
+
+void DebuggerSurface::Impl::draw_legacy_prompt(Canvas& canvas) {
+    if (!legacy_prompt.open) {
+        return;
+    }
+    canvas.fill(Rect{0, 0, width, height}, ui::theme::kBackground);
+    const Rect card = layout.legacy_prompt_panel;
+    canvas.fill(card, ui::theme::kPanel);
+    canvas.frame(card, ui::theme::kAccent);
+    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    const int left = card.x + 24;
+    canvas.text(left, card.y + 18, "CONVERT LEGACY PROJECT", ui::theme::kText,
+                FontRole::UiBold);
+    canvas.text(left, card.y + 46,
+                clip("Version 1 project: " + host_path(legacy_prompt.file),
+                     card.width - 48, FontRole::MonoSmall),
+                ui::theme::kDim, FontRole::MonoSmall);
+    canvas.text(left, card.y + 68,
+                clip("Choose one target. The document is saved as "
+                     "<name>.<target>.proj and the old .krproj is kept as .bak; "
+                     "manual library objects become custom objects with a warning.",
+                     card.width - 48, FontRole::MonoSmall),
+                ui::theme::kDim, FontRole::MonoSmall);
+    for (std::size_t index = 0;
+         index < legacy_prompt.targets.size() &&
+         index < layout.legacy_prompt_targets.size();
+         ++index) {
+        const Rect row = layout.legacy_prompt_targets[index];
+        const bool selected =
+            static_cast<int>(index) == legacy_prompt.cursor;
+        canvas.fill(row, selected ? ui::theme::kPanelAlt : ui::theme::kPanel);
+        canvas.frame(row, selected ? ui::theme::kAccent : ui::theme::kBorder);
+        const std::string& id = legacy_prompt.targets[index];
+        const CatalogEntry& entry = catalog_entry(id);
+        canvas.text(row.x + 10, row.y + 7,
+                    std::string(selected ? "(o) " : "( ) ") + id +
+                        (entry.ok ? "   " + entry.catalog.display_name +
+                                        "   " +
+                                        std::string(project::project_extension_for(id))
+                                  : "   catalog unavailable"),
+                    selected ? ui::theme::kText : ui::theme::kDim,
+                    FontRole::MonoSmall);
+    }
+    if (!legacy_prompt.error.empty()) {
+        canvas.text(left, layout.legacy_prompt_confirm.y - 26,
+                    clip("error: " + legacy_prompt.error, card.width - 48,
+                         FontRole::MonoSmall),
+                    ui::theme::kBad, FontRole::MonoSmall);
+    }
+    draw_chooser_button(canvas, layout.legacy_prompt_cancel, "CANCEL", false);
+    draw_chooser_button(canvas, layout.legacy_prompt_confirm, "CONVERT & SAVE",
+                        true);
+}
+
+void DebuggerSurface::Impl::legacy_prompt_click(const platform::Event& event) {
+    if (event.button != 0) {
+        return;
+    }
+    if (layout.legacy_prompt_cancel.contains(event.x, event.y)) {
+        legacy_prompt_cancel();
+        return;
+    }
+    if (layout.legacy_prompt_confirm.contains(event.x, event.y)) {
+        legacy_prompt_confirm();
+        return;
+    }
+    for (int index = 0;
+         index < static_cast<int>(legacy_prompt.targets.size()) &&
+         index < static_cast<int>(layout.legacy_prompt_targets.size());
+         ++index) {
+        if (layout.legacy_prompt_targets[static_cast<std::size_t>(index)]
+                .contains(event.x, event.y)) {
+            legacy_prompt_select(index);
+            return;
+        }
+    }
+}
+
+bool DebuggerSurface::Impl::legacy_prompt_key(const platform::Event& event) {
+    if (event.key == platform::key::Escape) {
+        legacy_prompt_cancel();
+        return true;
+    }
+    const int count = static_cast<int>(legacy_prompt.targets.size());
+    if (event.key == platform::key::Up && count > 0) {
+        legacy_prompt_select(std::max(0, legacy_prompt.cursor - 1));
+        return true;
+    }
+    if (event.key == platform::key::Down && count > 0) {
+        legacy_prompt_select(std::min(count - 1, legacy_prompt.cursor + 1));
+        return true;
+    }
+    if (event.key == platform::key::Enter) {
+        legacy_prompt_confirm();
+        return true;
+    }
+    return true;
+}
+
+// --- Editor input -----------------------------------------------------------
+
 void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
     if (event.button != 0) {
+        return;
+    }
+    if (editor.map.full_open) {
+        if (layout.project_editor_full_map_copy.contains(event.x, event.y)) {
+            project_editor_copy_map(true);
+            return;
+        }
+        if (layout.project_editor_full_map_close.contains(event.x, event.y)) {
+            project_editor_close_full_map();
+            return;
+        }
         return;
     }
     if (editor.build_log_open) {
@@ -6104,9 +8977,9 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
             if (!host->confirm_project_external_build(editor.draft,
                                                       editor.location, error)) {
                 editor.external_confirm = false;
-                editor.error = error.empty()
-                                   ? "the external build command was not trusted"
-                                   : error;
+                editor.error =
+                    error.empty() ? "the external build command was not trusted"
+                                  : error;
                 editor.build_status = "external: not trusted; nothing ran";
                 recompute_layout();
                 return;
@@ -6121,25 +8994,38 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         }
         return;
     }
-    for (std::size_t index = 0; index < layout.project_editor_tabs.size();
-         ++index) {
-        if (!layout.project_editor_tabs[index].contains(event.x, event.y)) {
-            continue;
+    if (editor.save_as.open) {
+        for (int index = 0;
+             index < static_cast<int>(editor.save_as.targets.size()) &&
+             index < static_cast<int>(layout.project_editor_save_as_targets.size());
+             ++index) {
+            if (layout.project_editor_save_as_targets[static_cast<std::size_t>(
+                    index)]
+                    .contains(event.x, event.y)) {
+                editor.save_as.cursor = index;
+                recompute_layout();
+                return;
+            }
         }
-        if (editor.editing) {
-            project_editor_commit_edit();
+        if (layout.project_editor_save_as_confirm.contains(event.x, event.y)) {
+            project_editor_confirm_save_as();
+            return;
         }
-        editor.tab = static_cast<int>(index);
-        editor.editing = false;
-        editor.edit_field = -1;
-        editor.edit_buffer.clear();
-        project_editor_validate();
-        if (editor.tab == 4) {
-            // Entering BUILD resolves the external command for display only; no
-            // command runs until the user trusts it.
-            project_editor_refresh_external();
+        if (layout.project_editor_save_as_cancel.contains(event.x, event.y)) {
+            editor.save_as.open = false;
+            recompute_layout();
+            return;
         }
-        recompute_layout();
+        return;
+    }
+
+    if (editor.editing) {
+        project_editor_commit_edit();
+    }
+    // Pinned return control and footer actions.
+    if (layout.project_editor_return.contains(event.x, event.y) ||
+        layout.project_editor_cancel.contains(event.x, event.y)) {
+        project_editor_request_close();
         return;
     }
     if (layout.project_editor_save.contains(event.x, event.y)) {
@@ -6147,231 +9033,258 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
         return;
     }
     if (layout.project_editor_save_as.contains(event.x, event.y)) {
-        project_editor_save_as();
+        project_editor_open_save_as();
         return;
     }
-    if (layout.project_editor_debug.contains(event.x, event.y)) {
-        project_editor_request_close();
-        return;
+    for (std::size_t index = 0; index < layout.project_editor_anchors.size();
+         ++index) {
+        if (layout.project_editor_anchors[index].contains(event.x, event.y)) {
+            project_editor_jump_to(static_cast<int>(index));
+            return;
+        }
     }
-    if (layout.project_editor_cancel.contains(event.x, event.y)) {
-        project_editor_request_close();
+
+    // Project card fields.
+    const auto field_clicked = [&](const Rect& rect, EditorField field) {
+        if (!rect.empty() && rect.contains(event.x, event.y)) {
+            project_editor_begin_edit(static_cast<int>(field));
+            return true;
+        }
+        return false;
+    };
+    if (field_clicked(layout.project_editor_name, EditorField::Name) ||
+        field_clicked(layout.project_editor_description,
+                      EditorField::Description) ||
+        field_clicked(layout.project_editor_build_root,
+                      EditorField::BuildRoot) ||
+        field_clicked(layout.project_editor_output, EditorField::Output)) {
         return;
     }
 
-    // Any row click settles an in-progress edit; a click on the edited row then
-    // re-opens it with its committed value.
-    if (editor.editing) {
-        project_editor_commit_edit();
+    // Sources card.
+    if (layout.project_editor_add_files.contains(event.x, event.y)) {
+        project_editor_add_sources();
+        return;
     }
-    if (editor.tab == 0) {
-        for (int index = 0; index < 3; ++index) {
-            if (layout.project_editor_rows[static_cast<std::size_t>(index)]
-                    .contains(event.x, event.y)) {
-                editor.general_field = index;
-                project_editor_begin_edit(index);
+    if (layout.project_editor_add_folder.contains(event.x, event.y)) {
+        project_editor_add_folder();
+        return;
+    }
+    if (layout.project_editor_remove.contains(event.x, event.y)) {
+        project_editor_remove_selected_sources();
+        return;
+    }
+    if (layout.project_editor_move_up.contains(event.x, event.y)) {
+        project_editor_move_source(-1);
+        return;
+    }
+    if (layout.project_editor_move_down.contains(event.x, event.y)) {
+        project_editor_move_source(1);
+        return;
+    }
+    for (int row = 0; row < layout.project_editor_source_row_count; ++row) {
+        if (layout.project_editor_source_rows[static_cast<std::size_t>(row)]
+                .contains(event.x, event.y)) {
+            project_editor_toggle_source(layout.project_editor_source_first + row);
+            return;
+        }
+    }
+
+    // Runtime & Libraries card: catalog group items, then custom objects.
+    {
+        const std::vector<CatalogItemRow> entries =
+            editor.has_catalog
+                ? catalog_section_rows(editor.catalog, "libraries",
+                                       editor.draft.selections)
+                : std::vector<CatalogItemRow>{};
+        for (std::size_t index = 0;
+             index < entries.size() &&
+             index < layout.project_editor_library_items.size();
+             ++index) {
+            if (layout.project_editor_library_items[index].contains(event.x,
+                                                                     event.y)) {
+                project_editor_toggle_group_item(entries[index].group_id,
+                                                 entries[index].item_id);
                 return;
             }
         }
-        return;
-    }
-    if (editor.tab == 1) {
-        if (layout.project_editor_add_files.contains(event.x, event.y)) {
-            project_editor_add_sources();
-            return;
-        }
-        if (layout.project_editor_add_folder.contains(event.x, event.y)) {
-            project_editor_add_folder();
-            return;
-        }
-        if (layout.project_editor_remove.contains(event.x, event.y)) {
-            project_editor_remove_source();
-            return;
-        }
-        if (layout.project_editor_move_up.contains(event.x, event.y)) {
-            project_editor_move_source(-1);
-            return;
-        }
-        if (layout.project_editor_move_down.contains(event.x, event.y)) {
-            project_editor_move_source(1);
-            return;
-        }
-        for (int index = 0; index < layout.project_editor_row_count; ++index) {
-            if (layout.project_editor_rows[static_cast<std::size_t>(index)]
+        for (int row = 0; row < layout.project_editor_object_row_count; ++row) {
+            if (layout.project_editor_object_rows[static_cast<std::size_t>(row)]
                     .contains(event.x, event.y)) {
-                editor.source_selected = index;
-                editor.source_cursor = index;
+                editor.object_cursor =
+                    layout.project_editor_object_first + row;
                 recompute_layout();
                 return;
             }
         }
-        return;
+        if (layout.project_editor_add_object.contains(event.x, event.y)) {
+            project_editor_add_object();
+            return;
+        }
+        if (layout.project_editor_remove_object.contains(event.x, event.y)) {
+            project_editor_remove_object();
+            return;
+        }
+        if (layout.project_editor_move_object_up.contains(event.x, event.y)) {
+            project_editor_move_object(-1);
+            return;
+        }
+        if (layout.project_editor_move_object_down.contains(event.x, event.y)) {
+            project_editor_move_object(1);
+            return;
+        }
     }
-    if (editor.tab == 2) {
-        for (int index = 0; index < 3; ++index) {
-            if (layout.project_editor_target_checks[static_cast<std::size_t>(
-                    index)]
-                    .contains(event.x, event.y)) {
-                editor.target_row = index;
-                project_editor_toggle_target(index);
+
+    // Boot card.
+    {
+        const std::vector<CatalogItemRow> entries =
+            editor.has_catalog
+                ? catalog_section_rows(editor.catalog, "boot",
+                                       editor.draft.selections)
+                : std::vector<CatalogItemRow>{};
+        for (std::size_t index = 0;
+             index < entries.size() &&
+             index < layout.project_editor_boot_items.size();
+             ++index) {
+            if (layout.project_editor_boot_items[index].contains(event.x,
+                                                                  event.y)) {
+                project_editor_toggle_group_item(entries[index].group_id,
+                                                 entries[index].item_id);
                 return;
             }
         }
-        // Clicking the rest of an enabled target's row selects it: the override
-        // rows below switch to that target's profile.
-        const std::vector<std::string>& target_ids = project::target_ids();
-        for (int index = 0; index < 3; ++index) {
-            if (!layout.project_editor_rows[static_cast<std::size_t>(index)]
-                     .contains(event.x, event.y)) {
-                continue;
-            }
-            editor.target_row = index;
-            if (editor.draft.targets.find(target_ids[static_cast<std::size_t>(
-                    index)]) != editor.draft.targets.end()) {
-                int enabled_index = 0;
-                for (int earlier = 0; earlier < index; ++earlier) {
-                    if (editor.draft.targets.find(
-                            target_ids[static_cast<std::size_t>(earlier)]) !=
-                        editor.draft.targets.end()) {
-                        ++enabled_index;
-                    }
-                }
-                editor.target_cursor = enabled_index;
-            }
-            // Switching the selected target switches the profile the source
-            // overrides edit, so the section's selection starts over.
-            editor.target_source_selected = -1;
-            editor.target_source_scroll = 0;
+    }
+
+    // Build card.
+    if (!layout.project_editor_optimization.empty() &&
+        layout.project_editor_optimization.contains(event.x, event.y)) {
+        if (editor.has_catalog &&
+            !editor.catalog.optimization_levels.empty()) {
+            const std::vector<std::string>& levels =
+                editor.catalog.optimization_levels;
+            const auto found =
+                std::find(levels.begin(), levels.end(), editor.draft.optimization);
+            const std::size_t next =
+                found == levels.end()
+                    ? 0
+                    : (static_cast<std::size_t>(found - levels.begin()) + 1) %
+                          levels.size();
+            editor.draft.optimization = levels[next];
+            (void)project_editor_validate();
             recompute_layout();
-            return;
-        }
-        if (editor_profile() == nullptr) {
-            return;
-        }
-        for (int field = 0; field <= static_cast<int>(TargetField::Defines);
-             ++field) {
-            const int row = 3 + field;
-            if (row >= layout.project_editor_row_count ||
-                !layout.project_editor_rows[static_cast<std::size_t>(row)]
-                     .contains(event.x, event.y)) {
-                continue;
-            }
-            editor.target_row = row;
-            if (field == static_cast<int>(TargetField::FarCalls)) {
-                project::TargetProfile* profile = editor_profile();
-                if (profile != nullptr) {
-                    profile->far_calls = !profile->far_calls;
-                }
-                project_editor_validate();
-                recompute_layout();
-            } else {
-                project_editor_begin_edit(field);
-            }
-            return;
-        }
-        // The source-override strip sits above its rows; a click runs the action
-        // on the section's current selection.
-        if (layout.project_editor_target_add_file.contains(event.x, event.y)) {
-            project_editor_target_add_sources();
-            return;
-        }
-        if (layout.project_editor_target_add_folder.contains(event.x, event.y)) {
-            project_editor_target_add_folder();
-            return;
-        }
-        if (layout.project_editor_target_remove.contains(event.x, event.y)) {
-            project_editor_target_remove_source();
-            return;
-        }
-        if (layout.project_editor_target_move_up.contains(event.x, event.y)) {
-            project_editor_target_move_source(-1);
-            return;
-        }
-        if (layout.project_editor_target_move_down.contains(event.x, event.y)) {
-            project_editor_target_move_source(1);
-            return;
-        }
-        if (layout.project_editor_target_exclude.contains(event.x, event.y)) {
-            project_editor_target_exclude_source();
-            return;
-        }
-        if (layout.project_editor_target_include.contains(event.x, event.y)) {
-            project_editor_target_include_source();
-            return;
-        }
-        // A source-override row maps through the section's scroll window to its
-        // combined additions / exclusions / effective entry.
-        for (int index = 10; index < layout.project_editor_row_count; ++index) {
-            if (!layout.project_editor_rows[static_cast<std::size_t>(index)]
-                     .contains(event.x, event.y)) {
-                continue;
-            }
-            editor.target_source_selected =
-                editor.target_source_scroll + (index - 10);
-            editor.target_row = index;
-            recompute_layout();
-            return;
         }
         return;
     }
-    if (editor.tab == 3) {
-        if (editor_profile() == nullptr) {
-            return;
-        }
-        for (int index = 0; index < layout.project_editor_row_count; ++index) {
-            if (!layout.project_editor_rows[static_cast<std::size_t>(index)]
-                     .contains(event.x, event.y)) {
-                continue;
-            }
-            editor.library_row = index;
-            switch (static_cast<LibraryRow>(index)) {
-            case LibraryRow::Target:
-                project_editor_next_library_target();
-                return;
-            case LibraryRow::RuntimeMode:
-            case LibraryRow::LibrariesMode:
-                project_editor_toggle_library_mode(index);
-                return;
-            case LibraryRow::RuntimeUnits:
-            case LibraryRow::LibraryObjects:
-                project_editor_begin_edit(index);
-                return;
-            default:
-                recompute_layout();
-                return;
-            }
-        }
+    if (!layout.project_editor_listings.empty() &&
+        layout.project_editor_listings.contains(event.x, event.y)) {
+        editor.draft.listings = !editor.draft.listings;
+        (void)project_editor_validate();
+        recompute_layout();
         return;
     }
-    if (editor.tab == 4) {
-        if (layout.project_editor_build.contains(event.x, event.y)) {
-            project_editor_run_build(false, false);
-            return;
-        }
-        if (layout.project_editor_build_all.contains(event.x, event.y)) {
-            project_editor_run_build(false, true);
-            return;
-        }
-        if (layout.project_editor_clean.contains(event.x, event.y)) {
-            project_editor_run_build(true, true);
-            return;
-        }
-        if (!layout.project_editor_external.empty() &&
-            layout.project_editor_external.contains(event.x, event.y)) {
-            project_editor_request_external_build();
-            return;
-        }
-        if (!layout.project_editor_log_button.empty() &&
-            layout.project_editor_log_button.contains(event.x, event.y)) {
-            editor.build_log_open = true;
-            editor.build_log_scroll = 0;
-            recompute_layout();
-            return;
-        }
+    if (!layout.project_editor_far_calls.empty() &&
+        layout.project_editor_far_calls.contains(event.x, event.y)) {
+        editor.draft.far_calls = !editor.draft.far_calls;
+        (void)project_editor_validate();
+        recompute_layout();
+        return;
+    }
+    if (field_clicked(layout.project_editor_build_output, EditorField::Output) ||
+        field_clicked(layout.project_editor_entry, EditorField::Entry) ||
+        field_clicked(layout.project_editor_base, EditorField::Base) ||
+        field_clicked(layout.project_editor_includes, EditorField::Includes) ||
+        field_clicked(layout.project_editor_defines, EditorField::Defines)) {
+        return;
+    }
+    if (layout.project_editor_build_debug.contains(event.x, event.y)) {
+        project_editor_run_build(false, true);
+        return;
+    }
+    if (layout.project_editor_build.contains(event.x, event.y)) {
+        project_editor_run_build(false, false);
+        return;
+    }
+    if (layout.project_editor_clean.contains(event.x, event.y)) {
+        project_editor_run_build(true, false);
+        return;
+    }
+    if (!layout.project_editor_external.empty() &&
+        layout.project_editor_external.contains(event.x, event.y)) {
+        project_editor_request_external_build();
+        return;
+    }
+    if (!layout.project_editor_log_button.empty() &&
+        layout.project_editor_log_button.contains(event.x, event.y)) {
+        editor.build_log_open = true;
+        editor.build_log_scroll = 0;
+        recompute_layout();
+        return;
+    }
+    if (layout.project_editor_map_program_tab.contains(event.x, event.y)) {
+        project_editor_choose_map_tab(0);
+        return;
+    }
+    if (layout.project_editor_map_kernel_tab.contains(event.x, event.y)) {
+        project_editor_choose_map_tab(1);
+        return;
+    }
+    if (layout.project_editor_open_map.contains(event.x, event.y)) {
+        project_editor_open_full_map();
+        return;
+    }
+    if (layout.project_editor_copy_map.contains(event.x, event.y)) {
+        project_editor_copy_map(false);
+        return;
     }
 }
 
 bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
+    if (editor.map.full_open) {
+        if (event.key == platform::key::Escape) {
+            project_editor_close_full_map();
+            return true;
+        }
+        if (event.control &&
+            (event.character == 'c' || event.character == 'C' ||
+             event.key == 'C')) {
+            project_editor_copy_map(true);
+            return true;
+        }
+        const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
+        const int visible_lines = std::max(
+            1, layout.project_editor_full_map_content.height / line_step);
+        const ImageMap& model =
+            editor.map.tab == 1 && editor.map.kernel_present ? editor.map.kernel
+                                                           : editor.map.program;
+        const int line_count =
+            static_cast<int>(wrap_log_lines(model.raw, 900, FontRole::MonoSmall)
+                                 .size());
+        const int max_scroll = std::max(0, line_count - visible_lines);
+        if (event.key == platform::key::PageUp ||
+            event.key == platform::key::Up) {
+            editor.map.full_scroll = std::max(0, editor.map.full_scroll - visible_lines);
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::PageDown ||
+            event.key == platform::key::Down) {
+            editor.map.full_scroll =
+                std::min(max_scroll, editor.map.full_scroll + visible_lines);
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::Home) {
+            editor.map.full_scroll = 0;
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::End) {
+            editor.map.full_scroll = max_scroll;
+            recompute_layout();
+            return true;
+        }
+        return true;
+    }
     if (editor.build_log_open) {
         if (event.key == platform::key::Escape) {
             editor.build_log_open = false;
@@ -6402,20 +9315,24 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
             event.key == platform::key::Up) {
             editor.build_log_scroll =
                 std::max(0, editor.build_log_scroll - visible_lines);
+            recompute_layout();
             return true;
         }
         if (event.key == platform::key::PageDown ||
             event.key == platform::key::Down) {
             editor.build_log_scroll =
                 std::min(max_scroll, editor.build_log_scroll + visible_lines);
+            recompute_layout();
             return true;
         }
         if (event.key == platform::key::Home) {
             editor.build_log_scroll = 0;
+            recompute_layout();
             return true;
         }
         if (event.key == platform::key::End) {
             editor.build_log_scroll = max_scroll;
+            recompute_layout();
             return true;
         }
         return true;
@@ -6477,8 +9394,9 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
                         editor.draft, editor.location, error)) {
                     editor.external_confirm = false;
                     editor.error =
-                        error.empty() ? "the external build command was not trusted"
-                                      : error;
+                        error.empty()
+                            ? "the external build command was not trusted"
+                            : error;
                     editor.build_status = "external: not trusted; nothing ran";
                     recompute_layout();
                     return true;
@@ -6489,6 +9407,30 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
                 editor.build_status = "external: cancelled; nothing ran";
                 recompute_layout();
             }
+            return true;
+        }
+        return true;
+    }
+    if (editor.save_as.open) {
+        if (event.key == platform::key::Escape) {
+            editor.save_as.open = false;
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::Up && !editor.save_as.targets.empty()) {
+            editor.save_as.cursor = std::max(0, editor.save_as.cursor - 1);
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::Down && !editor.save_as.targets.empty()) {
+            editor.save_as.cursor = std::min(
+                static_cast<int>(editor.save_as.targets.size()) - 1,
+                editor.save_as.cursor + 1);
+            recompute_layout();
+            return true;
+        }
+        if (event.key == platform::key::Enter) {
+            project_editor_confirm_save_as();
             return true;
         }
         return true;
@@ -6520,620 +9462,62 @@ bool DebuggerSurface::Impl::project_editor_key(const platform::Event& event) {
         project_editor_request_close();
         return true;
     }
+    // The anchors are jump links: Tab advances to the next present section.
+    const auto present_anchor = [this](int index) {
+        return index >= 0 && index < 5 &&
+               !layout.project_editor_anchors[static_cast<std::size_t>(index)]
+                    .empty();
+    };
     if (event.key == platform::key::Tab) {
-        editor.tab = (editor.tab + 1) % 5;
-        editor.editing = false;
-        editor.edit_field = -1;
-        project_editor_validate();
-        if (editor.tab == 4) {
-            project_editor_refresh_external();
+        int next = (editor.section + 1) % 5;
+        for (int tries = 0; tries < 5 && !present_anchor(next); ++tries) {
+            next = (next + 1) % 5;
         }
+        project_editor_jump_to(next);
+        return true;
+    }
+    const int step = 48;
+    const int page = std::max(80, layout.project_editor_content.height - 80);
+    const int max_scroll =
+        std::max(0, editor.content_height - layout.project_editor_content.height);
+    if (event.key == platform::key::Up) {
+        editor.scroll = std::max(0, editor.scroll - step);
         recompute_layout();
         return true;
     }
-    if (editor.tab == 0) {
-        if (event.key == platform::key::Up || event.key == platform::key::Down) {
-            editor.general_field = (editor.general_field + 2) % 3;
-            return true;
-        }
-        if (event.key == platform::key::Enter) {
-            project_editor_begin_edit(editor.general_field);
-            return true;
-        }
+    if (event.key == platform::key::Down) {
+        editor.scroll = std::min(max_scroll, editor.scroll + step);
+        recompute_layout();
         return true;
     }
-    if (editor.tab == 1) {
-        const int count = static_cast<int>(editor.draft.sources.size());
-        if (count == 0) {
-            return true;
-        }
-        if (event.key == platform::key::Up) {
-            editor.source_cursor = std::max(0, editor.source_cursor - 1);
-            editor.source_selected = editor.source_cursor;
-            return true;
-        }
-        if (event.key == platform::key::Down) {
-            editor.source_cursor =
-                std::min(count - 1, editor.source_cursor + 1);
-            editor.source_selected = editor.source_cursor;
-            return true;
-        }
-        if (event.key == platform::key::Delete ||
-            event.key == platform::key::Backspace) {
-            project_editor_remove_source();
-            return true;
-        }
+    if (event.key == platform::key::PageUp) {
+        editor.scroll = std::max(0, editor.scroll - page);
+        recompute_layout();
         return true;
     }
-    if (editor.tab == 2) {
-        const bool has_profile = editor_profile() != nullptr;
-        const int source_count =
-            has_profile
-                ? static_cast<int>(editor_target_source_entries().size())
-                : 0;
-        // Rows 0..2 are the target checks, 3..9 the profile rows, and 10+ the
-        // source-override rows. The latter are a scroll window over a combined
-        // additions/exclusions/effective list, so the highlight row is derived
-        // from the selected entry rather than stored separately.
-        const auto sync_target_source_row = [this]() {
-            if (editor.target_source_selected >= 0) {
-                editor.target_row = 10 + (editor.target_source_selected -
-                                          editor.target_source_scroll);
-            }
-        };
-        if (editor.target_source_selected < 0 && editor.target_row > 9) {
-            editor.target_row = 9;
-        }
-        if (event.key == platform::key::Up) {
-            if (editor.target_row <= 10) {
-                editor.target_row = std::max(0, editor.target_row - 1);
-                if (editor.target_row < 10) {
-                    editor.target_source_selected = -1;
-                }
-            } else if (editor.target_source_selected > 0) {
-                --editor.target_source_selected;
-                clamp_target_source_state();
-                sync_target_source_row();
-            }
-            return true;
-        }
-        if (event.key == platform::key::Down) {
-            if (editor.target_row < 9) {
-                ++editor.target_row;
-                return true;
-            }
-            if (editor.target_row == 9) {
-                if (source_count == 0) {
-                    return true;
-                }
-                if (editor.target_source_selected < 0) {
-                    editor.target_source_selected =
-                        editor.target_source_scroll;
-                }
-                clamp_target_source_state();
-                sync_target_source_row();
-                return true;
-            }
-            if (editor.target_source_selected < source_count - 1) {
-                ++editor.target_source_selected;
-            }
-            clamp_target_source_state();
-            sync_target_source_row();
-            return true;
-        }
-        const auto activate_target_source = [&]() {
-            if (editor.target_source_selected < 0) {
-                return;
-            }
-            const std::vector<TargetSourceRow> entries =
-                editor_target_source_entries();
-            if (editor.target_source_selected >=
-                static_cast<int>(entries.size())) {
-                return;
-            }
-            const TargetSourceRow& entry =
-                entries[static_cast<std::size_t>(
-                    editor.target_source_selected)];
-            if (entry.kind == TargetSourceRow::Kind::Exclude) {
-                project_editor_target_include_source();
-            } else if (entry.kind == TargetSourceRow::Kind::Effective &&
-                       entry.from_shared) {
-                project_editor_target_exclude_source();
-            }
-            clamp_target_source_state();
-            sync_target_source_row();
-        };
-        if (event.key == platform::key::Enter) {
-            if (editor.target_row >= 3 && editor.target_row < 10 &&
-                has_profile) {
-                const int field = editor.target_row - 3;
-                if (field == static_cast<int>(TargetField::FarCalls)) {
-                    project::TargetProfile* profile = editor_profile();
-                    if (profile != nullptr) {
-                        profile->far_calls = !profile->far_calls;
-                    }
-                    project_editor_validate();
-                    recompute_layout();
-                } else {
-                    project_editor_begin_edit(field);
-                }
-            } else if (editor.target_row < 3) {
-                project_editor_toggle_target(editor.target_row);
-            } else {
-                activate_target_source();
-            }
-            return true;
-        }
-        if (event_character(event) == ' ') {
-            if (editor.target_row < 3) {
-                project_editor_toggle_target(editor.target_row);
-            } else if (editor.target_row < 10 && has_profile &&
-                       editor.target_row - 3 ==
-                           static_cast<int>(TargetField::FarCalls)) {
-                project::TargetProfile* profile = editor_profile();
-                if (profile != nullptr) {
-                    profile->far_calls = !profile->far_calls;
-                }
-                project_editor_validate();
-                recompute_layout();
-            } else if (editor.target_row >= 10) {
-                activate_target_source();
-            }
-            return true;
-        }
+    if (event.key == platform::key::PageDown) {
+        editor.scroll = std::min(max_scroll, editor.scroll + page);
+        recompute_layout();
         return true;
     }
-    if (editor.tab == 3) {
-        const int rows = static_cast<int>(LibraryRow::LinkOrder) + 1;
-        if (event.key == platform::key::Up) {
-            editor.library_row = std::max(0, editor.library_row - 1);
-            return true;
-        }
-        if (event.key == platform::key::Down) {
-            editor.library_row = std::min(rows - 1, editor.library_row + 1);
-            return true;
-        }
-        if (editor_profile() == nullptr) {
-            return true;
-        }
-        if (event.key == platform::key::Enter) {
-            switch (static_cast<LibraryRow>(editor.library_row)) {
-            case LibraryRow::Target:
-                project_editor_next_library_target();
-                return true;
-            case LibraryRow::RuntimeMode:
-            case LibraryRow::LibrariesMode:
-                project_editor_toggle_library_mode(editor.library_row);
-                return true;
-            case LibraryRow::RuntimeUnits:
-            case LibraryRow::LibraryObjects:
-                project_editor_begin_edit(editor.library_row);
-                return true;
-            default:
-                return true;
-            }
-        }
-        if (event_character(event) == ' ' &&
-            (editor.library_row == static_cast<int>(LibraryRow::RuntimeMode) ||
-             editor.library_row ==
-                 static_cast<int>(LibraryRow::LibrariesMode))) {
-            project_editor_toggle_library_mode(editor.library_row);
-            return true;
-        }
+    if (event.key == platform::key::Home) {
+        editor.scroll = 0;
+        recompute_layout();
         return true;
     }
-    if (editor.tab == 4 && event.key == platform::key::Enter) {
-        project_editor_run_build(false, true);
+    if (event.key == platform::key::End) {
+        editor.scroll = max_scroll;
+        recompute_layout();
+        return true;
+    }
+    // Delete removes the selected sources while the Sources card is the focus.
+    if (event.key == platform::key::Delete && editor.section == 1 &&
+        !editor.source_selected.empty()) {
+        project_editor_remove_selected_sources();
         return true;
     }
     return true;
 }
-
-void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
-    canvas.fill(Rect{0, 0, width, height}, ui::theme::kBackground);
-    const Rect card = layout.project_editor_panel;
-    canvas.fill(card, ui::theme::kPanel);
-    canvas.frame(card, ui::theme::kBorder);
-    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
-
-    const int left = card.x + 28;
-    const int inner = card.width - 56;
-    const std::string name =
-        project::resolve_name(editor.draft, editor.location.root);
-    canvas.text(left, card.y + 14, "PROJECT", ui::theme::kText,
-                FontRole::UiBold, 2);
-    canvas.text(left + Canvas::text_width("PROJECT", FontRole::UiBold) * 2 + 20,
-                card.y + 20, clip(name, inner - 300, FontRole::UiBold),
-                ui::theme::kText, FontRole::UiBold);
-    if (project_editor_dirty()) {
-        canvas.text(card.x + card.width - 28 -
-                        Canvas::text_width("UNSAVED CHANGES", FontRole::MonoSmall),
-                    card.y + 24, "UNSAVED CHANGES", ui::theme::kBad,
-                    FontRole::MonoSmall);
-    } else {
-        canvas.text(card.x + card.width - 28 -
-                        Canvas::text_width("SAVED", FontRole::MonoSmall),
-                    card.y + 24, "SAVED", ui::theme::kDim, FontRole::MonoSmall);
-    }
-    canvas.text(left, card.y + 44,
-                clip("Root: " + display_folder(editor.location.root) +
-                         "   [read-only]",
-                     inner, FontRole::MonoSmall),
-                ui::theme::kDim, FontRole::MonoSmall);
-    const std::string file =
-        editor.location.file.empty()
-            ? std::string(project::kProjectFileName)
-            : std::filesystem::path(host_path(editor.location.file))
-                  .filename()
-                  .generic_string();
-    canvas.text(left, card.y + 60,
-                "File: " + file + "   Target: " +
-                    (editor_target_id().empty() ? "(none)"
-                                                : editor_target_id()),
-                ui::theme::kDim, FontRole::MonoSmall);
-    canvas.fill(Rect{left, card.y + 74, inner, 1}, ui::theme::kBorder);
-
-    // The tab strip.
-    const std::array<std::string_view, 5> tab_labels{
-        "GENERAL", "SOURCES", "TARGETS", "LIBRARIES", "BUILD"};
-    for (std::size_t index = 0; index < tab_labels.size(); ++index) {
-        const bool active = editor.tab == static_cast<int>(index);
-        const Rect& tab = layout.project_editor_tabs[index];
-        canvas.fill(tab, active ? ui::theme::kPanelAlt : ui::theme::kPanel);
-        canvas.frame(tab, active ? ui::theme::kAccent : ui::theme::kBorder);
-        canvas.text(tab.x + 8, tab.y + 6, tab_labels[index],
-                    active ? ui::theme::kText : ui::theme::kDim,
-                    FontRole::MonoSmall);
-    }
-    canvas.fill(Rect{left, card.y + 104, inner, 1}, ui::theme::kBorder);
-
-    // The active tab's rows are drawn uniformly; the tab-specific action strips
-    // and section labels are drawn around them.
-    const std::vector<std::string> rows = editor_rows();
-    if (editor.tab == 1) {
-        draw_chooser_button(canvas, layout.project_editor_add_files, "ADD FILES",
-                            false);
-        draw_chooser_button(canvas, layout.project_editor_add_folder,
-                            "ADD FOLDER", false);
-        draw_chooser_button(canvas, layout.project_editor_remove, "REMOVE",
-                            false);
-        draw_chooser_button(canvas, layout.project_editor_move_up, "MOVE UP",
-                            false);
-        draw_chooser_button(canvas, layout.project_editor_move_down, "MOVE DOWN",
-                            false);
-        if (rows.empty()) {
-            canvas.text(left, card.y + 154, "(no sources; use ADD FILES)",
-                        ui::theme::kDim, FontRole::MonoSmall);
-        }
-    }
-    if (editor.tab == 2) {
-        const std::string selected = editor_target_id();
-        if (!selected.empty()) {
-            canvas.text(left, card.y + 196,
-                        "OVERRIDES  " + selected +
-                            "   (click a target row to switch)",
-                        ui::theme::kAccent, FontRole::MonoSmall);
-            // The per-target source-override section. Its rows follow the
-            // profile rows and are limited to the window that fits; the label
-            // carries the group counts and the visible range so a long list is
-            // still navigable.
-            const std::vector<TargetSourceRow> entries =
-                editor_target_source_entries();
-            int additions = 0;
-            int exclusions = 0;
-            for (const TargetSourceRow& entry : entries) {
-                if (entry.kind == TargetSourceRow::Kind::Add) {
-                    ++additions;
-                } else if (entry.kind == TargetSourceRow::Kind::Exclude) {
-                    ++exclusions;
-                }
-            }
-            const int total = static_cast<int>(entries.size());
-            const int effective = total - additions - exclusions;
-            const int visible = target_source_visible_rows();
-            const int first = std::clamp(
-                editor.target_source_scroll, 0, std::max(0, total - visible));
-            std::string label = "TARGET SOURCES  " + selected +
-                                "   additions: " + std::to_string(additions) +
-                                "   excluded: " + std::to_string(exclusions) +
-                                "   effective: " + std::to_string(effective);
-            if (visible < total) {
-                label += "   showing " + std::to_string(first + 1) + "-" +
-                         std::to_string(first + visible) + " of " +
-                         std::to_string(total);
-            }
-            canvas.text(left, card.y + 376,
-                        clip(label, inner, FontRole::MonoSmall),
-                        ui::theme::kAccent, FontRole::MonoSmall);
-            draw_chooser_button(canvas,
-                                layout.project_editor_target_add_file,
-                                "ADD FILE", false);
-            draw_chooser_button(canvas,
-                                layout.project_editor_target_add_folder,
-                                "ADD FOLDER", false);
-            draw_chooser_button(canvas, layout.project_editor_target_remove,
-                                "REMOVE", false);
-            draw_chooser_button(canvas, layout.project_editor_target_move_up,
-                                "MOVE UP", false);
-            draw_chooser_button(canvas, layout.project_editor_target_move_down,
-                                "MOVE DOWN", false);
-            draw_chooser_button(canvas, layout.project_editor_target_exclude,
-                                "EXCLUDE", false);
-            draw_chooser_button(canvas, layout.project_editor_target_include,
-                                "INCLUDE", false);
-        } else {
-            canvas.text(left, card.y + 196,
-                        "OVERRIDES  (enable a target to edit its profile)",
-                        ui::theme::kDim, FontRole::MonoSmall);
-        }
-    }
-    if (editor.tab == 3) {
-        canvas.text(left, card.y + 108,
-                    "RUNTIME AND LIBRARIES   (per target; list order is link "
-                    "order)",
-                    ui::theme::kDim, FontRole::MonoSmall);
-    }
-    if (editor.tab == 4) {
-        const auto active = [this](ProjectEditorState::BuildAction action) {
-            return editor.build_running && editor.build_action == action;
-        };
-        draw_chooser_button(canvas, layout.project_editor_build, "BUILD", false,
-                            active(ProjectEditorState::BuildAction::Build));
-        draw_chooser_button(canvas, layout.project_editor_build_all,
-                            "BUILD ALL", false,
-                            active(ProjectEditorState::BuildAction::BuildAll));
-        draw_chooser_button(canvas, layout.project_editor_clean, "CLEAN", false,
-                            active(ProjectEditorState::BuildAction::Clean));
-        if (!layout.project_editor_external.empty()) {
-            draw_chooser_button(
-                canvas, layout.project_editor_external, "EXTERNAL BUILD", false,
-                active(ProjectEditorState::BuildAction::External));
-        }
-        if (!layout.project_editor_log_button.empty()) {
-            draw_chooser_button(canvas, layout.project_editor_log_button, "LOG",
-                                false);
-        }
-        const std::string status =
-            editor.build_status.empty() ? "not built yet" : editor.build_status;
-        canvas.text(left + 400, card.y + 118,
-                    clip(status, inner - 400, FontRole::MonoSmall),
-                    editor.build_status.empty() ? ui::theme::kDim
-                                                : ui::theme::kText,
-                    FontRole::MonoSmall);
-        // The external command is displayed here without ever running it. The
-        // resolved argv comes from the host on entering the tab; a project
-        // without one draws the "none" line in the dim style.
-        std::string external_line;
-        bool external_bad = false;
-        if (!editor.external_error.empty()) {
-            external_line = "external: " + editor.external_error;
-            external_bad = true;
-        } else if (editor.external.available) {
-            external_line = "external: ";
-            for (std::size_t index = 0; index < editor.external.argv.size();
-                 ++index) {
-                if (index != 0) {
-                    external_line += " ";
-                }
-                external_line += editor.external.argv[index];
-            }
-            if (!editor.external.image.empty()) {
-                external_line += "  ->  " + editor.external.image;
-            }
-            external_line += editor.external.confirmed
-                                 ? "   [trusted this session]"
-                                 : "   [not trusted yet]";
-        } else if (editor.draft.build.has_value()) {
-            external_line = "external: (the command could not be resolved)";
-            external_bad = true;
-        } else {
-            external_line = "external: (none; this project builds natively)";
-        }
-        canvas.text(left, card.y + 146,
-                    clip(external_line, inner, FontRole::MonoSmall),
-                    external_bad ? ui::theme::kBad : ui::theme::kDim,
-                    FontRole::MonoSmall);
-        if (rows.empty()) {
-            canvas.text(left, card.y + 190,
-                        "(no build or clean result yet)", ui::theme::kDim,
-                        FontRole::MonoSmall);
-        }
-    }
-    for (int index = 0; index < layout.project_editor_row_count; ++index) {
-        const Rect row =
-            layout.project_editor_rows[static_cast<std::size_t>(index)];
-        const bool selected =
-            (editor.tab == 1 && editor.source_selected == index) ||
-            (editor.tab == 2 && editor.target_row == index) ||
-            (editor.tab == 3 && editor.library_row == index);
-        if (selected) {
-            canvas.fill(row, ui::theme::kPanelAlt);
-        }
-        const bool editing_row =
-            editor.editing &&
-            ((editor.tab == 0 && editor.edit_field == index) ||
-             (editor.tab == 2 && editor.target_row == index &&
-              index >= 3 && editor.edit_field == index - 3) ||
-             (editor.tab == 3 && editor.edit_field == index));
-        if (editing_row) {
-            canvas.frame(row, ui::theme::kAccent);
-        }
-        const std::string& text = rows[static_cast<std::size_t>(index)];
-        const bool primary = editor.tab != 2 || index < 3;
-        Color color = primary ? ui::theme::kText : ui::theme::kStats;
-        if (editor.tab == 2 && index >= 10) {
-            // The source-override rows carry their own notes; a conflict the
-            // shared model would reject is red, a stale exclusion the build
-            // ignores is dim.
-            if (text.find("conflict:") != std::string::npos) {
-                color = ui::theme::kBad;
-            } else if (text.find("not a shared source") != std::string::npos) {
-                color = ui::theme::kDim;
-            }
-        }
-        canvas.text(row.x + 6, row.y + 3, clip(text, row.width - 12,
-                                               FontRole::MonoSmall),
-                    color, FontRole::MonoSmall);
-    }
-
-    if (!editor.error.empty()) {
-        canvas.text(left, layout.project_editor_save.y - 24,
-                    clip("error: " + editor.error, inner, FontRole::MonoSmall),
-                    ui::theme::kBad, FontRole::MonoSmall);
-    } else if (!editor.build_error.empty()) {
-        canvas.text(left, layout.project_editor_save.y - 24,
-                    clip("build: " + editor.build_error, inner,
-                         FontRole::MonoSmall),
-                    ui::theme::kBad, FontRole::MonoSmall);
-    } else {
-        canvas.text(left, layout.project_editor_save.y - 24,
-                    "Tab: next tab.  Enter: edit.  Esc: close (asks to save).",
-                    ui::theme::kDim, FontRole::MonoSmall);
-    }
-    draw_chooser_button(canvas, layout.project_editor_cancel, "CANCEL", false);
-    draw_chooser_button(canvas, layout.project_editor_debug, "DEBUG", false);
-    draw_chooser_button(canvas, layout.project_editor_save_as, "SAVE AS",
-                        false);
-    draw_chooser_button(canvas, layout.project_editor_save, "SAVE", false);
-}
-
-void DebuggerSurface::Impl::draw_project_editor_log(Canvas& canvas) {
-    if (!editor.build_log_open) {
-        return;
-    }
-    const Rect card = layout.project_editor_log_panel;
-    canvas.fill(card, ui::theme::kPanel);
-    canvas.frame(card, ui::theme::kAccent);
-    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
-    const int left = card.x + 20;
-    canvas.text(left, card.y + 14, "BUILD LOG", ui::theme::kText,
-                FontRole::UiBold);
-    canvas.text(left + Canvas::text_width("BUILD LOG", FontRole::UiBold) + 16,
-                card.y + 17, "read-only; Ctrl+C copies all", ui::theme::kDim,
-                FontRole::MonoSmall);
-
-    const Rect content = layout.project_editor_log_content;
-    canvas.fill(content, ui::theme::kBackground);
-    canvas.frame(content, ui::theme::kBorder);
-    const int line_step = Canvas::text_height(FontRole::MonoSmall) + 2;
-    const int visible_lines = std::max(1, content.height / line_step);
-    const std::vector<std::string> lines =
-        wrap_log_lines(editor.build_log, content.width - 16,
-                       FontRole::MonoSmall);
-    const int max_scroll = std::max(
-        0, static_cast<int>(lines.size()) - visible_lines);
-    editor.build_log_scroll =
-        std::clamp(editor.build_log_scroll, 0, max_scroll);
-    const int first = editor.build_log_scroll;
-    const int last =
-        std::min(static_cast<int>(lines.size()), first + visible_lines);
-    for (int index = first; index < last; ++index) {
-        const int y = content.y + 6 + (index - first) * line_step;
-        canvas.text(content.x + 8, y,
-                    lines[static_cast<std::size_t>(index)], ui::theme::kText,
-                    FontRole::MonoSmall);
-    }
-    if (max_scroll > 0) {
-        const int track_x = content.x + content.width - 8;
-        const int track_height = content.height - 8;
-        const int thumb_height = std::max(
-            18, track_height * visible_lines /
-                    static_cast<int>(lines.size()));
-        const int thumb_y =
-            content.y + 4 +
-            (track_height - thumb_height) * first / std::max(1, max_scroll);
-        canvas.fill(Rect{track_x, content.y + 4, 3, track_height},
-                    ui::theme::kBorder);
-        canvas.fill(Rect{track_x, thumb_y, 3, thumb_height},
-                    ui::theme::kAccent);
-    }
-    canvas.text(left, card.y + card.height - 62,
-                "PageUp/PageDown or Up/Down scrolls. COPY puts the complete log "
-                "on the clipboard.",
-                ui::theme::kDim, FontRole::MonoSmall);
-    draw_chooser_button(canvas, layout.project_editor_log_close, "CLOSE",
-                        false);
-    draw_chooser_button(canvas, layout.project_editor_log_copy, "COPY",
-                        false);
-}
-
-void DebuggerSurface::Impl::draw_project_editor_external(Canvas& canvas) {
-    if (!editor.external_confirm) {
-        return;
-    }
-    const Rect card = layout.project_editor_external_panel;
-    canvas.fill(card, ui::theme::kPanel);
-    canvas.frame(card, ui::theme::kAccent);
-    canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kBad);
-    canvas.text(card.x + 24, card.y + 20, "RUN EXTERNAL BUILD COMMAND?",
-                ui::theme::kText, FontRole::UiBold);
-    canvas.text(card.x + 24, card.y + 46,
-                clip("This argv comes from the project file and runs as arbitrary "
-                     "code.",
-                     card.width - 48, FontRole::MonoSmall),
-                ui::theme::kDim, FontRole::MonoSmall);
-    canvas.text(card.x + 24, card.y + 66, "argv (no shell):", ui::theme::kAccent,
-                FontRole::MonoSmall);
-    constexpr int kMaxArgvLines = 4;
-    int y = card.y + 88;
-    for (std::size_t index = 0; index < editor.external.argv.size(); ++index) {
-        if (index == static_cast<std::size_t>(kMaxArgvLines)) {
-            canvas.text(card.x + 24, y,
-                        "... (+" +
-                            std::to_string(editor.external.argv.size() -
-                                           kMaxArgvLines) +
-                            " more)",
-                        ui::theme::kDim, FontRole::MonoSmall);
-            break;
-        }
-        canvas.text(card.x + 24, y,
-                    clip("  " + editor.external.argv[index], card.width - 48,
-                         FontRole::MonoSmall),
-                    ui::theme::kText, FontRole::MonoSmall);
-        y += 18;
-    }
-    if (!editor.external.image.empty()) {
-        canvas.text(card.x + 24, card.y + 172,
-                    clip("image: " + editor.external.image, card.width - 48,
-                         FontRole::MonoSmall),
-                    ui::theme::kStats, FontRole::MonoSmall);
-    }
-    canvas.text(card.x + 24, card.y + 192,
-                "TRUST & RUN records the trust and executes the command; "
-                "CANCEL runs nothing.",
-                ui::theme::kBad, FontRole::MonoSmall);
-    draw_chooser_button(canvas, layout.project_editor_external_trust, "TRUST & RUN",
-                        editor.external_focus == 0);
-    draw_chooser_button(canvas, layout.project_editor_external_cancel, "CANCEL",
-                        editor.external_focus == 1);
-}
-
-void DebuggerSurface::Impl::draw_project_editor_confirm(Canvas& canvas) {
-    if (!editor.confirm) {
-        return;
-    }
-    const Rect card = layout.project_editor_confirm_panel;
-    canvas.fill(card, ui::theme::kPanel);
-    canvas.frame(card, ui::theme::kAccent);
-    canvas.text(card.x + 24, card.y + 20, "UNSAVED PROJECT CHANGES",
-                ui::theme::kText, FontRole::UiBold);
-    canvas.text(card.x + 24, card.y + 50,
-                "Save your changes before closing the project manager?",
-                ui::theme::kDim, FontRole::MonoSmall);
-    const std::string detail =
-        "dirty fields: " + project::resolve_name(editor.draft,
-                                                 editor.location.root);
-    canvas.text(card.x + 24, card.y + 70, clip(detail, card.width - 48,
-                                               FontRole::MonoSmall),
-                ui::theme::kStats, FontRole::MonoSmall);
-    draw_chooser_button(canvas, layout.project_editor_confirm_save, "SAVE",
-                        editor.confirm_focus == 0);
-    draw_chooser_button(canvas, layout.project_editor_confirm_discard,
-                        "DISCARD", editor.confirm_focus == 1);
-    draw_chooser_button(canvas, layout.project_editor_confirm_cancel, "CANCEL",
-                        editor.confirm_focus == 2);
-}
-
 void DebuggerSurface::Impl::draw_scrollbar(Canvas& canvas, SurfacePanel panel) {
     // Every caller refreshed the panel's scroll geometry for this frame before
     // asking for the scrollbar, so the bar draws from that state instead of
@@ -8029,6 +10413,9 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
         draw_project_editor_confirm(canvas);
         draw_project_editor_external(canvas);
         draw_project_editor_log(canvas);
+        draw_project_editor_save_as(canvas);
+        draw_project_editor_full_map(canvas);
+        draw_legacy_prompt(canvas);
         return;
     }
     if (wizard.open) {
@@ -8036,10 +10423,11 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
         return;
     }
     if (chooser_shown()) {
-        draw_chooser(canvas);
-        // A LOAD/OPEN of an untrusted external project waits in front of the
-        // chooser: the user picked the document from here.
+        draw_home(canvas);
+        // A LOAD/OPEN of an untrusted external project waits in front of Home:
+        // the user picked the document from there.
         draw_project_load_confirm(canvas);
+        draw_legacy_prompt(canvas);
         return;
     }
     draw_toolbar(canvas);
@@ -8087,6 +10475,10 @@ void DebuggerSurface::Impl::render(Canvas& canvas) {
     // LOAD/OPEN trust decision is above it because it owns the whole input path.
     draw_build_error(canvas);
     draw_project_load_confirm(canvas);
+    if (project_picker_open) {
+        draw_project_picker(canvas);
+    }
+    draw_legacy_prompt(canvas);
 }
 
 DebuggerSurface::Impl::ToolbarAction DebuggerSurface::Impl::toolbar_at(int x,
@@ -8170,6 +10562,8 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
             // A project with an untrusted external build command: the host
             // stopped before running it and the confirmation card owns the
             // screen. Nothing has been built or loaded.
+        } else if (begin_legacy_prompt()) {
+            // A v1 `.krproj`: the migration prompt owns the next step.
         } else if (!error.empty()) {
             // LOAD builds a source before loading it, so a failure can carry the
             // same build diagnostics as BUILD.
@@ -8206,9 +10600,9 @@ void DebuggerSurface::Impl::activate(ToolbarAction action) {
         }
         return;
     case ToolbarAction::Project:
-        if (project_editor_available()) {
-            open_project_editor(0);
-        }
+        // PROJECT is always present: with a project open it opens the editor
+        // directly; otherwise it shows the Open Project / New Project picker.
+        open_project_picker();
         return;
     case ToolbarAction::StepOver:
         // Source-level by default; the disassembly pane's own OVER remains
@@ -8468,8 +10862,16 @@ void DebuggerSurface::Impl::draw_build_error(Canvas& canvas) {
 }
 
 void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
+    if (legacy_prompt.open) {
+        legacy_prompt_click(event);
+        return;
+    }
     if (load_confirm.visible) {
         project_load_confirm_click(event);
+        return;
+    }
+    if (project_picker_open) {
+        project_picker_click(event);
         return;
     }
     if (editor.open) {
@@ -8481,7 +10883,7 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
         return;
     }
     if (chooser_shown()) {
-        chooser_mouse(event);
+        home_mouse(event);
         return;
     }
     // The error popup is drawn above the settings dialog (see key_down); a click
@@ -8549,6 +10951,13 @@ void DebuggerSurface::Impl::mouse_down(const platform::Event& event) {
     }
 
     if (panel == SurfacePanel::Source) {
+        // A click can arrive before the first render synced the source text
+        // (headless interaction tests, or a debug session with no frame yet):
+        // load the current file so gutter and context-menu rows hit-test the
+        // real line count instead of an empty buffer.
+        if (program.loaded && source_state.text.empty()) {
+            sync_source();
+        }
         if (layout.source_dropdown.contains(event.x, event.y)) {
             const std::vector<SourceFile>& sources = session->info().sources;
             const int count = static_cast<int>(sources.size());
@@ -9035,18 +11444,18 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
     if (editor.open) {
         // The editor has no hover feedback; keep the debugger's panel focus and
         // tooltips from surviving behind the modal.
-        chooser_hover = kChooserHitNone;
+        home_hover = -1;
         tooltip_visible = false;
         return;
     }
     if (wizard.open) {
-        // The wizard has no hover feedback; keep a stale chooser hover from
+        // The wizard has no hover feedback; keep a stale Home hover from
         // surviving behind the modal.
-        chooser_hover = kChooserHitNone;
+        home_hover = -1;
         return;
     }
     if (chooser_shown()) {
-        chooser_hover = chooser_hit(event.x, event.y);
+        home_hover = home_row_at(event.x, event.y);
         return;
     }
     tooltip_visible = false;
@@ -9227,6 +11636,51 @@ void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
 
 void DebuggerSurface::Impl::wheel(const platform::Event& event) {
     if (editor.open) {
+        if (editor.map.full_open) {
+            const int line_step =
+                Canvas::text_height(FontRole::MonoSmall) + 2;
+            const int visible_lines = std::max(
+                1, layout.project_editor_full_map_content.height / line_step);
+            const ImageMap& model =
+                editor.map.tab == 1 && editor.map.kernel_present
+                    ? editor.map.kernel
+                    : editor.map.program;
+            const int line_count = static_cast<int>(
+                wrap_log_lines(model.raw, 900, FontRole::MonoSmall).size());
+            const int max_scroll = std::max(0, line_count - visible_lines);
+            editor.map.full_scroll = std::clamp(
+                editor.map.full_scroll - event.wheel * 3, 0, max_scroll);
+            recompute_layout();
+            return;
+        }
+        if (editor.build_log_open) {
+            const int line_step =
+                Canvas::text_height(FontRole::MonoSmall) + 2;
+            const int visible_lines = std::max(
+                1, layout.project_editor_log_content.height / line_step);
+            const int line_count = static_cast<int>(
+                wrap_log_lines(editor.build_log,
+                               layout.project_editor_log_content.width - 16,
+                               FontRole::MonoSmall)
+                    .size());
+            const int max_scroll = std::max(0, line_count - visible_lines);
+            editor.build_log_scroll = std::clamp(
+                editor.build_log_scroll - event.wheel * 3, 0, max_scroll);
+            recompute_layout();
+            return;
+        }
+        if (editor.confirm || editor.external_confirm ||
+            editor.save_as.open) {
+            return;
+        }
+        const int max_scroll = std::max(
+            0, editor.content_height - layout.project_editor_content.height);
+        editor.scroll = std::clamp(editor.scroll - event.wheel * 60, 0,
+                                   max_scroll);
+        recompute_layout();
+        return;
+    }
+    if (project_picker_open || legacy_prompt.open) {
         return;
     }
     if (chooser_shown()) {
@@ -10368,8 +12822,14 @@ bool DebuggerSurface::Impl::settings_key(const platform::Event& event) {
 
 
 bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
+    if (legacy_prompt.open) {
+        return legacy_prompt_key(event);
+    }
     if (load_confirm.visible) {
         return project_load_confirm_key(event);
+    }
+    if (project_picker_open) {
+        return project_picker_key(event);
     }
     if (editor.open) {
         return project_editor_key(event);
@@ -10378,7 +12838,7 @@ bool DebuggerSurface::Impl::key_down(const platform::Event& event) {
         return wizard_key(event);
     }
     if (chooser_shown()) {
-        return chooser_key(event);
+        return home_key(event);
     }
     // The read-only error popup is drawn above the settings dialog (a failed
     // Settings Apply & Reload opens it there), so it also owns the keyboard:
@@ -10890,19 +13350,12 @@ void DebuggerSurface::set_program_info(ProgramInfo program) {
     // decoded-window cache so the first frame after it decodes afresh.
     impl_->disasm_cache.valid = false;
     if (impl_->program.loaded) {
-        // A load ends any chooser/wizard state: the debugger now owns the screen.
+        // A load ends any Home/wizard state: the debugger now owns the screen.
         impl_->wizard = Impl::ProjectWizardState{};
-        impl_->projects_dirty = true;
-    } else {
-        impl_->projects_dirty = true;
     }
-    if (impl_->program.loaded && !impl_->program.path.empty() &&
-        impl_->program.path.front() != '<') {
-        // The host reports a successful load here; a synthetic program uses a
-        // display path like "<catalog>" that is not worth offering back to the
-        // picker.
-        impl_->remember_recent(impl_->program.path);
-    }
+    // Recents are the host's store (recorded on the interactive load actions);
+    // Home re-reads them the next time it is shown.
+    impl_->home_dirty = true;
     if (impl_->program.loaded) {
         impl_->error_text.clear();
         impl_->memory_base = 0x2000;
@@ -10949,12 +13402,70 @@ bool DebuggerSurface::chooser_visible() const {
     return impl_->chooser_shown();
 }
 
-std::string DebuggerSurface::chooser_message() const {
-    return impl_->chooser_message;
+bool DebuggerSurface::home_visible() const {
+    return impl_->chooser_shown();
 }
 
-std::vector<std::string> DebuggerSurface::chooser_project_rows() const {
-    return impl_->chooser_project_rows();
+std::string DebuggerSurface::home_message() const {
+    return impl_->home_message;
+}
+
+std::string DebuggerSurface::chooser_message() const {
+    return impl_->home_message;
+}
+
+std::vector<std::string> DebuggerSurface::home_rows() const {
+    return impl_->home_row_text();
+}
+
+int DebuggerSurface::home_row_count() const {
+    return static_cast<int>(impl_->home_rows_cache.size());
+}
+
+int DebuggerSurface::home_selected() const {
+    return impl_->home_selected;
+}
+
+int DebuggerSurface::home_continue_index() const {
+    return impl_->home_continue_index;
+}
+
+int DebuggerSurface::home_missing_count() const {
+    return impl_->home_missing_count;
+}
+
+std::string DebuggerSurface::home_target() const {
+    return impl_->home_target;
+}
+
+bool DebuggerSurface::home_target_locked() const {
+    return impl_->home_target_locked_value();
+}
+
+std::vector<std::string> DebuggerSurface::home_target_rows() const {
+    std::vector<std::string> rows;
+    for (std::size_t index = 0; index < impl_->home_targets_cache.size(); ++index) {
+        const std::string& id = impl_->home_targets_cache[index];
+        rows.push_back(std::string(id == impl_->home_target ? "(o) " : "( ) ") + id);
+    }
+    return rows;
+}
+
+std::vector<std::string> DebuggerSurface::home_example_rows() const {
+    std::vector<std::string> rows;
+    for (const TargetCatalogExample& example : impl_->home_examples_cache) {
+        rows.push_back(example.label + "  " + impl_->home_examples_target);
+    }
+    return rows;
+}
+
+bool DebuggerSurface::home_examples_expanded() const {
+    return impl_->home_examples_expanded;
+}
+
+bool DebuggerSurface::home_busy() const {
+    return impl_->legacy_prompt.open || impl_->project_picker_open ||
+           impl_->load_confirm.visible;
 }
 
 bool DebuggerSurface::project_wizard_visible() const {
@@ -10968,8 +13479,8 @@ int DebuggerSurface::project_wizard_page() const {
 std::string DebuggerSurface::project_wizard_page_title() const {
     switch (impl_->wizard.page) {
     case 0: return "PROJECT";
-    case 1: return "SOURCES";
-    default: return "TARGETS";
+    case 1: return "TARGET";
+    default: return "SOURCES";
     }
 }
 
@@ -11002,10 +13513,15 @@ std::vector<std::string> DebuggerSurface::project_wizard_target_rows() const {
 }
 
 bool DebuggerSurface::project_wizard_target_enabled(int index) const {
-    if (index < 0 || index >= 3) {
+    if (index < 0 ||
+        index >= static_cast<int>(impl_->wizard.targets.size())) {
         return false;
     }
-    return impl_->wizard.targets[static_cast<std::size_t>(index)];
+    return impl_->wizard.target_cursor == index;
+}
+
+std::string DebuggerSurface::project_wizard_selected_target() const {
+    return impl_->wizard_selected_target();
 }
 
 std::vector<std::string> DebuggerSurface::project_wizard_review() const {
@@ -11016,18 +13532,22 @@ bool DebuggerSurface::project_editor_visible() const {
     return impl_->editor.open;
 }
 
-int DebuggerSurface::project_editor_tab() const {
-    return impl_->editor.tab;
+int DebuggerSurface::project_editor_section() const {
+    return impl_->editor.section;
 }
 
-std::string DebuggerSurface::project_editor_tab_title() const {
-    switch (impl_->editor.tab) {
-    case 0: return "GENERAL";
+std::string DebuggerSurface::project_editor_section_title() const {
+    switch (impl_->editor.section) {
+    case 0: return "PROJECT";
     case 1: return "SOURCES";
-    case 2: return "TARGETS";
-    case 3: return "LIBRARIES";
+    case 2: return "RUNTIME & LIBRARIES";
+    case 3: return "BOOT";
     default: return "BUILD";
     }
+}
+
+int DebuggerSurface::project_editor_scroll() const {
+    return impl_->editor.scroll;
 }
 
 std::string DebuggerSurface::project_editor_root() const {
@@ -11037,6 +13557,14 @@ std::string DebuggerSurface::project_editor_root() const {
 std::string DebuggerSurface::project_editor_name() const {
     return project::resolve_name(impl_->editor.draft,
                                  impl_->editor.location.root);
+}
+
+std::string DebuggerSurface::project_editor_target() const {
+    return impl_->editor.draft.target;
+}
+
+bool DebuggerSurface::project_editor_catalog_available() const {
+    return impl_->editor.has_catalog;
 }
 
 std::string DebuggerSurface::project_editor_error() const {
@@ -11051,8 +13579,8 @@ bool DebuggerSurface::project_editor_confirm_visible() const {
     return impl_->editor.confirm;
 }
 
-std::vector<std::string> DebuggerSurface::project_editor_rows() const {
-    return impl_->editor_rows();
+std::string DebuggerSurface::project_editor_return_label() const {
+    return impl_->editor_return_label();
 }
 
 std::vector<std::string> DebuggerSurface::project_editor_source_rows() const {
@@ -11063,21 +13591,21 @@ int DebuggerSurface::project_editor_source_count() const {
     return static_cast<int>(impl_->editor.draft.sources.size());
 }
 
-std::vector<std::string> DebuggerSurface::project_editor_target_rows() const {
-    return impl_->editor_target_rows();
-}
-
-std::vector<std::string> DebuggerSurface::project_editor_override_rows() const {
-    return impl_->editor_override_rows();
-}
-
-std::vector<std::string>
-DebuggerSurface::project_editor_target_source_rows() const {
-    return impl_->editor_target_source_rows();
+std::vector<int> DebuggerSurface::project_editor_selected_sources() const {
+    return std::vector<int>(impl_->editor.source_selected.begin(),
+                            impl_->editor.source_selected.end());
 }
 
 std::vector<std::string> DebuggerSurface::project_editor_library_rows() const {
     return impl_->editor_library_rows();
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_boot_rows() const {
+    return impl_->editor_boot_rows();
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_custom_object_rows() const {
+    return impl_->editor_custom_object_rows();
 }
 
 std::vector<std::string> DebuggerSurface::project_editor_build_rows() const {
@@ -11096,12 +13624,69 @@ void DebuggerSurface::set_repaint_callback(std::function<void()> callback) {
     impl_->repaint_callback = std::move(callback);
 }
 
+std::vector<ProjectBuildStatus>
+DebuggerSurface::project_editor_build_results() const {
+    return impl_->editor.build_results;
+}
+
 bool DebuggerSurface::project_editor_build_log_visible() const {
     return impl_->editor.build_log_open;
 }
 
 std::string DebuggerSurface::project_editor_build_log_text() const {
     return impl_->editor.build_log;
+}
+
+bool DebuggerSurface::project_editor_map_visible() const {
+    return impl_->editor.open && impl_->editor.map.has_build;
+}
+
+int DebuggerSurface::project_editor_map_tab() const {
+    return impl_->editor.map.tab;
+}
+
+std::string DebuggerSurface::project_editor_map_tab_title() const {
+    return impl_->editor.map.tab == 1 && impl_->editor.map.kernel_present
+               ? "KERNEL"
+               : "PROGRAM";
+}
+
+std::vector<std::string> DebuggerSurface::project_editor_map_summary() const {
+    return impl_->editor_map_lines();
+}
+
+std::string DebuggerSurface::project_editor_map_notice() const {
+    return impl_->editor.map.notice;
+}
+
+bool DebuggerSurface::project_editor_full_map_visible() const {
+    return impl_->editor.map.full_open;
+}
+
+std::string DebuggerSurface::project_editor_full_map_text() const {
+    const bool kernel_tab = impl_->editor.map.tab == 1 &&
+                            impl_->editor.map.kernel_present;
+    return kernel_tab ? impl_->editor.map.kernel.raw
+                      : impl_->editor.map.program.raw;
+}
+
+bool DebuggerSurface::project_editor_save_as_visible() const {
+    return impl_->editor.save_as.open;
+}
+
+std::vector<std::string>
+DebuggerSurface::project_editor_save_as_target_rows() const {
+    return impl_->editor_save_as_target_rows();
+}
+
+std::string DebuggerSurface::project_editor_save_as_target() const {
+    if (impl_->editor.save_as.targets.empty()) {
+        return {};
+    }
+    const int cursor = std::clamp(
+        impl_->editor.save_as.cursor, 0,
+        static_cast<int>(impl_->editor.save_as.targets.size()) - 1);
+    return impl_->editor.save_as.targets[static_cast<std::size_t>(cursor)];
 }
 
 std::vector<std::string> DebuggerSurface::project_editor_external_command() const {
@@ -11118,6 +13703,42 @@ bool DebuggerSurface::project_editor_external_trusted() const {
 
 bool DebuggerSurface::project_editor_external_confirm_visible() const {
     return impl_->editor.external_confirm;
+}
+
+bool DebuggerSurface::project_picker_visible() const {
+    return impl_->project_picker_open;
+}
+
+bool DebuggerSurface::legacy_prompt_visible() const {
+    return impl_->legacy_prompt.open;
+}
+
+std::string DebuggerSurface::legacy_prompt_file() const {
+    return impl_->legacy_prompt.file;
+}
+
+std::vector<std::string> DebuggerSurface::legacy_prompt_target_rows() const {
+    std::vector<std::string> rows;
+    for (std::size_t index = 0; index < impl_->legacy_prompt.targets.size();
+         ++index) {
+        const std::string& id = impl_->legacy_prompt.targets[index];
+        rows.push_back(std::string(
+                           static_cast<int>(index) == impl_->legacy_prompt.cursor
+                               ? "(o) "
+                               : "( ) ") +
+                       id);
+    }
+    return rows;
+}
+
+std::string DebuggerSurface::legacy_prompt_target() const {
+    if (impl_->legacy_prompt.targets.empty()) {
+        return {};
+    }
+    const int cursor = std::clamp(
+        impl_->legacy_prompt.cursor, 0,
+        static_cast<int>(impl_->legacy_prompt.targets.size()) - 1);
+    return impl_->legacy_prompt.targets[static_cast<std::size_t>(cursor)];
 }
 
 bool DebuggerSurface::project_load_confirm_visible() const {
@@ -11211,12 +13832,10 @@ void DebuggerSurface::tick() {
         return;
     }
     if (impl_->chooser_shown()) {
-        // Describing a recent root parses its project document, so the chooser
-        // refreshes the PROJECTS rows when an action changed the history, not
-        // every frame.
-        if (impl_->projects_dirty) {
-            impl_->refresh_chooser_projects();
-        }
+        // Recents are read from the host (no project parsing): refresh every
+        // time Home is on screen so an action or another window's change shows
+        // up, keeping the selected row by identity.
+        impl_->refresh_home();
         return;
     }
     if (impl_->video_tab && impl_->session->video() != nullptr &&

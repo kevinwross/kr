@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -17,6 +18,142 @@
 #include "project_host.h"
 
 namespace krdbg::test {
+
+// A small in-memory target catalog for surface tests: a required one-of runtime
+// group with a fallback, an optional many group, and (for kr232) a boot kernel
+// group with a None row. It mirrors the shape of the installed catalogs without
+// depending on checkout files, so surface tests run from any build tree.
+inline krdbg::TargetCatalog default_test_catalog(std::string target) {
+    using namespace krdbg;
+    const auto unit = [](const char* path) {
+        TargetCatalogUnit value;
+        value.path = path;
+        value.kind = TargetCatalogUnitKind::Source;
+        return value;
+    };
+    TargetCatalog catalog;
+    catalog.target = target;
+    catalog.display_name = target == "kr32"    ? "KR32"
+                           : target == "kr216" ? "KR216"
+                                               : "KR232";
+    catalog.project_extension = std::string(project::project_extension_for(target));
+    catalog.optimization_levels = {"-O0", "-O1", "-O2", "-Os"};
+    catalog.default_optimization = "-O2";
+    catalog.supports_listings = true;
+    catalog.source_extensions = {".c", ".cc", ".cpp", ".cxx", ".s"};
+    catalog.memory_regions = {
+        TargetMemoryRegion{"ram", "RAM", 0x00010000, 0x08000000,
+                           TargetMemoryRegionKind::Ram},
+        TargetMemoryRegion{"device", "Device window", 0xFFF00000, 0x000F0000,
+                           TargetMemoryRegionKind::Device},
+    };
+    TargetCatalogGroup runtime;
+    runtime.id = "runtime";
+    runtime.label = "Runtime";
+    runtime.section = "libraries";
+    runtime.selection = TargetCatalogSelection::One;
+    runtime.required = true;
+    TargetCatalogItem standard;
+    standard.id = "standard";
+    standard.label = "Standard runtime";
+    standard.description = "Startup and the standard package set.";
+    standard.is_default = true;
+    standard.fallback = "full";
+    standard.units = {unit("runtime/crt0.s")};
+    TargetCatalogItem full;
+    full.id = "full";
+    full.label = "Full runtime";
+    full.description = "The full C/C++ runtime linked wide.";
+    full.far_calls = true;
+    full.units = {unit("runtime/crt0.s"), unit("runtime/libc_full.c")};
+    runtime.items = {standard, full};
+    TargetCatalogGroup libraries;
+    libraries.id = "libraries";
+    libraries.label = "Optional libraries";
+    libraries.section = "libraries";
+    libraries.selection = TargetCatalogSelection::Many;
+    TargetCatalogItem display;
+    display.id = "display";
+    display.label = "Display";
+    display.description = "Display device support.";
+    display.is_default = true;
+    display.units = {unit("runtime/display.c")};
+    TargetCatalogItem input;
+    input.id = "input";
+    input.label = "Input";
+    input.description = "Keyboard/input helpers.";
+    input.is_default = true;
+    input.units = {unit("runtime/input.c")};
+    TargetCatalogItem gfx;
+    gfx.id = "gfx";
+    gfx.label = "Graphics";
+    gfx.description = "Framebuffer drawing helpers.";
+    gfx.units = {unit("runtime/gfx.c")};
+    libraries.items = {display, input, gfx};
+    catalog.groups = {runtime, libraries};
+    catalog.examples = {
+        TargetCatalogExample{"Mandelbrot", "examples/mandelbrot.cpp", "Floating-point renderer."},
+        TargetCatalogExample{"Form test", "examples/formtest.cpp", "Console form test."},
+        TargetCatalogExample{"Balanced tree", "examples/balanced-tree.cpp", "Tree benchmark."},
+        TargetCatalogExample{"Counter", "examples/counter.c", "Small C counter."},
+    };
+    if (target == "kr232") {
+        TargetCatalogGroup kernel;
+        kernel.id = "kernel";
+        kernel.label = "Kernel";
+        kernel.section = "boot";
+        kernel.selection = TargetCatalogSelection::One;
+        kernel.required = false;
+        kernel.allow_none = true;
+        TargetCatalogItem minimal;
+        minimal.id = "minimal";
+        minimal.label = "Minimal test kernel";
+        minimal.description = "Builds a kernel+user pair; select None for a standalone image.";
+        minimal.entry = "_start";
+        minimal.units = {unit("kernel/kernel.s")};
+        kernel.items = {minimal};
+        catalog.groups.push_back(std::move(kernel));
+    }
+    return catalog;
+}
+
+inline std::string default_map_text() {
+    return "base=0x2000 entry=0x2000\n"
+           "section address size\n"
+           ".text 0x2000 256\n"
+           ".rodata 0x2100 64\n"
+           ".data 0x2140 32\n"
+           ".bss 0x2160 32\n"
+           ".debug_info 0x0 512\n"
+           ".kdbg 0x0 64\n"
+           "symbol value size binding\n"
+           "_start 0x2000 0 global\n"
+           "main 0x2010 42 global\n";
+}
+
+inline std::string default_kernel_map_text() {
+    return "base=0x0 entry=0x0\n"
+           "section address size\n"
+           ".text 0x0 128\n"
+           ".data 0x80 16\n"
+           ".bss 0x90 8\n"
+           ".debug_info 0x0 96\n"
+           "symbol value size binding\n"
+           "_start 0x0 0 global\n";
+}
+
+inline void write_fake_map(const std::string& path, const std::string& text,
+                           bool enabled) {
+    if (!enabled || path.empty()) {
+        return;
+    }
+    std::error_code code;
+    const std::filesystem::path file(path);
+    std::filesystem::create_directories(file.parent_path(), code);
+    std::ofstream output(file, std::ios::binary);
+    output << text;
+}
+
 
 // A host that supports nothing yet. The M0 shell only asks whether KERNEL is
 // supported, so every other action reports "not available".
@@ -37,8 +174,15 @@ public:
     bool load_path(const std::string& path, std::string& error) override {
         (void)path;
         ++load_path_calls;
+        last_loaded_path = path;
         if (install_pending_load(error)) {
             return false;
+        }
+        if (load_path_ok) {
+            if (after_load_path) {
+                after_load_path();
+            }
+            return true;
         }
         error = load_error.empty() ? "LOAD is not available in the M0 shell"
                                    : load_error;
@@ -168,8 +312,18 @@ public:
             error = save_error;
             return false;
         }
-        if (!krdbg::project::save_project_file(location.file, project,
-                                               diagnostics)) {
+        const krdbg::TargetCatalog* catalog = nullptr;
+        krdbg::TargetCatalog resolved;
+        std::string catalog_error;
+        if (target_catalog(project.target, resolved, catalog_error)) {
+            catalog = &resolved;
+        }
+        const bool saved = catalog != nullptr
+                               ? krdbg::project::save_project_file(
+                                     location.file, project, *catalog, diagnostics)
+                               : krdbg::project::save_project_file(
+                                     location.file, project, diagnostics);
+        if (!saved) {
             error = "cannot write the project file";
             return false;
         }
@@ -191,14 +345,27 @@ public:
         const std::string canonical =
             krdbg::project::canonical_project_root(root);
         location.root = canonical;
-        location.file = krdbg::project::resolve_project_file(canonical);
-        if (!krdbg::project::save_project_file(location.file, project,
-                                               diagnostics)) {
+        location.file =
+            krdbg::project::resolve_project_file(canonical, project.name,
+                                                 project.target);
+        const krdbg::TargetCatalog* catalog = nullptr;
+        krdbg::TargetCatalog resolved;
+        std::string catalog_error;
+        if (target_catalog(project.target, resolved, catalog_error)) {
+            catalog = &resolved;
+        }
+        const bool saved = catalog != nullptr
+                               ? krdbg::project::save_project_file(
+                                     location.file, project, *catalog, diagnostics)
+                               : krdbg::project::save_project_file(
+                                     location.file, project, diagnostics);
+        if (!saved) {
             error = "cannot write the project file";
             return false;
         }
         opened_project = project;
         opened_location = location;
+        saved_projects.push_back(project);
         ++save_as_writes;
         return true;
     }
@@ -221,6 +388,81 @@ public:
         }
         file = chosen_source_file;
         return true;
+    }
+    bool choose_source_files_dialog(std::vector<std::string>& files,
+                                    std::string& error) override {
+        ++choose_source_files_calls;
+        if (!choose_source_files_ok) {
+            error = choose_source_files_error;
+            return false;
+        }
+        files = chosen_source_files;
+        return true;
+    }
+    bool target_catalog(const std::string& target, krdbg::TargetCatalog& catalog,
+                        std::string& error) const override {
+        ++target_catalog_calls;
+        if (!target_catalog_ok) {
+            error = target_catalog_error.empty()
+                        ? "no target catalog is installed for " + target
+                        : target_catalog_error;
+            return false;
+        }
+        const auto stored = target_catalogs.find(target);
+        if (stored != target_catalogs.end()) {
+            catalog = stored->second;
+            return true;
+        }
+        for (const std::string& id : krdbg::project::target_ids()) {
+            if (id == target) {
+                catalog = default_test_catalog(target);
+                return true;
+            }
+        }
+        error = "unknown target " + target;
+        return false;
+    }
+    bool target_locked() const override { return target_locked_value; }
+    bool load_project_build(const krdbg::ProjectBuildStatus& status,
+                            std::string& error) override {
+        ++load_project_build_calls;
+        last_load_build = status;
+        if (!load_project_build_ok) {
+            error = load_project_build_error;
+            return false;
+        }
+        last_loaded_image = status.image;
+        return true;
+    }
+    bool pending_legacy_migration(std::string& file,
+                                  std::vector<std::string>& target_choices) const override {
+        if (pending_legacy_file.empty()) {
+            return false;
+        }
+        file = pending_legacy_file;
+        target_choices = pending_legacy_choices;
+        return true;
+    }
+    bool migrate_legacy_project(const std::string& file,
+                                const std::string& target,
+                                std::string& error) override {
+        ++migrate_legacy_calls;
+        last_migrated_file = file;
+        last_migrated_target = target;
+        if (!migrate_legacy_ok) {
+            error = migrate_legacy_error;
+            return false;
+        }
+        pending_legacy_file.clear();
+        if (project_open_project.has_value()) {
+            opened_project = project_open_project;
+            opened_location = project_open_location;
+        }
+        return true;
+    }
+    void cancel_legacy_migration() override {
+        ++cancel_legacy_calls;
+        pending_legacy_file.clear();
     }
     void set_project_build_progress(
         std::function<void(std::string_view)> progress) override {
@@ -253,19 +495,45 @@ public:
             status.clean = clean;
             status.ok = true;
             status.log = next_build_log;
-            status.image = krdbg::project::resolve_output(project, target,
-                                                          location.root);
-            bool target_ok = next_build_ok;
-            const auto target_result = next_build_ok_by_target.find(target);
-            if (target_result != next_build_ok_by_target.end()) {
-                target_ok = target_result->second;
-            }
-            if (!target_ok) {
-                status.ok = false;
-                status.error = next_build_error;
-                const auto preserved = preserved_images.find(target);
-                if (preserved != preserved_images.end()) {
-                    status.preserved_image = preserved->second;
+            if (!clean) {
+                status.image =
+                    krdbg::project::resolve_output(project, location.root);
+                bool target_ok = next_build_ok;
+                const auto target_result = next_build_ok_by_target.find(target);
+                if (target_result != next_build_ok_by_target.end()) {
+                    target_ok = target_result->second;
+                }
+                if (!target_ok) {
+                    status.ok = false;
+                    status.error = next_build_error;
+                    const auto preserved = preserved_images.find(target);
+                    if (preserved != preserved_images.end()) {
+                        status.preserved_image = preserved->second;
+                    }
+                } else {
+                    const std::string absolute_image =
+                        krdbg::project::resolve_relative_path(location.root,
+                                                              status.image);
+                    status.map = next_map_path.empty()
+                                     ? absolute_image + ".map"
+                                     : next_map_path;
+                    write_fake_map(status.map,
+                                   next_map_text.empty() ? default_map_text()
+                                                         : next_map_text,
+                                   write_fake_maps);
+                    if (!next_build_kernel.empty()) {
+                        status.kernel = next_build_kernel;
+                        status.kernel_map =
+                            next_build_kernel_map.empty()
+                                ? next_build_kernel + ".map"
+                                : next_build_kernel_map;
+                        write_fake_map(
+                            status.kernel_map,
+                            next_kernel_map_text.empty()
+                                ? default_kernel_map_text()
+                                : next_kernel_map_text,
+                            write_fake_maps);
+                    }
                 }
             }
             results.push_back(std::move(status));
@@ -505,6 +773,7 @@ public:
     std::string confirm_project_load_error;
     int cancel_project_load_calls = 0;
     int load_path_calls = 0;
+    std::string last_loaded_path;
 
     // Consumes `next_project_load` into the waiting request and reports the
     // trust failure that made the host stop. Returns false when no request was
@@ -519,6 +788,156 @@ public:
         last_error = error;
         return true;
     }
+
+    // --- Project workflow redesign (task-220) --------------------------------
+    mutable std::map<std::string, krdbg::TargetCatalog> target_catalogs;
+    bool target_catalog_ok = true;
+    std::string target_catalog_error;
+    mutable int target_catalog_calls = 0;
+    bool target_locked_value = false;
+    int choose_source_files_calls = 0;
+    bool choose_source_files_ok = false;
+    std::string choose_source_files_error;
+    std::vector<std::string> chosen_source_files;
+    int load_project_build_calls = 0;
+    bool load_project_build_ok = true;
+    std::string load_project_build_error;
+    krdbg::ProjectBuildStatus last_load_build;
+    std::string pending_legacy_file;
+    std::vector<std::string> pending_legacy_choices;
+    bool migrate_legacy_ok = true;
+    std::string migrate_legacy_error;
+    int migrate_legacy_calls = 0;
+    int cancel_legacy_calls = 0;
+    std::string last_migrated_file;
+    std::string last_migrated_target;
+    std::string next_map_path;
+    std::string next_build_kernel;
+    std::string next_build_kernel_map;
+    std::string next_map_text;
+    std::string next_kernel_map_text;
+    bool write_fake_maps = true;
+
+    // --- Home / recents (task-221) -------------------------------------------
+    std::vector<krdbg::RecentEntry> recent_entries_list;
+    const std::vector<krdbg::RecentEntry>& recent_entries() const override {
+        return recent_entries_list;
+    }
+    int forget_recent_calls = 0;
+    bool forget_recent_ok = true;
+    std::string forget_recent_error;
+    bool forget_recent(const std::string& path, const std::string& target,
+                       std::string& error) override {
+        ++forget_recent_calls;
+        if (!forget_recent_ok) {
+            error = forget_recent_error;
+            return false;
+        }
+        const auto before = recent_entries_list.size();
+        recent_entries_list.erase(
+            std::remove_if(recent_entries_list.begin(), recent_entries_list.end(),
+                           [&](const krdbg::RecentEntry& entry) {
+                               return krdbg::same_recent_identity(
+                                   entry.path, entry.target, path, target);
+                           }),
+            recent_entries_list.end());
+        return recent_entries_list.size() != before;
+    }
+    int choose_recent_replacement_calls = 0;
+    bool choose_recent_replacement_ok = true;
+    bool choose_recent_replacement_cancel = false;
+    std::string chosen_recent_replacement;
+    std::string choose_recent_replacement_error;
+    bool choose_recent_replacement(const krdbg::RecentEntry& entry,
+                                   std::string& new_path,
+                                   std::string& error) override {
+        (void)entry;
+        ++choose_recent_replacement_calls;
+        if (choose_recent_replacement_cancel) {
+            return false;
+        }
+        if (!choose_recent_replacement_ok) {
+            error = choose_recent_replacement_error;
+            return false;
+        }
+        new_path = chosen_recent_replacement;
+        return true;
+    }
+    int relocate_recent_calls = 0;
+    bool relocate_recent_ok = true;
+    std::string relocate_recent_error;
+    bool relocate_recent(const std::string& old_path, const std::string& target,
+                         const std::string& new_path,
+                         std::string& error) override {
+        ++relocate_recent_calls;
+        if (!relocate_recent_ok) {
+            error = relocate_recent_error;
+            return false;
+        }
+        for (krdbg::RecentEntry& entry : recent_entries_list) {
+            if (krdbg::same_recent_identity(entry.path, entry.target, old_path,
+                                            target)) {
+                entry.path = new_path;
+                return true;
+            }
+        }
+        return false;
+    }
+    int load_recent_calls = 0;
+    bool load_recent_ok = true;
+    std::string load_recent_error;
+    krdbg::RecentEntry last_recent_entry;
+    std::function<void()> after_recent_load;
+    bool load_recent(const krdbg::RecentEntry& entry,
+                     std::string& error) override {
+        ++load_recent_calls;
+        last_recent_entry = entry;
+        if (!load_recent_ok) {
+            error = load_recent_error;
+            return false;
+        }
+        if (after_recent_load) {
+            after_recent_load();
+        }
+        return true;
+    }
+    int choose_open_file_calls = 0;
+    bool choose_open_file_ok = true;
+    bool choose_open_file_cancel = false;
+    std::string chosen_open_file;
+    std::string choose_open_file_error;
+    bool choose_open_file(std::string& path, std::string& error) override {
+        ++choose_open_file_calls;
+        if (choose_open_file_cancel) {
+            return false;
+        }
+        if (!choose_open_file_ok) {
+            error = choose_open_file_error;
+            return false;
+        }
+        path = chosen_open_file;
+        return true;
+    }
+    int select_target_calls = 0;
+    bool select_target_ok = true;
+    std::string select_target_error;
+    bool select_target(const std::string& target, std::string& error) override {
+        ++select_target_calls;
+        if (target_locked_value) {
+            error = "this host has a fixed target";
+            return false;
+        }
+        if (!select_target_ok) {
+            error = select_target_error;
+            return false;
+        }
+        active_target_value = target;
+        return true;
+    }
+    // A successful `load_path` (source/image) can report a load through the
+    // callback so a test can set the surface's ProgramInfo synchronously.
+    bool load_path_ok = false;
+    std::function<void()> after_load_path;
 };
 
 // Owns the session, host and surface in the order the surface needs. `loaded`

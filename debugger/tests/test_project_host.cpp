@@ -9,9 +9,12 @@
 
 #include "krdbg/project.h"
 #include "project_host.h"
+#include "recent.h"
 #include "settings_json.h"
 
 namespace pm = krdbg::project;
+using krdbg::SettingsDocument;
+using krdbg::SettingsSchema;
 
 namespace {
 
@@ -52,376 +55,673 @@ struct TempDir {
         return (path / std::filesystem::path(std::string(relative)))
             .generic_string();
     }
-    void make_directory(std::string_view relative) const {
-        std::error_code code;
-        std::filesystem::create_directories(path / std::string(relative), code);
-        CHECK(!code);
-    }
     void write(std::string_view relative, std::string_view content) const {
-        const std::filesystem::path file =
-            path / std::filesystem::path(std::string(relative));
+        const std::filesystem::path file = path / std::filesystem::path(
+                                                       std::string(relative));
         std::error_code code;
         std::filesystem::create_directories(file.parent_path(), code);
         std::ofstream output(file, std::ios::binary);
         output.write(content.data(), static_cast<std::streamsize>(content.size()));
-        output.flush();
-        CHECK(static_cast<bool>(output));
+    }
+    [[nodiscard]] std::string read(std::string_view relative) const {
+        std::ifstream input(path / std::filesystem::path(std::string(relative)),
+                            std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    }
+    [[nodiscard]] bool exists(std::string_view relative) const {
+        return std::filesystem::exists(path /
+                                       std::filesystem::path(std::string(relative)));
     }
 };
 
-constexpr std::string_view kMinimalProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "host-project",
-  "sources": ["main.cpp"],
-  "targets": {"kr32": {}}
-})json";
+std::string project_json(std::string_view target, std::string_view name) {
+    return "{\"format\":\"krproj\",\"version\":2,\"target\":\"" +
+           std::string(target) + "\",\"name\":\"" + std::string(name) +
+           "\",\"sources\":[\"main.cpp\"]}";
+}
 
-constexpr std::string_view kTwoTargetProject = R"json({
-  "format": "krproj",
-  "version": 1,
-  "name": "demo",
-  "sources": ["main.cpp"],
-  "targets": {"kr232": {}, "kr32": {}}
-})json";
+// One v2 project file inside a fresh folder; returns its absolute portable path.
+std::string write_project(const TempDir& dir, std::string_view target,
+                          std::string_view name) {
+    const std::string file =
+        std::string(name) + "." + std::string(target) + "proj";
+    dir.write(file, project_json(target, name));
+    return dir.child(file);
+}
 
-std::string canonical(const TempDir& directory) {
-    return pm::canonical_project_root(directory.text());
+krdbg::RecentEntry make_entry(krdbg::RecentEntryKind kind, std::string path,
+                              std::string target) {
+    krdbg::RecentEntry e;
+    e.kind = kind;
+    e.path = std::move(path);
+    e.target = std::move(target);
+    return e;
 }
 
 } // namespace
 
 // ---------------------------------------------------------------------------
-// Canonical form, validation and dedup of the stored history
+// Canonical paths and the legacy root helpers
 // ---------------------------------------------------------------------------
 
 KRDBG_TEST(project_host_canonical_root_removes_dot_dot_and_trailing_separator) {
-    TempDir directory;
-    const std::string plain = canonical(directory);
-    CHECK(!plain.empty());
-    CHECK(pm::is_absolute_path(plain));
-    CHECK_EQ(plain.back() == '/', false);
-
-    // "." and ".." segments and a trailing separator name the same folder and
-    // therefore the same stored root.
-    CHECK_EQ(pm::canonical_project_root(directory.text() + "/./"),
-             plain);
-    CHECK_EQ(pm::canonical_project_root(directory.child("sub/..")), plain);
-    CHECK(pm::canonical_project_root("").empty());
+    TempDir dir;
+    const std::string canonical = dir.text();
+    CHECK_EQ(pm::canonical_project_root(dir.child("sub") + "/../"), canonical);
+    CHECK_EQ(pm::canonical_project_root(dir.text() + "/"), canonical);
+    CHECK_EQ(pm::canonical_project_root(""), std::string());
+    CHECK(pm::is_storable_project_root(canonical));
+    CHECK(!pm::is_storable_project_root("relative/root"));
+    CHECK(!pm::is_storable_project_root(""));
+    CHECK(!pm::is_storable_project_root(canonical + "/bad\nname"));
 }
 
 KRDBG_TEST(project_host_normalizes_recent_roots) {
-    TempDir directory;
-    directory.make_directory("alpha");
-    directory.make_directory("beta");
-    const std::string alpha = pm::canonical_project_root(directory.child("alpha"));
-    const std::string beta = pm::canonical_project_root(directory.child("beta"));
-    CHECK(pm::is_storable_project_root(alpha));
-    CHECK(!pm::is_storable_project_root("relative/root"));
-    CHECK(!pm::is_storable_project_root(""));
-
+    const std::string alpha = "C:/repo/alpha";
+    const std::string beta = "C:/repo/beta";
     const std::vector<std::string> normalized =
-        pm::normalize_recent_project_roots({alpha + "/", "relative/root", "",
-                                            beta, alpha, beta});
-    CHECK_EQ(normalized.size(), 2U);
-    CHECK_EQ(normalized.at(0), alpha);
-    CHECK_EQ(normalized.at(1), beta);
-    // Idempotent: normalising a normalised list changes nothing.
+        pm::normalize_recent_project_roots(
+            {alpha + "/", "relative/root", "", alpha, beta});
+    CHECK(normalized == std::vector<std::string>({alpha, beta}));
     CHECK(pm::normalize_recent_project_roots(normalized) == normalized);
 
 #if defined(_WIN32)
-    // Windows compares paths without case, so the same root typed with different
-    // case is one history entry; the first spelling is kept.
-    std::string lowered = alpha;
-    for (char& ch : lowered) {
-        if (ch >= 'A' && ch <= 'Z') {
-            ch = static_cast<char>(ch - 'A' + 'a');
-        }
-    }
-    const std::vector<std::string> folded =
-        pm::normalize_recent_project_roots({alpha, lowered});
-    CHECK_EQ(folded.size(), 1U);
-    CHECK_EQ(folded.at(0), alpha);
+    const std::string lowered = "c:/REPO/ALPHA";
+    CHECK(pm::normalize_recent_project_roots({alpha, lowered}) ==
+          std::vector<std::string>({alpha}));
 #endif
 }
 
-// ---------------------------------------------------------------------------
-// The user-document-backed history: order, dedup, bounds, persistence
-// ---------------------------------------------------------------------------
+KRDBG_TEST(project_host_legacy_record_root_round_trips_before_the_document_exists) {
+    TempDir dir;
+    const std::string alpha = dir.child("alpha");
+    const std::string beta = dir.child("beta");
+    std::filesystem::create_directories(alpha);
+    std::filesystem::create_directories(beta);
 
-KRDBG_TEST(project_host_records_most_recent_first_and_dedups) {
-    TempDir directory;
-    directory.make_directory("alpha");
-    directory.make_directory("beta");
-    directory.make_directory("gamma");
-    const std::string alpha = pm::canonical_project_root(directory.child("alpha"));
-    const std::string beta = pm::canonical_project_root(directory.child("beta"));
-    const std::string gamma = pm::canonical_project_root(directory.child("gamma"));
-
+    // The root-based record() shim accepts any existing folder, including one
+    // that has no project document yet; the entry stays an unresolved root.
     pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
     CHECK(host.record(alpha));
     CHECK(host.record(beta));
-    CHECK(host.record(alpha));  // re-open moves the root to the front, not adds
-    CHECK_EQ(host.recent_roots().size(), 2U);
-    CHECK_EQ(host.recent_roots().at(0), alpha);
-    CHECK_EQ(host.recent_roots().at(1), beta);
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
+    CHECK_EQ(host.recent_roots().size(), static_cast<std::size_t>(2));
+    CHECK(host.recent_entries().front().kind == krdbg::RecentEntryKind::Project);
+    CHECK_EQ(host.recent_entries().front().path, beta);
+    CHECK(host.recent_entries().front().target.empty());
     CHECK(host.contains(alpha));
+    CHECK(host.contains(beta));
 
-    CHECK(host.record(gamma));
-    CHECK_EQ(host.recent_roots().at(0), gamma);
-    CHECK(host.forget(alpha));
-    CHECK_EQ(host.recent_roots().size(), 2U);
-    CHECK(!host.contains(alpha));
-    CHECK(!host.forget(alpha));
-
-    // Validation: a missing directory and a regular file never enter history.
-    const std::size_t before = host.recent_roots().size();
-    CHECK(!host.record(directory.child("missing")));
-    directory.write("a-file.txt", "content");
-    CHECK(!host.record(directory.child("a-file.txt")));
-    CHECK_EQ(host.recent_roots().size(), before);
-}
-
-KRDBG_TEST(project_host_bounds_the_history_to_the_most_recent_roots) {
-    TempDir directory;
-    pm::ProjectHost host;
-    std::vector<std::string> roots;
-    for (std::size_t index = 0; index < pm::kMaxRecentProjectRoots + 3;
-         ++index) {
-        const std::string name = "root-" + std::to_string(index);
-        directory.make_directory(name);
-        const std::string root = pm::canonical_project_root(directory.child(name));
-        roots.push_back(root);
-        CHECK(host.record(root));
-    }
-    CHECK_EQ(host.recent_roots().size(), pm::kMaxRecentProjectRoots);
-    // Newest first and the oldest entries are the ones dropped.
-    CHECK_EQ(host.recent_roots().front(), roots.back());
-    CHECK(!host.contains(roots.front()));
-    CHECK(host.contains(roots.at(3)));
-}
-
-KRDBG_TEST(project_host_persists_history_in_the_user_settings_document) {
-    TempDir directory;
-    directory.make_directory("alpha");
-    directory.make_directory("beta");
-    const std::string alpha = pm::canonical_project_root(directory.child("alpha"));
-    const std::string beta = pm::canonical_project_root(directory.child("beta"));
-
-    pm::ProjectHost host;
-    CHECK(host.record(alpha));
-    CHECK(host.record(beta));
-
-    krdbg::SettingsDocument user;
-    user.shared.values["cc.target"] = std::string("kr232");
-    user.shared.origins["cc.target"] = krdbg::SettingOrigin::User;
-    host.store(user);
-    CHECK(user.recent_project_roots == host.recent_roots());
-    // The history is beside the schema values: storing it leaves them alone.
-    CHECK_EQ(std::get<std::string>(user.shared.values.at("cc.target")),
-             std::string("kr232"));
-
-    const krdbg::SettingsSchema schema;
-    const std::string json =
-        krdbg::settings_json::document_to_json(schema, user);
-    CHECK(json.find("\"recent_projects\"") != std::string::npos);
-    CHECK(json.find(alpha) != std::string::npos);
-    CHECK(json.find(beta) != std::string::npos);
-
-    // The saved file reloads into the same history, in the same order.
-    const std::string path = directory.child("settings.json");
-    std::string error;
-    CHECK(krdbg::settings_json::save_document_file(path, schema, user, error));
-    krdbg::SettingsDocument reloaded;
-    CHECK(krdbg::settings_json::load_document_file(path, schema, reloaded,
-                                                   error));
-    CHECK(reloaded.recent_project_roots ==
-          std::vector<std::string>({beta, alpha}));
-
+    SettingsDocument document;
+    host.store(document);
+    CHECK_EQ(document.recent_entries.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(document.recent_project_roots.size(), static_cast<std::size_t>(2));
     pm::ProjectHost restored;
-    restored.load(reloaded);
+    restored.load(document);
+    CHECK_EQ(restored.recent_entries().size(), static_cast<std::size_t>(2));
     CHECK(restored.recent_roots() == host.recent_roots());
-}
 
-KRDBG_TEST(project_host_load_validates_and_cleans_a_stored_history) {
-    TempDir directory;
-    directory.make_directory("alpha");
-    const std::string alpha = pm::canonical_project_root(directory.child("alpha"));
-    CHECK(!alpha.empty());
-
-    krdbg::SettingsDocument user;
-    user.recent_project_roots = {"relative/root", "", alpha + "/", alpha,
-                                 "also-relative"};
-    pm::ProjectHost host;
-    host.load(user);
-    CHECK_EQ(host.recent_roots().size(), 1U);
-    CHECK_EQ(host.recent_roots().at(0), alpha);
-
-    // A fresh document writes no recent field, so profiles without history keep
-    // their previous file shape.
-    const krdbg::SettingsSchema schema;
-    const std::string empty_json = krdbg::settings_json::document_to_json(
-        schema, krdbg::SettingsDocument{});
-    CHECK(empty_json.find("recent_projects") == std::string::npos);
+    // Recording the folder before its document exists adds an unresolved root
+    // entry; recording it again once the document exists replaces that root
+    // entry with the project-file identity (the unrelated child roots stay).
+    CHECK(host.record(dir.text()));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(3));
+    CHECK(host.recent_entries().front().target.empty());
+    const std::string project_file = write_project(dir, "kr232", "formtest");
+    CHECK(host.record(dir.text()));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(3));
+    CHECK_EQ(host.recent_entries().front().path, project_file);
+    CHECK_EQ(host.recent_entries().front().path, project_file);
+    CHECK_EQ(host.recent_entries().front().target, std::string("kr232"));
+    CHECK(host.contains(dir.text()));
+    CHECK(host.forget(dir.text()));
+    CHECK(!host.contains(dir.text()));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
 }
 
 // ---------------------------------------------------------------------------
-// OPEN PROJECT: discovery through the host action
+// Recent entries: identity, bound, inference
 // ---------------------------------------------------------------------------
 
-KRDBG_TEST(project_host_open_discovers_loads_and_records) {
-    TempDir directory;
-    directory.write("project.krproj", kMinimalProject);
-
+KRDBG_TEST(project_host_recent_entries_are_bounded_to_five_and_promote) {
     pm::ProjectHost host;
-    const pm::OpenProjectResult opened = host.open(directory.text());
-    CHECK(opened.ok);
-    CHECK_EQ(opened.project.name, std::string("host-project"));
-    CHECK_EQ(opened.location.root, canonical(directory));
-    CHECK_EQ(std::filesystem::path(opened.location.file).filename().string(),
-             std::string("project.krproj"));
-    CHECK_EQ(host.recent_roots().size(), 1U);
-    CHECK_EQ(host.recent_roots().at(0), opened.location.root);
+    host.set_recent_writes_enabled(true);
+    for (int index = 0; index < 7; ++index) {
+        const std::string path =
+            "C:/work/source" + std::to_string(index) + ".cpp";
+        CHECK(host.record_recent(krdbg::RecentEntryKind::Source, path, "kr232"));
+    }
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(5));
+    CHECK_EQ(host.recent_entries().front().path,
+             std::string("C:/work/source6.cpp"));
+    CHECK_EQ(host.recent_entries().back().path,
+             std::string("C:/work/source2.cpp"));
 
-    // A `.krproj` path opens the same project; the root is what enters history.
-    const pm::OpenProjectResult by_file =
-        host.open(directory.child("project.krproj"));
-    CHECK(by_file.ok);
-    CHECK_EQ(by_file.location.root, canonical(directory));
-    CHECK_EQ(host.recent_roots().size(), 1U);
-
-    // A named project file is the single document at the root discovery accepts.
-    TempDir named;
-    named.write("app.krproj", kMinimalProject);
-    pm::ProjectHost named_host;
-    const pm::OpenProjectResult named_open = named_host.open(named.text());
-    CHECK(named_open.ok);
-    CHECK_EQ(std::filesystem::path(named_open.location.file).filename().string(),
-             std::string("app.krproj"));
+    // Re-recording promotes to the front rather than duplicating.
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/source2.cpp", "kr232"));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(5));
+    CHECK_EQ(host.recent_entries().front().path,
+             std::string("C:/work/source2.cpp"));
 }
 
-KRDBG_TEST(project_host_open_failure_leaves_history_unchanged) {
-    TempDir directory;
-    directory.make_directory("alpha");
-    const std::string alpha = pm::canonical_project_root(directory.child("alpha"));
-
+KRDBG_TEST(project_host_recent_entries_dedupe_on_path_and_target) {
     pm::ProjectHost host;
-    CHECK(host.record(alpha));
-    const std::vector<std::string> before = host.recent_roots();
+    host.set_recent_writes_enabled(true);
+    // A dot-dot spelling of the same file is the same identity.
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/src/main.cpp", "kr232"));
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/src/../src/main.cpp", "kr232"));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(1));
+    // The same source recorded for another target is a distinct identity.
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/src/main.cpp", "kr32"));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
+    // Promoting the older entry moves it to the front.
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/src/main.cpp", "kr232"));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
+    CHECK_EQ(host.recent_entries().front().target, std::string("kr232"));
+    CHECK_EQ(host.recent_entries().back().target, std::string("kr32"));
+    CHECK(host.contains_recent("C:/work/src/main.cpp", "kr232"));
+    CHECK(!host.contains_recent("C:/work/src/main.cpp", "kr216"));
+}
 
-    // No project file: discovery reports it and history is untouched.
-    TempDir empty;
-    const pm::OpenProjectResult missing = host.open(empty.text());
-    CHECK(!missing.ok);
-    CHECK(missing.diagnostics.contains(
-        pm::DiagnosticCode::ProjectFileNotFound));
-    CHECK(host.recent_roots() == before);
+KRDBG_TEST(project_host_recent_kind_and_target_are_inferred_and_checked) {
+    pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
+    std::string error;
 
-    // Two project documents: one-project-per-root is rejected before any record.
-    TempDir doubled;
-    doubled.write("project.krproj", kMinimalProject);
-    doubled.write("extra.krproj", kMinimalProject);
-    const pm::OpenProjectResult ambiguous = host.open(doubled.text());
-    CHECK(!ambiguous.ok);
-    CHECK(ambiguous.diagnostics.contains(
-        pm::DiagnosticCode::MultipleProjectFiles));
-    CHECK(host.recent_roots() == before);
+    // Project target inferred from the extension.
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Project,
+                             "C:/work/formtest.kr232proj", "", &error));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(host.recent_entries().front().target, std::string("kr232"));
 
-    // A non-project path and an empty path are refusals with a diagnostic.
-    const pm::OpenProjectResult nonexistent = host.open(empty.child("nope"));
-    CHECK(!nonexistent.ok);
-    CHECK(nonexistent.diagnostics.contains(pm::DiagnosticCode::RootNotFound));
-    const pm::OpenProjectResult blank = host.open("");
-    CHECK(!blank.ok);
-    CHECK(blank.diagnostics.contains(pm::DiagnosticCode::RootNotFound));
-    CHECK(host.recent_roots() == before);
+    // Image target inferred from the extension.
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Image,
+                             "C:/work/formtest.kr216", "", &error));
+    CHECK_EQ(host.recent_entries().front().target, std::string("kr216"));
+    CHECK(host.recent_entries().front().kind == krdbg::RecentEntryKind::Image);
+
+    // A source needs its target.
+    CHECK(!host.record_recent(krdbg::RecentEntryKind::Source,
+                              "C:/work/main.cpp", "", &error));
+    CHECK(!error.empty());
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
+
+    // Extension/target mismatch and unknown target are refused.
+    error.clear();
+    CHECK(!host.record_recent(krdbg::RecentEntryKind::Project,
+                              "C:/work/formtest.kr32proj", "kr232", &error));
+    CHECK(error.find("kr32") != std::string::npos);
+    error.clear();
+    CHECK(!host.record_recent(krdbg::RecentEntryKind::Source,
+                              "C:/work/main.cpp", "kr64", &error));
+    CHECK(error.find("kr64") != std::string::npos);
+    CHECK(!host.record_recent(krdbg::RecentEntryKind::Project,
+                              "relative/formtest.kr232proj", "kr232", &error));
+    CHECK(!host.record_recent(krdbg::RecentEntryKind::Image,
+                              "C:/work/formtest.elf", "kr232", &error));
+
+    // The pure helpers agree about kind/target inference.
+    CHECK(krdbg::infer_recent_kind("x.kr232proj") ==
+          krdbg::RecentEntryKind::Project);
+    CHECK(krdbg::infer_recent_kind("x.krproj") ==
+          krdbg::RecentEntryKind::Project);
+    CHECK(krdbg::infer_recent_kind("x.kr232") == krdbg::RecentEntryKind::Image);
+    CHECK(krdbg::infer_recent_kind("x.cpp") == krdbg::RecentEntryKind::Source);
+    CHECK_EQ(krdbg::infer_recent_target("x.kr232proj"), std::string_view("kr232"));
+    CHECK_EQ(krdbg::infer_recent_target("x.kr32"), std::string_view("kr32"));
+    CHECK(krdbg::infer_recent_target("x.cpp").empty());
+}
+
+KRDBG_TEST(project_host_recent_entries_normalize_drops_invalid_and_keeps_missing) {
+    std::vector<krdbg::RecentEntry> entries = {
+        make_entry(krdbg::RecentEntryKind::Source, "C:/work/a.cpp", "kr232"),
+        make_entry(krdbg::RecentEntryKind::Source, "relative/b.cpp", "kr232"),
+        make_entry(krdbg::RecentEntryKind::Source, "C:/work/a.cpp", "kr232"),
+        make_entry(krdbg::RecentEntryKind::Source, "C:/work/c.cpp", "kr64"),
+        make_entry(krdbg::RecentEntryKind::Image, "C:/work/d.kr232", ""),
+        make_entry(krdbg::RecentEntryKind::Project, "C:/work/e.kr32proj", ""),
+    };
+    const std::vector<krdbg::RecentEntry> normalized =
+        krdbg::normalize_recent_entries(entries);
+    CHECK_EQ(normalized.size(), static_cast<std::size_t>(3));
+    CHECK_EQ(normalized.at(0).path, std::string("C:/work/a.cpp"));
+    CHECK_EQ(normalized.at(1).path, std::string("C:/work/d.kr232"));
+    CHECK_EQ(normalized.at(1).target, std::string("kr232"));
+    CHECK_EQ(normalized.at(2).target, std::string("kr32"));
+    // Normalization is idempotent even though the files do not exist.
+    CHECK(krdbg::normalize_recent_entries(normalized) == normalized);
 }
 
 // ---------------------------------------------------------------------------
-// The chooser rows the surface renders in Phase 2B
+// Persistence and legacy migration
 // ---------------------------------------------------------------------------
 
-KRDBG_TEST(project_host_recent_entries_describe_available_projects) {
-    TempDir directory;
-    directory.write("project.krproj", kTwoTargetProject);
+KRDBG_TEST(project_host_entries_persist_in_the_user_document_with_legacy_shim) {
+    TempDir dir;
+    pm::ProjectHost history;
+    history.set_recent_writes_enabled(true);
+    const std::string project_file = write_project(dir, "kr232", "formtest");
+    const std::string project_root = dir.text();
+    const std::string source = dir.child("main.cpp");
+    const std::string image = dir.child("formtest.kr232");
+    CHECK(history.record_recent(krdbg::RecentEntryKind::Source, source,
+                                "kr232"));
+    CHECK(history.record_recent(krdbg::RecentEntryKind::Image, image, ""));
+    CHECK(history.record_recent(krdbg::RecentEntryKind::Project, project_file,
+                                ""));
+    CHECK_EQ(history.recent_entries().size(), static_cast<std::size_t>(3));
 
-    pm::ProjectHost host;
-    CHECK(host.record(directory.text()));
-    const std::vector<pm::RecentProjectEntry> entries = host.recent_projects();
-    CHECK_EQ(entries.size(), 1U);
-    if (entries.size() == 1U) {
-        CHECK(entries[0].available);
-        CHECK_EQ(entries[0].name, std::string("demo"));
-        CHECK_EQ(entries[0].root, canonical(directory));
-        CHECK(entries[0].targets ==
-              std::vector<std::string>({"kr32", "kr232"}));
+    SettingsDocument document;
+    history.store(document);
+    CHECK_EQ(document.recent_entries.size(), static_cast<std::size_t>(3));
+    CHECK(document.recent_entries == history.recent_entries());
+    // The legacy array holds project roots only, derived from project entries.
+    CHECK(document.recent_project_roots ==
+          std::vector<std::string>({project_root}));
+
+    const std::string json =
+        krdbg::settings_json::document_to_json(SettingsSchema{}, document);
+    CHECK(json.find("\"recent_entries\"") != std::string::npos);
+    CHECK(json.find("\"kind\": \"project\"") != std::string::npos ||
+          json.find("\"kind\":\"project\"") != std::string::npos);
+    CHECK(json.find("\"recent_projects\"") != std::string::npos);
+    CHECK(json.find(project_root) != std::string::npos);
+
+    SettingsDocument parsed;
+    std::string error;
+    CHECK(krdbg::settings_json::document_from_json(json, SettingsSchema{},
+                                                   parsed, error));
+    CHECK(parsed.recent_entries.size() == history.recent_entries().size());
+    pm::ProjectHost restored;
+    restored.load(parsed);
+    CHECK(restored.recent_entries() == history.recent_entries());
+    // The shim returns the project root of the project entry.
+    CHECK(restored.recent_roots() ==
+          std::vector<std::string>({project_root}));
+
+    // A document with no history writes no field.
+    const std::string empty =
+        krdbg::settings_json::document_to_json(SettingsSchema{},
+                                               SettingsDocument{});
+    CHECK(empty.find("recent_entries") == std::string::npos);
+    CHECK(empty.find("recent_projects") == std::string::npos);
+}
+
+KRDBG_TEST(project_host_migrates_legacy_recent_projects) {
+    TempDir dir;
+    const std::string project_file = write_project(dir, "kr232", "formtest");
+    const std::string project_root = dir.text();
+    const std::string legacy_source = dir.child("legacy.cpp");
+
+    // A legacy settings document with recent_projects roots only.
+    const std::string json =
+        "{\"version\":2,\"shared\":{},\"targets\":{},"
+        "\"recent_projects\":[\"" +
+        project_root + "\"]}";
+    SettingsDocument parsed;
+    std::string error;
+    CHECK(krdbg::settings_json::document_from_json(json, SettingsSchema{},
+                                                   parsed, error));
+    CHECK_EQ(parsed.recent_project_roots.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(parsed.recent_entries.size(), static_cast<std::size_t>(1));
+    if (!parsed.recent_entries.empty()) {
+        CHECK(parsed.recent_entries.front().kind ==
+              krdbg::RecentEntryKind::Project);
+        CHECK(parsed.recent_entries.front().target.empty());
     }
 
-    // An unavailable root keeps its location and folder name: the chooser can
-    // still show where the project was.
-    const std::string gone =
-        pm::canonical_project_root(directory.child("gone-project"));
-    const pm::RecentProjectEntry unavailable =
-        pm::describe_recent_project(gone);
-    CHECK(!unavailable.available);
-    CHECK_EQ(unavailable.name, std::string("gone-project"));
-    CHECK(unavailable.targets.empty());
+    // The host resolves the root to the project document and infers the target.
+    pm::ProjectHost host;
+    host.load(parsed);
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(1));
+    if (!host.recent_entries().empty()) {
+        CHECK_EQ(host.recent_entries().front().path, project_file);
+        CHECK_EQ(host.recent_entries().front().target, std::string("kr232"));
+    }
+    CHECK(host.recent_roots() == std::vector<std::string>({project_root}));
+
+    // An unresolved missing root stays visible with no target.
+    SettingsDocument missing;
+    missing.recent_entries.push_back(make_entry(
+        krdbg::RecentEntryKind::Project, dir.child("gone"), ""));
+    pm::ProjectHost missing_host;
+    missing_host.load(missing);
+    CHECK_EQ(missing_host.recent_entries().size(), static_cast<std::size_t>(1));
+    CHECK(missing_host.recent_entries().front().target.empty());
+    CHECK(missing_host.recent_entries().front().path == dir.child("gone"));
+    CHECK(missing_host.newest_compatible("kr232") == nullptr);
+    CHECK(missing_host.newest_compatible("") != nullptr);
+
+    // A legacy v1 project with several targets is unresolved until conversion.
+    TempDir legacy_dir;
+    legacy_dir.write("project.krproj",
+                     R"json({"format":"krproj","version":1,"sources":[],
+                       "targets":{"kr32":{},"kr232":{}}})json");
+    SettingsDocument legacy_document;
+    legacy_document.recent_project_roots = {legacy_dir.text()};
+    pm::ProjectHost legacy_host;
+    legacy_host.load(legacy_document);
+    CHECK_EQ(legacy_host.recent_entries().size(), static_cast<std::size_t>(1));
+    CHECK(legacy_host.recent_entries().front().path ==
+          legacy_dir.child("project.krproj"));
+    CHECK(legacy_host.recent_entries().front().target.empty());
+    (void)legacy_source;
 }
 
 // ---------------------------------------------------------------------------
-// NEW PROJECT: the wizard's folder step
+// Cross-model Continue, forget, relocate
+// ---------------------------------------------------------------------------
+
+KRDBG_TEST(project_host_selects_the_newest_compatible_entry) {
+    pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/old.cpp", "kr32"));
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/new.cpp", "kr232"));
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             "C:/work/other.cpp", "kr216"));
+
+    // Newest compatible, not the newest overall.
+    const krdbg::RecentEntry* compatible = host.newest_compatible("kr32");
+    CHECK(compatible != nullptr);
+    if (compatible != nullptr) {
+        CHECK_EQ(compatible->path, std::string("C:/work/old.cpp"));
+    }
+    compatible = host.newest_compatible("kr232");
+    CHECK(compatible != nullptr);
+    if (compatible != nullptr) {
+        CHECK_EQ(compatible->path, std::string("C:/work/new.cpp"));
+    }
+    CHECK(host.newest_compatible("") != nullptr);
+    CHECK_EQ(host.newest_compatible("")->path,
+             std::string("C:/work/other.cpp"));
+
+    // Incompatible rows stay visible but are filtered for the locked model.
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(3));
+    CHECK_EQ(host.recent_entries_for("kr232").size(), static_cast<std::size_t>(1));
+    CHECK_EQ(host.recent_entries_for("").size(), static_cast<std::size_t>(3));
+
+    // An unresolved entry only matches the model-agnostic demo.
+    SettingsDocument unresolved_document;
+    unresolved_document.recent_entries.push_back(
+        make_entry(krdbg::RecentEntryKind::Project, "C:/work/gone", ""));
+    pm::ProjectHost unresolved;
+    unresolved.load(unresolved_document);
+    CHECK(unresolved.newest_compatible("kr232") == nullptr);
+    CHECK(unresolved.newest_compatible("") != nullptr);
+    CHECK(unresolved.recent_entries_for("kr32").empty());
+}
+
+KRDBG_TEST(project_host_forget_and_relocate_update_the_entry) {
+    TempDir dir;
+    pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
+    const std::string project_file = write_project(dir, "kr232", "formtest");
+    const std::string old_source = dir.child("old.cpp");
+    const std::string image = dir.child("game.kr232");
+
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source, old_source,
+                             "kr232"));
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Image, image, ""));
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Project, project_file,
+                             ""));
+
+    std::string error;
+    // Relocate the source to another file of the same target.
+    const std::string new_source = dir.child("new.cpp");
+    CHECK(host.relocate_recent(old_source, "kr232", new_source, &error));
+    CHECK(host.contains_recent(new_source, "kr232"));
+    CHECK(!host.contains_recent(old_source, "kr232"));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(3));
+
+    // A replacement project file must keep the recorded target.
+    error.clear();
+    CHECK(!host.relocate_recent(project_file, "kr232",
+                                dir.child("other.kr32proj"), &error));
+    CHECK(error.find("kr32") != std::string::npos);
+    CHECK(host.contains_recent(project_file, "kr232"));
+    error.clear();
+    CHECK(!host.relocate_recent(project_file, "kr232",
+                                dir.child("notaproject.cpp"), &error));
+    CHECK(!error.empty());
+    error.clear();
+    CHECK(!host.relocate_recent("C:/work/no-such-entry.cpp", "kr232",
+                                dir.child("x.cpp"), &error));
+    CHECK(error.find("no such") != std::string::npos ||
+          error.find("no recent") != std::string::npos);
+
+    // An image replacement must keep/update the image target.
+    error.clear();
+    CHECK(!host.relocate_recent(image, "kr232", dir.child("x.kr216"), &error));
+    CHECK(error.find("kr216") != std::string::npos);
+    CHECK(host.relocate_recent(image, "kr232", dir.child("x.kr232"), &error));
+
+    // Forgetting is by path + target.
+    CHECK(!host.forget_recent(new_source, "kr32", &error));
+    CHECK(host.forget_recent(new_source, "kr232", &error));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
+    CHECK(!host.contains_recent(new_source, "kr232"));
+}
+
+// ---------------------------------------------------------------------------
+// Writes are opt-in: headless/DAP hosts never touch recents
+// ---------------------------------------------------------------------------
+
+KRDBG_TEST(project_host_recent_writes_are_disabled_by_default) {
+    TempDir dir;
+    const std::string project_file = write_project(dir, "kr232", "formtest");
+    SettingsDocument document;
+    document.recent_entries.push_back(
+        make_entry(krdbg::RecentEntryKind::Source, dir.child("keep.cpp"),
+                   "kr232"));
+    document.recent_entries.push_back(make_entry(
+        krdbg::RecentEntryKind::Project, project_file, "kr232"));
+    document.recent_project_roots = {dir.text()};
+
+    pm::ProjectHost host;
+    host.load(document);
+    CHECK(!host.recent_writes_enabled());
+    const std::vector<krdbg::RecentEntry> before = host.recent_entries();
+    CHECK_EQ(before.size(), static_cast<std::size_t>(2));
+
+    std::string error;
+    CHECK(!host.record_recent(krdbg::RecentEntryKind::Source,
+                              dir.child("new.cpp"), "kr232", &error));
+    CHECK(error.find("read-only") != std::string::npos);
+    CHECK(!host.forget_recent(before.front().path, before.front().target));
+    CHECK(!host.relocate_recent(before.front().path, before.front().target,
+                                dir.child("moved.cpp")));
+    CHECK(!host.record_conversion(dir.child("project.krproj"), project_file,
+                                  "kr232"));
+    const pm::OpenProjectResult opened = host.open(project_file);
+    CHECK(opened.ok);
+    CHECK(host.recent_entries() == before);
+
+    // Once enabled, the same operations update the in-memory list.
+    host.set_recent_writes_enabled(true);
+    CHECK(host.recent_writes_enabled());
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             dir.child("new.cpp"), "kr232", &error));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(3));
+}
+
+// ---------------------------------------------------------------------------
+// OPEN PROJECT and conversion recording
+// ---------------------------------------------------------------------------
+
+KRDBG_TEST(project_host_open_records_only_successful_interactive_opens) {
+    TempDir dir;
+    const std::string project_file = write_project(dir, "kr232", "formtest");
+
+    pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
+    pm::OpenProjectResult opened = host.open(project_file);
+    CHECK(opened.ok);
+    CHECK(!opened.legacy);
+    CHECK_EQ(opened.location.file, project_file);
+    CHECK_EQ(opened.project.target, std::string("kr232"));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(1));
+    if (!host.recent_entries().empty()) {
+        CHECK_EQ(host.recent_entries().front().path, project_file);
+        CHECK_EQ(host.recent_entries().front().target, std::string("kr232"));
+        CHECK(host.recent_entries().front().kind ==
+              krdbg::RecentEntryKind::Project);
+    }
+
+    // Opening the folder also records the document (not the folder).
+    opened = host.open(dir.text());
+    CHECK(opened.ok);
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(host.recent_entries().front().path, project_file);
+
+    // A failed open leaves history unchanged.
+    dir.write("broken.kr32proj",
+              R"json({"format":"krproj","version":2,"target":"kr232","sources":[]})json");
+    opened = host.open(dir.child("broken.kr32proj"));
+    CHECK(!opened.ok);
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(host.recent_entries().front().path, project_file);
+
+    // A legacy document opens for migration but is not recorded as a project.
+    TempDir legacy_dir;
+    legacy_dir.write("project.krproj",
+                     R"json({"format":"krproj","version":1,"sources":["main.cpp"],
+                       "targets":{"kr32":{},"kr232":{}}})json");
+    opened = host.open(legacy_dir.text());
+    CHECK(opened.ok);
+    CHECK(opened.legacy);
+    CHECK_EQ(opened.legacy_project.targets.size(), static_cast<std::size_t>(2));
+    CHECK(opened.project.target.empty());
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(1));
+}
+
+KRDBG_TEST(project_host_record_conversion_moves_the_recent_entry) {
+    TempDir dir;
+    dir.write("project.krproj",
+              R"json({"format":"krproj","version":1,"sources":["main.cpp"],
+                "targets":{"kr32":{},"kr232":{}}})json");
+    const std::string legacy_root = dir.text();
+    const std::string legacy_file = dir.child("project.krproj");
+    const std::string new_file = dir.child("formtest.kr232proj");
+
+    pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
+    // A legacy project entry (its target not yet chosen) and a newer source.
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             dir.child("main.cpp"), "kr232"));
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Project, legacy_file,
+                             "kr32"));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
+
+    std::string error;
+    CHECK(host.record_conversion(legacy_file, new_file, "kr232", &error));
+    CHECK_EQ(host.recent_entries().size(), static_cast<std::size_t>(2));
+    CHECK_EQ(host.recent_entries().front().path, new_file);
+    CHECK_EQ(host.recent_entries().front().target, std::string("kr232"));
+    CHECK(host.recent_entries().front().kind ==
+          krdbg::RecentEntryKind::Project);
+    CHECK(!host.contains_recent(legacy_root, ""));
+    CHECK(!host.contains_recent(legacy_file, "kr32"));
+    // A migrated legacy root entry is moved to the new project file as well.
+    SettingsDocument migrated;
+    migrated.recent_project_roots = {legacy_root};
+    pm::ProjectHost root_host;
+    root_host.set_recent_writes_enabled(true);
+    root_host.load(migrated);
+    CHECK_EQ(root_host.recent_entries().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(root_host.recent_entries().front().path, legacy_file);
+    CHECK(root_host.record_conversion(legacy_file, new_file, "kr232", &error));
+    CHECK_EQ(root_host.recent_entries().size(), static_cast<std::size_t>(1));
+    CHECK_EQ(root_host.recent_entries().front().path, new_file);
+}
+
+// ---------------------------------------------------------------------------
+// New Project wizard folder validation and error text
 // ---------------------------------------------------------------------------
 
 KRDBG_TEST(project_host_validates_new_project_folders) {
-    TempDir directory;
-    directory.make_directory("fresh");
-    const pm::NewProjectFolderResult fresh =
-        pm::validate_new_project_folder(directory.child("fresh"));
-    CHECK(fresh.ok);
-    CHECK_EQ(fresh.root, pm::canonical_project_root(directory.child("fresh")));
-    CHECK(pm::is_storable_project_root(fresh.root));
+    TempDir dir;
+    // Existing empty folder is a valid new-project location.
+    pm::NewProjectFolderResult result =
+        pm::validate_new_project_folder(dir.text());
+    CHECK(result.ok);
+    CHECK_EQ(result.root, dir.path.lexically_normal().generic_string());
 
-    // A folder that already holds a project is aimed at OPEN PROJECT instead.
-    directory.write("taken/project.krproj", kMinimalProject);
-    const pm::NewProjectFolderResult taken =
-        pm::validate_new_project_folder(directory.child("taken"));
-    CHECK(!taken.ok);
-    CHECK(taken.diagnostics.contains(pm::DiagnosticCode::Conflict));
-    CHECK(!pm::first_project_error(taken.diagnostics).empty());
+    // A folder that already holds a project is an open, not a new project.
+    dir.write("formtest.kr232proj", project_json("kr232", "formtest"));
+    result = pm::validate_new_project_folder(dir.text());
+    CHECK(!result.ok);
+    CHECK(result.diagnostics.contains(pm::DiagnosticCode::Conflict));
 
-    // Two documents is a broken root; discovery's exact diagnostic is kept.
-    directory.write("broken/project.krproj", kMinimalProject);
-    directory.write("broken/other.krproj", kMinimalProject);
-    const pm::NewProjectFolderResult broken =
-        pm::validate_new_project_folder(directory.child("broken"));
-    CHECK(!broken.ok);
-    CHECK(broken.diagnostics.contains(
+    // Multiple project files keep discovery's exact diagnostic.
+    dir.write("other.kr32proj", project_json("kr32", "other"));
+    result = pm::validate_new_project_folder(dir.text());
+    CHECK(!result.ok);
+    CHECK(result.diagnostics.contains(
         pm::DiagnosticCode::MultipleProjectFiles));
 
-    // Missing folder, a regular file and an empty selection are all errors.
-    CHECK(!pm::validate_new_project_folder(directory.child("missing")).ok);
-    directory.write("plain.txt", "not a directory");
-    const pm::NewProjectFolderResult file =
-        pm::validate_new_project_folder(directory.child("plain.txt"));
-    CHECK(!file.ok);
-    CHECK(file.diagnostics.contains(pm::DiagnosticCode::RootNotFound));
+    // Missing folder and empty input.
     CHECK(!pm::validate_new_project_folder("").ok);
+    CHECK(!pm::validate_new_project_folder(dir.child("missing")).ok);
 }
 
 KRDBG_TEST(project_host_first_error_names_the_field) {
     pm::Diagnostics diagnostics;
-    diagnostics.add_error(pm::DiagnosticCode::ProjectFileNotFound, "",
-                          "no project file");
+    diagnostics.add_warning(pm::DiagnosticCode::ExternalPathUsed, "sources[0]",
+                            "external");
+    CHECK(pm::first_project_error(diagnostics).empty());
+    diagnostics.add_error(pm::DiagnosticCode::PathEscapesRoot, "sources[1]",
+                          "\"../x.c\" escapes the project root");
+    diagnostics.add_error(pm::DiagnosticCode::InvalidValue, "base", "bad");
     CHECK_EQ(pm::first_project_error(diagnostics),
-             std::string("no project file"));
-    diagnostics.add_error(pm::DiagnosticCode::InvalidTarget, "targets.kr999",
-                          "unknown target");
-    CHECK_EQ(pm::first_project_error(diagnostics),
-             std::string("no project file"));
-    pm::Diagnostics fielded;
-    fielded.add_error(pm::DiagnosticCode::InvalidTarget, "targets.kr999",
-                      "unknown target");
-    CHECK_EQ(pm::first_project_error(fielded),
-             std::string("targets.kr999: unknown target"));
-    CHECK(pm::first_project_error(pm::Diagnostics{}).empty());
+             std::string("sources[1]: \"../x.c\" escapes the project root"));
+}
+
+KRDBG_TEST(project_host_failed_operations_leave_recents_and_settings_alone) {
+    TempDir dir;
+    pm::ProjectHost host;
+    host.set_recent_writes_enabled(true);
+    CHECK(host.record_recent(krdbg::RecentEntryKind::Source,
+                             dir.child("keep.cpp"), "kr232"));
+    const std::vector<krdbg::RecentEntry> before = host.recent_entries();
+
+    // A refused conversion record keeps the old entry (transactional update).
+    std::string error;
+    CHECK(!host.record_conversion(dir.child("project.krproj"),
+                                  dir.child("not-a-project.cpp"), "kr232",
+                                  &error));
+    CHECK(!error.empty());
+    CHECK(host.recent_entries() == before);
+
+    // A settings write failure is reported, non-fatally, and leaves the
+    // in-memory history untouched.
+    SettingsDocument document;
+    host.store(document);
+    dir.write("blocker", "a file where a directory would be needed");
+    const std::string blocked = dir.child("blocker/settings.json");
+    error.clear();
+    CHECK(!krdbg::settings_json::save_document_file(blocked, SettingsSchema{},
+                                                    document, error));
+    CHECK(!error.empty());
+    CHECK(host.recent_entries() == before);
+
+    // The same document still writes to a usable path and reloads.
+    const std::string good = dir.child("user/settings.json");
+    error.clear();
+    CHECK(krdbg::settings_json::save_document_file(good, SettingsSchema{},
+                                                   document, error));
+    SettingsDocument reloaded;
+    CHECK(krdbg::settings_json::load_document_file(good, SettingsSchema{},
+                                                   reloaded, error));
+    pm::ProjectHost restored;
+    restored.load(reloaded);
+    CHECK(restored.recent_entries() == before);
 }

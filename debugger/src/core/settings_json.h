@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "krdbg/settings.h"
+#include "recent.h"
 
 namespace krdbg {
 
@@ -18,13 +19,19 @@ struct SettingsDocument {
     std::uint32_t version = 2;
     SettingsSnapshot shared;
     std::map<std::string, SettingsSnapshot> targets;
-    // The startup chooser's recent-project history: project roots, most recent
-    // first (docs/project-manager-plan.md §5.1). This is a user-document field
-    // beside the schema values, not one of them: it is host history the user never
-    // edits as a setting, so it does not appear in the settings dialog, and the
-    // project document (`.krdbg/settings.json`) never carries it. A missing field
-    // is an empty history, so existing version-2 files read unchanged; the host
-    // validates, dedups and bounds the list when it uses it (project_host.h).
+    // The startup screen's recent history (docs/project-workflow-implementation.md
+    // §6): at most five entries, most recent first, identity canonical path +
+    // target. This is a user-document field beside the schema values, not one of
+    // them: it is host history the user never edits as a setting, so it does not
+    // appear in the settings dialog, and the project document
+    // (`.krdbg/settings.json`) never carries it. A missing field is an empty
+    // history, so existing version-2 files read unchanged; the host validates,
+    // dedups and bounds the list when it uses it (project_host.h).
+    std::vector<RecentEntry> recent_entries;
+    // The legacy `recent_projects` array of project roots (most recent first).
+    // On read it is migrated to project entries when `recent_entries` is absent;
+    // on write it is derived from the project entries so older readers keep
+    // working. `recent_entries` is the source of truth.
     std::vector<std::string> recent_project_roots;
     // True when the file was the pre-section flat form. The host rewrites it in
     // document form on the next save.

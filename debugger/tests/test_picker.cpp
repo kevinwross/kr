@@ -71,9 +71,10 @@ KRDBG_TEST(picker_load_filters_lead_with_the_active_vm_and_sources) {
             continue;
         }
         const std::string vm(target);
-        CHECK_EQ(filters[0].label, vm + " images and sources");
+        CHECK_EQ(filters[0].label, vm + " projects, images and sources");
         CHECK_EQ(join_patterns(filters[0].patterns, ' '),
-                 "*." + vm + " *.c *.cc *.cpp *.cxx *.s");
+                 "*." + vm + " *.c *.cc *.cpp *.cxx *.s " +
+                     std::string("*.kr32proj *.kr216proj *.kr232proj *.krproj"));
         CHECK_EQ(filters[1].label, vm + " images");
         CHECK_EQ(join_patterns(filters[1].patterns, ' '), "*." + vm);
         CHECK_EQ(filters[2].label, std::string("Source and assembly files"));
@@ -81,7 +82,7 @@ KRDBG_TEST(picker_load_filters_lead_with_the_active_vm_and_sources) {
                  std::string("*.c *.cc *.cpp *.cxx *.s"));
         CHECK_EQ(filters[3].label, std::string("Project files"));
         CHECK_EQ(join_patterns(filters[3].patterns, ' '),
-                 std::string("*.krproj"));
+                 std::string("*.kr32proj *.kr216proj *.kr232proj *.krproj"));
         CHECK_EQ(filters[4].label, std::string("All machine images"));
         CHECK_EQ(join_patterns(filters[4].patterns, ' '),
                  std::string("*.kr32 *.kr216 *.kr232 *.bin"));
@@ -102,9 +103,11 @@ KRDBG_TEST(picker_load_filters_without_a_target_default_to_machine_images) {
         if (filters.size() != 6U) {
             continue;
         }
-        CHECK_EQ(filters[0].label, std::string("Machine images and sources"));
+        CHECK_EQ(filters[0].label,
+                 std::string("Projects, machine images and sources"));
         CHECK_EQ(join_patterns(filters[0].patterns, ' '),
-                 std::string("*.kr32 *.kr216 *.kr232 *.bin *.c *.cc *.cpp *.cxx *.s"));
+                 std::string("*.kr32 *.kr216 *.kr232 *.bin *.c *.cc *.cpp *.cxx "
+                             "*.s *.kr32proj *.kr216proj *.kr232proj *.krproj"));
         CHECK_EQ(filters[1].label, std::string("Machine images"));
         CHECK_EQ(join_patterns(filters[1].patterns, ' '),
                  std::string("*.kr32 *.kr216 *.kr232 *.bin"));
@@ -120,10 +123,10 @@ KRDBG_TEST(picker_load_filters_without_a_target_default_to_machine_images) {
 // shared list rather than hand-maintained in the window code.
 KRDBG_TEST(picker_windows_filter_string_matches_the_shared_list) {
     const char expected[] =
-        "kr216 images and sources\0*.kr216;*.c;*.cc;*.cpp;*.cxx;*.s\0"
+        "kr216 projects, images and sources\0*.kr216;*.c;*.cc;*.cpp;*.cxx;*.s;*.kr32proj;*.kr216proj;*.kr232proj;*.krproj\0"
         "kr216 images\0*.kr216\0"
         "Source and assembly files\0*.c;*.cc;*.cpp;*.cxx;*.s\0"
-        "Project files\0*.krproj\0"
+        "Project files\0*.kr32proj;*.kr216proj;*.kr232proj;*.krproj\0"
         "All machine images\0*.kr32;*.kr216;*.kr232;*.bin\0"
         "All files\0*.*\0\0";
     const std::string actual = platform::windows_file_filter_string("kr216");
@@ -152,39 +155,43 @@ KRDBG_TEST(picker_file_picker_commands_are_target_aware_for_zenity_and_kdialog) 
     const std::string& kdialog = commands[1];
     CHECK(contains(zenity, "zenity --file-selection"));
     CHECK(contains(zenity,
-                   "--file-filter='kr216 images and sources | "
-                   "*.kr216 *.c *.cc *.cpp *.cxx *.s'"));
+                   "--file-filter='kr216 projects, images and sources | "
+                   "*.kr216 *.c *.cc *.cpp *.cxx *.s "
+                   "*.kr32proj *.kr216proj *.kr232proj *.krproj'"));
     CHECK(contains(zenity, "--file-filter='kr216 images | *.kr216'"));
     CHECK(contains(zenity,
                    "--file-filter='Source and assembly files | "
                    "*.c *.cc *.cpp *.cxx *.s'"));
-    CHECK(contains(zenity, "--file-filter='Project files | *.krproj'"));
+    CHECK(contains(zenity,
+                   "--file-filter='Project files | "
+                   "*.kr32proj *.kr216proj *.kr232proj *.krproj'"));
     CHECK(contains(zenity,
                    "--file-filter='All machine images | "
                    "*.kr32 *.kr216 *.kr232 *.bin'"));
     CHECK(contains(zenity, "--file-filter='All files | *'"));
     CHECK(contains(zenity, "2>/dev/null"));
-    CHECK(zenity.find("--file-filter='kr216 images and sources") <
+    CHECK(zenity.find("--file-filter='kr216 projects, images and sources") <
           zenity.find("--file-filter='kr216 images |"));
-    CHECK(zenity.find("--file-filter='kr216 images and sources") <
+    CHECK(zenity.find("--file-filter='kr216 projects, images and sources") <
           zenity.find("--file-filter='Project files"));
 
     CHECK(contains(kdialog, "kdialog --getopenfilename . "));
     CHECK(contains(kdialog,
-                   "'kr216 images and sources "
-                   "(*.kr216 *.c *.cc *.cpp *.cxx *.s)|"
+                   "'kr216 projects, images and sources "
+                   "(*.kr216 *.c *.cc *.cpp *.cxx *.s "
+                   "*.kr32proj *.kr216proj *.kr232proj *.krproj)|"
                    "kr216 images (*.kr216)|"
                    "Source and assembly files (*.c *.cc *.cpp *.cxx *.s)|"
-                   "Project files (*.krproj)|"
+                   "Project files (*.kr32proj *.kr216proj *.kr232proj *.krproj)|"
                    "All machine images (*.kr32 *.kr216 *.kr232 *.bin)|"
                    "All files (*)'"));
     CHECK(contains(kdialog, "2>/dev/null"));
-    CHECK(kdialog.find("kr216 images and sources") <
+    CHECK(kdialog.find("kr216 projects, images and sources") <
           kdialog.find("Project files"));
 }
 
 // The commands follow the session's active target, and an unknown target falls
-// back to "Machine images and sources" without leaking user text into the
+// back to "Projects, machine images and sources" without leaking user text into the
 // shell. The kdialog filter argument stays a single quoted word.
 KRDBG_TEST(picker_file_picker_commands_follow_the_target_and_fall_back) {
     for (const char* target : {"kr32", "kr232"}) {
@@ -196,11 +203,14 @@ KRDBG_TEST(picker_file_picker_commands_follow_the_target_and_fall_back) {
         }
         const std::string vm(target);
         CHECK(contains(commands[0], "--file-filter='" + vm +
-                                        " images and sources | *." + vm +
-                                        " *.c *.cc *.cpp *.cxx *.s'"));
+                                        " projects, images and sources | *." + vm +
+                                        " *.c *.cc *.cpp *.cxx *.s "
+                                        "*.kr32proj *.kr216proj *.kr232proj *.krproj'"));
         CHECK(contains(commands[1],
-                       "'" + vm + " images and sources (*." + vm +
-                           " *.c *.cc *.cpp *.cxx *.s)|" + vm + " images (*." +
+                       "'" + vm + " projects, images and sources (*." + vm +
+                           " *.c *.cc *.cpp *.cxx *.s "
+                           "*.kr32proj *.kr216proj *.kr232proj *.krproj)|" + vm +
+                           " images (*." +
                            vm + ")|"));
     }
     const std::vector<std::string> fallback =
@@ -208,11 +218,13 @@ KRDBG_TEST(picker_file_picker_commands_follow_the_target_and_fall_back) {
     CHECK_EQ(fallback.size(), static_cast<std::size_t>(2));
     if (fallback.size() == 2U) {
         CHECK(contains(fallback[0],
-                       "--file-filter='Machine images and sources | "
-                       "*.kr32 *.kr216 *.kr232 *.bin *.c *.cc *.cpp *.cxx *.s'"));
+                       "--file-filter='Projects, machine images and sources | "
+                       "*.kr32 *.kr216 *.kr232 *.bin *.c *.cc *.cpp *.cxx *.s "
+                       "*.kr32proj *.kr216proj *.kr232proj *.krproj'"));
         CHECK(contains(fallback[1],
-                       "'Machine images and sources (*.kr32 *.kr216 *.kr232 "
-                       "*.bin *.c *.cc *.cpp *.cxx *.s)|Machine images (*.kr32 "
+                       "'Projects, machine images and sources (*.kr32 *.kr216 *.kr232 "
+                       "*.bin *.c *.cc *.cpp *.cxx *.s "
+                       "*.kr32proj *.kr216proj *.kr232proj *.krproj)|Machine images (*.kr32 "
                        "*.kr216 *.kr232 *.bin)|"));
         CHECK(!contains(fallback[0], "not-a-vm"));
         CHECK(!contains(fallback[1], "not-a-vm"));

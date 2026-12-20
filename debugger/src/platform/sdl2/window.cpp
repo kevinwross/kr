@@ -24,6 +24,7 @@
 
 #include <unistd.h>
 
+#include "../multi_file_picker.h"
 #include "../window_aspect.h"
 
 #define SDL_MAIN_HANDLED
@@ -91,24 +92,41 @@ int modified_letter(SDL_Keycode keycode, Uint16 modifiers) {
     return static_cast<int>(keycode);
 }
 
+// Runs one fixed picker command and captures its complete output and exit code.
+// False means the tool could not be started at all (popen failed); a tool that
+// ran and was cancelled is true here with a non-zero exit code.
+bool run_picker_output(const char* command, std::string& output,
+                       int& exit_code) {
+    FILE* pipe = ::popen(command, "r");
+    if (pipe == nullptr) {
+        return false;
+    }
+    std::string text;
+    int character = 0;
+    while ((character = std::fgetc(pipe)) != EOF) {
+        text.push_back(static_cast<char>(character));
+    }
+    exit_code = ::pclose(pipe);
+    output = std::move(text);
+    return true;
+}
+
 // Runs one fixed picker command and reads the single path line it prints. The
 // output interpretation (non-zero exit, empty line, missing program) is the
 // shared picker_output_path() contract, so the file and folder pickers agree
 // about cancellation and a test can exercise it without a display.
 bool run_picker(const char* command, std::string& path) {
-    FILE* pipe = ::popen(command, "r");
-    if (pipe == nullptr) {
+    std::string output;
+    int exit_code = 0;
+    if (!run_picker_output(command, output, exit_code)) {
         return false;
     }
-    std::string line;
-    int character = 0;
-    while ((character = std::fgetc(pipe)) != EOF && character != '\n') {
-        line.push_back(static_cast<char>(character));
-    }
-    while (std::fgetc(pipe) != EOF) {
-    }
-    const int exit_code = ::pclose(pipe);
-    return picker_output_path(exit_code, line, path);
+    const std::size_t newline = output.find('\n');
+    const std::string_view first_line =
+        newline == std::string::npos
+            ? std::string_view(output)
+            : std::string_view(output).substr(0, newline);
+    return picker_output_path(exit_code, first_line, path);
 }
 
 // True when `name` is an executable on PATH. The external zenity/kdialog path
@@ -807,6 +825,54 @@ bool open_file_dialog(std::string& path, std::string_view initial_directory,
         if (run_picker(command.c_str(), path)) {
             return true;
         }
+    }
+    return false;
+}
+
+bool open_files_dialog(std::string_view initial_directory,
+                       std::string_view target,
+                       std::vector<std::string>& paths, std::string& error) {
+    error.clear();
+    if (!external_picker_available()) {
+        // No desktop tool: the in-process browser is the fallback, as for
+        // open_file_dialog(). It has no multi-selection mode, so it returns at
+        // most the one file the user activates. No active window means the host
+        // has no picker at all: a refusal with an empty error, like the null
+        // presenter, with has_file_picker() false.
+        std::string path;
+        if (g_active_window == nullptr ||
+            !g_active_window->pick_path(path, initial_directory, false)) {
+            return false;
+        }
+        paths.clear();
+        paths.push_back(std::move(path));
+        return true;
+    }
+    // ADD FILES' multi-select picker on Linux: zenity first, kdialog second,
+    // each with the multi-selection flags and one path per output line (see
+    // multi_file_picker_commands()). The initial directory is forwarded by both
+    // tools. A dialog that runs and is cancelled, or prints no path, leaves
+    // `paths` untouched with an empty error, like open_file_dialog(); the next
+    // tool is still tried when the first produced nothing. If neither command
+    // could be launched at all the service failed rather than the user
+    // cancelling, so `error` receives a diagnostic (has_file_picker() is true).
+    bool started = false;
+    std::vector<std::string> chosen;
+    for (const std::string& command :
+         multi_file_picker_commands(initial_directory, target)) {
+        std::string output;
+        int exit_code = 0;
+        if (!run_picker_output(command.c_str(), output, exit_code)) {
+            continue;
+        }
+        started = true;
+        if (multi_picker_output_paths(exit_code, output, chosen)) {
+            paths = std::move(chosen);
+            return true;
+        }
+    }
+    if (!started) {
+        error = "could not run the file picker (zenity or kdialog)";
     }
     return false;
 }

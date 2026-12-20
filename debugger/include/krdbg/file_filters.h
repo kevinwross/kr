@@ -51,24 +51,31 @@ inline constexpr const char* kSourcePatterns[] = {
     }
 
     std::vector<FileFilter> filters;
+    const std::vector<std::string> project_patterns = {
+        "*.kr32proj", "*.kr216proj", "*.kr232proj", "*.krproj"};
     if (known_load_target(target)) {
         const std::string vm(target);
         std::vector<std::string> default_patterns = {"*." + vm};
         default_patterns.insert(default_patterns.end(), sources.begin(),
                                 sources.end());
+        default_patterns.insert(default_patterns.end(), project_patterns.begin(),
+                                project_patterns.end());
         filters.push_back(
-            {vm + " images and sources", std::move(default_patterns)});
+            {vm + " projects, images and sources", std::move(default_patterns)});
         filters.push_back({vm + " images", {"*." + vm}});
     } else {
         std::vector<std::string> default_patterns = machine_images;
         default_patterns.insert(default_patterns.end(), sources.begin(),
                                 sources.end());
+        default_patterns.insert(default_patterns.end(), project_patterns.begin(),
+                                project_patterns.end());
         filters.push_back(
-            {"Machine images and sources", std::move(default_patterns)});
+            {"Projects, machine images and sources", std::move(default_patterns)});
         filters.push_back({"Machine images", machine_images});
     }
     filters.push_back({"Source and assembly files", sources});
-    filters.push_back({"Project files", {"*.krproj"}});
+    filters.push_back({"Project files",
+                       project_patterns});
     filters.push_back({"All machine images", machine_images});
     filters.push_back({"All files", {"*"}});
     return filters;
