@@ -25,9 +25,9 @@ using krdbg::SurfacePanel;
 
 namespace {
 
-// A project workflow test needs a real folder (the wizard scans it and writes
-// project.krproj into it). The focused tests write under the build tree, never
-// the system temp directory, and remove the folder when the test ends.
+// A project workflow test needs a real folder (the wizard writes its project
+// document into it). The focused tests write under the build tree, never the
+// system temp directory, and remove the folder when the test ends.
 std::filesystem::path surface_test_work_root() {
 #if defined(KRDBG_TEST_TEMP_DIR)
     return std::filesystem::path(KRDBG_TEST_TEMP_DIR);
@@ -85,7 +85,8 @@ int center_y(krdbg::Rect rect) { return rect.y + rect.height / 2; }
 
 // Opens the New Project wizard (which starts immediately with an empty root)
 // and picks `root` through the card's own CHOOSE FOLDER control, which is the
-// only folder picker. The host picker returns `root`; the card then rescans it.
+// only folder picker. The host picker returns `root`; the card then only sets
+// the root/name/preview (no scan; sources stay empty until ADD FILES).
 void open_new_project_wizard(krdbg::test::TestScene& scene,
                              const std::string& root) {
     scene.host.new_project_ok = true;
@@ -3156,8 +3157,8 @@ KRDBG_TEST(surface_home_unified_open_examples_and_start_actions) {
 
     // NEW PROJECT... (N) opens the wizard card immediately with an empty root:
     // the host folder picker is not called yet and the empty root is not
-    // scanned. CHOOSE FOLDER inside the card is the one folder picker; choosing
-    // it rescans the folder as before.
+    // scanned. CHOOSE FOLDER inside the card is the one folder picker; it sets
+    // the root/name/preview only and still performs no scan.
     SurfaceTempDir new_root;
     new_root.write("main.cpp", "int main() { return 0; }\n");
     scene.host.new_project_ok = true;
@@ -3179,7 +3180,8 @@ KRDBG_TEST(surface_home_unified_open_examples_and_start_actions) {
     click_rect(scene, scene.surface->layout().wizard_choose_folder);
     CHECK_EQ(scene.host.new_project_calls, folder_picker_before + 1);
     CHECK_EQ(scene.surface->project_wizard_root(), new_root.text());
-    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 1U);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    CHECK_EQ(scene.host.choose_source_files_calls, 0);
     const std::filesystem::path chosen_path(new_root.text());
     const std::string chosen_display =
         chosen_path.parent_path().filename().generic_string() + "/" +
@@ -3187,6 +3189,25 @@ KRDBG_TEST(surface_home_unified_open_examples_and_start_actions) {
     CHECK_EQ(scene.surface->project_wizard_project_file(),
              chosen_display + "/" + chosen_path.filename().generic_string() +
                  ".kr232proj");
+    // The Sources page starts empty and shows the add-files hint; only ADD FILES
+    // brings in the files the user picks.
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    std::string empty_hint;
+    for (const krdbg::WizardTextRow& row :
+         scene.surface->project_wizard_text_rows()) {
+        empty_hint += row.text;
+        empty_hint += ' ';
+    }
+    CHECK(empty_hint.find("no sources added") != std::string::npos);
+    CHECK(empty_hint.find("ADD FILES") != std::string::npos);
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {new_root.child("main.cpp")};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.host.choose_source_files_calls, 1);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 1U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 1);
 }
 
 
@@ -4213,6 +4234,8 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
     CHECK_EQ(scene.surface->project_wizard_root(), root);
     CHECK_EQ(scene.surface->project_wizard_name(),
              std::filesystem::path(root).filename().generic_string());
+    // Choosing the folder did not scan it: the Sources page has no rows yet.
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
 
     // The compact target selector lives on the PROJECT page: one target is
     // selected (kr232 is the demo default), never checkboxes.
@@ -4248,6 +4271,15 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
     click_rect(scene, scene.surface->layout().wizard_next);
     CHECK_EQ(scene.surface->project_wizard_page(), 1);
     CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("SOURCES"));
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    CHECK_EQ(scene.surface->layout().wizard_source_count, 0);
+    // ADD FILES is the only way sources enter the wizard: it adds exactly the
+    // files the host multi-select returned.
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {root + "/main.cpp",
+                                      root + "/lib/util.c"};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.host.choose_source_files_calls, 1);
     CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
     CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
     // The review block names the target and its extension.
@@ -4326,6 +4358,12 @@ KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
     }
     click_rect(scene, scene.surface->layout().wizard_next);
     CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    // Add two in-root files, then deselect both: CREATE must refuse the empty
+    // selection before writing anything.
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {root + "/main.cpp", root + "/util.c"};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
     click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
     click_rect(scene, scene.surface->layout().wizard_source_rows[1]);
     CHECK_EQ(scene.surface->project_wizard_selected_sources(), 0);
@@ -4493,6 +4531,30 @@ KRDBG_TEST(surface_new_project_wizard_layout_at_100_and_120_and_min_window) {
             }
             click_rect(scene, scene.surface->layout().wizard_next);
             CHECK_EQ(scene.surface->project_wizard_page(), 1);
+            // The folder (which does contain source files) was not scanned:
+            // Sources starts empty and says how to add files.
+            CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+            CHECK_EQ(scene.surface->layout().wizard_source_count, 0);
+            check_wizard_bounds(scene);
+            {
+                std::string hint;
+                for (const krdbg::WizardTextRow& row :
+                     scene.surface->project_wizard_text_rows()) {
+                    hint += row.text;
+                    hint += ' ';
+                }
+                CHECK(hint.find("no sources added") != std::string::npos);
+                CHECK(hint.find("ADD FILES") != std::string::npos);
+                CHECK(hint.find("no supported source files found") ==
+                      std::string::npos);
+            }
+            // ADD FILES adds exactly the picked in-root files; the populated
+            // page then passes the full geometry/wrapping checks.
+            scene.host.choose_source_files_ok = true;
+            scene.host.chosen_source_files = {root + "/main.cpp",
+                                              root + "/lib/util.c"};
+            click_rect(scene, scene.surface->layout().wizard_add_files);
+            CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
             check_wizard_geometry(scene);
             if (narrow) {
                 CHECK(scene.surface->layout().wizard_panel.height <= 520);
@@ -4552,9 +4614,10 @@ KRDBG_TEST(surface_new_project_wizard_layout_at_100_and_120_and_min_window) {
             joined += row.text;
             joined += ' ';
         }
-        CHECK(joined.find("no supported source files found") !=
-              std::string::npos);
+        CHECK(joined.find("no sources added") != std::string::npos);
         CHECK(joined.find("ADD FILES") != std::string::npos);
+        CHECK(joined.find("no supported source files found") ==
+              std::string::npos);
         CHECK_EQ(scene.surface->layout().wizard_source_count, 0);
         // CREATE with no sources reports the wrapped validation error and still
         // reflows inside the card at 120% + the minimum window.
@@ -4584,6 +4647,297 @@ KRDBG_TEST(surface_new_project_wizard_layout_at_100_and_120_and_min_window) {
         check_wizard_bounds(locked);
         krdbg::Canvas::set_font_scale(100);
     }
+}
+
+// Wizard live redraw: the card's text is drawn from the computed frame, so every
+// keystroke, backspace, focus move and target change must recompute it; the
+// NAME/DESCRIPTION rows and the project-file preview must show new text at once
+// (not just the focused outline). CREATE then saves the edited model text.
+KRDBG_TEST(surface_new_project_wizard_live_redraw_name_description_and_preview) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+    const std::filesystem::path root_path(root);
+    const std::string folder_display =
+        root_path.parent_path().filename().generic_string() + "/" +
+        root_path.filename().generic_string();
+    const std::string default_name = root_path.filename().generic_string();
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    open_new_project_wizard(scene, root);
+
+    const auto has_exact = [&scene](std::string_view text) {
+        const std::vector<krdbg::WizardTextRow> rows =
+            scene.surface->project_wizard_text_rows();
+        return std::any_of(rows.begin(), rows.end(),
+                           [text](const krdbg::WizardTextRow& row) {
+                               return row.text == text;
+                           });
+    };
+    const auto has_prefix = [&scene](std::string_view prefix) {
+        const std::vector<krdbg::WizardTextRow> rows =
+            scene.surface->project_wizard_text_rows();
+        return std::any_of(rows.begin(), rows.end(),
+                           [prefix](const krdbg::WizardTextRow& row) {
+                               return row.text.rfind(prefix, 0) == 0;
+                           });
+    };
+
+    // NAME starts focused with the folder leaf prefilled; the preview starts
+    // with that default name (the long default may clip its tail).
+    CHECK(has_exact(default_name));
+    CHECK(has_prefix(folder_display + "/"));
+
+    // Typing replaces the pristine default; the very next text frame shows A,
+    // drops the old name and previews A.kr232proj.
+    const std::uint64_t h0 = scene.render_hash();
+    CHECK(scene.send_key('A'));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("A"));
+    CHECK(has_exact("A"));
+    CHECK(!has_exact(default_name));
+    CHECK(has_exact(folder_display + "/A.kr232proj"));
+    CHECK(scene.render_hash() != h0);
+
+    CHECK(scene.send_key('b'));
+    CHECK(has_exact("Ab"));
+    CHECK(has_exact(folder_display + "/Ab.kr232proj"));
+    CHECK(!has_exact(folder_display + "/A.kr232proj"));
+    const std::uint64_t h_ab = scene.render_hash();
+    CHECK(scene.send_key('c'));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("Abc"));
+    CHECK(has_exact("Abc"));
+    CHECK(has_exact(folder_display + "/Abc.kr232proj"));
+    CHECK(scene.render_hash() != h_ab);
+    // Backspace repaints too (name and preview).
+    CHECK(scene.send_key(krdbg::platform::key::Backspace));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("Ab"));
+    CHECK(has_exact("Ab"));
+    CHECK(!has_exact("Abc"));
+    CHECK(has_exact(folder_display + "/Ab.kr232proj"));
+
+    // Clicking DESCRIPTION moves focus and repaints immediately (accent frame
+    // moves); typing then edits DESCRIPTION, not NAME.
+    const std::uint64_t h_name_focus = scene.render_hash();
+    click_rect(scene, scene.surface->layout().wizard_description);
+    CHECK(scene.render_hash() != h_name_focus);
+    for (char character : std::string("hello")) {
+        CHECK(scene.send_key(character));
+    }
+    CHECK_EQ(scene.surface->project_wizard_description(), std::string("hello"));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("Ab"));
+    CHECK(has_exact("hello"));
+    CHECK(has_exact("Ab"));
+    CHECK(has_exact(folder_display + "/Ab.kr232proj"));
+    CHECK(scene.send_key(krdbg::platform::key::Backspace));
+    CHECK_EQ(scene.surface->project_wizard_description(), std::string("hell"));
+    CHECK(has_exact("hell"));
+    CHECK(!has_exact("hello"));
+
+    // Tab to the target selector repaints (description frame released, TARGET
+    // label focus); typing while target-focused never edits a text field.
+    const std::uint64_t h_desc_focus = scene.render_hash();
+    CHECK(scene.send_key(krdbg::platform::key::Tab));
+    CHECK(scene.render_hash() != h_desc_focus);
+    CHECK(scene.send_key('X'));
+    CHECK_EQ(scene.surface->project_wizard_description(), std::string("hell"));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("Ab"));
+
+    // Tab back to NAME repaints; typing appends (name is no longer pristine).
+    const std::uint64_t h_target_focus = scene.render_hash();
+    CHECK(scene.send_key(krdbg::platform::key::Tab));
+    CHECK(scene.render_hash() != h_target_focus);
+    CHECK(scene.send_key('Z'));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("AbZ"));
+    CHECK(has_exact("AbZ"));
+    CHECK(has_exact(folder_display + "/AbZ.kr232proj"));
+
+    // Down moves focus from NAME to DESCRIPTION and repaints.
+    const std::uint64_t h_name_focus2 = scene.render_hash();
+    CHECK(scene.send_key(krdbg::platform::key::Down));
+    CHECK(scene.render_hash() != h_name_focus2);
+    CHECK(scene.send_key('!'));
+    CHECK_EQ(scene.surface->project_wizard_description(), std::string("hell!"));
+    CHECK(has_exact("hell!"));
+
+    // Target changes immediately repaint the preview: a clicked chip and then
+    // the keyboard selector each switch the extension.
+    click_rect(scene, scene.surface->layout().wizard_target_rows[0]);
+    CHECK_EQ(scene.surface->project_wizard_selected_target(),
+             std::string("kr32"));
+    CHECK(has_exact(folder_display + "/AbZ.kr32proj"));
+    CHECK(!has_exact(folder_display + "/AbZ.kr232proj"));
+    CHECK(scene.send_key(krdbg::platform::key::Tab));  // description -> target
+    CHECK(scene.send_key(krdbg::platform::key::Right));
+    CHECK_EQ(scene.surface->project_wizard_selected_target(),
+             std::string("kr216"));
+    CHECK(has_exact(folder_display + "/AbZ.kr216proj"));
+
+    // Clicking NAME again repaints the focus; the text keeps editing the same
+    // model that CREATE writes out.
+    const std::uint64_t h_before_name_click = scene.render_hash();
+    click_rect(scene, scene.surface->layout().wizard_name);
+    CHECK(scene.render_hash() != h_before_name_click);
+    CHECK(scene.send_key('y'));
+    CHECK_EQ(scene.surface->project_wizard_name(), std::string("AbZy"));
+    CHECK(has_exact("AbZy"));
+    CHECK(has_exact(folder_display + "/AbZy.kr216proj"));
+
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {root + "/main.cpp"};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 1U);
+    click_rect(scene, scene.surface->layout().wizard_next);  // CREATE
+    CHECK(!scene.surface->project_wizard_visible());
+    CHECK_EQ(scene.host.save_project_as_calls, 1);
+    CHECK(!scene.host.saved_projects.empty());
+    if (!scene.host.saved_projects.empty()) {
+        CHECK_EQ(scene.host.saved_projects.back().name, std::string("AbZy"));
+        CHECK_EQ(scene.host.saved_projects.back().description,
+                 std::string("hell!"));
+        CHECK_EQ(scene.host.saved_projects.back().target, std::string("kr216"));
+    }
+}
+
+// Folder choice only sets root/name/preview: it never scans the folder and never
+// adds sources. Sources starts empty with the no-sources-added hint and ADD
+// FILES; only the multi-select picker adds exactly the picked in-root files
+// (outside/unsupported/duplicate validation preserved). Changing the folder
+// clears the relative source list of the old root.
+KRDBG_TEST(surface_new_project_wizard_choose_folder_does_not_scan_and_add_files_only) {
+    SurfaceTempDir first;
+    first.write("main.cpp", "int main() { return 0; }\n");
+    first.write("lib/util.c", "int util(void) { return 0; }\n");
+    first.write("assets/readme.txt", "not a source\n");
+    first.write("third.cpp", "int third(void) { return 0; }\n");
+    SurfaceTempDir outside;
+    outside.write("external.cpp", "int ext(void) { return 0; }\n");
+    SurfaceTempDir second;
+    second.write("other.cpp", "int other(void) { return 0; }\n");
+    const std::string first_root =
+        krdbg::project::canonical_project_root(first.text());
+    const std::string second_root =
+        krdbg::project::canonical_project_root(second.text());
+    const std::filesystem::path first_path(first_root);
+    const std::string folder_display =
+        first_path.parent_path().filename().generic_string() + "/" +
+        first_path.filename().generic_string();
+    const std::string leaf = first_path.filename().generic_string();
+    krdbg::test::TestScene scene(false);
+    scene.surface->tick();
+    scene.host.new_project_ok = true;
+    scene.host.new_project_root = first_root;
+    CHECK(scene.send_key('N'));
+    CHECK(scene.surface->project_wizard_visible());
+    CHECK(scene.surface->project_wizard_root().empty());
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+
+    // CHOOSE FOLDER sets root/name/preview only. The folder contains .cpp/.c
+    // files, but none of them are scanned into Sources.
+    click_rect(scene, scene.surface->layout().wizard_choose_folder);
+    CHECK_EQ(scene.surface->project_wizard_root(), first_root);
+    CHECK_EQ(scene.surface->project_wizard_name(), leaf);
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             folder_display + "/" + leaf + ".kr232proj");
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    CHECK_EQ(scene.host.choose_source_files_calls, 0);
+
+    // The Sources page starts empty (with ADD FILES available) and the hint says
+    // no sources were added, not that the folder has no supported files.
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    CHECK_EQ(scene.surface->layout().wizard_source_count, 0);
+    CHECK(!scene.surface->layout().wizard_add_files.empty());
+    {
+        std::string hint;
+        for (const krdbg::WizardTextRow& row :
+             scene.surface->project_wizard_text_rows()) {
+            hint += row.text;
+            hint += ' ';
+        }
+        CHECK(hint.find("no sources added") != std::string::npos);
+        CHECK(hint.find("ADD FILES") != std::string::npos);
+        CHECK(hint.find("no supported source files found") ==
+              std::string::npos);
+    }
+
+    // ADD FILES multi-select adds exactly the picked in-root files.
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {first_root + "/main.cpp",
+                                      first_root + "/lib/util.c"};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.host.choose_source_files_calls, 1);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
+    {
+        const std::vector<std::string> rows =
+            scene.surface->project_wizard_source_rows();
+        CHECK_EQ(rows[0], std::string("[x] main.cpp"));
+        CHECK_EQ(rows[1], std::string("[x] lib/util.c"));
+    }
+
+    // Duplicates add nothing and diagnose; the list stays the same.
+    scene.host.chosen_source_files = {first_root + "/main.cpp",
+                                      first_root + "/lib/util.c"};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
+    CHECK(scene.surface->project_wizard_error().find("already listed") !=
+          std::string::npos);
+
+    // Outside-root picks are refused (the list is unchanged).
+    scene.host.chosen_source_files = {outside.child("external.cpp")};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
+    CHECK(scene.surface->project_wizard_error().find("outside the project folder") !=
+          std::string::npos);
+
+    // Unsupported extensions are refused (the target catalog decides).
+    scene.host.chosen_source_files = {first_root + "/assets/readme.txt"};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
+    CHECK(scene.surface->project_wizard_error().find("extension") !=
+          std::string::npos);
+
+    // A new in-root file is added (a duplicate in the same pick is skipped).
+    scene.host.chosen_source_files = {first_root + "/main.cpp",
+                                      first_root + "/third.cpp"};
+    click_rect(scene, scene.surface->layout().wizard_add_files);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
+    CHECK_EQ(scene.surface->project_wizard_error(), std::string());
+    CHECK_EQ(scene.surface->project_wizard_source_rows()[2],
+             std::string("[x] third.cpp"));
+    // Row click toggles selection without removing the row.
+    click_rect(scene, scene.surface->layout().wizard_source_rows[2]);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
+    CHECK_EQ(scene.surface->project_wizard_source_rows()[2],
+             std::string("[ ] third.cpp"));
+
+    // Changing the folder on PROJECT clears the relative sources of the old
+    // root; name/preview follow the new folder. Sources starts empty again and
+    // ADD FILES remains available.
+    click_rect(scene, scene.surface->layout().wizard_back);
+    CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    scene.host.new_project_root = second_root;
+    click_rect(scene, scene.surface->layout().wizard_choose_folder);
+    CHECK_EQ(scene.surface->project_wizard_root(), second_root);
+    const std::filesystem::path second_path(second_root);
+    const std::string second_display =
+        second_path.parent_path().filename().generic_string() + "/" +
+        second_path.filename().generic_string();
+    CHECK_EQ(scene.surface->project_wizard_name(),
+             second_path.filename().generic_string());
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             second_display + "/" + second_path.filename().generic_string() +
+                 ".kr232proj");
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    click_rect(scene, scene.surface->layout().wizard_next);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    CHECK(!scene.surface->layout().wizard_add_files.empty());
 }
 
 // ---------------------------------------------------------------------------

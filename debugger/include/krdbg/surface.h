@@ -201,10 +201,11 @@ struct SurfaceLayout {
 
     // New Project wizard controls (valid while project_wizard_visible()).
     // Two pages: 0 PROJECT (folder/name/description and a compact single-select
-    // target selector), 1 SOURCES + REVIEW (multi-select scan + ADD FILES, CREATE
-    // here). Every position/height/pitch is derived from the Canvas scaled text
-    // metrics and the wrapped explanatory text, so the card reflows at 100% and
-    // 120% font scale and at the minimum window.
+    // target selector), 1 SOURCES + REVIEW (starts empty; only ADD FILES adds
+    // multi-selected sources inside the root, CREATE here). Every
+    // position/height/pitch is derived from the Canvas scaled text metrics and
+    // the wrapped explanatory text, so the card reflows at 100% and 120% font
+    // scale and at the minimum window.
     Rect wizard_panel;
     Rect wizard_choose_folder;
     Rect wizard_name;
@@ -815,7 +816,7 @@ public:
     // The current field/banner error: "field: message" when the failure belongs
     // to a field, the message alone otherwise. Empty while the wizard is valid.
     [[nodiscard]] std::string project_wizard_error() const;
-    // The SOURCES page rows exactly as drawn ("[x] path"), in scan order.
+    // The SOURCES page rows exactly as drawn ("[x] path"), in ADD FILES order.
     [[nodiscard]] std::vector<std::string> project_wizard_source_rows() const;
     [[nodiscard]] int project_wizard_selected_sources() const;
     // The compact target selector rows on the PROJECT page exactly as drawn

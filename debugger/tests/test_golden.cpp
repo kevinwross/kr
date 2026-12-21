@@ -199,8 +199,8 @@ constexpr std::string_view kGoldenAlphaProject = R"json({
   "build": null
 })json";
 
-// The wizard's fixed golden folder: a tiny source tree with one file per page row
-// the scan shows.
+// The wizard's fixed golden folder: a tiny source tree whose files the ADD FILES
+// picker adds (choosing the folder itself never scans).
 std::filesystem::path golden_wizard_folder() {
     const std::filesystem::path root = golden_project_dir("krdbg-wizard-golden");
     golden_write(root, "main.cpp", "int main() { return 0; }\n");
@@ -382,7 +382,8 @@ KRDBG_TEST(golden_home_locked_matches_the_committed_hash) {
 
 // The wizard in sequence: PROJECT (folder/name/description, compact target
 // selector, target-dependent project-file preview), then SOURCES + REVIEW
-// (multi-select scan and the review block that becomes the project document).
+// (empty until ADD FILES adds the multi-selected sources; the review block
+// becomes the project document).
 void open_golden_wizard(krdbg::test::TestScene& scene,
                         const std::filesystem::path& root) {
     scene.host.new_project_ok = true;
@@ -402,6 +403,20 @@ void open_golden_wizard(krdbg::test::TestScene& scene,
 void click_wizard_next(krdbg::test::TestScene& scene) {
     const krdbg::Rect next = scene.surface->layout().wizard_next;
     CHECK(scene.click(next.x + next.width / 2, next.y + next.height / 2));
+}
+
+void golden_wizard_add_sources(krdbg::test::TestScene& scene,
+                               const std::filesystem::path& root) {
+    scene.host.choose_source_files_ok = true;
+    scene.host.chosen_source_files = {
+        (root / "main.cpp").generic_string(),
+        (root / "lib/device.cpp").generic_string(),
+        (root / "boot/start.s").generic_string()};
+    const krdbg::Rect add = scene.surface->layout().wizard_add_files;
+    CHECK(!add.empty());
+    CHECK(scene.click(add.x + add.width / 2, add.y + add.height / 2));
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
+    CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
 }
 
 KRDBG_TEST(golden_new_project_wizard_project_page_matches_the_committed_hash) {
@@ -432,6 +447,30 @@ KRDBG_TEST(golden_new_project_wizard_empty_project_page_matches_the_committed_ha
     expect_golden("wizard-project-empty.hash", scene.render_hash());
 }
 
+// The Sources + Review page immediately after CHOOSE FOLDER: the folder was not
+// scanned, so the page is empty and shows the no-sources-added / ADD FILES hint.
+KRDBG_TEST(golden_new_project_wizard_empty_sources_page_matches_the_committed_hash) {
+    const std::filesystem::path root = golden_wizard_folder();
+    krdbg::test::TestScene scene(false);
+    open_golden_wizard(scene, root);
+    click_wizard_next(scene);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_page_title(),
+             std::string("SOURCES"));
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    CHECK_EQ(scene.surface->layout().wizard_source_count, 0);
+    std::string hint;
+    for (const krdbg::WizardTextRow& row :
+         scene.surface->project_wizard_text_rows()) {
+        hint += row.text;
+        hint += ' ';
+    }
+    CHECK(hint.find("no sources added") != std::string::npos);
+    CHECK(hint.find("ADD FILES") != std::string::npos);
+    CHECK(hint.find("no supported source files found") == std::string::npos);
+    expect_golden("wizard-sources-empty.hash", scene.render_hash());
+}
+
 KRDBG_TEST(golden_new_project_wizard_sources_page_matches_the_committed_hash) {
     const std::filesystem::path root = golden_wizard_folder();
     krdbg::test::TestScene scene(false);
@@ -440,6 +479,8 @@ KRDBG_TEST(golden_new_project_wizard_sources_page_matches_the_committed_hash) {
     CHECK_EQ(scene.surface->project_wizard_page(), 1);
     CHECK_EQ(scene.surface->project_wizard_page_title(),
              std::string("SOURCES"));
+    CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 0U);
+    golden_wizard_add_sources(scene, root);
     CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
     CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
     expect_golden("wizard-sources.hash", scene.render_hash());
@@ -453,6 +494,7 @@ KRDBG_TEST(golden_new_project_wizard_validation_matches_the_committed_hash) {
     open_golden_wizard(scene, root);
     click_wizard_next(scene);
     CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    golden_wizard_add_sources(scene, root);
     for (int index = 0; index < 3; ++index) {
         const krdbg::Rect row =
             scene.surface->layout().wizard_source_rows[

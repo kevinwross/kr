@@ -342,11 +342,12 @@ bool is_project_source_extension(std::string_view extension) {
            lower == ".cxx" || lower == ".s";
 }
 
-// The SOURCES page scan: every regular file under `root` with a source
-// extension, as a portable root-relative path. Hidden entries are skipped, so the
-// wizard never proposes `.krdbg/build` objects, `.git` contents or dotfiles. An
-// unreadable subdirectory is skipped rather than failing the whole scan; the
-// create step validates whatever the user selects.
+// The project editor's ADD FOLDER scan: every regular file under `root` with a
+// source extension, as a portable root-relative path. Hidden entries are
+// skipped, so the editor never adds `.krdbg/build` objects, `.git` contents or
+// dotfiles. An unreadable subdirectory is skipped rather than failing the whole
+// scan; the editor validates whatever the user selects. (The New Project wizard
+// never scans: its Sources list starts empty and only ADD FILES adds files.)
 std::vector<std::string> scan_project_sources(std::string_view root) {
     std::vector<std::string> sources;
     std::error_code code;
@@ -1028,7 +1029,9 @@ struct DebuggerSurface::Impl {
     // Computes the wizard card size, every control rectangle and every wrapped
     // text row from the Canvas scaled text metrics. Called by recompute_layout.
     void layout_project_wizard();
-    void wizard_rescan_sources();
+    // Drops the source list (cursor/scroll too): called when the project folder
+    // changes, since relative source paths belong to the old root.
+    void wizard_clear_sources();
     void wizard_next();
     void wizard_back();
     void wizard_cancel();
@@ -5036,8 +5039,8 @@ void DebuggerSurface::Impl::layout_project_wizard() {
         source_pitch = source_h + 2;
         const int count = static_cast<int>(wizard.sources.size());
         empty_rows = wrapped(
-            "(no supported source files found in this folder; use ADD "
-            "FILES...)");
+            "(no sources added yet; use ADD FILES... to choose source files "
+            "inside the project folder)");
         const std::vector<std::string> review_lines =
             wizard_review_lines();
         for (const std::string& review_line : review_lines) {
@@ -5119,7 +5122,7 @@ void DebuggerSurface::Impl::layout_project_wizard() {
             // Reflow the no-files notice to its shorter one-line form when the
             // full wording would collide with the footer at a tight height.
             empty_rows = wrapped(
-                "(no supported source files found; use ADD FILES...)");
+                "(no sources added yet; use ADD FILES...)");
         }
         const int desired_rows = count == 0 ? 0 : std::clamp(count, 1, 9);
         const int desired_h =
@@ -5396,26 +5399,17 @@ void DebuggerSurface::Impl::start_project_wizard(std::string root) {
                 ? 0
                 : static_cast<int>(preferred - wizard.targets.begin());
     }
-    wizard_rescan_sources();
+    // Sources start empty: choosing a folder never scans it. Only the Sources
+    // page's ADD FILES multi-select adds exactly the files the user picked.
+    wizard_clear_sources();
     home_dirty = true;
     recompute_layout();
 }
 
-void DebuggerSurface::Impl::wizard_rescan_sources() {
+void DebuggerSurface::Impl::wizard_clear_sources() {
     wizard.sources.clear();
     wizard.source_cursor = 0;
     wizard.source_scroll = 0;
-    if (wizard.root.empty()) {
-        // No folder means nothing to scan: the wizard card opens immediately
-        // without touching the filesystem for an empty root.
-        return;
-    }
-    for (const std::string& path : scan_project_sources(wizard.root)) {
-        ProjectWizardState::SourceRow row;
-        row.path = path;
-        row.selected = true;
-        wizard.sources.push_back(std::move(row));
-    }
 }
 
 int DebuggerSurface::Impl::wizard_selected_source_count() const {
@@ -5630,13 +5624,19 @@ void DebuggerSurface::Impl::wizard_choose_folder() {
         return;
     }
     const bool keep_name = !wizard.name.empty() && !wizard.name_pristine;
+    const std::string previous_root = wizard.root;
     wizard.root = std::move(root);
     if (!keep_name) {
         wizard.name = project_leaf_name(wizard.root);
         wizard.name_pristine = true;
     }
     wizard.error.clear();
-    wizard_rescan_sources();
+    // Choosing a folder only sets the root (and the default name/preview); it
+    // never scans or adds sources. A different folder invalidates the relative
+    // source paths collected for the old root, so they are cleared.
+    if (wizard.root != previous_root) {
+        wizard_clear_sources();
+    }
     recompute_layout();
 }
 
@@ -5763,6 +5763,9 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
         const int field_count = has_targets ? 3 : 2;
         if (event.key == platform::key::Tab) {
             wizard.field = (wizard.field + 1) % field_count;
+            // Repaint immediately: the focus outline moves and the frame's text
+            // is cached, so a focus change without a relayout would look stale.
+            recompute_layout();
             return true;
         }
         if (wizard.field == 2 && has_targets) {
@@ -5788,6 +5791,7 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
         }
         if (event.key == platform::key::Up || event.key == platform::key::Down) {
             wizard.field = wizard.field == 0 ? 1 : 0;
+            recompute_layout();
             return true;
         }
         std::string& text = wizard.field == 0 ? wizard.name : wizard.description;
@@ -5798,6 +5802,9 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
             if (wizard.field == 0) {
                 wizard.name_pristine = false;
             }
+            // NAME/DESCRIPTION and the project-file preview are drawn from the
+            // computed frame: relayout so keystrokes repaint at once.
+            recompute_layout();
             return true;
         }
         const int character = event_character(event);
@@ -5807,6 +5814,7 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
                 wizard.name_pristine = false;
             }
             text.push_back(static_cast<char>(character));
+            recompute_layout();
         }
         return true;
     }
@@ -5863,10 +5871,12 @@ void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
         }
         if (layout.wizard_name.contains(event.x, event.y)) {
             wizard.field = 0;
+            recompute_layout();
             return;
         }
         if (layout.wizard_description.contains(event.x, event.y)) {
             wizard.field = 1;
+            recompute_layout();
             return;
         }
         for (int index = 0; index < layout.wizard_target_count; ++index) {

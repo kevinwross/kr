@@ -214,9 +214,13 @@ projects are single-target `name.kr32proj`, `name.kr216proj` or `name.kr232proj`
 **NEW PROJECT**/`N` opens the two-page wizard card immediately with an empty folder;
 its Project page has FOLDER + CHOOSE FOLDER + NAME, a compact TARGET selector (or a
 fixed target on a locked VM host) and previews `<folder>/<name>.<target>.proj`; only
-CHOOSE FOLDER opens the folder picker. The Sources page carries the review block and
-CREATE finishes the project and opens the editor at Build. Wizard layout follows the
-debugger font scale, including 120%, and wraps constraints/hints inside the card.
+CHOOSE FOLDER opens the folder picker. Choosing the folder does not scan or add any
+sources: the Sources page starts empty and ADD FILES... adds only the files you pick
+in its multi-select picker (inside that project folder). The Sources page carries
+the review block and CREATE finishes the project and opens the editor at Build.
+NAME, DESCRIPTION and the file preview repaint immediately while typing. Wizard
+layout follows the debugger font scale, including 120%, and wraps constraints/hints
+inside the card.
 The editor is one scrolling modal with
 **Project**, **Sources**, **Runtime & Libraries**, **Boot** and **Build** cards plus
 its Memory Map; runtime/library/boot options are catalog ids from

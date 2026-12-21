@@ -136,13 +136,19 @@ AS succeeds; the dirty-state exit prompt offers SAVE / DISCARD / CANCEL.
   state is cleared, and the new root/file is adopted only after a successful
   save. A dirty guard covers CANCEL, Escape, return controls and window close.
 - The New Project wizard is a two-page modal: **PROJECT** and **SOURCES** (with
-  the review block). It opens with an empty folder and does not scan sources yet.
+  the review block). It opens with an empty folder and never auto-scans sources.
   The Project page has FOLDER + CHOOSE FOLDER + NAME (and description/build
   root), a compact TARGET selector, and previews the resulting file,
   `<folder>/<name>.<target>.proj`. A target-locked VM host shows its one target as
   a fixed read-only chip; `krdbg_demo` can choose among installed targets, and
   the preview extension follows the selection. CHOOSE FOLDER is the only folder
-  picker and then rescans sources. NEXT is blocked with a folder/target
+  picker and only sets the root/name/preview; it adds no sources. The Sources page
+  starts empty, and ADD FILES... is the only way to add sources during creation:
+  it adds exactly the files picked in the multi-select picker (inside the project
+  root; existing outside-root, unsupported-extension and duplicate diagnostics
+  still apply). Changing to a different folder clears already-added sources;
+  re-picking the same folder keeps them. NAME, DESCRIPTION and the project-file
+  preview repaint on every keystroke/focus/target change. NEXT is blocked with a folder/target
   diagnostic until the Project page is valid. Layout uses the scaled Canvas text
   metrics (tested at 100% and 120% font scale and the minimum window) and wraps
   all explanatory text to the card width. CREATE writes the v2 project through the

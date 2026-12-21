@@ -49,6 +49,16 @@ Memory Map (failed builds stay at the error/log); the editor has a visible scrol
 and a direct MEMORY MAP anchor, and tall maps cap inline rows with `+N more` while
 the full-map modal retains every row.
 
+**Third follow-up (2026-12-20):** wizard input repaints immediately: typing/backspace,
+field focus changes and target changes rebuild the cached wizard frame, so NAME,
+DESCRIPTION and the target-dependent project-file preview update on the same event.
+Choosing the project folder only sets the root/name/preview; it never scans or adds
+sources. The Sources page starts empty and ADD FILES (multi-select) is the only way
+to add sources during creation, adding exactly the picked in-root files (duplicates,
+outside-root and unsupported-extension diagnostics unchanged). Changing to a
+different folder clears previously added sources; re-picking the same folder keeps
+them. CREATE still requires at least one selected source.
+
 ## 1. Outcomes
 
 - **Home:** Continue plus the last five unique recents, a single Open File, Open Project, New Project, model-aware Examples and a clear model context.
