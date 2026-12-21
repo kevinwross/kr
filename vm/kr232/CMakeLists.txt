@@ -398,7 +398,7 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DKERNEL=${KR232_KERNEL_IMAGE}
                     -DPROGRAM=${KR232_FIXTURE_DIR}/user-calls.kr232
                     -DEXPECT_EXIT=0
-                    -DFRAME_HASH=f6b786175f12b425
+                    -DFRAME_HASH=8c4b0232f71aeb85
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232Kernel.cmake)
         # A raw SYSCALL preserves the C ABI's callee-saved R8-R10, R12 and FP;
@@ -517,7 +517,7 @@ set(KR232_VMCLI_SCHEMA_WORK "${PROJECT_BINARY_DIR}/vmcli-schema")
                     -DINCLUDE=${KR232_SYSROOT_DIR}
                     -DFIXTURE=${KR232_PACKAGE_FIXTURE}
                     -DWORK=${PROJECT_BINARY_DIR}/packages
-                    -DFRAME_HASH=659d051c4dc232e5
+                    -DFRAME_HASH=dcd5632bbc936425
                     -DINPUT=z
                     -DBLANK_IMAGE=${KR232_FIXTURE_DIR}/blank-flip.kr232
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckKr232UserPackages.cmake)

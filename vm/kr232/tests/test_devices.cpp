@@ -391,6 +391,19 @@ TEST_CASE(upload_copies_rows_from_guest_ram_into_the_surface) {
     CHECK(pixel(devices, 4) == 0x00000022u);
 }
 
+TEST_CASE(upload_zero_destination_targets_the_current_back_surface) {
+    Devices devices;
+    kr232::Memory ram(0x10000);
+    (void)ram.write32(0x2000, 0x00112233u);
+    submit(devices, 10, {0x2000, 0, 1, 1, 4});  // UPLOAD: offset 0 means target base
+    devices.run_graphics(ram);
+    CHECK(pixel(devices, 0) == 0);                 // the default FRONT is untouched
+    CHECK(pixel(devices, 0x001E0000u) == 0x00112233u);  // default BACK received it
+    submit(devices, 7, {});                         // FLIP presents that BACK
+    devices.run_graphics(ram);
+    CHECK(devices.committed_frame().offset == 0x001E0000u);
+}
+
 TEST_CASE(the_terminal_grid_follows_the_committed_mode) {
     Devices devices;
     std::uint32_t status = 0;

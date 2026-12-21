@@ -2073,17 +2073,19 @@ offset/width/height/stride; clip is initialised to the target and reset by
 | 7 | `FLIP` | — | the framebuffer `FLIP` |
 | 8 | `SET_SURFACE` | offset, width, height, stride | select the target |
 | 9 | `COPY_RECT_STRIDED` | source offset, source stride, x, y, w, h | copy from another surface |
-| 10 | `UPLOAD` | source address, surface offset, width, height, source stride | copy rows from guest RAM into the target |
+| 10 | `UPLOAD` | source address, destination offset, width, height, source stride | copy rows from guest RAM into the target; the destination offset is relative to the selected target surface (0 = its base; for the default target that is BACK) |
 
 Rectangles are clamped to the target and clip, never rejected. `SET_SURFACE` is
 rejected when width is 0 or above 1920, height 0 or above 1080, stride is not a
 multiple of 4 or outside `width*4..7680`, offset is not a multiple of 4, or
 `offset + height*stride` leaves the aperture. `DRAW_TEXT` is accepted and always
 sets `ERROR` without reading guest memory, so its source range and length do not
-affect the result. `UPLOAD` validates the source stride (`width*4` or more and a
-multiple of 4) and the destination before copying; it then reads the source row
-by row, and a row outside RAM sets `ERROR` and stops, so rows before the failing
-row may already have been copied. An unknown opcode sets `ERROR` and draws
+affect the result. `UPLOAD` treats its destination offset as relative to the
+selected target surface (so 0 starts at BACK for the default target), validates
+the source stride (`width*4` or more and a multiple of 4) and the destination
+range before copying; it then reads the source row by row, and a row outside RAM
+sets `ERROR` and stops, so rows before the failing row may already have been
+copied. An unknown opcode sets `ERROR` and draws
 nothing; `ERROR` is sticky until written as 1; a successful command leaves it
 alone. `DRAW_TEXT` and `UPLOAD` are the commands that would read guest memory;
 in the current device `DRAW_TEXT` refuses before reading and `UPLOAD` validates

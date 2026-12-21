@@ -70,6 +70,14 @@ calls. A project selecting Runtime = user, Boot = minimal and libraries
 `cons`/`fb`/`gfx`/`syscall6` builds and runs the kernel/user pair; the kernel,
 not the program, installs vector 9 and the vector table.
 
+**Follow-up correction (2026-12-21):** `UPLOAD` destination offsets are relative to
+the selected target surface (the device adds the target base). This makes
+`gfx_upload(..., 0, ...)` write into the current back surface rather than the
+old front surface, so `gfx_upload` followed by `gfx_present` presents the
+uploaded image. The kr232 device regression test covers zero-destination upload
+to the default BACK, and the kernel call/package frame hashes were re-recorded
+because those fixtures now actually show their uploaded pixels.
+
 ## 1. Outcomes
 
 - **Home:** Continue plus the last five unique recents, a single Open File, Open Project, New Project, model-aware Examples and a clear model context.

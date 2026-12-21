@@ -276,8 +276,15 @@ void Devices::run_graphics(const Memory& ram) {
             const std::uint32_t w = g_args_[2];
             const std::uint32_t h = g_args_[3];
             const std::uint32_t source_stride = g_args_[4];
+            // The destination argument is an offset inside the selected target
+            // surface, not an absolute aperture offset. gfx_upload() passes 0 to
+            // mean "start of the current back surface"; the UPLOAD must therefore
+            // honour the default (or explicit) target base or it writes the old
+            // front buffer and the following FLIP presents an untouched frame.
+            const std::uint64_t target_base =
+                static_cast<std::uint64_t>(surface.offset) + destination;
             if (source_stride % 4u != 0 || source_stride < w * 4u ||
-                static_cast<std::uint64_t>(destination) + static_cast<std::uint64_t>(h) * surface.stride >
+                target_base + static_cast<std::uint64_t>(h) * surface.stride >
                     kApertureSize) {
                 g_error_ = true;
                 return;
@@ -290,7 +297,7 @@ void Devices::run_graphics(const Memory& ram) {
                         g_error_ = true;  // stop at the first row that leaves RAM
                         return;
                     }
-                    const std::uint64_t at = static_cast<std::uint64_t>(destination) +
+                    const std::uint64_t at = target_base +
                                              static_cast<std::uint64_t>(y) * surface.stride + x * 4u;
                     for (unsigned byte = 0; byte < 4; ++byte) {
                         memory[static_cast<std::size_t>(at) + byte] =
