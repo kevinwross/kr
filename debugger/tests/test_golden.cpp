@@ -380,9 +380,9 @@ KRDBG_TEST(golden_home_locked_matches_the_committed_hash) {
     expect_golden("home-locked.hash", scene.render_hash());
 }
 
-// The wizard in sequence: PROJECT (folder/name/description), TARGET (single
-// select from the installed catalogs), SOURCES (the multi-select scan and the
-// review block that becomes the target-extension project document).
+// The wizard in sequence: PROJECT (folder/name/description, compact target
+// selector, target-dependent project-file preview), then SOURCES + REVIEW
+// (multi-select scan and the review block that becomes the project document).
 void open_golden_wizard(krdbg::test::TestScene& scene,
                         const std::filesystem::path& root) {
     scene.host.new_project_ok = true;
@@ -432,24 +432,14 @@ KRDBG_TEST(golden_new_project_wizard_empty_project_page_matches_the_committed_ha
     expect_golden("wizard-project-empty.hash", scene.render_hash());
 }
 
-KRDBG_TEST(golden_new_project_wizard_target_page_matches_the_committed_hash) {
-    const std::filesystem::path root = golden_wizard_folder();
-    krdbg::test::TestScene scene(false);
-    open_golden_wizard(scene, root);
-    click_wizard_next(scene);
-    CHECK_EQ(scene.surface->project_wizard_page(), 1);
-    CHECK_EQ(scene.surface->project_wizard_selected_target(),
-             std::string("kr232"));
-    expect_golden("wizard-target.hash", scene.render_hash());
-}
-
 KRDBG_TEST(golden_new_project_wizard_sources_page_matches_the_committed_hash) {
     const std::filesystem::path root = golden_wizard_folder();
     krdbg::test::TestScene scene(false);
     open_golden_wizard(scene, root);
     click_wizard_next(scene);
-    click_wizard_next(scene);
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
+    CHECK_EQ(scene.surface->project_wizard_page_title(),
+             std::string("SOURCES"));
     CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 3U);
     CHECK_EQ(scene.surface->project_wizard_selected_sources(), 3);
     expect_golden("wizard-sources.hash", scene.render_hash());
@@ -462,7 +452,7 @@ KRDBG_TEST(golden_new_project_wizard_validation_matches_the_committed_hash) {
     krdbg::test::TestScene scene(false);
     open_golden_wizard(scene, root);
     click_wizard_next(scene);
-    click_wizard_next(scene);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
     for (int index = 0; index < 3; ++index) {
         const krdbg::Rect row =
             scene.surface->layout().wizard_source_rows[
@@ -594,6 +584,10 @@ KRDBG_TEST(golden_project_editor_build_matches_the_committed_hash) {
     CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
     CHECK(scene.surface->project_editor_build_status().find("succeeded") !=
           std::string::npos);
+    // A successful BUILD auto-scrolls the editor to the Memory Map; jump back to
+    // the BUILD anchor to capture the Build card's success/status/log frame.
+    CHECK(!scene.surface->layout().project_editor_map_panel.empty());
+    click_golden_anchor(scene, 4);
     expect_golden("project-editor-build.hash", scene.render_hash());
 }
 
@@ -605,8 +599,9 @@ KRDBG_TEST(golden_project_editor_memory_map_matches_the_committed_hash) {
     const krdbg::Rect build = scene.surface->layout().project_editor_build;
     CHECK(scene.click(build.x + build.width / 2, build.y + build.height / 2));
     CHECK(scene.surface->project_editor_map_visible());
-    // End scrolls the one editor so the Build card's MEMORY MAP panel is in
-    // view; this is the frame the approved mockup (05) describes.
+    // The successful build has already auto-scrolled to the Build card's
+    // MEMORY MAP panel; End is idempotent at the clamped bottom. This is the
+    // frame the approved mockup (05) describes.
     CHECK(scene.send_key(krdbg::platform::key::End));
     CHECK(!scene.surface->layout().project_editor_map_panel.empty());
     expect_golden("project-editor-memory-map.hash", scene.render_hash());

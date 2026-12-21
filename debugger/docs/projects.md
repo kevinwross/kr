@@ -122,7 +122,12 @@ AS succeeds; the dirty-state exit prompt offers SAVE / DISCARD / CANCEL.
   section rows, with Program and Kernel tabs for a kr232 pair. After a BUILD it
   is static; live stack/heap/other debugger spans appear only when the built
   image (not a different image) is actually loaded. OPEN FULL MAP opens the raw
-  map modal with COPY MAP and CLOSE.
+  map modal with COPY MAP and CLOSE. A successful BUILD or BUILD & DEBUG
+  auto-scrolls to the Memory Map heading/panel; a failed build stays on its
+  error/log and Build controls. The editor has a visible scrollbar and a direct
+  `MEMORY MAP` jump chip whenever a map exists; `05 BUILD` still returns to the
+  Build controls. Tall maps cap the inline section rows with “... +N more” while
+  the full-map modal still shows every row.
 - The pinned top-right control reads `RETURN TO DEBUGGER` when a program is
   loaded, else `BACK TO HOME`; returning preserves the editor draft and state.
   Footer actions are SAVE, SAVE AS... and CANCEL. SAVE AS can choose another
@@ -130,12 +135,17 @@ AS succeeds; the dirty-state exit prompt offers SAVE / DISCARD / CANCEL.
   selections/optimization/listings are retargeted with warnings, stale map
   state is cleared, and the new root/file is adopted only after a successful
   save. A dirty guard covers CANCEL, Escape, return controls and window close.
-- The New Project wizard is a modal with PROJECT, TARGET and SOURCES pages.
-  It opens with an empty folder and does not scan sources yet. The Project page
-  has FOLDER + CHOOSE FOLDER + NAME (and description/build root) and previews
-  the resulting file, `<folder>/<name>.<target>.proj`; CHOOSE FOLDER is the
-  only folder picker and then rescans sources. NEXT is blocked with a folder
-  diagnostic until a folder is chosen. CREATE writes the v2 project through the
+- The New Project wizard is a two-page modal: **PROJECT** and **SOURCES** (with
+  the review block). It opens with an empty folder and does not scan sources yet.
+  The Project page has FOLDER + CHOOSE FOLDER + NAME (and description/build
+  root), a compact TARGET selector, and previews the resulting file,
+  `<folder>/<name>.<target>.proj`. A target-locked VM host shows its one target as
+  a fixed read-only chip; `krdbg_demo` can choose among installed targets, and
+  the preview extension follows the selection. CHOOSE FOLDER is the only folder
+  picker and then rescans sources. NEXT is blocked with a folder/target
+  diagnostic until the Project page is valid. Layout uses the scaled Canvas text
+  metrics (tested at 100% and 120% font scale and the minimum window) and wraps
+  all explanatory text to the card width. CREATE writes the v2 project through the
   catalog validation, records it, and opens the editor at the Build card.
   Field, source and target/catalog errors remain in the wizard and nothing is
   written. The PROJECT picker's Open Project/New Project use the same paths,

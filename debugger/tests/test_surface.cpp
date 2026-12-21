@@ -122,6 +122,208 @@ int row_step() {
     return std::max(16, krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall) + 2);
 }
 
+bool rects_overlap(krdbg::Rect a, krdbg::Rect b) {
+    return a.x < b.x + b.width && b.x < a.x + a.width &&
+           a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+// Validates the wizard's metric-driven geometry on the current page: every
+// control and every drawn text row is inside the card's inner area, no two text
+// rows overlap, source rows end above the review block, and the wrapped
+// explanatory text reconstructs its sentence in rows that each fit the width.
+void check_wizard_geometry(krdbg::test::TestScene& scene) {
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+    const krdbg::Rect card = layout.wizard_panel;
+    CHECK(!card.empty());
+    CHECK(card.x >= 0 && card.y >= 0);
+    CHECK(card.x + card.width <= scene.surface->width());
+    CHECK(card.y + card.height <= scene.surface->height());
+    const int inner = card.width - 56;
+    const auto inside = [&](const krdbg::Rect& r) {
+        return r.empty() ||
+               (r.x >= card.x + 20 &&
+                r.x + r.width <= card.x + card.width - 20 &&
+                r.y >= card.y + 6 &&
+                r.y + r.height <= card.y + card.height - 4);
+    };
+    CHECK(inside(layout.wizard_name));
+    CHECK(inside(layout.wizard_description));
+    CHECK(inside(layout.wizard_choose_folder));
+    CHECK(inside(layout.wizard_next));
+    CHECK(inside(layout.wizard_cancel));
+    CHECK(inside(layout.wizard_back));
+    CHECK(inside(layout.wizard_add_files));
+    CHECK(inside(layout.wizard_review_area));
+    for (int index = 0; index < layout.wizard_target_count; ++index) {
+        CHECK(inside(
+            layout.wizard_target_rows[static_cast<std::size_t>(index)]));
+    }
+    for (int index = 0; index < layout.wizard_source_count; ++index) {
+        CHECK(inside(
+            layout.wizard_source_rows[static_cast<std::size_t>(index)]));
+    }
+    const std::vector<krdbg::WizardTextRow> rows =
+        scene.surface->project_wizard_text_rows();
+    CHECK(!rows.empty());
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const krdbg::Rect& r = rows[i].rect;
+        CHECK(!r.empty());
+        CHECK(r.x >= card.x + 24);
+        CHECK(r.x + r.width <= card.x + card.width - 24 + 1);
+        CHECK(r.y >= card.y + 6);
+        CHECK(r.y + r.height <= card.y + card.height - 4);
+        for (std::size_t j = i + 1; j < rows.size(); ++j) {
+            CHECK(!rects_overlap(r, rows[j].rect));
+        }
+    }
+    std::string joined;
+    for (const krdbg::WizardTextRow& row : rows) {
+        joined += row.text;
+        joined += ' ';
+    }
+    const auto pieces = [&rows](const std::string& sentence) {
+        int count = 0;
+        for (const krdbg::WizardTextRow& row : rows) {
+            if (row.text.size() > 3 &&
+                sentence.find(row.text) != std::string::npos) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const int mono_h =
+        krdbg::Canvas::text_height(krdbg::FontRole::MonoSmall);
+    if (scene.surface->project_wizard_page() == 0) {
+        CHECK(joined.find("1/2  PROJECT") != std::string::npos);
+        CHECK(joined.find("TARGET") != std::string::npos);
+        CHECK(joined.find("PROJECT FILE") != std::string::npos);
+        const std::string description =
+            "One target per project. Choose the installed catalog the project "
+            "builds for; Save As can retarget it later.";
+        CHECK(joined.find("One target per project.") != std::string::npos);
+        CHECK(joined.find("Save As can retarget it later.") !=
+              std::string::npos);
+        const int description_width = krdbg::Canvas::text_width(
+            description, krdbg::FontRole::MonoSmall);
+        if (description_width > inner) {
+            CHECK(pieces(description) >= 2);
+        } else {
+            CHECK_EQ(pieces(description), 1);
+        }
+        CHECK_EQ(layout.wizard_target_count, 3);
+        for (int index = 0; index < layout.wizard_target_count; ++index) {
+            const krdbg::Rect& chip =
+                layout.wizard_target_rows[static_cast<std::size_t>(index)];
+            CHECK(chip.height >= mono_h + 4);
+            for (int other = 0; other < index; ++other) {
+                CHECK(!rects_overlap(
+                    chip,
+                    layout.wizard_target_rows[static_cast<std::size_t>(
+                        other)]));
+            }
+        }
+    } else {
+        CHECK(joined.find("2/2  SOURCES") != std::string::npos);
+        CHECK(joined.find("REVIEW") != std::string::npos);
+        CHECK(joined.find("Click a file") != std::string::npos);
+        CHECK(joined.find("CREATE opens the editor on the Build card.") !=
+              std::string::npos);
+        CHECK(layout.wizard_source_count >= 1);
+        CHECK(layout.wizard_add_files.height >=
+              krdbg::Canvas::text_height(krdbg::FontRole::Ui));
+        CHECK(layout.wizard_add_files.width >=
+              krdbg::Canvas::text_width("+ ADD FILES...",
+                                        krdbg::FontRole::Ui));
+        for (int index = 0; index < layout.wizard_source_count; ++index) {
+            const krdbg::Rect& row = layout.wizard_source_rows[
+                static_cast<std::size_t>(index)];
+            CHECK(row.height >= mono_h + 4);
+            if (index > 0) {
+                const krdbg::Rect& previous = layout.wizard_source_rows[
+                    static_cast<std::size_t>(index - 1)];
+                CHECK(row.y >= previous.y + previous.height + 2);
+            }
+            CHECK(row.y + row.height <= layout.wizard_review_area.y);
+        }
+        CHECK(layout.wizard_review_area.y >=
+              layout.wizard_add_files.y + layout.wizard_add_files.height);
+        CHECK(layout.wizard_review_area.y +
+                  layout.wizard_review_area.height <=
+              card.y + card.height);
+        // Every review row lives inside the review block.
+        for (const krdbg::WizardTextRow& row : rows) {
+            if (row.text.find("name      ") == 0 ||
+                row.text.find("sources   ") == 0 ||
+                row.text.find("target    ") == 0 ||
+                row.text.find("project   ") == 0 ||
+                row.text.find("artifact  ") == 0 ||
+                row.text.find("folder    ") == 0 ||
+                row.text.find("at the folder root") != std::string::npos) {
+                CHECK(row.rect.y >= layout.wizard_review_area.y);
+                CHECK(row.rect.y + row.rect.height <=
+                      layout.wizard_review_area.y +
+                          layout.wizard_review_area.height);
+            }
+        }
+        const std::string instruction =
+            "Click a file, or Space, to include or exclude it; CREATE opens "
+            "the editor on the Build card.";
+        if (krdbg::Canvas::text_width(instruction,
+                                      krdbg::FontRole::MonoSmall) > inner) {
+            CHECK(pieces(instruction) >= 2);
+        }
+    }
+}
+
+// The page-agnostic part of check_wizard_geometry: controls and every drawn
+// text row stay inside the card, fit its inner width and never overlap. Used for
+// the no-catalog and no-files message cases too.
+void check_wizard_bounds(krdbg::test::TestScene& scene) {
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+    const krdbg::Rect card = layout.wizard_panel;
+    CHECK(!card.empty());
+    CHECK(card.x >= 0 && card.y >= 0);
+    CHECK(card.x + card.width <= scene.surface->width());
+    CHECK(card.y + card.height <= scene.surface->height());
+    const auto inside = [&](const krdbg::Rect& r) {
+        return r.empty() ||
+               (r.x >= card.x + 20 &&
+                r.x + r.width <= card.x + card.width - 20 &&
+                r.y >= card.y + 6 &&
+                r.y + r.height <= card.y + card.height - 4);
+    };
+    CHECK(inside(layout.wizard_name));
+    CHECK(inside(layout.wizard_description));
+    CHECK(inside(layout.wizard_choose_folder));
+    CHECK(inside(layout.wizard_next));
+    CHECK(inside(layout.wizard_cancel));
+    CHECK(inside(layout.wizard_back));
+    CHECK(inside(layout.wizard_add_files));
+    CHECK(inside(layout.wizard_review_area));
+    for (int index = 0; index < layout.wizard_target_count; ++index) {
+        CHECK(inside(
+            layout.wizard_target_rows[static_cast<std::size_t>(index)]));
+    }
+    for (int index = 0; index < layout.wizard_source_count; ++index) {
+        CHECK(inside(
+            layout.wizard_source_rows[static_cast<std::size_t>(index)]));
+    }
+    const std::vector<krdbg::WizardTextRow> rows =
+        scene.surface->project_wizard_text_rows();
+    CHECK(!rows.empty());
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const krdbg::Rect& r = rows[i].rect;
+        CHECK(!r.empty());
+        CHECK(r.x >= card.x + 24);
+        CHECK(r.x + r.width <= card.x + card.width - 24 + 1);
+        CHECK(r.y >= card.y + 6);
+        CHECK(r.y + r.height <= card.y + card.height - 4);
+        for (std::size_t j = i + 1; j < rows.size(); ++j) {
+            CHECK(!rects_overlap(r, rows[j].rect));
+        }
+    }
+}
+
 // The settings dialog's fixed interaction metrics (surface.cpp
 // settings_group_height/settings_row_height): a group row is 22 px from
 // dialog.y + 40 and a setting row 24 px from dialog.y + 72. Tests click those
@@ -3488,7 +3690,11 @@ KRDBG_TEST(surface_project_editor_build_vs_build_debug_and_memory_map) {
     };
     CHECK(!has_live_span());
 
-    // End scrolls to the map panel so its buttons are visible and hit-testable.
+    // The successful build auto-scrolled to the map heading/panel; End is
+    // idempotent at the clamped bottom and its buttons are visible/hit-testable.
+    CHECK(!scene.surface->layout().project_editor_map_panel.empty());
+    CHECK(!scene.surface->layout().project_editor_open_map.empty());
+    CHECK(!scene.surface->layout().project_editor_copy_map.empty());
     scene.send_key(krdbg::platform::key::End);
     CHECK(!scene.surface->layout().project_editor_open_map.empty());
     CHECK(!scene.surface->layout().project_editor_copy_map.empty());
@@ -3597,6 +3803,203 @@ KRDBG_TEST(surface_project_editor_build_vs_build_debug_and_memory_map) {
     summary = scene.surface->project_editor_map_summary();
     CHECK(has("last successful build (latest build is not current)"));
     CHECK(scene.surface->project_editor_visible());
+}
+
+// Build-card Memory Map discoverability: a successful BUILD / BUILD & DEBUG
+// auto-scrolls the one editor to the Memory Map heading/panel (clamped), the
+// editor has a visible, paged/draggable scrollbar, the direct Memory Map chip
+// jumps back to the map, and the BUILD anchor still reaches the Build controls.
+KRDBG_TEST(surface_project_editor_build_auto_scrolls_to_map_and_has_scrollbar) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 4);
+    const krdbg::SurfaceLayout& layout0 = scene.surface->layout();
+    // The content is taller than the viewport: the visible scrollbar sits in the
+    // editor's right margin with its thumb inside the track.
+    const krdbg::Rect track = layout0.project_editor_scrollbar;
+    const krdbg::Rect thumb = layout0.project_editor_scrollbar_thumb;
+    CHECK(!track.empty());
+    CHECK(!thumb.empty());
+    CHECK(track.x >= layout0.project_editor_content.x +
+                         layout0.project_editor_content.width);
+    CHECK_EQ(track.y, layout0.project_editor_content.y);
+    CHECK_EQ(track.height, layout0.project_editor_content.height);
+    CHECK(thumb.y >= track.y);
+    CHECK(thumb.y + thumb.height <= track.y + track.height);
+    CHECK(thumb.height < track.height);
+    CHECK(layout0.project_editor_map_anchor.empty());
+    CHECK(layout0.project_editor_map_panel.empty());
+    CHECK(!layout0.project_editor_build.empty());
+    const int build_scroll = scene.surface->project_editor_scroll();
+
+    // BUILD success: auto-scroll so the Memory Map heading/panel is visible
+    // (clamped to the end), keep BUILD as the active anchor, and show the map
+    // jump chip.
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK(scene.surface->project_editor_map_visible());
+    CHECK(scene.surface->project_editor_map_summary().size() > 0U);
+    CHECK(scene.surface->project_editor_scroll() > build_scroll);
+    const int map_scroll = scene.surface->project_editor_scroll();
+    const krdbg::SurfaceLayout& after = scene.surface->layout();
+    CHECK(!after.project_editor_map_panel.empty());
+    CHECK(after.project_editor_map_panel.y >= after.project_editor_content.y);
+    CHECK(after.project_editor_map_panel.y +
+              after.project_editor_map_panel.height <=
+          after.project_editor_content.y + after.project_editor_content.height);
+    CHECK_EQ(scene.surface->project_editor_section(), 4);
+    CHECK(!after.project_editor_map_anchor.empty());
+    CHECK(after.project_editor_map_anchor_label == "MEMORY MAP" ||
+          after.project_editor_map_anchor_label == "MAP");
+    CHECK(after.project_editor_map_anchor.y < after.project_editor_content.y);
+    CHECK(after.project_editor_scrollbar_thumb.y > thumb.y);
+
+    // Build controls remain reachable: the BUILD anchor jumps back to them, and
+    // the map panel goes below the fold again.
+    click_editor_anchor(scene, 4);
+    const int build_anchor_scroll = scene.surface->project_editor_scroll();
+    CHECK(build_anchor_scroll < map_scroll);
+    CHECK(!scene.surface->layout().project_editor_build.empty());
+    CHECK(!scene.surface->layout().project_editor_build_debug.empty());
+    CHECK(scene.surface->layout().project_editor_map_panel.empty());
+
+    // The direct Memory Map chip jumps back to the map heading/panel.
+    CHECK(!scene.surface->layout().project_editor_map_anchor.empty());
+    click_rect(scene, scene.surface->layout().project_editor_map_anchor);
+    CHECK(!scene.surface->layout().project_editor_map_panel.empty());
+    CHECK_EQ(scene.surface->project_editor_scroll(), map_scroll);
+    CHECK(map_scroll > build_anchor_scroll);
+
+    // Clicking the scrollbar track above the thumb pages up.
+    const krdbg::Rect track2 = scene.surface->layout().project_editor_scrollbar;
+    const krdbg::Rect thumb2 =
+        scene.surface->layout().project_editor_scrollbar_thumb;
+    CHECK(!track2.empty());
+    CHECK(!thumb2.empty());
+    CHECK(thumb2.y > track2.y);
+    CHECK(scene.click(track2.x + track2.width / 2, track2.y + 2));
+    CHECK(scene.surface->project_editor_scroll() < map_scroll);
+
+    // Dragging the thumb down scrolls toward the end; mouse up ends the drag.
+    const int before_drag = scene.surface->project_editor_scroll();
+    const krdbg::Rect thumb3 =
+        scene.surface->layout().project_editor_scrollbar_thumb;
+    const krdbg::Rect track3 = scene.surface->layout().project_editor_scrollbar;
+    CHECK(!thumb3.empty());
+    CHECK(scene.click(center_x(thumb3), center_y(thumb3)));
+    CHECK(scene.mouse_move(center_x(thumb3), track3.y + track3.height - 2));
+    CHECK(scene.surface->project_editor_scroll() > before_drag);
+    CHECK(scene.mouse_up(center_x(thumb3), track3.y + track3.height - 2));
+
+    // BUILD & DEBUG also auto-scrolls to the map after its build succeeds.
+    click_editor_anchor(scene, 4);
+    click_rect(scene, scene.surface->layout().project_editor_build_debug);
+    CHECK(scene.surface->project_editor_map_visible());
+    CHECK(scene.surface->project_editor_visible());
+    CHECK(!scene.surface->layout().project_editor_map_panel.empty());
+    CHECK(scene.surface->project_editor_scroll() > build_anchor_scroll);
+}
+
+// A failed build must not auto-scroll to the (retained/stale) map: the editor
+// stays at the Build card's status line, action strip (LOG) and inline log.
+KRDBG_TEST(surface_project_editor_failed_build_stays_at_error_log) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene scene(true);
+    open_editor(scene, fixture, 4);
+    scene.host.next_build_ok = false;
+    scene.host.next_build_error = "krc failed: bad source";
+    scene.host.next_build_log = "main.cpp:1: error: bad source\n";
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK(scene.surface->project_editor_build_status().find("failed") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_error().find("bad source") !=
+          std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_section(), 4);
+    // Stays at the error/log area: Build controls and LOG are visible, the map
+    // is not shown and there is no map jump chip yet.
+    const int fail_scroll = scene.surface->project_editor_scroll();
+    click_editor_anchor(scene, 4);
+    CHECK_EQ(scene.surface->project_editor_scroll(), fail_scroll);
+    CHECK(!scene.surface->layout().project_editor_build.empty());
+    CHECK(!scene.surface->layout().project_editor_build_debug.empty());
+    CHECK(!scene.surface->layout().project_editor_log_button.empty());
+    CHECK(scene.surface->layout().project_editor_map_anchor.empty());
+    CHECK(scene.surface->layout().project_editor_map_panel.empty());
+
+    // After a successful build (auto-scroll to the map), a later failed build
+    // keeps the stale map retained but brings the editor back to the error/log
+    // area at the Build anchor instead of leaving the map/stale panel on screen.
+    scene.host.next_build_ok = true;
+    scene.host.next_build_error.clear();
+    scene.host.next_build_log.clear();
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK(scene.surface->project_editor_map_visible());
+    CHECK(!scene.surface->layout().project_editor_map_panel.empty());
+    CHECK(!scene.surface->layout().project_editor_map_anchor.empty());
+    click_editor_anchor(scene, 4);
+    const int error_scroll = scene.surface->project_editor_scroll();
+    scene.host.next_build_ok = false;
+    scene.host.next_build_error = "krc failed again";
+    scene.host.next_build_log = "main.cpp:2: error: still bad\n";
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK(scene.surface->project_editor_build_status().find("failed") !=
+          std::string::npos);
+    CHECK(scene.surface->project_editor_error().find("failed again") !=
+          std::string::npos);
+    CHECK_EQ(scene.surface->project_editor_scroll(), error_scroll);
+    CHECK(!scene.surface->layout().project_editor_build.empty());
+    CHECK(!scene.surface->layout().project_editor_build_debug.empty());
+    CHECK(!scene.surface->layout().project_editor_log_button.empty());
+    CHECK(scene.surface->project_editor_map_visible());  // retained map exists
+    CHECK(scene.surface->layout().project_editor_map_panel.empty());  // below fold
+    CHECK(!scene.surface->layout().project_editor_map_anchor.empty());
+}
+
+// A map with more sections than fit inline: the panel caps its SECTIONS rows to
+// the editor viewport (adding the "+N more" line) so the auto-scroll still shows
+// the actual heading/panel, while the full-map modal keeps every section.
+KRDBG_TEST(surface_project_editor_tall_map_fits_viewport_and_autoscrolls) {
+    EditorFixture fixture;
+    fixture.make("kr232", {"main.cpp"});
+    krdbg::test::TestScene scene(true);
+    std::string map = "base=0x2000 entry=0x2000\nsection address size\n";
+    for (int index = 0; index < 20; ++index) {
+        char buffer[64] = {};
+        std::snprintf(buffer, sizeof(buffer), ".text.s%d 0x%X 16\n", index,
+                      0x2000 + index * 16);
+        map += buffer;
+    }
+    map += "symbol value size binding\n_start 0x2000 0 global\n";
+    scene.host.next_map_text = map;
+    open_editor(scene, fixture, 4);
+    click_rect(scene, scene.surface->layout().project_editor_build);
+    CHECK(scene.surface->project_editor_map_visible());
+    const krdbg::SurfaceLayout& layout = scene.surface->layout();
+    CHECK(!layout.project_editor_map_panel.empty());
+    CHECK(layout.project_editor_map_panel.height <=
+          layout.project_editor_content.height);
+    CHECK(layout.project_editor_map_panel.y >=
+          layout.project_editor_content.y);
+    CHECK(layout.project_editor_map_panel.y +
+              layout.project_editor_map_panel.height <=
+          layout.project_editor_content.y +
+              layout.project_editor_content.height);
+    const std::vector<std::string> summary =
+        scene.surface->project_editor_map_summary();
+    CHECK(std::any_of(summary.begin(), summary.end(),
+                      [](const std::string& line) {
+                          return line.find("section .text.s19") !=
+                                 std::string::npos;
+                      }));
+    // The full-map modal still carries every section.
+    CHECK(!layout.project_editor_open_map.empty());
+    click_rect(scene, layout.project_editor_open_map);
+    CHECK(scene.surface->project_editor_full_map_visible());
+    CHECK(scene.surface->project_editor_full_map_text().find(".text.s19") !=
+          std::string::npos);
+    click_rect(scene, scene.surface->layout().project_editor_full_map_close);
+    CHECK(!scene.surface->project_editor_full_map_visible());
 }
 
 KRDBG_TEST(surface_project_editor_external_build_trust_and_build_debug) {
@@ -3811,11 +4214,13 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
     CHECK_EQ(scene.surface->project_wizard_name(),
              std::filesystem::path(root).filename().generic_string());
 
-    // Page 2 is the single-select target page: one target is selected (kr232 is
-    // the demo default), never checkboxes.
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 1);
-    CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("TARGET"));
+    // The compact target selector lives on the PROJECT page: one target is
+    // selected (kr232 is the demo default), never checkboxes.
+    const std::string folder_display =
+        std::filesystem::path(root).parent_path().filename().generic_string() +
+        "/" + std::filesystem::path(root).filename().generic_string();
+    const std::string name =
+        std::filesystem::path(root).filename().generic_string();
     const std::vector<std::string> targets =
         scene.surface->project_wizard_target_rows();
     CHECK_EQ(targets.size(), 3U);
@@ -3826,15 +4231,22 @@ KRDBG_TEST(surface_new_project_wizard_selects_one_target_and_opens_editor_on_bui
              std::string("kr232"));
     CHECK(scene.surface->project_wizard_target_enabled(2));
     CHECK(!scene.surface->project_wizard_target_enabled(0));
-    // Selecting another target replaces the selection; it is not additive.
+    // The project-file preview follows the selected target.
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             folder_display + "/" + name + ".kr232proj");
+    // Selecting another target replaces the selection; it is not additive, and
+    // the preview switches to that target's extension immediately.
     click_rect(scene, scene.surface->layout().wizard_target_rows[0]);
     CHECK_EQ(scene.surface->project_wizard_selected_target(),
              std::string("kr32"));
     CHECK(scene.surface->project_wizard_target_enabled(0));
     CHECK(!scene.surface->project_wizard_target_enabled(2));
+    CHECK_EQ(scene.surface->project_wizard_project_file(),
+             folder_display + "/" + name + ".kr32proj");
 
+    // NEXT moves straight from PROJECT to the final SOURCES + REVIEW page.
     click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
     CHECK_EQ(scene.surface->project_wizard_page_title(), std::string("SOURCES"));
     CHECK_EQ(scene.surface->project_wizard_source_rows().size(), 2U);
     CHECK_EQ(scene.surface->project_wizard_selected_sources(), 2);
@@ -3879,14 +4291,12 @@ KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
     krdbg::test::TestScene scene(false);
     scene.surface->tick();
     open_new_project_wizard(scene, root);
-    // Go to SOURCES and back to PROJECT to edit the name: a path separator is
-    // refused on CREATE.
+    // NEXT goes directly to SOURCES; BACK returns to the single PROJECT page.
     click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
-    click_rect(scene, scene.surface->layout().wizard_back);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
     click_rect(scene, scene.surface->layout().wizard_back);
     CHECK_EQ(scene.surface->project_wizard_page(), 0);
+    // A path separator in the name is refused on CREATE.
     click_rect(scene, scene.surface->layout().wizard_name);
     for (int index = 0; index < 80; ++index) {
         scene.send_key(krdbg::platform::key::Backspace);
@@ -3895,18 +4305,16 @@ KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
         scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
     }
     click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
     click_rect(scene, scene.surface->layout().wizard_next);
     CHECK_EQ(scene.host.save_project_as_calls, 0);
     CHECK(scene.surface->project_wizard_visible());
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
     CHECK(scene.surface->project_wizard_error().find("name") !=
           std::string::npos);
 
     // Fix the name and try again with no source selected: CREATE is refused
     // before any write.
-    click_rect(scene, scene.surface->layout().wizard_back);
     click_rect(scene, scene.surface->layout().wizard_back);
     CHECK_EQ(scene.surface->project_wizard_page(), 0);
     click_rect(scene, scene.surface->layout().wizard_name);
@@ -3917,8 +4325,7 @@ KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
         scene.send_key(static_cast<int>(static_cast<unsigned char>(character)));
     }
     click_rect(scene, scene.surface->layout().wizard_next);
-    click_rect(scene, scene.surface->layout().wizard_next);
-    CHECK_EQ(scene.surface->project_wizard_page(), 2);
+    CHECK_EQ(scene.surface->project_wizard_page(), 1);
     click_rect(scene, scene.surface->layout().wizard_source_rows[0]);
     click_rect(scene, scene.surface->layout().wizard_source_rows[1]);
     CHECK_EQ(scene.surface->project_wizard_selected_sources(), 0);
@@ -3929,7 +4336,7 @@ KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
     CHECK_EQ(scene.host.save_project_as_calls, 0);
 
     // A missing target catalog makes the target unavailable with a clear
-    // message instead of a silent fallback.
+    // message instead of a silent fallback; NEXT is blocked on PROJECT.
     SurfaceTempDir empty_dir;
     krdbg::test::TestScene no_catalog(false);
     no_catalog.host.target_catalog_ok = false;
@@ -3937,13 +4344,246 @@ KRDBG_TEST(surface_new_project_wizard_field_and_target_errors) {
     open_new_project_wizard(
         no_catalog,
         krdbg::project::canonical_project_root(empty_dir.text()));
-    click_rect(no_catalog, no_catalog.surface->layout().wizard_next);
-    CHECK_EQ(no_catalog.surface->project_wizard_page(), 1);
     CHECK(no_catalog.surface->project_wizard_target_rows().empty());
     click_rect(no_catalog, no_catalog.surface->layout().wizard_next);
-    CHECK_EQ(no_catalog.surface->project_wizard_page(), 1);
+    CHECK_EQ(no_catalog.surface->project_wizard_page(), 0);
     CHECK(no_catalog.surface->project_wizard_error().find("catalog") !=
           std::string::npos);
+    CHECK_EQ(no_catalog.surface->layout().wizard_target_count, 0);
+}
+// Two-page wizard: the compact target selector lives on PROJECT next to the
+// NAME/description/preview; choosing a target updates the target-dependent
+// project-file preview immediately. A target-locked VM host shows its one
+// target as a fixed, read-only chip that clicking or arrowing cannot change.
+KRDBG_TEST(surface_new_project_wizard_two_page_target_selector_and_preview) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+    const std::filesystem::path root_path(root);
+    const std::string folder_display =
+        root_path.parent_path().filename().generic_string() + "/" +
+        root_path.filename().generic_string();
+    const std::string name = root_path.filename().generic_string();
+
+    {
+        krdbg::test::TestScene scene(false);
+        scene.surface->tick();
+        open_new_project_wizard(scene, root);
+        CHECK_EQ(scene.surface->project_wizard_page(), 0);
+        CHECK_EQ(scene.surface->project_wizard_page_title(),
+                 std::string("PROJECT"));
+        CHECK(scene.surface->layout().wizard_back.empty());
+        const std::vector<std::string> targets =
+            scene.surface->project_wizard_target_rows();
+        CHECK_EQ(targets.size(), 3U);
+        CHECK(targets[2].rfind("(o) ", 0) == 0);
+        CHECK(targets[2].find("kr232") != std::string::npos);
+        CHECK(targets[0].find("kr32") != std::string::npos);
+        CHECK(targets[1].find("kr216") != std::string::npos);
+        CHECK(scene.surface->project_wizard_target_enabled(2));
+        CHECK(!scene.surface->project_wizard_target_enabled(0));
+        CHECK_EQ(scene.surface->project_wizard_project_file(),
+                 folder_display + "/" + name + ".kr232proj");
+
+        // Clicking another chip is single-select and retargets the preview.
+        click_rect(scene, scene.surface->layout().wizard_target_rows[0]);
+        CHECK_EQ(scene.surface->project_wizard_selected_target(),
+                 std::string("kr32"));
+        CHECK(scene.surface->project_wizard_target_enabled(0));
+        CHECK(!scene.surface->project_wizard_target_enabled(2));
+        CHECK_EQ(scene.surface->project_wizard_project_file(),
+                 folder_display + "/" + name + ".kr32proj");
+
+        // Keyboard target selection: Tab reaches the selector on the PROJECT
+        // page, then Left/Right moves the one selected chip.
+        CHECK(scene.send_key(krdbg::platform::key::Tab));
+        CHECK(scene.send_key(krdbg::platform::key::Tab));
+        CHECK(scene.send_key(krdbg::platform::key::Right));
+        CHECK_EQ(scene.surface->project_wizard_selected_target(),
+                 std::string("kr216"));
+        CHECK_EQ(scene.surface->project_wizard_project_file(),
+                 folder_display + "/" + name + ".kr216proj");
+        CHECK(scene.send_key(krdbg::platform::key::Left));
+        CHECK_EQ(scene.surface->project_wizard_selected_target(),
+                 std::string("kr32"));
+
+        // The next page is the final SOURCES + REVIEW page with CREATE.
+        click_rect(scene, scene.surface->layout().wizard_next);
+        CHECK_EQ(scene.surface->project_wizard_page(), 1);
+        CHECK_EQ(scene.surface->project_wizard_page_title(),
+                 std::string("SOURCES"));
+        CHECK(!scene.surface->layout().wizard_back.empty());
+        CHECK_EQ(scene.surface->layout().wizard_target_count, 0);
+        click_rect(scene, scene.surface->layout().wizard_back);
+        CHECK_EQ(scene.surface->project_wizard_page(), 0);
+        CHECK_EQ(scene.surface->project_wizard_selected_target(),
+                 std::string("kr32"));
+        CHECK_EQ(scene.surface->layout().wizard_target_count, 3);
+    }
+
+    {
+        // Target-locked VM host: one fixed/read-only chip, no radio choice, and
+        // clicking or arrowing it never retargets the project.
+        krdbg::test::TestScene locked(false);
+        locked.host.target_locked_value = true;
+        locked.host.active_target_value = "kr232";
+        locked.surface->tick();
+        open_new_project_wizard(locked, root);
+        CHECK(locked.surface->home_target_locked());
+        const std::vector<std::string> rows =
+            locked.surface->project_wizard_target_rows();
+        CHECK_EQ(rows.size(), 1U);
+        CHECK(rows[0].find("kr232") != std::string::npos);
+        CHECK(rows[0].find("fixed") != std::string::npos);
+        CHECK(rows[0].find("(o)") == std::string::npos);
+        CHECK_EQ(locked.surface->layout().wizard_target_count, 1);
+        CHECK_EQ(locked.surface->project_wizard_selected_target(),
+                 std::string("kr232"));
+        CHECK_EQ(locked.surface->project_wizard_project_file(),
+                 folder_display + "/" + name + ".kr232proj");
+        click_rect(locked, locked.surface->layout().wizard_target_rows[0]);
+        CHECK_EQ(locked.surface->project_wizard_selected_target(),
+                 std::string("kr232"));
+        CHECK(locked.send_key(krdbg::platform::key::Tab));
+        CHECK(locked.send_key(krdbg::platform::key::Tab));
+        CHECK(locked.send_key(krdbg::platform::key::Right));
+        CHECK(locked.send_key(krdbg::platform::key::Left));
+        CHECK_EQ(locked.surface->project_wizard_selected_target(),
+                 std::string("kr232"));
+        CHECK_EQ(locked.surface->project_wizard_project_file(),
+                 folder_display + "/" + name + ".kr232proj");
+    }
+}
+
+// The metric-driven wizard reflows at 100% and 120% font scale, at the default
+// window and at the 800x520 minimum: every control and wrapped text row is
+// inside the card's inner width, no two text rows overlap, source rows end
+// above the review block, and the card stays inside the window.
+KRDBG_TEST(surface_new_project_wizard_layout_at_100_and_120_and_min_window) {
+    SurfaceTempDir directory;
+    directory.write("main.cpp", "int main() { return 0; }\n");
+    directory.write("lib/util.c", "int util(void) { return 0; }\n");
+    directory.write("assets/readme.txt", "not a source\n");
+    const std::string root =
+        krdbg::project::canonical_project_root(directory.text());
+    for (int scale : {100, 120}) {
+        for (bool narrow : {false, true}) {
+            krdbg::test::TestScene scene(true);
+            if (scale != 100) {
+                install_presentation_fonts(scene, scale, 130);
+                apply_presentation_fonts(scene, scale, 130);
+            }
+            CHECK_EQ(krdbg::Canvas::font_scale(), scale);
+            scene.surface->set_program_info(krdbg::ProgramInfo{});
+            scene.surface->tick();
+            CHECK(scene.surface->home_visible());
+            if (narrow) {
+                scene.surface->resize(800, 520);
+                CHECK_EQ(scene.surface->width(), 800);
+                CHECK_EQ(scene.surface->height(), 520);
+            }
+            open_new_project_wizard(scene, root);
+            CHECK_EQ(scene.surface->project_wizard_page(), 0);
+            check_wizard_geometry(scene);
+            if (narrow) {
+                CHECK(scene.surface->layout().wizard_panel.height <= 520);
+                CHECK(scene.surface->layout().wizard_panel.y >= 0);
+                CHECK(scene.surface->layout().wizard_panel.x >= 0);
+            }
+            click_rect(scene, scene.surface->layout().wizard_next);
+            CHECK_EQ(scene.surface->project_wizard_page(), 1);
+            check_wizard_geometry(scene);
+            if (narrow) {
+                CHECK(scene.surface->layout().wizard_panel.height <= 520);
+                CHECK(!scene.surface->layout().wizard_review_area.empty());
+            }
+            click_rect(scene, scene.surface->layout().wizard_back);
+            CHECK_EQ(scene.surface->project_wizard_page(), 0);
+            check_wizard_geometry(scene);
+            click_rect(scene, scene.surface->layout().wizard_cancel);
+            CHECK(!scene.surface->project_wizard_visible());
+            // Leave the global canvas scale at its default for the next scene.
+            krdbg::Canvas::set_font_scale(100);
+        }
+    }
+
+    // The no-catalog and no-files messages also wrap inside the card instead of
+    // running past its edge at 120% and the minimum window.
+    {
+        krdbg::test::TestScene scene(true);
+        install_presentation_fonts(scene, 120, 130);
+        apply_presentation_fonts(scene, 120, 130);
+        scene.host.target_catalog_ok = false;
+        scene.surface->set_program_info(krdbg::ProgramInfo{});
+        scene.surface->tick();
+        scene.surface->resize(800, 520);
+        open_new_project_wizard(scene, root);
+        check_wizard_bounds(scene);
+        std::string joined;
+        for (const krdbg::WizardTextRow& row :
+             scene.surface->project_wizard_text_rows()) {
+            joined += row.text;
+            joined += ' ';
+        }
+        CHECK(joined.find("no target catalog is installed") !=
+              std::string::npos);
+        CHECK(joined.find("before creating a project") != std::string::npos);
+        CHECK(scene.surface->project_wizard_target_rows().empty());
+        CHECK_EQ(scene.surface->layout().wizard_target_count, 0);
+        krdbg::Canvas::set_font_scale(100);
+    }
+    {
+        SurfaceTempDir empty_dir;
+        krdbg::test::TestScene scene(true);
+        install_presentation_fonts(scene, 120, 130);
+        apply_presentation_fonts(scene, 120, 130);
+        scene.surface->set_program_info(krdbg::ProgramInfo{});
+        scene.surface->tick();
+        scene.surface->resize(800, 520);
+        open_new_project_wizard(
+            scene, krdbg::project::canonical_project_root(empty_dir.text()));
+        click_rect(scene, scene.surface->layout().wizard_next);
+        CHECK_EQ(scene.surface->project_wizard_page(), 1);
+        check_wizard_bounds(scene);
+        std::string joined;
+        for (const krdbg::WizardTextRow& row :
+             scene.surface->project_wizard_text_rows()) {
+            joined += row.text;
+            joined += ' ';
+        }
+        CHECK(joined.find("no supported source files found") !=
+              std::string::npos);
+        CHECK(joined.find("ADD FILES") != std::string::npos);
+        CHECK_EQ(scene.surface->layout().wizard_source_count, 0);
+        // CREATE with no sources reports the wrapped validation error and still
+        // reflows inside the card at 120% + the minimum window.
+        click_rect(scene, scene.surface->layout().wizard_next);
+        CHECK(scene.surface->project_wizard_visible());
+        CHECK(scene.surface->project_wizard_error().find("source") !=
+              std::string::npos);
+        check_wizard_bounds(scene);
+        krdbg::Canvas::set_font_scale(100);
+    }
+    {
+        // A target-locked host's fixed chip and longer locked-target explanation
+        // also reflow at 120% + the minimum window.
+        krdbg::test::TestScene locked(true);
+        install_presentation_fonts(locked, 120, 130);
+        apply_presentation_fonts(locked, 120, 130);
+        locked.host.target_locked_value = true;
+        locked.host.active_target_value = "kr232";
+        locked.surface->set_program_info(krdbg::ProgramInfo{});
+        locked.surface->tick();
+        locked.surface->resize(800, 520);
+        open_new_project_wizard(locked, root);
+        CHECK_EQ(locked.surface->layout().wizard_target_count, 1);
+        check_wizard_bounds(locked);
+        click_rect(locked, locked.surface->layout().wizard_next);
+        CHECK_EQ(locked.surface->project_wizard_page(), 1);
+        check_wizard_bounds(locked);
+        krdbg::Canvas::set_font_scale(100);
+    }
 }
 
 // ---------------------------------------------------------------------------

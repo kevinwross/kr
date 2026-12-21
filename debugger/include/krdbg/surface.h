@@ -200,20 +200,26 @@ struct SurfaceLayout {
     int home_target_count = 0;
 
     // New Project wizard controls (valid while project_wizard_visible()).
-    // Pages: 0 PROJECT (folder/name/description), 1 TARGET (single select from
-    // the installed catalogs), 2 SOURCES (multi-select scan + ADD FILES).
+    // Two pages: 0 PROJECT (folder/name/description and a compact single-select
+    // target selector), 1 SOURCES + REVIEW (multi-select scan + ADD FILES, CREATE
+    // here). Every position/height/pitch is derived from the Canvas scaled text
+    // metrics and the wrapped explanatory text, so the card reflows at 100% and
+    // 120% font scale and at the minimum window.
     Rect wizard_panel;
     Rect wizard_choose_folder;
     Rect wizard_name;
     Rect wizard_description;
     Rect wizard_back;
-    Rect wizard_next;  // NEXT on the first two pages, CREATE on SOURCES.
+    Rect wizard_next;  // NEXT on PROJECT, CREATE on SOURCES.
     Rect wizard_cancel;
     Rect wizard_add_files;
     std::array<Rect, 16> wizard_source_rows{};
     int wizard_source_count = 0;
     std::array<Rect, 4> wizard_target_rows{};
     int wizard_target_count = 0;
+    // The review block's box on the SOURCES page (heading plus wrapped lines);
+    // empty on the PROJECT page. Tests assert the source rows end above it.
+    Rect wizard_review_area;
 
     // Project workflow editor (docs/project-workflow-implementation.md §7,
     // task-220). ONE scrolling modal of cards (Project, Sources, Runtime &
@@ -228,7 +234,16 @@ struct SurfaceLayout {
     // program is loaded, BACK TO HOME otherwise. Never scrolls away.
     Rect project_editor_return;
     std::array<Rect, 5> project_editor_anchors{};
+    // Direct Memory Map jump chip in the anchor row, present only while the Build
+    // card has a map to show (empty otherwise). Its label is "MEMORY MAP" when it
+    // fits the inner width, otherwise the compact "MAP" fallback.
+    Rect project_editor_map_anchor;
+    std::string project_editor_map_anchor_label;
     Rect project_editor_content;
+    // Visible editor scrollbar on the right margin of the scrolling content; the
+    // track/thumb are empty while the content fits the viewport.
+    Rect project_editor_scrollbar;
+    Rect project_editor_scrollbar_thumb;
     int project_editor_scroll = 0;
     int project_editor_content_height = 0;
     // Card 1, PROJECT: editable fields.
@@ -577,8 +592,8 @@ public:
     // True when the executable is a model-specific VM host (`<vm> dbg`): the
     // target is fixed and other models' targets/projects are refused. False for
     // krdbg_demo, whose target selector may open all models. The editor's Save
-    // As target selector and the New Project target page offer only the locked
-    // target in a locked host.
+    // As target selector and the New Project PROJECT-page target selector show
+    // only the locked target, as a fixed/read-only choice.
     virtual bool target_locked() const { return false; }
     // A successful build loaded another target's image (the selected target
     // failed and another requested target succeeded) or the load switched
@@ -715,6 +730,15 @@ struct RegisterHit {
     bool integer = false;
 };
 
+// One text row the New Project wizard draws (label, field value, wrapped
+// explanation, review line, instruction, error or hint) with its exact drawn
+// box. Wrapped rows never exceed the card's inner width and rows from different
+// blocks do not overlap, which the 100%/120% and minimum-window tests assert.
+struct WizardTextRow {
+    Rect rect;
+    std::string text;
+};
+
 // Owns layout, panel state, hit-testing and painting. It is usable headlessly:
 // render() draws into any Canvas and creates no OS resources. The implementation
 // is hidden so M2 can add panel state without changing the integration contract.
@@ -776,12 +800,13 @@ public:
     [[nodiscard]] bool home_busy() const;
 
     // --- New Project wizard (docs/project-workflow-implementation.md §7) -----
-    // The wizard is a modal page over the startup chooser. Pages: 0 PROJECT
-    // (folder/name/description), 1 TARGET (single select from the installed
-    // catalogs; never checkboxes), 2 SOURCES (multi-select; CREATE here). Its
-    // state is observable so interaction tests follow navigation without pixels.
+    // The wizard is a modal page over the startup chooser. Two pages: 0 PROJECT
+    // (folder/name/description, a compact single-select target selector over
+    // the installed catalogs, and the target-dependent project-file preview),
+    // 1 SOURCES + REVIEW (multi-select; CREATE here). Its state is observable so
+    // interaction tests follow navigation without pixels.
     [[nodiscard]] bool project_wizard_visible() const;
-    // 0 = PROJECT, 1 = TARGET, 2 = SOURCES.
+    // 0 = PROJECT, 1 = SOURCES.
     [[nodiscard]] int project_wizard_page() const;
     [[nodiscard]] std::string project_wizard_page_title() const;
     [[nodiscard]] std::string project_wizard_root() const;
@@ -793,19 +818,25 @@ public:
     // The SOURCES page rows exactly as drawn ("[x] path"), in scan order.
     [[nodiscard]] std::vector<std::string> project_wizard_source_rows() const;
     [[nodiscard]] int project_wizard_selected_sources() const;
-    // The TARGET page rows exactly as drawn ("(o) kr232"), in canonical order.
+    // The compact target selector rows on the PROJECT page exactly as drawn
+    // ("(o) kr232  KR232" for krdbg_demo; "kr232  KR232  (fixed)" for a
+    // target-locked VM host), in canonical order.
     [[nodiscard]] std::vector<std::string> project_wizard_target_rows() const;
     // True when the target at `index` is the single selected target.
     [[nodiscard]] bool project_wizard_target_enabled(int index) const;
     // The selected target id (empty when none / its catalog is missing).
     [[nodiscard]] std::string project_wizard_selected_target() const;
-    // The review block on the SOURCES page, one line per fact, ending with the
-    // artifact the selected target would write.
+    // The review block on the SOURCES page, one logical line per fact, ending
+    // with the artifact the selected target would write.
     [[nodiscard]] std::vector<std::string> project_wizard_review() const;
     // The project document the wizard's PROJECT page previews:
     // "<folder>/<name>.krNproj" with `<folder>` / `<name>` placeholders while
     // the field is empty, and the selected target's extension once known.
     [[nodiscard]] std::string project_wizard_project_file() const;
+    // Every text row the wizard draws (labels, field values, wrapped explanatory
+    // text, review lines, instruction/error/hint), in draw order, with its exact
+    // box. Rows stay inside the card's inner width and never overlap.
+    [[nodiscard]] std::vector<WizardTextRow> project_wizard_text_rows() const;
 
     // --- Project workflow editor (docs/project-workflow-implementation.md §7) --
     //
@@ -816,9 +847,14 @@ public:
     [[nodiscard]] bool project_editor_visible() const;
     // The section the editor last jumped to via its anchor chips (0 Project,
     // 1 Sources, 2 Runtime & Libraries, 3 Boot, 4 Build). Anchors scroll the one
-    // scrolling editor; they are not mode tabs.
+    // scrolling editor; they are not mode tabs. A successful BUILD / BUILD & DEBUG
+    // scrolls to the Build card's Memory Map heading (clamped); a failed build
+    // stays at the Build card's status/log area. The anchor row also carries a
+    // direct Memory Map jump chip while the map exists (project_editor_map_anchor).
     [[nodiscard]] int project_editor_section() const;
     [[nodiscard]] std::string project_editor_section_title() const;
+    // The single scrolling offset in pixels and the visible editor scrollbar
+    // (layout().project_editor_scrollbar / _thumb are empty when it fits).
     [[nodiscard]] int project_editor_scroll() const;
     [[nodiscard]] std::string project_editor_root() const;
     [[nodiscard]] std::string project_editor_name() const;

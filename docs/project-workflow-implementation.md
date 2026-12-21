@@ -38,6 +38,17 @@ the corresponding paragraphs below:
   src`; `bne <offset>` / `Branch Not Equal to PC + offset`). Tooltips are multi-line,
   auto-sized and wrapped; row symbol comments stay separate.
 
+**Second follow-up (2026-12-20):** the New Project wizard is consolidated into two
+pages — PROJECT (folder/name/description/build root plus a compact target selector;
+locked hosts show a fixed read-only target, `krdbg_demo` selects among installed
+targets) and SOURCES+REVIEW with CREATE. The separate TARGET page is removed. All
+wizard geometry uses scaled Canvas text metrics and wraps explanatory text to the
+card inner width so 100%/120% font scale and the minimum window neither overlap nor
+overflow. After a successful BUILD/BUILD & DEBUG the editor auto-scrolls to the
+Memory Map (failed builds stay at the error/log); the editor has a visible scrollbar
+and a direct MEMORY MAP anchor, and tall maps cap inline rows with `+N more` while
+the full-map modal retains every row.
+
 ## 1. Outcomes
 
 - **Home:** Continue plus the last five unique recents, a single Open File, Open Project, New Project, model-aware Examples and a clear model context.

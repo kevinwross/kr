@@ -961,7 +961,9 @@ struct DebuggerSurface::Impl {
 
     struct ProjectWizardState {
         bool open = false;
-        int page = 0;  // 0 = PROJECT, 1 = TARGET (single select), 2 = SOURCES
+        // Two pages: 0 = PROJECT (folder/name/description + compact target
+        // selector), 1 = SOURCES + REVIEW (CREATE here).
+        int page = 0;
         std::string root;
         std::string name;
         std::string description;
@@ -971,11 +973,16 @@ struct DebuggerSurface::Impl {
         };
         std::vector<SourceRow> sources;
         // The targets with a usable installed catalog, in canonical order. The
-        // target page is a single-select radio list over these; no checkboxes.
+        // PROJECT page carries them as a compact single-select chip row; a
+        // target-locked host has the one fixed, read-only chip.
         std::vector<std::string> targets;
         int target_cursor = 0;
-        // Page 0 focuses the name or the description field; pages 1 and 2 keep a
-        // keyboard cursor over the rows so every page is usable without a mouse.
+        // Set by layout_project_wizard: the compact chip text (without the
+        // model display name) when the long labels would wrap past the value
+        // column, e.g. at 120% font scale in the minimum window.
+        bool target_chip_compact = false;
+        // Page 0 keyboard focus: 0 = name, 1 = description, 2 = target selector.
+        // Page 1 keeps a keyboard cursor over the source rows.
         int field = 0;
         // The name starts as the folder's leaf name. The first typed character
         // replaces it (rather than appending to a name the user did not choose),
@@ -987,8 +994,40 @@ struct DebuggerSurface::Impl {
         int source_scroll = 0;
         std::string error;
     };
+    // One drawn wizard text row: absolute position, string, colour and font.
+    struct WizardLine {
+        int x = 0;
+        int y = 0;
+        std::string text;
+        Color color;
+        FontRole role = FontRole::MonoSmall;
+        int scale = 1;
+    };
+    // The wizard's metric-driven frame, recomputed in layout_project_wizard().
+    // Every y is absolute; the draw path and the observable text rows both read
+    // this so tests exercise the geometry that is actually painted.
+    struct WizardFrame {
+        int card_x = 0;
+        int card_y = 0;
+        int card_w = 0;
+        int card_h = 0;
+        int left = 0;
+        int inner = 0;
+        int header_rule_y = 0;
+        int footer_y = 0;
+        int source_y0 = 0;
+        int source_pitch = 0;
+        int source_h = 0;
+        int source_visible = 0;
+        int review_top = 0;
+        std::vector<WizardLine> lines;
+    };
+    WizardFrame wizard_frame;
     [[nodiscard]] bool wizard_visible() const { return wizard.open; }
     void start_project_wizard(std::string root);
+    // Computes the wizard card size, every control rectangle and every wrapped
+    // text row from the Canvas scaled text metrics. Called by recompute_layout.
+    void layout_project_wizard();
     void wizard_rescan_sources();
     void wizard_next();
     void wizard_back();
@@ -1000,6 +1039,10 @@ struct DebuggerSurface::Impl {
     void wizard_add_sources();
     [[nodiscard]] std::vector<std::string> wizard_source_rows() const;
     [[nodiscard]] std::vector<std::string> wizard_target_rows() const;
+    // One compact selector chip's text: the long form names the model, the
+    // compact fallback drops the display name when the row would not fit.
+    [[nodiscard]] std::string wizard_target_row_text(int index,
+                                                     bool compact) const;
     [[nodiscard]] std::vector<std::string> wizard_review_lines() const;
     // The PROJECT page's "<folder>/<name>.krNproj" preview with placeholders
     // for a still-empty folder or name.
@@ -1074,6 +1117,9 @@ struct DebuggerSurface::Impl {
         bool full_open = false;
         int full_scroll = 0;
         std::string notice;  // COPY MAP / diagnostics notice
+        // Inline SECTIONS rows the last layout fitted into the editor viewport
+        // (at most 14); the full-map modal always has every row.
+        int section_rows = 0;
     };
     struct ProjectEditorState {
         bool open = false;
@@ -1093,6 +1139,9 @@ struct DebuggerSurface::Impl {
         int section = 0;
         int scroll = 0;
         int content_height = 0;
+        // Content-space top of the Memory Map panel from the last layout pass
+        // (-1 when there is no map). Auto-scroll and the direct map jump use it.
+        int map_offset = -1;
         // One text edit in progress. `edit_field` is an EditorField index;
         // `edit_buffer` is what the user is typing; Enter commits, Escape reverts.
         bool editing = false;
@@ -1140,6 +1189,11 @@ struct DebuggerSurface::Impl {
         EditorMapState map;
     };
     ProjectEditorState editor;
+    // Drag state of the editor's visible scrollbar (the track/thumb are hit
+    // tested in project_editor_click and moved in mouse_move()).
+    bool editor_scrollbar_dragging = false;
+    int editor_scrollbar_drag_y = 0;
+    int editor_scrollbar_drag_scroll = 0;
     // Content-space Y of each section anchor, filled by layout_project_editor_cards.
     std::array<int, 5> editor_anchor_offsets{};
     // The scrolling-card layout pass. `scroll` is the content offset; with
@@ -1147,7 +1201,7 @@ struct DebuggerSurface::Impl {
     // refreshes editor_anchor_offsets), so recompute_layout can clamp the scroll
     // before writing the visible rectangles.
     int layout_project_editor_cards(int scroll, bool assign);
-    [[nodiscard]] int editor_map_panel_height() const;
+    [[nodiscard]] int editor_map_panel_height();
     // Installed by the windowed host around a build so command progress can
     // redraw immediately instead of waiting for the build to return.
     std::function<void()> repaint_callback;
@@ -1225,6 +1279,12 @@ struct DebuggerSurface::Impl {
     bool project_editor_request_quit();
     // Jump the one scrolling editor to a section anchor (0..4).
     void project_editor_jump_to(int section);
+    // Successful BUILD / BUILD & DEBUG: scroll to the Build card's Memory Map
+    // heading (clamped to the end when the panel is taller than the viewport).
+    void project_editor_scroll_to_map();
+    // Failed build: stay at the Build card's status/error/log area, never on a
+    // stale map below it.
+    void project_editor_focus_build();
     // The Project card / Build card text fields share one edit buffer.
     [[nodiscard]] std::string editor_field_value(int field) const;
     void editor_set_field(int field, const std::string& value);
@@ -1967,67 +2027,10 @@ void DebuggerSurface::Impl::recompute_layout() {
         row_y += row_h + 8;
     }
 
-    // The New Project wizard is a modal card centred like the chooser. Pages:
-    // 0 PROJECT (folder/name/description), 1 TARGET (single select), 2 SOURCES.
-    const int wizard_width = std::min(std::max(620, w * 56 / 100), w - 80);
-    const int wizard_height = std::min(600, h - 80);
-    layout.wizard_panel = Rect{(w - wizard_width) / 2,
-                               (h - wizard_height) / 2, wizard_width,
-                               wizard_height};
-    const int wizard_left = layout.wizard_panel.x + 28;
-    const int wizard_inner = wizard_width - 56;
-    layout.wizard_choose_folder =
-        Rect{wizard_left + wizard_inner - 132, layout.wizard_panel.y + 96, 132,
-             26};
-    layout.wizard_add_files =
-        Rect{wizard_left, layout.wizard_panel.y + 72, 132, 26};
-    layout.wizard_name =
-        Rect{wizard_left, layout.wizard_panel.y + 144, wizard_inner, 24};
-    layout.wizard_description =
-        Rect{wizard_left, layout.wizard_panel.y + 190, wizard_inner, 24};
-    const int wizard_source_y = layout.wizard_panel.y + 112;
-    for (int index = 0;
-         index < static_cast<int>(layout.wizard_source_rows.size()); ++index) {
-        layout.wizard_source_rows[static_cast<std::size_t>(index)] =
-            Rect{wizard_left, wizard_source_y + index * 22, wizard_inner, 20};
-    }
-    for (int index = 0;
-         index < static_cast<int>(layout.wizard_target_rows.size()); ++index) {
-        layout.wizard_target_rows[static_cast<std::size_t>(index)] =
-            Rect{wizard_left, layout.wizard_panel.y + 112 + index * 40,
-                 wizard_inner, 34};
-    }
-    layout.wizard_target_count =
-        std::min(static_cast<int>(wizard.targets.size()),
-                 static_cast<int>(layout.wizard_target_rows.size()));
-    const int wizard_footer_y = layout.wizard_panel.y + wizard_height - 42;
-    const auto wizard_button = [&](Rect& rect, std::string_view label) {
-        const int width =
-            std::max(96, Canvas::text_width(label, FontRole::Ui) + 28);
-        rect = Rect{wizard_left + wizard_inner - width, wizard_footer_y, width,
-                    28};
-    };
-    wizard_button(layout.wizard_cancel, "CANCEL");
-    const int cancel_left = layout.wizard_cancel.x;
-    const int primary_width =
-        std::max(96, Canvas::text_width(wizard_primary_label(), FontRole::Ui) + 28);
-    layout.wizard_next = Rect{cancel_left - 12 - primary_width, wizard_footer_y,
-                              primary_width, 28};
-    layout.wizard_back = Rect{layout.wizard_next.x - 12 - 96, wizard_footer_y,
-                              96, 28};
-    layout.wizard_source_count = static_cast<int>(wizard.sources.size());
-    layout.wizard_source_count = std::min(
-        layout.wizard_source_count,
-        std::max(0, (wizard_footer_y - 54 - wizard_source_y) / 22));
-    layout.wizard_source_count = std::min(
-        layout.wizard_source_count,
-        static_cast<int>(layout.wizard_source_rows.size()));
-    // Leave room for the review block below the source window.
-    layout.wizard_source_count = std::min(layout.wizard_source_count, 9);
-    const int max_source_scroll = std::max(
-        0, static_cast<int>(wizard.sources.size()) - layout.wizard_source_count);
-    wizard.source_scroll = std::min(std::max(0, wizard.source_scroll),
-                                    max_source_scroll);
+    // The New Project wizard is a modal card centred like the chooser. Its size,
+    // controls, row pitches and wrapped text all come from the Canvas text
+    // metrics at the current font scale (100% or 120%) and reflow to the window.
+    layout_project_wizard();
 
     // The project workflow editor: ONE scrolling modal of cards. The header,
     // section anchors (jump links, not tabs), pinned return control, footer and
@@ -2089,6 +2092,55 @@ void DebuggerSurface::Impl::recompute_layout() {
     } else {
         layout.project_editor_scroll = 0;
         layout.project_editor_content_height = 0;
+    }
+    // Visible editor scrollbar (right margin of the scrolling content) and the
+    // direct Memory Map jump chip in the anchor row. Both are empty when they
+    // have nothing to offer (content fits / no map yet).
+    layout.project_editor_scrollbar = Rect{};
+    layout.project_editor_scrollbar_thumb = Rect{};
+    layout.project_editor_map_anchor = Rect{};
+    layout.project_editor_map_anchor_label.clear();
+    if (editor.open) {
+        const Rect& content = layout.project_editor_content;
+        const int max_scroll =
+            std::max(0, editor.content_height - content.height);
+        if (max_scroll > 0) {
+            layout.project_editor_scrollbar =
+                Rect{content.x + content.width + 8, content.y, 8,
+                     content.height};
+            const int track_h = layout.project_editor_scrollbar.height;
+            const int thumb_h = std::clamp(
+                track_h * content.height /
+                    std::max(1, editor.content_height),
+                24, track_h);
+            const int thumb_y =
+                layout.project_editor_scrollbar.y +
+                (track_h - thumb_h) * editor.scroll / max_scroll;
+            layout.project_editor_scrollbar_thumb =
+                Rect{layout.project_editor_scrollbar.x, thumb_y,
+                     layout.project_editor_scrollbar.width, thumb_h};
+        }
+        if (editor.map.has_build) {
+            int anchor_x = editor_left;
+            for (const Rect& anchor : layout.project_editor_anchors) {
+                if (!anchor.empty()) {
+                    anchor_x = std::max(anchor_x, anchor.x + anchor.width + 6);
+                }
+            }
+            const std::array<std::string_view, 2> labels{"MEMORY MAP", "MAP"};
+            for (std::string_view label : labels) {
+                const int anchor_w =
+                    Canvas::text_width(label, FontRole::MonoSmall) + 22;
+                if (anchor_x + anchor_w <= editor_left + editor_inner) {
+                    layout.project_editor_map_anchor_label =
+                        std::string(label);
+                    layout.project_editor_map_anchor =
+                        Rect{anchor_x, layout.project_editor_panel.y + 86,
+                             anchor_w, 26};
+                    break;
+                }
+            }
+        }
     }
     const int editor_footer_y =
         layout.project_editor_panel.y + editor_height - 42;
@@ -4761,8 +4813,561 @@ void DebuggerSurface::Impl::draw_home(Canvas& canvas) {
     }
 }
 
+void DebuggerSurface::Impl::layout_project_wizard() {
+    // Reset first so a closed wizard (or a page change) leaves no stale
+    // rectangles.
+    layout.wizard_panel = Rect{};
+    layout.wizard_choose_folder = Rect{};
+    layout.wizard_name = Rect{};
+    layout.wizard_description = Rect{};
+    layout.wizard_back = Rect{};
+    layout.wizard_next = Rect{};
+    layout.wizard_cancel = Rect{};
+    layout.wizard_add_files = Rect{};
+    layout.wizard_review_area = Rect{};
+    for (Rect& rect : layout.wizard_source_rows) {
+        rect = Rect{};
+    }
+    for (Rect& rect : layout.wizard_target_rows) {
+        rect = Rect{};
+    }
+    layout.wizard_source_count = 0;
+    layout.wizard_target_count = 0;
+    wizard_frame = WizardFrame{};
+    if (!wizard.open) {
+        return;
+    }
+
+    // Scaled text metrics: every pitch, field height, button height and wrapped
+    // line below is derived from these, never from a 100%-only constant.
+    const int mono_h = Canvas::text_height(FontRole::MonoSmall);
+    const int ui_h = Canvas::text_height(FontRole::Ui);
+    const int bold_h = Canvas::text_height(FontRole::UiBold);
+    const int line = std::max(row_height(), mono_h + 6);
+    const int field_h = std::max(26, mono_h + 9);
+    const int button_h = std::max(28, ui_h + 10);
+    const int chip_h = std::max(26, mono_h + 6);
+    const int gap = std::max(7, mono_h / 3);
+    const int top_pad = 14;
+    const int side_pad = 28;
+    const int bottom_pad = 10;
+    const int title_h = bold_h * 2;
+    const int header_rule_off = top_pad + title_h + 8;
+    const int body_off = header_rule_off + 1 + 12;
+    const int footer_gap = std::max(8, gap + 2);
+
+    const int card_w = std::min(std::max(620, width * 56 / 100), width - 80);
+    const int inner = card_w - 2 * side_pad;
+    const int label_w =
+        std::max({Canvas::text_width("FOLDER", FontRole::MonoSmall),
+                  Canvas::text_width("NAME", FontRole::MonoSmall),
+                  Canvas::text_width("DESCRIPTION", FontRole::MonoSmall),
+                  Canvas::text_width("TARGET", FontRole::MonoSmall),
+                  Canvas::text_width("BUILD ROOT", FontRole::MonoSmall),
+                  Canvas::text_width("PROJECT FILE", FontRole::MonoSmall)}) +
+        std::max(12, mono_h / 2);
+    const int value_x_off = side_pad + label_w;
+    const int value_w = std::max(80, inner - label_w);
+    const int available_h = std::max(240, height - 8);
+    const int min_card_h = std::min(520, available_h);
+
+    const auto wrapped = [&](std::string_view text) {
+        std::vector<std::string> rows =
+            wrap_log_lines(text, std::max(40, inner), FontRole::MonoSmall);
+        if (rows.empty()) {
+            rows.emplace_back();
+        }
+        return rows;
+    };
+
+    // The hint/error line is bottom-aligned above the footer buttons; it wraps
+    // so a long mistake message never leaves the card.
+    const std::string hint_text =
+        wizard.error.empty()
+            ? "Enter: " + std::string(wizard_primary_label()) + ".  Esc: cancel."
+            : "error: " + wizard.error;
+    std::vector<std::string> hint_lines = wrapped(hint_text);
+    int hint_h = static_cast<int>(hint_lines.size()) * line;
+    int footer_block_h = hint_h + 6 + button_h + bottom_pad;
+
+    // ---- Page geometry (offsets from the card top) -------------------------
+    int card_h = min_card_h;
+    int folder_row_off = 0;
+    int folder_row_h = 0;
+    int name_row_off = 0;
+    int description_row_off = 0;
+    int target_row_off = 0;
+    int target_desc_off = 0;
+    int build_root_off = 0;
+    int build_note_off = 0;
+    int preview_row_off = 0;
+    int preview_note_off = 0;
+    std::vector<std::string> target_desc;
+    Color target_desc_color = ui::theme::kDim;
+    std::vector<std::string> build_note_rows;
+    std::vector<std::string> preview_note_rows;
+    struct ChipPlacement {
+        int index = 0;
+        int x = 0;
+        int y = 0;
+        int w = 0;
+    };
+    std::vector<ChipPlacement> chips;
+    const std::string choose_label = "CHOOSE FOLDER";
+    const int choose_w =
+        std::max(110, Canvas::text_width(choose_label, FontRole::Ui) + 28);
+    int sources_header_off = 0;
+    int add_files_off = 0;
+    int source_y0_off = 0;
+    int review_top_off = 0;
+    int instruction_off = 0;
+    int source_h = 0;
+    int source_pitch = 0;
+    int source_visible = 0;
+    int review_h = 0;
+    std::vector<std::string> review_rows;
+    std::vector<std::string> instruction_rows;
+    std::vector<std::string> empty_rows;
+    const int target_total = std::min(
+        static_cast<int>(wizard.targets.size()),
+        static_cast<int>(layout.wizard_target_rows.size()));
+    const auto chip_width = [&](const std::string& text) {
+        return std::max(
+            72, Canvas::text_width(text, FontRole::MonoSmall) + 20);
+    };
+    // Adaptive chip text: prefer the model's display name, but drop it when the
+    // row would not fit the value column (e.g. 120% at the minimum window).
+    bool chip_compact = false;
+    {
+        int total = 0;
+        for (int index = 0; index < target_total; ++index) {
+            total += chip_width(wizard_target_row_text(index, false)) +
+                     (index == 0 ? 0 : 6);
+        }
+        chip_compact = total > value_w;
+    }
+    wizard.target_chip_compact = chip_compact;
+    std::vector<std::string> target_row_texts;
+    for (int index = 0; index < target_total; ++index) {
+        target_row_texts.push_back(
+            wizard_target_row_text(index, chip_compact));
+    }
+
+    if (wizard.page == 0) {
+        int rel = body_off;
+        folder_row_h = std::max(line, button_h);
+        folder_row_off = rel;
+        rel += folder_row_h + gap;
+        name_row_off = rel;
+        rel += field_h + gap;
+        description_row_off = rel;
+        rel += field_h + gap;
+        target_row_off = rel;
+        // Compact chips flow left-to-right from the value column and wrap to the
+        // inner width when the rows do not fit (e.g. 120% at the minimum window).
+        int chip_x = value_x_off;
+        int chip_y = 0;
+        for (int index = 0; index < target_total; ++index) {
+            const int chip_w = chip_width(
+                target_row_texts[static_cast<std::size_t>(index)]);
+            if (chip_x + chip_w > side_pad + inner && chip_x > value_x_off) {
+                chip_x = value_x_off;
+                chip_y += chip_h + 6;
+            }
+            chips.push_back(ChipPlacement{index, chip_x, chip_y, chip_w});
+            chip_x += chip_w + 6;
+        }
+        const int selector_h = chips.empty() ? line : chip_y + chip_h;
+        rel += selector_h + 4;
+        if (target_total == 0) {
+            target_desc = wrapped(
+                "(no target catalog is installed; install a target catalog "
+                "before creating a project)");
+            target_desc_color = ui::theme::kBad;
+        } else if (host->target_locked()) {
+            const std::string selected = wizard_selected_target();
+            const CatalogEntry& entry = catalog_entry(selected);
+            const std::string display =
+                entry.ok && !entry.catalog.display_name.empty()
+                    ? entry.catalog.display_name
+                    : upper_text(selected);
+            target_desc = wrapped(
+                "This debugger is locked to " + display +
+                "; the project builds for that target and the selector is "
+                "read-only. Save As can retarget the project later.");
+        } else {
+            target_desc = wrapped(
+                "One target per project. Choose the installed catalog the "
+                "project builds for; Save As can retarget it later.");
+        }
+        target_desc_off = rel;
+        rel += static_cast<int>(target_desc.size()) * line + gap;
+        build_root_off = rel;
+        rel += line + 2;
+        build_note_rows =
+            wrapped("Build artifacts stay under the project folder.");
+        build_note_off = rel;
+        rel += static_cast<int>(build_note_rows.size()) * line + gap;
+        preview_row_off = rel;
+        rel += line + 2;
+        preview_note_rows = wrapped(
+            "The target's project extension is written at the folder root.");
+        preview_note_off = rel;
+        rel += static_cast<int>(preview_note_rows.size()) * line + gap;
+        int required = rel + footer_gap + footer_block_h;
+        if (required > available_h && hint_lines.size() > 1) {
+            // Tight height: keep the error/hint to one clipped inner-width line
+            // rather than let a wrapped banner collide with the form above.
+            hint_lines = {clip(hint_text, std::max(40, inner),
+                               FontRole::MonoSmall)};
+            hint_h = line;
+            footer_block_h = hint_h + 6 + button_h + bottom_pad;
+            required = rel + footer_gap + footer_block_h;
+        }
+        card_h = std::clamp(required, min_card_h, available_h);
+    } else {
+        int rel = body_off;
+        sources_header_off = rel;
+        rel += line + 6;
+        add_files_off = rel;
+        rel += button_h + 8;
+        source_y0_off = rel;
+        source_h = std::max(22, mono_h + 4);
+        source_pitch = source_h + 2;
+        const int count = static_cast<int>(wizard.sources.size());
+        empty_rows = wrapped(
+            "(no supported source files found in this folder; use ADD "
+            "FILES...)");
+        const std::vector<std::string> review_lines =
+            wizard_review_lines();
+        for (const std::string& review_line : review_lines) {
+            const std::vector<std::string> rows = wrapped(review_line);
+            review_rows.insert(review_rows.end(), rows.begin(), rows.end());
+        }
+        review_h = line + 4 + static_cast<int>(review_rows.size()) * line;
+        instruction_rows = wrapped(
+            "Click a file, or Space, to include or exclude it; CREATE opens "
+            "the editor on the Build card.");
+        const int instruction_h =
+            static_cast<int>(instruction_rows.size()) * line;
+        // Fixed height of everything except the source-list window.
+        const auto base_fixed_for = [&](int review_line_count) {
+            return body_off + (line + 6) + (button_h + 8) + gap +
+                   (line + 4 + review_line_count * line) + gap +
+                   instruction_h + 2 + hint_h + 8 + button_h + bottom_pad;
+        };
+        int base_fixed = base_fixed_for(
+            static_cast<int>(review_rows.size()));
+        if (hint_lines.size() > 1 &&
+            base_fixed +
+                    (count == 0 ? static_cast<int>(empty_rows.size()) * line
+                                : source_pitch) >
+                available_h) {
+            // Tight height: clip the error/hint to one inner-width line first;
+            // that often frees enough room for the wrapped review facts to fit.
+            hint_lines = {clip(hint_text, std::max(40, inner),
+                               FontRole::MonoSmall)};
+            hint_h = line;
+            footer_block_h = hint_h + 6 + button_h + bottom_pad;
+            base_fixed = base_fixed_for(
+                static_cast<int>(review_rows.size()));
+        }
+        // Reflow: when the wrapped facts would leave no room for even one
+        // source row (e.g. 120% at the minimum window), show each review fact
+        // clipped to its single inner-width row instead. Every fact stays
+        // visible and the block's height becomes one line per fact.
+        const int minimum_with_source =
+            base_fixed +
+            (count == 0 ? static_cast<int>(empty_rows.size()) * line
+                        : source_pitch);
+        if (minimum_with_source > available_h) {
+            review_rows.clear();
+            for (const std::string& review_line : review_lines) {
+                // Keep the fact's label column and elide the value from the
+                // left, so a long path still shows its distinctive file/folder
+                // name inside the one-line row.
+                const std::size_t label_end =
+                    review_line.find_first_not_of(' ');
+                const std::size_t value_start =
+                    label_end == std::string::npos
+                        ? std::string::npos
+                        : review_line.find_first_not_of(' ', label_end);
+                if (value_start == std::string::npos) {
+                    review_rows.push_back(
+                        clip(review_line, std::max(40, inner),
+                             FontRole::MonoSmall));
+                    continue;
+                }
+                const std::string label_part =
+                    review_line.substr(0, value_start);
+                const std::string value = review_line.substr(value_start);
+                const int label_width =
+                    Canvas::text_width(label_part, FontRole::MonoSmall);
+                review_rows.push_back(
+                    label_part +
+                    clip_left(value, std::max(24, inner - label_width),
+                              FontRole::MonoSmall));
+            }
+            review_h = line + 4 +
+                       static_cast<int>(review_rows.size()) * line;
+            base_fixed =
+                base_fixed_for(static_cast<int>(review_rows.size()));
+        }
+        if (count == 0 &&
+            base_fixed + static_cast<int>(empty_rows.size()) * line >
+                available_h) {
+            // Reflow the no-files notice to its shorter one-line form when the
+            // full wording would collide with the footer at a tight height.
+            empty_rows = wrapped(
+                "(no supported source files found; use ADD FILES...)");
+        }
+        const int desired_rows = count == 0 ? 0 : std::clamp(count, 1, 9);
+        const int desired_h =
+            base_fixed +
+            (count == 0 ? static_cast<int>(empty_rows.size()) * line
+                        : desired_rows * source_pitch);
+        card_h = std::clamp(desired_h, min_card_h, available_h);
+        const int budget = card_h - base_fixed;
+        if (count == 0) {
+            source_visible = 0;
+        } else {
+            source_visible =
+                std::clamp(budget / std::max(1, source_pitch), 1, 9);
+            source_visible = std::min(source_visible, count);
+        }
+        wizard.source_scroll =
+            std::clamp(wizard.source_scroll, 0,
+                       std::max(0, count - source_visible));
+        rel = source_y0_off +
+              (count == 0
+                   ? static_cast<int>(empty_rows.size()) * line
+                   : source_visible * source_pitch) +
+              gap;
+        review_top_off = rel;
+        rel += review_h + gap;
+        instruction_off = rel;
+    }
+
+    // ---- Absolute frame ----------------------------------------------------
+    wizard_frame.card_w = card_w;
+    wizard_frame.card_h = card_h;
+    wizard_frame.card_x = (width - card_w) / 2;
+    wizard_frame.card_y = (height - card_h) / 2;
+    wizard_frame.left = wizard_frame.card_x + side_pad;
+    wizard_frame.inner = inner;
+    wizard_frame.header_rule_y = wizard_frame.card_y + header_rule_off;
+    wizard_frame.footer_y =
+        wizard_frame.card_y + card_h - bottom_pad - button_h;
+    wizard_frame.source_y0 = wizard_frame.card_y + source_y0_off;
+    wizard_frame.source_pitch = source_pitch;
+    wizard_frame.source_h = source_h;
+    wizard_frame.source_visible = source_visible;
+    wizard_frame.review_top = wizard_frame.card_y + review_top_off;
+    layout.wizard_panel =
+        Rect{wizard_frame.card_x, wizard_frame.card_y, card_w, card_h};
+    const int card_x = wizard_frame.card_x;
+    const int card_y = wizard_frame.card_y;
+    const int left = wizard_frame.left;
+    const int footer_y = wizard_frame.footer_y;
+    const int hint_y = footer_y - 6 - hint_h;
+    const int x_value = card_x + value_x_off;
+
+    const auto add_line = [&](int x, int y, std::string text, Color color,
+                              FontRole role = FontRole::MonoSmall,
+                              int scale = 1) {
+        if (text.empty()) {
+            return;
+        }
+        wizard_frame.lines.push_back(
+            WizardLine{x, y, std::move(text), color, role, scale});
+    };
+    // Header.
+    add_line(left, card_y + top_pad, "NEW PROJECT", ui::theme::kText,
+             FontRole::UiBold, 2);
+    const std::string page_label =
+        wizard.page == 0 ? "1/2  PROJECT" : "2/2  SOURCES";
+    add_line(left + inner -
+                 Canvas::text_width(page_label, FontRole::MonoSmall),
+             card_y + top_pad + (title_h - mono_h) / 2, page_label,
+             ui::theme::kDim);
+
+    // Footer buttons.
+    const auto wizard_button_width = [&](std::string_view label) {
+        return std::max(96, Canvas::text_width(label, FontRole::Ui) + 28);
+    };
+    const int cancel_w = wizard_button_width("CANCEL");
+    layout.wizard_cancel =
+        Rect{left + inner - cancel_w, footer_y, cancel_w, button_h};
+    const int primary_w = wizard_button_width(wizard_primary_label());
+    layout.wizard_next = Rect{layout.wizard_cancel.x - 12 - primary_w,
+                              footer_y, primary_w, button_h};
+    if (wizard.page == 1) {
+        layout.wizard_back =
+            Rect{layout.wizard_next.x - 12 - 96, footer_y, 96, button_h};
+    }
+
+    if (wizard.page == 0) {
+        // FOLDER.
+        add_line(left, card_y + folder_row_off + (folder_row_h - mono_h) / 2,
+                 "FOLDER", ui::theme::kDim);
+        layout.wizard_choose_folder =
+            Rect{left + inner - choose_w,
+                 card_y + folder_row_off + (folder_row_h - button_h) / 2,
+                 choose_w, button_h};
+        const int folder_text_w =
+            std::max(0, value_w - choose_w - 10);
+        add_line(x_value,
+                 card_y + folder_row_off + (folder_row_h - mono_h) / 2,
+                 clip(display_folder(wizard.root), folder_text_w,
+                      FontRole::MonoSmall),
+                 ui::theme::kText);
+        // NAME.
+        add_line(left, card_y + name_row_off + (field_h - mono_h) / 2,
+                 "NAME", ui::theme::kDim);
+        layout.wizard_name =
+            Rect{x_value, card_y + name_row_off, value_w, field_h};
+        add_line(layout.wizard_name.x + 8,
+                 layout.wizard_name.y + (field_h - mono_h) / 2,
+                 clip(wizard.name, value_w - 16, FontRole::MonoSmall),
+                 ui::theme::kText);
+        // DESCRIPTION.
+        add_line(left,
+                 card_y + description_row_off + (field_h - mono_h) / 2,
+                 "DESCRIPTION", ui::theme::kDim);
+        layout.wizard_description =
+            Rect{x_value, card_y + description_row_off, value_w, field_h};
+        add_line(layout.wizard_description.x + 8,
+                 layout.wizard_description.y + (field_h - mono_h) / 2,
+                 clip(wizard.description, value_w - 16,
+                      FontRole::MonoSmall),
+                 ui::theme::kText);
+        // TARGET selector chips.
+        const int chip_text_y =
+            card_y + target_row_off +
+            (chips.empty() ? (line - mono_h) / 2 : (chip_h - mono_h) / 2);
+        add_line(left, chip_text_y, "TARGET",
+                 wizard.field == 2 && !chips.empty() &&
+                         !host->target_locked()
+                     ? ui::theme::kAccent
+                     : ui::theme::kDim);
+        for (const ChipPlacement& chip : chips) {
+            const Rect rect{x_value + (chip.x - value_x_off),
+                            card_y + target_row_off + chip.y, chip.w,
+                            chip_h};
+            layout.wizard_target_rows[static_cast<std::size_t>(chip.index)] =
+                rect;
+            const bool selected = chip.index == wizard.target_cursor;
+            add_line(rect.x + 10, rect.y + (chip_h - mono_h) / 2,
+                     target_row_texts[static_cast<std::size_t>(chip.index)],
+                     selected && !host->target_locked()
+                         ? ui::theme::kText
+                         : ui::theme::kDim);
+        }
+        layout.wizard_target_count = target_total;
+        int desc_y = card_y + target_desc_off;
+        for (const std::string& text : target_desc) {
+            add_line(left, desc_y, text, target_desc_color);
+            desc_y += line;
+        }
+        // BUILD ROOT.
+        add_line(left, card_y + build_root_off + (line - mono_h) / 2,
+                 "BUILD ROOT", ui::theme::kDim);
+        add_line(x_value, card_y + build_root_off + (line - mono_h) / 2,
+                 clip(host_path(project::kDefaultBuildRoot), value_w,
+                      FontRole::MonoSmall),
+                 ui::theme::kText);
+        int note_y = card_y + build_note_off;
+        for (const std::string& text : build_note_rows) {
+            add_line(left, note_y, text, ui::theme::kDim);
+            note_y += line;
+        }
+        // PROJECT FILE preview.
+        add_line(left, card_y + preview_row_off + (line - mono_h) / 2,
+                 "PROJECT FILE", ui::theme::kDim);
+        add_line(x_value, card_y + preview_row_off + (line - mono_h) / 2,
+                 clip(wizard_project_file_preview(), value_w,
+                      FontRole::MonoSmall),
+                 ui::theme::kText);
+        note_y = card_y + preview_note_off;
+        for (const std::string& text : preview_note_rows) {
+            add_line(left, note_y, text, ui::theme::kDim);
+            note_y += line;
+        }
+    } else {
+        // SOURCES header + count + ADD FILES.
+        const std::string count_text =
+            std::to_string(wizard_selected_source_count()) + " / " +
+            std::to_string(wizard.sources.size()) + " selected";
+        add_line(left,
+                 card_y + sources_header_off + (line - mono_h) / 2,
+                 "SOURCES", ui::theme::kDim);
+        add_line(left + inner -
+                     Canvas::text_width(count_text, FontRole::MonoSmall),
+                 card_y + sources_header_off + (line - mono_h) / 2,
+                 count_text, ui::theme::kStats);
+        const int add_w = std::max(
+            130, Canvas::text_width("+ ADD FILES...", FontRole::Ui) + 28);
+        layout.wizard_add_files =
+            Rect{left, card_y + add_files_off, add_w, button_h};
+        const std::vector<std::string> source_rows = wizard_source_rows();
+        if (wizard.sources.empty()) {
+            int ey = card_y + source_y0_off;
+            for (const std::string& text : empty_rows) {
+                add_line(left, ey, text, ui::theme::kDim);
+                ey += line;
+            }
+        } else {
+            const int y0 = card_y + source_y0_off;
+            for (int index = 0; index < source_visible; ++index) {
+                const int source_index = wizard.source_scroll + index;
+                if (source_index >=
+                    static_cast<int>(wizard.sources.size())) {
+                    break;
+                }
+                layout.wizard_source_rows[static_cast<std::size_t>(index)] =
+                    Rect{left, y0 + index * source_pitch, inner, source_h};
+                add_line(
+                    left + 8,
+                    layout.wizard_source_rows[static_cast<std::size_t>(index)]
+                            .y +
+                        (source_h - mono_h) / 2,
+                    clip(source_rows[static_cast<std::size_t>(source_index)],
+                         inner - 16, FontRole::MonoSmall),
+                    wizard.sources[static_cast<std::size_t>(source_index)]
+                            .selected
+                        ? ui::theme::kText
+                        : ui::theme::kDim);
+            }
+            layout.wizard_source_count = source_visible;
+        }
+        // REVIEW block.
+        int ry = card_y + review_top_off;
+        add_line(left, ry + (line - mono_h) / 2, "REVIEW", ui::theme::kDim);
+        ry += line + 4;
+        for (const std::string& text : review_rows) {
+            add_line(left, ry, text, ui::theme::kText);
+            ry += line;
+        }
+        layout.wizard_review_area =
+            Rect{left, card_y + review_top_off, inner, review_h};
+        int iy = card_y + instruction_off;
+        for (const std::string& text : instruction_rows) {
+            add_line(left, iy, text, ui::theme::kDim);
+            iy += line;
+        }
+    }
+
+    // Bottom hint/error line, identical on both pages.
+    int hint_line_y = hint_y;
+    for (const std::string& text : hint_lines) {
+        add_line(left, hint_line_y, text,
+                 wizard.error.empty() ? ui::theme::kDim : ui::theme::kBad);
+        hint_line_y += line;
+    }
+}
+
 const char* DebuggerSurface::Impl::wizard_primary_label() const {
-    return wizard.page == 2 ? "CREATE" : "NEXT";
+    return wizard.page == 1 ? "CREATE" : "NEXT";
 }
 
 void DebuggerSurface::Impl::start_project_wizard(std::string root) {
@@ -4840,20 +5445,32 @@ std::vector<std::string> DebuggerSurface::Impl::wizard_source_rows() const {
     return rows;
 }
 
+std::string DebuggerSurface::Impl::wizard_target_row_text(int index,
+                                                          bool compact) const {
+    if (index < 0 || index >= static_cast<int>(wizard.targets.size())) {
+        return {};
+    }
+    const std::string& id = wizard.targets[static_cast<std::size_t>(index)];
+    const CatalogEntry& entry = catalog_entry(id);
+    const std::string display =
+        entry.ok && !entry.catalog.display_name.empty()
+            ? entry.catalog.display_name
+            : upper_text(id);
+    if (host->target_locked()) {
+        // Fixed/read-only: no radio choice, one target for this executable.
+        return compact ? id + "  (fixed)" : id + "  " + display + "  (fixed)";
+    }
+    const std::string prefix =
+        index == wizard.target_cursor ? "(o) " : "( ) ";
+    return compact ? prefix + id : prefix + id + "  " + display;
+}
+
 std::vector<std::string> DebuggerSurface::Impl::wizard_target_rows() const {
     std::vector<std::string> rows;
-    for (std::size_t index = 0; index < wizard.targets.size(); ++index) {
-        const std::string& id = wizard.targets[index];
-        const CatalogEntry& entry = catalog_entry(id);
-        rows.push_back(std::string(static_cast<int>(index) ==
-                                           wizard.target_cursor
-                                       ? "(o) "
-                                       : "( ) ") +
-                       id + "   " +
-                       (entry.ok && !entry.catalog.display_name.empty()
-                            ? entry.catalog.display_name
-                            : id) +
-                       "   " + std::string(project::project_extension_for(id)));
+    for (int index = 0; index < static_cast<int>(wizard.targets.size());
+         ++index) {
+        rows.push_back(wizard_target_row_text(index,
+                                              wizard.target_chip_compact));
     }
     return rows;
 }
@@ -4925,6 +5542,11 @@ void DebuggerSurface::Impl::wizard_toggle_source(int index) {
 
 void DebuggerSurface::Impl::wizard_select_target(int index) {
     if (index < 0 || index >= static_cast<int>(wizard.targets.size())) {
+        return;
+    }
+    // A target-locked VM host shows its one target as a fixed, read-only chip:
+    // neither a click nor a key can retarget the project.
+    if (host->target_locked()) {
         return;
     }
     wizard.target_cursor = index;
@@ -5026,14 +5648,27 @@ void DebuggerSurface::Impl::wizard_next() {
             recompute_layout();
             return;
         }
-        wizard.page = 1;
-    } else if (wizard.page == 1) {
         if (wizard.targets.empty()) {
             wizard.error = "target: no target catalog is installed";
             recompute_layout();
             return;
         }
-        wizard.page = 2;
+        const std::string target = wizard_selected_target();
+        const CatalogEntry& entry = catalog_entry(target);
+        if (target.empty()) {
+            wizard.error = "target: no target catalog is installed";
+            recompute_layout();
+            return;
+        }
+        if (!entry.ok) {
+            wizard.error =
+                "target: " + (entry.error.empty()
+                                  ? std::string("the target catalog is unavailable")
+                                  : entry.error);
+            recompute_layout();
+            return;
+        }
+        wizard.page = 1;
     } else {
         wizard_create_project();
         return;
@@ -5124,8 +5759,31 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
         return true;
     }
     if (wizard.page == 0) {
+        const bool has_targets = !wizard.targets.empty();
+        const int field_count = has_targets ? 3 : 2;
         if (event.key == platform::key::Tab) {
-            wizard.field = wizard.field == 0 ? 1 : 0;
+            wizard.field = (wizard.field + 1) % field_count;
+            return true;
+        }
+        if (wizard.field == 2 && has_targets) {
+            // Keyboard target selection: arrows move the single selected chip;
+            // a locked host's select_target is a no-op (fixed/read-only).
+            const int count = static_cast<int>(wizard.targets.size());
+            if (event.key == platform::key::Up ||
+                event.key == platform::key::Left) {
+                wizard_select_target(std::max(0, wizard.target_cursor - 1));
+                return true;
+            }
+            if (event.key == platform::key::Down ||
+                event.key == platform::key::Right) {
+                wizard_select_target(
+                    std::min(count - 1, wizard.target_cursor + 1));
+                return true;
+            }
+            if (event_character(event) == ' ') {
+                wizard_select_target(wizard.target_cursor);
+                return true;
+            }
             return true;
         }
         if (event.key == platform::key::Up || event.key == platform::key::Down) {
@@ -5149,26 +5807,6 @@ bool DebuggerSurface::Impl::wizard_key(const platform::Event& event) {
                 wizard.name_pristine = false;
             }
             text.push_back(static_cast<char>(character));
-        }
-        return true;
-    }
-    if (wizard.page == 1) {
-        const int count = static_cast<int>(wizard.targets.size());
-        if (count == 0) {
-            return true;
-        }
-        if (event.key == platform::key::Up) {
-            wizard_select_target(std::max(0, wizard.target_cursor - 1));
-            return true;
-        }
-        if (event.key == platform::key::Down) {
-            wizard_select_target(
-                std::min(count - 1, wizard.target_cursor + 1));
-            return true;
-        }
-        if (event_character(event) == ' ') {
-            wizard_select_target(wizard.target_cursor);
-            return true;
         }
         return true;
     }
@@ -5231,9 +5869,6 @@ void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
             wizard.field = 1;
             return;
         }
-        return;
-    }
-    if (wizard.page == 1) {
         for (int index = 0; index < layout.wizard_target_count; ++index) {
             if (layout.wizard_target_rows[static_cast<std::size_t>(index)]
                     .contains(event.x, event.y)) {
@@ -5243,6 +5878,7 @@ void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
         }
         return;
     }
+    // Page 1: SOURCES + REVIEW.
     if (layout.wizard_add_files.contains(event.x, event.y)) {
         wizard_add_sources();
         return;
@@ -5265,198 +5901,75 @@ void DebuggerSurface::Impl::wizard_click(const platform::Event& event) {
 void DebuggerSurface::Impl::draw_project_wizard(Canvas& canvas) {
     canvas.fill(Rect{0, 0, width, height}, ui::theme::kBackground);
     const Rect card = layout.wizard_panel;
+    if (card.empty()) {
+        return;
+    }
     canvas.fill(card, ui::theme::kPanel);
     canvas.frame(card, ui::theme::kBorder);
     canvas.fill(Rect{card.x, card.y, card.width, 3}, ui::theme::kAccent);
+    canvas.fill(Rect{wizard_frame.left, wizard_frame.header_rule_y,
+                     wizard_frame.inner, 1},
+                ui::theme::kBorder);
 
-    const int left = card.x + 28;
-    const int inner = card.width - 56;
-    canvas.text(left, card.y + 16, "NEW PROJECT", ui::theme::kText,
-                FontRole::UiBold, 2);
-    std::string page_label;
-    switch (wizard.page) {
-    case 0: page_label = "1/3  PROJECT"; break;
-    case 1: page_label = "2/3  TARGET"; break;
-    default: page_label = "3/3  SOURCES"; break;
+    // Background boxes for editable fields, selector chips and the current
+    // source row are drawn before the single text pass, so every string comes
+    // from wizard_frame.lines at the exact position the tests can inspect.
+    if (wizard.page == 0) {
+        const auto field_box = [&](const Rect& rect, bool focused) {
+            if (rect.empty()) {
+                return;
+            }
+            canvas.fill(rect,
+                        focused ? ui::theme::kPanelAlt : ui::theme::kPanel);
+            canvas.frame(rect,
+                         focused ? ui::theme::kAccent : ui::theme::kBorder);
+        };
+        field_box(layout.wizard_name, wizard.field == 0);
+        field_box(layout.wizard_description, wizard.field == 1);
+        const bool locked = host->target_locked();
+        for (int index = 0; index < layout.wizard_target_count; ++index) {
+            const Rect& chip =
+                layout.wizard_target_rows[static_cast<std::size_t>(index)];
+            if (chip.empty()) {
+                continue;
+            }
+            const bool selected = index == wizard.target_cursor;
+            canvas.fill(chip,
+                        selected && !locked ? ui::theme::kPanelAlt
+                                            : ui::theme::kPanel);
+            canvas.frame(chip, selected && !locked ? ui::theme::kAccent
+                                                   : ui::theme::kBorder);
+        }
+    } else {
+        for (int index = 0; index < layout.wizard_source_count; ++index) {
+            const int source_index = wizard.source_scroll + index;
+            if (source_index == wizard.source_cursor) {
+                canvas.frame(
+                    layout.wizard_source_rows[static_cast<std::size_t>(index)],
+                    ui::theme::kAccent);
+            }
+        }
     }
-    canvas.text(card.x + card.width - 28 -
-                    Canvas::text_width(page_label, FontRole::MonoSmall),
-                card.y + 22, page_label, ui::theme::kDim, FontRole::MonoSmall);
-    canvas.fill(Rect{left, card.y + 52, inner, 1}, ui::theme::kBorder);
+
+    for (const WizardLine& line : wizard_frame.lines) {
+        canvas.text(line.x, line.y, line.text, line.color, line.role,
+                    line.scale);
+    }
 
     if (wizard.page == 0) {
-        canvas.text(left, card.y + 64, "FOLDER", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        canvas.text(left, card.y + 82,
-                    clip(display_folder(wizard.root), inner - 160,
-                         FontRole::MonoSmall),
-                    ui::theme::kText, FontRole::MonoSmall);
         draw_chooser_button(canvas, layout.wizard_choose_folder,
                             "CHOOSE FOLDER", false);
-
-        canvas.text(left, card.y + 122, "NAME", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        const bool name_focused = wizard.field == 0;
-        canvas.fill(layout.wizard_name,
-                    name_focused ? ui::theme::kPanelAlt : ui::theme::kPanel);
-        canvas.frame(layout.wizard_name,
-                     name_focused ? ui::theme::kAccent : ui::theme::kBorder);
-        canvas.text(layout.wizard_name.x + 6, layout.wizard_name.y + 4,
-                    clip(wizard.name, layout.wizard_name.width - 12,
-                         FontRole::MonoSmall),
-                    ui::theme::kText, FontRole::MonoSmall);
-
-        canvas.text(left, card.y + 170, "DESCRIPTION", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        const bool description_focused = wizard.field == 1;
-        canvas.fill(layout.wizard_description,
-                    description_focused ? ui::theme::kPanelAlt
-                                        : ui::theme::kPanel);
-        canvas.frame(layout.wizard_description,
-                     description_focused ? ui::theme::kAccent
-                                         : ui::theme::kBorder);
-        canvas.text(layout.wizard_description.x + 6,
-                    layout.wizard_description.y + 4,
-                    clip(wizard.description,
-                         layout.wizard_description.width - 12,
-                         FontRole::MonoSmall),
-                    ui::theme::kText, FontRole::MonoSmall);
-
-        canvas.text(left, card.y + 228, "BUILD ROOT", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        canvas.text(left, card.y + 246,
-                    host_path(project::kDefaultBuildRoot), ui::theme::kText,
-                    FontRole::MonoSmall);
-        canvas.text(left, card.y + 264,
-                    "build artifacts stay under the project folder",
-                    ui::theme::kDim, FontRole::MonoSmall);
-
-        // The project document the wizard will write, previewed live with
-        // placeholders until the folder and name are filled in.
-        canvas.text(left, card.y + 306, "PROJECT FILE", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        canvas.text(left, card.y + 324,
-                    clip(wizard_project_file_preview(), inner,
-                         FontRole::MonoSmall),
-                    ui::theme::kText, FontRole::MonoSmall);
-        canvas.text(left, card.y + 342,
-                    "the target's project extension is written at the folder "
-                    "root",
-                    ui::theme::kDim, FontRole::MonoSmall);
-    } else if (wizard.page == 1) {
-        canvas.text(left, card.y + 64, "TARGET", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        canvas.text(left, card.y + 82,
-                    "A project has one target. Choose the installed catalog the "
-                    "project builds for; Save As can retarget it later.",
-                    ui::theme::kDim, FontRole::MonoSmall);
-        const std::vector<std::string> rows = wizard_target_rows();
-        if (rows.empty()) {
-            canvas.text(left, card.y + 122,
-                        "(no target catalog is installed; install a target "
-                        "catalog before creating a project)",
-                        ui::theme::kBad, FontRole::MonoSmall);
-        }
-        for (int index = 0; index < layout.wizard_target_count; ++index) {
-            const Rect row =
-                layout.wizard_target_rows[static_cast<std::size_t>(index)];
-            const bool selected = wizard.target_cursor == index;
-            canvas.fill(row, selected ? ui::theme::kPanelAlt : ui::theme::kPanel);
-            canvas.frame(row, selected ? ui::theme::kAccent : ui::theme::kBorder);
-            canvas.text(row.x + 10, row.y + 9,
-                        clip(rows[static_cast<std::size_t>(index)],
-                             row.width - 20, FontRole::MonoSmall),
-                        selected ? ui::theme::kText : ui::theme::kDim,
-                        FontRole::MonoSmall);
-        }
-        const std::string hint =
-            "one target only; New Project and Save As are the target-switch paths";
-        canvas.text(left, layout.wizard_next.y - 46,
-                    clip(hint, inner, FontRole::MonoSmall), ui::theme::kDim,
-                    FontRole::MonoSmall);
     } else {
-        const std::string count =
-            std::to_string(wizard_selected_source_count()) + " / " +
-            std::to_string(wizard.sources.size()) + " selected";
-        canvas.text(left, card.y + 62, "SOURCES", ui::theme::kDim,
-                    FontRole::MonoSmall);
-        canvas.text(card.x + card.width - 28 -
-                        Canvas::text_width(count, FontRole::MonoSmall),
-                    card.y + 62, count, ui::theme::kStats,
-                    FontRole::MonoSmall);
         draw_chooser_button(canvas, layout.wizard_add_files, "+ ADD FILES...",
                             false);
-        const std::vector<std::string> rows = wizard_source_rows();
-        if (layout.wizard_source_count == 0) {
-            canvas.text(left, card.y + 124,
-                        "(no supported source files found in this folder; use "
-                        "ADD FILES...)",
-                        ui::theme::kDim, FontRole::MonoSmall);
-        } else {
-            for (int index = 0; index < layout.wizard_source_count; ++index) {
-                const int source_index = wizard.source_scroll + index;
-                if (source_index >= static_cast<int>(wizard.sources.size())) {
-                    break;
-                }
-                const Rect row =
-                    layout.wizard_source_rows[static_cast<std::size_t>(index)];
-                const bool current = wizard.source_cursor == source_index;
-                if (current) {
-                    canvas.frame(row, ui::theme::kAccent);
-                }
-                canvas.text(row.x + 6, row.y + 3,
-                            clip(rows[static_cast<std::size_t>(source_index)],
-                                 row.width - 12, FontRole::MonoSmall),
-                            wizard.sources[static_cast<std::size_t>(source_index)]
-                                    .selected
-                                ? ui::theme::kText
-                                : ui::theme::kDim,
-                            FontRole::MonoSmall);
-            }
-        }
-        // Review block below the source window.
-        const int review_y = layout.wizard_next.y - 46 - 130;
-        if (review_y > layout.wizard_panel.y + 230) {
-            canvas.fill(Rect{left, review_y - 8, inner, 1},
-                        ui::theme::kBorder);
-            canvas.text(left, review_y, "REVIEW", ui::theme::kDim,
-                        FontRole::MonoSmall);
-            int y = review_y + 20;
-            for (const std::string& line : wizard_review_lines()) {
-                canvas.text(left, y, clip(line, inner, FontRole::MonoSmall),
-                            ui::theme::kText, FontRole::MonoSmall);
-                y += 16;
-                if (y > layout.wizard_next.y - 48) {
-                    break;
-                }
-            }
-        }
-        canvas.text(left, layout.wizard_next.y - 46,
-                    "click a file, or Space, to include or exclude it; CREATE "
-                    "opens the editor on the Build card",
-                    ui::theme::kDim, FontRole::MonoSmall);
-    }
-
-    // The banner sits above the footer so the field that failed never moves; the
-    // footer's primary label already names the action that failed.
-    if (!wizard.error.empty()) {
-        canvas.text(left, layout.wizard_next.y - 26,
-                    clip("error: " + wizard.error, inner, FontRole::MonoSmall),
-                    ui::theme::kBad, FontRole::MonoSmall);
-    } else {
-        canvas.text(left, layout.wizard_next.y - 26,
-                    "Enter: " + std::string(wizard_primary_label()) +
-                        ".  Esc: cancel.",
-                    ui::theme::kDim, FontRole::MonoSmall);
     }
     draw_chooser_button(canvas, layout.wizard_cancel, "CANCEL", false);
     draw_chooser_button(canvas, layout.wizard_next, wizard_primary_label(),
                         false);
-    if (wizard.page > 0) {
+    if (wizard.page == 1) {
         draw_chooser_button(canvas, layout.wizard_back, "BACK", false);
     }
 }
-
 // ---------------------------------------------------------------------------
 // Project workflow editor (docs/project-workflow-implementation.md §7, task-220)
 // ---------------------------------------------------------------------------
@@ -5711,6 +6224,43 @@ void DebuggerSurface::Impl::project_editor_jump_to(int section) {
         editor.section)];
     const int viewport = layout.project_editor_content.height;
     const int max_scroll = std::max(0, editor.content_height - viewport);
+    editor.scroll = std::clamp(target, 0, max_scroll);
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_scroll_to_map() {
+    if (!editor.open || !editor.map.has_build) {
+        return;
+    }
+    // The map lives in the Build card; keep BUILD as the active anchor.
+    editor.section = 4;
+    recompute_layout();
+    const int viewport = layout.project_editor_content.height;
+    const int max_scroll =
+        std::max(0, editor.content_height - viewport);
+    const int target =
+        editor.map_offset >= 0 ? editor.map_offset : max_scroll;
+    // Clamped: a map at the end of the content ends up at the bottom of the
+    // viewport with its heading visible; the whole panel fits because
+    // editor_map_panel_height() sizes it to the viewport.
+    editor.scroll = std::clamp(target, 0, max_scroll);
+    recompute_layout();
+}
+
+void DebuggerSurface::Impl::project_editor_focus_build() {
+    if (!editor.open) {
+        return;
+    }
+    // A failed build keeps the Build card's result visible: the status line,
+    // action strip (with LOG) and inline log preview sit at the Build anchor's
+    // top, while the retained/stale map below stays out of view until asked for.
+    editor.section = 4;
+    recompute_layout();
+    const int viewport = layout.project_editor_content.height;
+    const int max_scroll =
+        std::max(0, editor.content_height - viewport);
+    const int target =
+        editor_anchor_offsets[static_cast<std::size_t>(editor.section)];
     editor.scroll = std::clamp(target, 0, max_scroll);
     recompute_layout();
 }
@@ -6691,7 +7241,7 @@ void DebuggerSurface::Impl::project_editor_complete_build(
         if (editor.map.has_build) {
             editor.map.stale = true;
         }
-        recompute_layout();
+        project_editor_focus_build();
         return;
     }
     if (clean) {
@@ -6720,7 +7270,7 @@ void DebuggerSurface::Impl::project_editor_complete_build(
         if (editor.map.has_build) {
             editor.map.stale = true;
         }
-        recompute_layout();
+        project_editor_focus_build();
         return;
     }
 
@@ -6749,7 +7299,7 @@ void DebuggerSurface::Impl::project_editor_complete_build(
         }
     }
     editor.build_status = std::move(status);
-    recompute_layout();
+    project_editor_scroll_to_map();
 }
 
 void DebuggerSurface::Impl::project_editor_apply_build_map(
@@ -7004,6 +7554,7 @@ void DebuggerSurface::Impl::project_editor_copy_map(bool full) {
 
 int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) {
     const Rect content = layout.project_editor_content;
+    editor.map_offset = -1;
     const int content_top = content.y;
     const int left = content.x;
     const int inner = content.width;
@@ -7292,6 +7843,7 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
         if (editor.map.has_build) {
             const int map_height = editor_map_panel_height();
             const int map_top = cy;
+            editor.map_offset = map_top;
             set(layout.project_editor_map_panel, card_left, map_top, card_inner,
                 map_height);
             if (fully_visible(map_top, map_height)) {
@@ -7320,7 +7872,7 @@ int DebuggerSurface::Impl::layout_project_editor_cards(int scroll, bool assign) 
     return y;
 }
 
-int DebuggerSurface::Impl::editor_map_panel_height() const {
+int DebuggerSurface::Impl::editor_map_panel_height() {
     const EditorMapState& map = editor.map;
     if (!map.has_build) {
         return 0;
@@ -7350,9 +7902,26 @@ int DebuggerSurface::Impl::editor_map_panel_height() const {
         h += 32;  // strip
         h += 22;  // legend
         h += 22;  // sections heading
-        int rows = std::min<int>(static_cast<int>(model.sections.size()), 14);
+        const int sections_total = static_cast<int>(model.sections.size());
+        // Fit the inline SECTIONS rows into the editor viewport so the map panel
+        // is never taller than the area showing it: auto-scroll and the BUILD
+        // anchor can then reveal the real panel (the full-map modal keeps every
+        // section). The cap of 14 rows is unchanged.
+        const int viewport = layout.project_editor_content.height > 0
+                                 ? layout.project_editor_content.height
+                                 : 664;
+        const int tail = 22 + 10 + 26 + 12;  // totals + gap + buttons + pad
+        const int room_rows = std::max(0, (viewport - h - tail) / 20);
+        int rows = std::min(sections_total, 14);
+        if (sections_total > rows) {
+            rows = std::min(rows, std::max(0, room_rows - 1));
+        } else {
+            rows = std::min(rows, room_rows);
+        }
+        rows = std::max(0, rows);
+        editor.map.section_rows = rows;
         h += rows * 20;
-        if (static_cast<int>(model.sections.size()) > 14) {
+        if (sections_total > rows) {
             h += 20;
         }
         h += 22;  // totals
@@ -7814,7 +8383,8 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
         canvas.text(x0, y, "SECTIONS", ui::theme::kDim, FontRole::MonoSmall);
         y += 22;
         const int sections_total = static_cast<int>(model.sections.size());
-        const int shown_sections = std::min(sections_total, 14);
+        const int shown_sections =
+            std::min(sections_total, editor.map.section_rows);
         for (int index = 0; index < shown_sections; ++index) {
             const ImageMapSection& section =
                 model.sections[static_cast<std::size_t>(index)];
@@ -7947,6 +8517,19 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
         canvas.text(anchor.x + 8, anchor.y + 6, anchor_labels[index],
                     active ? ui::theme::kText : ui::theme::kDim,
                     FontRole::MonoSmall);
+    }
+    {
+        // Direct Memory Map jump chip: appears in the same row once the Build
+        // card has a map; clicking it scrolls the one editor to the map heading.
+        const Rect& map_anchor = layout.project_editor_map_anchor;
+        if (!map_anchor.empty() &&
+            !layout.project_editor_map_anchor_label.empty()) {
+            canvas.fill(map_anchor, ui::theme::kPanelAlt);
+            canvas.frame(map_anchor, ui::theme::kAccent);
+            canvas.text(map_anchor.x + 8, map_anchor.y + 6,
+                        layout.project_editor_map_anchor_label,
+                        ui::theme::kAccent, FontRole::MonoSmall);
+        }
     }
     canvas.fill(Rect{left, panel.y + 114, inner, 1}, ui::theme::kBorder);
 
@@ -8519,6 +9102,11 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
         }
     }
     draw_project_editor_map(canvas);
+    if (!layout.project_editor_scrollbar.empty() &&
+        !layout.project_editor_scrollbar_thumb.empty()) {
+        canvas.fill(layout.project_editor_scrollbar, ui::theme::kPanelAlt);
+        canvas.fill(layout.project_editor_scrollbar_thumb, ui::theme::kAccent);
+    }
 
     // Footer: error/status line on the left, SAVE / SAVE AS... / CANCEL.
     {
@@ -9229,6 +9817,32 @@ void DebuggerSurface::Impl::project_editor_click(const platform::Event& event) {
             project_editor_jump_to(static_cast<int>(index));
             return;
         }
+    }
+    if (!layout.project_editor_scrollbar.empty() &&
+        layout.project_editor_scrollbar.contains(event.x, event.y)) {
+        const int viewport = layout.project_editor_content.height;
+        const int max_scroll =
+            std::max(0, editor.content_height - viewport);
+        if (layout.project_editor_scrollbar_thumb.contains(event.x,
+                                                            event.y)) {
+            editor_scrollbar_dragging = true;
+            editor_scrollbar_drag_y = event.y;
+            editor_scrollbar_drag_scroll = editor.scroll;
+        } else {
+            // Clicking the track pages toward the click (standard scrollbar).
+            const int page = std::max(80, viewport - 80);
+            const int dir =
+                event.y < layout.project_editor_scrollbar_thumb.y ? -1 : 1;
+            editor.scroll =
+                std::clamp(editor.scroll + dir * page, 0, max_scroll);
+            recompute_layout();
+        }
+        return;
+    }
+    if (!layout.project_editor_map_anchor.empty() &&
+        layout.project_editor_map_anchor.contains(event.x, event.y)) {
+        project_editor_scroll_to_map();
+        return;
     }
 
     // Project card fields.
@@ -11811,10 +12425,25 @@ void DebuggerSurface::Impl::mouse_up() {
     for (ScrollState& state : scrolls) {
         state.dragging = false;
     }
+    editor_scrollbar_dragging = false;
 }
 
 void DebuggerSurface::Impl::mouse_move(const platform::Event& event) {
     if (editor.open) {
+        if (editor_scrollbar_dragging) {
+            const int max_scroll = std::max(
+                0, editor.content_height - layout.project_editor_content.height);
+            const int range = layout.project_editor_scrollbar.height -
+                              layout.project_editor_scrollbar_thumb.height;
+            if (range > 0) {
+                const int delta = event.y - editor_scrollbar_drag_y;
+                editor.scroll = std::clamp(
+                    editor_scrollbar_drag_scroll +
+                        delta * max_scroll / range,
+                    0, max_scroll);
+                recompute_layout();
+            }
+        }
         // The editor has no hover feedback; keep the debugger's panel focus and
         // tooltips from surviving behind the modal.
         home_hover = -1;
@@ -13863,7 +14492,6 @@ int DebuggerSurface::project_wizard_page() const {
 std::string DebuggerSurface::project_wizard_page_title() const {
     switch (impl_->wizard.page) {
     case 0: return "PROJECT";
-    case 1: return "TARGET";
     default: return "SOURCES";
     }
 }
@@ -13914,6 +14542,23 @@ std::vector<std::string> DebuggerSurface::project_wizard_review() const {
 
 std::string DebuggerSurface::project_wizard_project_file() const {
     return impl_->wizard_project_file_preview();
+}
+
+std::vector<WizardTextRow> DebuggerSurface::project_wizard_text_rows() const {
+    std::vector<WizardTextRow> rows;
+    if (!impl_->wizard.open) {
+        return rows;
+    }
+    rows.reserve(impl_->wizard_frame.lines.size());
+    for (const Impl::WizardLine& line : impl_->wizard_frame.lines) {
+        const int line_h =
+            Canvas::text_height(line.role) * std::max(1, line.scale);
+        rows.push_back(WizardTextRow{
+            Rect{line.x, line.y,
+                 Canvas::text_width(line.text, line.role), line_h},
+            line.text});
+    }
+    return rows;
 }
 
 bool DebuggerSurface::project_editor_visible() const {

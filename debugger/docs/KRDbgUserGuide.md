@@ -211,16 +211,22 @@ Projects open from Home (**OPEN FILE...** / **OPEN PROJECT...**), `LOAD` or the
 model's project filter (for example `kr232 projects (*.kr232proj)`) plus a separate
 `Legacy projects (*.krproj)` row for migration; it does not open a folder picker. New
 projects are single-target `name.kr32proj`, `name.kr216proj` or `name.kr232proj`;
-**NEW PROJECT**/`N` opens the three-page wizard card immediately with an empty folder;
-its Project page has FOLDER + CHOOSE FOLDER + NAME and previews
-`<folder>/<name>.<target>.proj`, and only CHOOSE FOLDER opens the folder picker. CREATE
-opens the editor at Build. The editor is one scrolling modal with
+**NEW PROJECT**/`N` opens the two-page wizard card immediately with an empty folder;
+its Project page has FOLDER + CHOOSE FOLDER + NAME, a compact TARGET selector (or a
+fixed target on a locked VM host) and previews `<folder>/<name>.<target>.proj`; only
+CHOOSE FOLDER opens the folder picker. The Sources page carries the review block and
+CREATE finishes the project and opens the editor at Build. Wizard layout follows the
+debugger font scale, including 120%, and wraps constraints/hints inside the card.
+The editor is one scrolling modal with
 **Project**, **Sources**, **Runtime & Libraries**, **Boot** and **Build** cards plus
 its Memory Map; runtime/library/boot options are catalog ids from
 `share/krc/targets/<id>/catalog.json`, not hard-coded paths. SAVE/SAVE AS write the
 document; SAVE AS can change target (new extension, revalidation, warning for dropped
-selections). A dirty exit asks SAVE/DISCARD/CANCEL. An external `build` command needs
-**TRUST & RUN** (or `--trust-external-build` in `krdbg_demo`). Legacy `.krproj` files
+selections). The editor's visible scrollbar or the `MEMORY MAP` anchor reaches the
+map; a successful BUILD/BUILD & DEBUG scrolls directly to the Memory Map, while a
+failed build leaves the error/log and Build controls visible. A dirty exit asks
+SAVE/DISCARD/CANCEL. An external `build` command needs **TRUST & RUN** (or
+`--trust-external-build` in `krdbg_demo`). Legacy `.krproj` files
 are read-only and open a migration prompt (choose one target; new file written, old
 renamed `.krproj.bak`); CLI `--project` on v1 is a clear error. Tree examples:
 `kproj/startrekng.kr232proj` (native), `vm/kr232/examples/stng/startrekng.kr232proj`
