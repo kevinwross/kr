@@ -3251,7 +3251,7 @@ KRDBG_TEST(surface_project_editor_runtime_libraries_boot_and_custom_objects) {
                                return line.rfind(prefix, 0) == 0;
                            });
     };
-    CHECK(has_row("RUNTIME · CHOOSE ONE"));
+    CHECK(has_row("RUNTIME - CHOOSE ONE"));
     CHECK(has_row("(o) Standard runtime  [default]  [fallback: full]"));
     CHECK(has_row("[x] Display"));
     CHECK(has_row("[ ] Graphics"));

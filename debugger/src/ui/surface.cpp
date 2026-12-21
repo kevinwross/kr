@@ -320,7 +320,7 @@ std::string project_leaf_name(std::string_view root) {
     return leaf.empty() ? std::string("project") : leaf;
 }
 
-// Uppercase spelling for badges/headings ("KR232", "RUNTIME · CHOOSE ONE").
+// Uppercase spelling for badges/headings ("KR232", "RUNTIME - CHOOSE ONE").
 std::string upper_text(std::string_view text) {
     std::string out(text);
     for (char& ch : out) {
@@ -1043,7 +1043,7 @@ struct DebuggerSurface::Impl {
     mutable std::map<std::string, CatalogEntry> catalogs;
     [[nodiscard]] const CatalogEntry& catalog_entry(const std::string& target) const;
     [[nodiscard]] std::vector<std::string> available_targets() const;
-    // SAVE AS… modal: target radio list over available_targets().
+    // SAVE AS... modal: target radio list over available_targets().
     struct SaveAsState {
         bool open = false;
         std::vector<std::string> targets;
@@ -1105,7 +1105,7 @@ struct DebuggerSurface::Impl {
         int source_cursor = -1;
         // Custom objects: one selected row index for remove / reorder.
         int object_cursor = -1;
-        // SAVE AS… target selector.
+        // SAVE AS... target selector.
         SaveAsState save_as;
         // Dirty-close confirmation (SAVE / DISCARD / CANCEL).
         bool confirm = false;
@@ -1336,7 +1336,7 @@ struct DebuggerSurface::Impl {
     void select_first_visible_group();
     [[nodiscard]] std::string setting_text(const SettingDescriptor& setting) const;
     // What the row draws: the stored value plus the provenance a user cannot
-    // change — "(read-only)" for a fixed target capability, or the build
+    // change - "(read-only)" for a fixed target capability, or the build
     // target's role for the one target selector.
     [[nodiscard]] std::string setting_display_text(
         const SettingDescriptor& setting) const;
@@ -1946,7 +1946,7 @@ void DebuggerSurface::Impl::recompute_layout() {
         const Rect rect{home_left, row_y, home_left_w, row_h};
         layout.home_rows[static_cast<std::size_t>(index)] = rect;
         if (missing) {
-            // LOCATE… / REMOVE are available even for another model's entry:
+            // LOCATE... / REMOVE are available even for another model's entry:
             // history cleanup is not a cross-model open.
             layout.home_row_primary[static_cast<std::size_t>(index)] =
                 Rect{rect.x + rect.width - 190, row_y + 8, 84, 26};
@@ -2123,7 +2123,7 @@ void DebuggerSurface::Impl::recompute_layout() {
     confirm_button(layout.project_editor_confirm_discard, "DISCARD");
     confirm_button(layout.project_editor_confirm_save, "SAVE");
 
-    // SAVE AS… target selector: a compact card with one radio row per installed
+    // SAVE AS... target selector: a compact card with one radio row per installed
     // catalog target, then CHOOSE FOLDER & SAVE / CANCEL.
     {
         const int save_width = std::min(540, editor_width - 80);
@@ -4455,13 +4455,13 @@ void DebuggerSurface::Impl::draw_home(Canvas& canvas) {
         canvas.text(left, top + 98, "RECENT  0", ui::theme::kDim,
                     FontRole::MonoSmall);
         canvas.text(left, top + 124,
-                    "(no recent files yet — open a file or project to begin)",
+                    "(no recent files yet - open a file or project to begin)",
                     ui::theme::kDim, FontRole::MonoSmall);
     } else {
         const int first_y = layout.home_rows[0].y;
         canvas.text(left, first_y - 22, "RECENT  " + std::to_string(recent_count),
                     ui::theme::kDim, FontRole::MonoSmall);
-        const std::string legend = "LAST 5 UNIQUE · PATH + TARGET";
+        const std::string legend = "LAST 5 UNIQUE - PATH + TARGET";
         canvas.text(left + left_w -
                         Canvas::text_width(legend, FontRole::MonoSmall),
                     first_y - 22, legend, ui::theme::kDim,
@@ -4657,7 +4657,7 @@ void DebuggerSurface::Impl::draw_home(Canvas& canvas) {
     canvas.fill(examples_card, ui::theme::kPanel);
     canvas.frame(examples_card, ui::theme::kBorder);
     canvas.text(right_x + 16, examples_y + 14,
-                "EXAMPLES · " + display_target, ui::theme::kDim,
+                "EXAMPLES - " + display_target, ui::theme::kDim,
                 FontRole::MonoSmall);
     if (layout.home_example_count == 0) {
         canvas.text(right_x + 16, examples_y + 48,
@@ -4716,7 +4716,7 @@ void DebuggerSurface::Impl::draw_home(Canvas& canvas) {
             y += 16;
         }
     } else {
-        canvas.text(right_x + 16, target_y + 12, "TARGET · CHOOSE ONE",
+        canvas.text(right_x + 16, target_y + 12, "TARGET - CHOOSE ONE",
                     ui::theme::kDim, FontRole::MonoSmall);
         canvas.text(right_x + 16, target_y + 36,
                     clip("krdbg_demo opens all three models. The selector above "
@@ -4738,7 +4738,7 @@ void DebuggerSurface::Impl::draw_home(Canvas& canvas) {
         "N new   Q quit";
     canvas.text(left, footer_y, hints, ui::theme::kDim, FontRole::MonoSmall);
     const std::string note =
-        "Recents are saved to your krdbg settings · missing entries stay until "
+        "Recents are saved to your krdbg settings - missing entries stay until "
         "you locate or remove them";
     const int note_w = Canvas::text_width(note, FontRole::MonoSmall);
     if (left + Canvas::text_width(hints, FontRole::MonoSmall) + 30 <
@@ -5820,7 +5820,7 @@ std::vector<std::string> DebuggerSurface::Impl::editor_library_rows() const {
                               editor.draft.selections)) {
         if (entry.group_id != last_group) {
             last_group = entry.group_id;
-            rows.push_back(upper_text(entry.group_label) + " · " +
+            rows.push_back(upper_text(entry.group_label) + " - " +
                            (entry.one_of ? "CHOOSE ONE" : "MULTI-SELECT"));
         }
         std::string line = entry.one_of ? (entry.selected ? "(o) " : "( ) ")
@@ -5850,7 +5850,7 @@ std::vector<std::string> DebuggerSurface::Impl::editor_boot_rows() const {
          catalog_section_rows(editor.catalog, "boot", editor.draft.selections)) {
         if (entry.group_id != last_group) {
             last_group = entry.group_id;
-            rows.push_back(upper_text(entry.group_label) + " · CHOOSE ONE");
+            rows.push_back(upper_text(entry.group_label) + " - CHOOSE ONE");
         }
         std::string line = entry.one_of ? (entry.selected ? "(o) " : "( ) ")
                                        : (entry.selected ? "[x] " : "[ ] ");
@@ -6871,8 +6871,8 @@ std::vector<std::string> DebuggerSurface::Impl::editor_map_lines() const {
     const std::string& image = kernel_tab ? map.kernel_image : map.image;
     const std::string label = map.stale ? "last successful build (latest build is not current)"
                                         : "last successful build";
-    lines.push_back("MEMORY MAP · " + label + " · " + editor.draft.target +
-                    " · " + path_basename(image));
+    lines.push_back("MEMORY MAP - " + label + " - " + editor.draft.target +
+                    " - " + path_basename(image));
     if (map.kernel_present) {
         lines.push_back(std::string("tab: ") + (kernel_tab ? "KERNEL" : "PROGRAM"));
     }
@@ -6942,7 +6942,7 @@ std::vector<std::string> DebuggerSurface::Impl::editor_map_lines() const {
                         "stack/heap");
     }
     lines.push_back("image detail " + hex(model.base) + "-" +
-                    hex(model.load_end) + " · " +
+                    hex(model.load_end) + " - " +
                     std::to_string(model.loaded_bytes) + " B loaded");
     for (const ImageMapSection& section : model.sections) {
         std::string line = "section " + section.name + "  ";
@@ -7606,9 +7606,9 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
 
     canvas.text(x0, y, "MEMORY MAP", ui::theme::kText, FontRole::UiBold);
     const std::string right =
-        std::string(map.stale ? "last successful build · latest build is not current"
+        std::string(map.stale ? "last successful build - latest build is not current"
                               : "last successful build") +
-        " · " + editor.draft.target + " · " + path_basename(image);
+        " - " + editor.draft.target + " - " + path_basename(image);
     const int right_width = Canvas::text_width(right, FontRole::MonoSmall);
     canvas.text(x0 + std::max(0, w - right_width), y + 3,
                 clip(right, std::max(0, w - 150), FontRole::MonoSmall),
@@ -7649,7 +7649,7 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
                 clip("map: " +
                          display_artifact_path(editor.location.root, map_path) +
                          "   " +
-                         (live ? "LIVE · loaded program is this image"
+                         (live ? "LIVE - loaded program is this image"
                                : "not loaded - use Build & Debug for live stack/heap"),
                      w, FontRole::MonoSmall),
                 live ? ui::theme::kGood : ui::theme::kDim, FontRole::MonoSmall);
@@ -7664,7 +7664,7 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
         y += 24;
     } else {
         canvas.text(x0, y,
-                    "ADDRESS REGIONS · FROM " + editor.draft.target +
+                    "ADDRESS REGIONS - FROM " + editor.draft.target +
                         " CATALOG",
                     ui::theme::kDim, FontRole::MonoSmall);
         y += 22;
@@ -7714,7 +7714,7 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
                 y += 22;
             }
         }
-        canvas.text(x0, y, "LIVE SPANS · AFTER BUILD & DEBUG", ui::theme::kDim,
+        canvas.text(x0, y, "LIVE SPANS - AFTER BUILD & DEBUG", ui::theme::kDim,
                     FontRole::MonoSmall);
         y += 22;
         if (live) {
@@ -7726,7 +7726,7 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
                 std::string line;
                 for (std::size_t index = 0; index < spans.size(); ++index) {
                     if (index != 0) {
-                        line += "  ·  ";
+                        line += "  -  ";
                     }
                     const MemorySpan& span = spans[index];
                     line += span.name + " " + hex(span.base) + "-" +
@@ -7746,8 +7746,8 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
         y += 24;
 
         canvas.text(x0, y,
-                    "IMAGE DETAIL · " + hex(model.base) + "-" +
-                        hex(model.load_end) + " · " +
+                    "IMAGE DETAIL - " + hex(model.base) + "-" +
+                        hex(model.load_end) + " - " +
                         format_byte_count(model.loaded_bytes) + " LOADED",
                     ui::theme::kDim, FontRole::MonoSmall);
         y += 24;
@@ -7841,17 +7841,17 @@ void DebuggerSurface::Impl::draw_project_editor_map(Canvas& canvas) {
         }
         if (sections_total > shown_sections) {
             canvas.text(x0, y,
-                        "… +" + std::to_string(sections_total - shown_sections) +
+                        "... +" + std::to_string(sections_total - shown_sections) +
                             " more sections (OPEN FULL MAP)",
                         ui::theme::kDim, FontRole::MonoSmall);
             y += 20;
         }
         canvas.text(x0, y,
-                    clip(std::to_string(sections_total) + " sections · loaded " +
+                    clip(std::to_string(sections_total) + " sections - loaded " +
                              format_byte_count(model.loaded_bytes) +
-                             " · debug-only " +
+                             " - debug-only " +
                              format_byte_count(model.debug_only_bytes) +
-                             " · load extent " + hex(model.base) + "-" +
+                             " - load extent " + hex(model.base) + "-" +
                              hex(model.load_end),
                          w, FontRole::MonoSmall),
                     ui::theme::kStats, FontRole::MonoSmall);
@@ -8036,7 +8036,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
     // ---- PROJECT card ------------------------------------------------------
     draw_card_heading(
         0, "PROJECT",
-        "single target · " +
+        "single target - " +
             (editor.has_catalog && !editor.catalog.display_name.empty()
                  ? editor.catalog.display_name
                  : editor.draft.target));
@@ -8086,7 +8086,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
     // ---- SOURCES card ------------------------------------------------------
     draw_card_heading(
         1, "SOURCES",
-        std::to_string(editor.draft.sources.size()) + " files · " +
+        std::to_string(editor.draft.sources.size()) + " files - " +
             std::to_string(editor.source_selected.size()) + " selected");
     if (!layout.project_editor_add_files.empty()) {
         const auto source_button = [&](const Rect& rect, std::string_view label,
@@ -8136,7 +8136,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
         if (selected) {
             canvas.frame(rect, ui::theme::kAccent);
         }
-        canvas.text(rect.x + 6, rect.y + 4, "≡", ui::theme::kDim,
+        canvas.text(rect.x + 6, rect.y + 4, "::", ui::theme::kDim,
                     FontRole::MonoSmall);
         canvas.text(rect.x + 26, rect.y + 4, selected ? "[x]" : "[ ]",
                     selected ? ui::theme::kAccent : ui::theme::kDim,
@@ -8152,7 +8152,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
             canvas.text(rect.x + rect.width - 80, rect.y + 4, "missing",
                         ui::theme::kBad, FontRole::MonoSmall);
         }
-        canvas.text(rect.x + rect.width - 22, rect.y + 4, "×",
+        canvas.text(rect.x + rect.width - 22, rect.y + 4, "x",
                     ui::theme::kDim, FontRole::MonoSmall);
     }
     {
@@ -8204,7 +8204,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                     index == 0 || rows[index - 1].group_id != entry.group_id;
                 if (first_in_group && rect.y - 24 >= content.y) {
                     canvas.text(rect.x + 12, rect.y - 24,
-                                upper_text(entry.group_label) + " · " +
+                                upper_text(entry.group_label) + " - " +
                                     (entry.one_of ? "CHOOSE ONE"
                                                   : "MULTI-SELECT"),
                                 ui::theme::kDim, FontRole::MonoSmall);
@@ -8264,11 +8264,11 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
         }
         if (heading_y >= content.y &&
             heading_y + 18 <= content.y + content.height) {
-            canvas.text(card_left, heading_y, "CUSTOM OBJECTS · ORDERED",
+            canvas.text(card_left, heading_y, "CUSTOM OBJECTS - ORDERED",
                         ui::theme::kDim, FontRole::MonoSmall);
             const std::string right =
                 std::to_string(editor.draft.custom_objects.size()) +
-                " object(s) · linked after the selected libraries";
+                " object(s) - linked after the selected libraries";
             const int rw = Canvas::text_width(right, FontRole::MonoSmall);
             canvas.text(card_left + card_inner - rw, heading_y, right,
                         ui::theme::kDim, FontRole::MonoSmall);
@@ -8291,14 +8291,14 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                 canvas.fill(rect, ui::theme::kPanelAlt);
                 canvas.frame(rect, ui::theme::kAccent);
             }
-            canvas.text(rect.x + 6, rect.y + 4, "≡", ui::theme::kDim,
+            canvas.text(rect.x + 6, rect.y + 4, "::", ui::theme::kDim,
                         FontRole::MonoSmall);
             canvas.text(rect.x + 28, rect.y + 4,
                         clip(path, rect.width - 160, FontRole::MonoSmall),
                         ui::theme::kText, FontRole::MonoSmall);
             canvas.text(rect.x + rect.width - 100, rect.y + 4, "custom",
                         ui::theme::kDim, FontRole::MonoSmall);
-            canvas.text(rect.x + rect.width - 22, rect.y + 4, "×",
+            canvas.text(rect.x + rect.width - 22, rect.y + 4, "x",
                         ui::theme::kDim, FontRole::MonoSmall);
         }
         if (!layout.project_editor_add_object.empty()) {
@@ -8325,7 +8325,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
     if (editor_anchor_offsets[3] != editor_anchor_offsets[4]) {
         draw_card_heading(3, "BOOT",
                           editor.draft.target +
-                              " catalog · kernel + user image pair");
+                              " catalog - kernel + user image pair");
         const std::vector<CatalogItemRow> entries =
             editor.has_catalog
                 ? catalog_section_rows(editor.catalog, "boot",
@@ -8343,7 +8343,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                 index == 0 || entries[index - 1].group_id != entry.group_id;
             if (first_in_group && rect.y - 24 >= content.y) {
                 canvas.text(rect.x + 12, rect.y - 24,
-                            upper_text(entry.group_label) + " · CHOOSE ONE",
+                            upper_text(entry.group_label) + " - CHOOSE ONE",
                             ui::theme::kDim, FontRole::MonoSmall);
             }
             canvas.fill(rect, entry.selected ? ui::theme::kPanelAlt
@@ -8366,7 +8366,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
 
     // ---- BUILD card --------------------------------------------------------
     draw_card_heading(4, "BUILD",
-                      editor.draft.target + " · " +
+                      editor.draft.target + " - " +
                           ((editor.has_catalog &&
                             editor.draft.selections.single("kernel") == "minimal")
                                ? "user image + kernel"
@@ -8541,7 +8541,7 @@ void DebuggerSurface::Impl::draw_project_editor(Canvas& canvas) {
                         ui::theme::kDim, FontRole::MonoSmall);
         } else {
             canvas.text(left, hint_y,
-                        "scroll or click a section anchor · Esc: close (asks to "
+                        "scroll or click a section anchor - Esc: close (asks to "
                         "save)",
                         ui::theme::kDim, FontRole::MonoSmall);
         }
@@ -8564,9 +8564,9 @@ void DebuggerSurface::Impl::draw_project_editor_full_map(Canvas& canvas) {
     const bool kernel_tab = editor.map.tab == 1 && editor.map.kernel_present;
     const ImageMap& model = kernel_tab ? editor.map.kernel : editor.map.program;
     const std::string title =
-        std::string("MEMORY MAP · FULL MAP") +
+        std::string("MEMORY MAP - FULL MAP") +
         (editor.map.kernel_present
-             ? (kernel_tab ? " · KERNEL" : " · PROGRAM")
+             ? (kernel_tab ? " - KERNEL" : " - PROGRAM")
              : std::string());
     canvas.text(left, card.y + 14, title, ui::theme::kText, FontRole::UiBold);
     canvas.text(left + Canvas::text_width(title, FontRole::UiBold) + 16,
