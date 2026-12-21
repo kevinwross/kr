@@ -276,8 +276,8 @@ separate kernel image/map and the user image defaults to the catalog user region
 empty. Legacy v1 `.krproj` files (`targets` maps and per-target overrides) are read-only and open
 the debugger's migration prompt; the new v2 file is written first and the old file renamed
 `<old>.krproj.bak`. One active v2 project per root; `external` admits outside paths. Open
-projects via the debugger; `kproj/startrekng.kr232proj` and
-`vm/kr232/examples/stng/startrekng.kr232proj` are examples (old files kept as `.krproj.bak`).
+projects via the debugger; `vm/kr232/examples/stng/stng.kr232proj` is the
+checked-in example (its old file is kept as `project.krproj.bak`).
 See [projects.md](../../debugger/docs/projects.md) and
 [project-workflow-implementation.md](../../docs/project-workflow-implementation.md).
 

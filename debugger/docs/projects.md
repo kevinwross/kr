@@ -81,9 +81,8 @@ new `<name>.<target>.proj`, then rename the old file to `<old>.bak` in place.
 A collision or another project in either folder refuses the conversion; the
 old file is never overwritten silently. Direct CLI `--project` of a v1 file is
 a clear error; there is no automatic conversion without the prompt.
-`kproj/startrekng.kr232proj` and
-`vm/kr232/examples/stng/startrekng.kr232proj` are the migrated checked-in
-examples (their old files are kept as `.krproj.bak`).
+`vm/kr232/examples/stng/stng.kr232proj` is the migrated checked-in StartrekNG
+example (its old file is kept as `project.krproj.bak`).
 
 ## Editor
 

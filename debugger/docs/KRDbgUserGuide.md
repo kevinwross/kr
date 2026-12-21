@@ -202,7 +202,8 @@ bin\kr232.exe vm debugger\tests\fixtures\kr232\display.kr232 `
 In the debugger, click DISPLAY and type (run or step to where the guest reads input).
 Single-file games live in `krc/examples/` (`tictactoe.cpp`, `startrek.cpp`,
 `blackjack.cpp`); `--load krc\examples\tictactoe.cpp` was verified to build/load.
-`kproj/` is the multi-file StartrekNG project (`startrekng.kr232proj`).
+`vm/kr232/examples/stng/` is the multi-file StartrekNG example project
+(`stng.kr232proj`).
 
 ## 7. Projects, startup and settings
 
@@ -232,11 +233,11 @@ failed build leaves the error/log and Build controls visible. A dirty exit asks
 SAVE/DISCARD/CANCEL. An external `build` command needs **TRUST & RUN** (or
 `--trust-external-build` in `krdbg_demo`). Legacy `.krproj` files
 are read-only and open a migration prompt (choose one target; new file written, old
-renamed `.krproj.bak`); CLI `--project` on v1 is a clear error. Tree examples:
-`kproj/startrekng.kr232proj` (native), `vm/kr232/examples/stng/startrekng.kr232proj`
-(external); their old files remain as `.krproj.bak`. Harness
+renamed `.krproj.bak`); CLI `--project` on v1 is a clear error. Tree example:
+`vm/kr232/examples/stng/stng.kr232proj`; its legacy file remains as
+`project.krproj.bak`. Harness
 `--project`/`--build`/`--target` open/build/select; without `--build` an existing image
-loads (`krdbg_demo --project kproj --target kr232 --headless --print-status`). A
+loads (`krdbg_demo --project vm/kr232/examples/stng --target kr232 --headless --print-status`). A
 `--target` that conflicts with the project target is an error naming both. `<vm> dbg`
 rejects those flags and loads only its VM's images. See [projects.md](projects.md) and
 [docs/project-workflow-implementation.md](../../docs/project-workflow-implementation.md).
