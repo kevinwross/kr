@@ -2,8 +2,8 @@
   "format": "krproj",
   "version": 2,
   "target": "kr232",
-  "name": "startrekng",
-  "description": "Multi-file StartrekNG for kr232: the native project build and the build.cmake pilot",
+  "name": "stng",
+  "description": "Startrek Game",
   "build_root": ".krdbg/build",
   "sources": [
     "device.cpp",
@@ -21,27 +21,24 @@
   "optimization": "-O2",
   "listings": false,
   "selections": {
+    "runtime": "full",
+    "libraries": [
+      "cons",
+      "display",
+      "fb",
+      "gfx",
+      "input",
+      "syscall6"
+    ],
     "kernel": null
   },
-  "output": ".krdbg/build/kr232/debug/stng.kr232",
-  "entry": "_start",
-  "base": "0x200",
+  "output": "",
+  "entry": "",
+  "base": "",
   "far_calls": true,
   "include_paths": [],
   "defines": [],
   "custom_objects": [],
   "external": [],
-  "build": {
-    "kind": "external",
-    "command": [
-      "cmake",
-      "-DKRC=<krc>",
-      "-DKRLD=<krld>",
-      "-DSYSROOT=<sysroot>",
-      "-DLEVEL=-O2",
-      "-P",
-      "build.cmake"
-    ],
-    "image": "build/stng.kr232"
-  }
+  "build": null
 }

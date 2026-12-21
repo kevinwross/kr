@@ -3,8 +3,8 @@
 
 #include "input.h"
 
-// kr232 implementation of Input using the C runtime's getchar(), which
-// reads from the display's line editor (standard input).
+// kr232 implementation of Input using the C runtime's stdio line input over
+// the display's line editor (standard input).
 class Kr232Input : public Input {
 public:
     Kr232Input();

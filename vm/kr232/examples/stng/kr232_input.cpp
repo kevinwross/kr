@@ -16,9 +16,10 @@ int Kr232Input::readLine(char* buffer, int capacity) {
     }
 
     int length = (int)strlen(buffer);
-    if (length > 0 && buffer[length - 1] == '\n') {
-        buffer[length - 1] = '\0';
-        --length;
+    // Normalize LF, CRLF and CR-only line endings.
+    while (length > 0 &&
+           (buffer[length - 1] == '\n' || buffer[length - 1] == '\r')) {
+        buffer[--length] = '\0';
     }
     return length;
 }

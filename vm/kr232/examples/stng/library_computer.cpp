@@ -14,6 +14,14 @@ static int cint(double value) {
     return (int)(value + 0.5);
 }
 
+static int readNonEmpty(Input& input, char* buffer, int capacity) {
+    int length;
+    do {
+        length = input.readLine(buffer, capacity);
+    } while (length == 0);
+    return length;
+}
+
 LibraryComputer::LibraryComputer() {}
 
 void LibraryComputer::showMenu(Display& display) {
@@ -32,7 +40,7 @@ bool LibraryComputer::run(Game& game, Display& display, Input& input) {
     char buffer[256];
 
     display.write("Computer active and awaiting command: ");
-    int len = input.readLine(buffer, (int)sizeof(buffer));
+    int len = readNonEmpty(input, buffer, (int)sizeof(buffer));
     if (len < 0) {
         return false;
     }
@@ -95,7 +103,7 @@ void LibraryComputer::statusReport(Game& game, Display& display) {
     snprintf(line, sizeof(line), "Klingon%s Left: %d", sX, game.totalKlingons());
     display.writeln(line);
 
-    double remaining = 0.1 * (double)cint((game.endOfTimeStardate() - game.ship().stardate()) * 10.0);
+    double remaining = 0.1 * (double)cint((game.endOfTimeStardate() - game.stardate()) * 10.0);
     snprintf(line, sizeof(line), "Mission must be completed in %4.1f stardates", remaining);
     display.writeln(line);
 
@@ -160,22 +168,22 @@ void LibraryComputer::directionDistance(Game& game, Display& display, Input& inp
     display.writeln(buffer);
 
     display.write("Please enter initial X coordinate: ");
-    int len = input.readLine(buffer, (int)sizeof(buffer));
+    int len = readNonEmpty(input, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     c1 = (double)atoi(buffer);
 
     display.write("Please enter initial Y coordinate: ");
-    len = input.readLine(buffer, (int)sizeof(buffer));
+    len = readNonEmpty(input, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     a = (double)atoi(buffer);
 
     display.write("Please enter final X coordinate: ");
-    len = input.readLine(buffer, (int)sizeof(buffer));
+    len = readNonEmpty(input, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     w1 = (double)atoi(buffer);
 
     display.write("Please enter final Y coordinate: ");
-    len = input.readLine(buffer, (int)sizeof(buffer));
+    len = readNonEmpty(input, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     x = (double)atoi(buffer);
 
@@ -197,7 +205,7 @@ void LibraryComputer::galaxyMap(Game& game, Display& display) {
         snprintf(line, sizeof(line), "%d ", x);
         display.write(line);
 
-        game.quadrantName(x, 1, line, sizeof(line));
+        game.quadrantName(x, 1, line, sizeof(line), true);
         int nameLen = (int)strlen(line);
         int leftPad = 11 - nameLen / 2;
         if (leftPad < 0) leftPad = 0;
@@ -206,7 +214,7 @@ void LibraryComputer::galaxyMap(Game& game, Display& display) {
         for (int p = 0; p < leftPad; ++p) display.write(" ");
         if (nameLen % 2 == 0) display.write(" ");
 
-        game.quadrantName(x, 5, line, sizeof(line));
+        game.quadrantName(x, 5, line, sizeof(line), true);
         nameLen = (int)strlen(line);
         leftPad = 12 - nameLen / 2;
         if (leftPad < 0) leftPad = 0;

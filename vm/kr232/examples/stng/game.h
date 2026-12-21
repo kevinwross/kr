@@ -51,11 +51,12 @@ public:
     int starbaseSectorY() const { return quadrant_.starbaseY(); }
 
     double endOfTimeStardate() const { return (double)(t0_ + t9_); }
+    double stardate() const { return t_; }
 
     // ---- Navigation helpers (also used by LibraryComputer) ----
     void setNavData(double x, double y, double c1, double a);
     void computeVector(Display& display);
-    void quadrantName(int x, int y, char* buffer, int capacity);
+    void quadrantName(int x, int y, char* buffer, int capacity, bool regionOnly);
 
     // ---- Game flow ----
     void newGame();
@@ -82,12 +83,12 @@ private:
     // Klingons / damage
     void klingonsMove();
     void klingonsShoot();
-    void repairDamage();
-    void maneuverEnergy();
+    void repairDamage(double warpFactor);
+    void maneuverEnergy(int distance);
 
     // Navigation helpers
-    void exceedQuadrantLimits();
-    void completeManeuver();
+    void exceedQuadrantLimits(double endX, double endY, double warpFactor);
+    void completeManeuver(double warpFactor);
     void torpedoHit();
     void sub1(Display& display);
     void sub2(Display& display);
@@ -118,6 +119,7 @@ private:
     double t_; // Current stardate (floating point)
     int d0_;   // Docked flag
     int d1_;   // Damage repair flag
+    bool gameOver_; // Set when the current mission has ended
     double d4_; // Damage repair random
     int g5_;   // Quadrant name flag
 
@@ -126,6 +128,7 @@ private:
     double navY_;
     double navC1_;
     double navA_;
+    double navBase_;
 
     // String compare: the 3-char code currently being matched, and result.
     char currentCode_[4];

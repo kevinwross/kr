@@ -17,6 +17,17 @@ static int cint(double value) {
     return (int)(value + 0.5);
 }
 
+// The interactive debugger can deliver an extra empty line for one Enter
+// press. Ignore empty lines for inputs that require a value, but preserve
+// negative results so callers can still detect end of input.
+static int readNonEmpty(Input* input, char* buffer, int capacity) {
+    int length;
+    do {
+        length = input->readLine(buffer, capacity);
+    } while (length == 0);
+    return length;
+}
+
 // 3-character display codes for sector contents.
 static const char* kEmptyCode   = "   ";
 static const char* kEntCode     = "<*>";
@@ -28,16 +39,15 @@ Game::Game(Display* display, Input* input, Random* random)
     : display_(display), input_(input), random_(random),
       ship_(), galaxy_(), quadrant_(),
       k3_(0), b3_(0), s3_(0), k9_(0), b9_(0), k7_(0),
-      t0_(0), t9_(0), t_(0.0), d0_(0), d1_(0), d4_(0.0), g5_(0),
-      navX_(0.0), navY_(0.0), navC1_(0.0), navA_(0.0),
+      t0_(0), t9_(0), t_(0.0), d0_(0), d1_(0), gameOver_(false), d4_(0.0), g5_(0),
+      navX_(0.0), navY_(0.0), navC1_(0.0), navA_(0.0), navBase_(0.0),
       z3_(0), z1_(0), z2_(0) {
     currentCode_[0] = '\0';
 }
 
 void Game::run() {
     intro();
-    initialize();
-    newQuadrant();
+    newGame();
     return;
 }
 
@@ -56,7 +66,7 @@ void Game::newQuadrant() {
 
     // Quadrant name
     char name[64];
-    quadrantName(ship_.quadrantX(), ship_.quadrantY(), name, (int)sizeof(name));
+    quadrantName(ship_.quadrantX(), ship_.quadrantY(), name, (int)sizeof(name), false);
 
     if (ship_.quadrantX() >= 1 && ship_.quadrantX() <= 8 &&
         ship_.quadrantY() >= 1 && ship_.quadrantY() <= 8) {
@@ -78,21 +88,46 @@ void Game::newQuadrant() {
 
     if (k3_ > 0) {
         display_->writeln("Combat Area  Condition Red");
-        if (ship_.energy() < 200) {
+        if (ship_.shields() <= 200) {
             display_->writeln("Shields Dangerously Low");
         }
     }
 
-    for (i = 1; i <= 3; i++) {
-        klingons_[i].setPower(0);
-    }
-
     quadrant_.clearContents();
+    quadrant_.setKlingonCount(k3_);
+    quadrant_.setStarbaseCount(b3_);
+    quadrant_.setStarCount(s3_);
 
     // Position Enterprise
     z1_ = cint(ship_.sectorX());
     z2_ = cint(ship_.sectorY());
     strcpy(currentCode_, kEntCode);
+    insertInQuadrant(kEntCode);
+
+    // Position Klingons, starbase and stars on unoccupied sectors.
+    for (i = 1; i <= 3; i++) {
+        klingons_[i].setPower(0);
+    }
+    for (i = 1; i <= k3_ && i <= 3; i++) {
+        findEmptyPlace();
+        klingons_[i].setPosition(z1_, z2_);
+        klingons_[i].setPower((int)(200.0 * (0.5 + random_->fraction())));
+        strcpy(currentCode_, kKlingonCode);
+        insertInQuadrant(kKlingonCode);
+    }
+
+    if (b3_ > 0) {
+        findEmptyPlace();
+        quadrant_.setStarbase(z1_, z2_);
+        strcpy(currentCode_, kStarbaseCode);
+        insertInQuadrant(kStarbaseCode);
+    }
+
+    for (i = 1; i <= s3_; i++) {
+        findEmptyPlace();
+        strcpy(currentCode_, kStarCode);
+        insertInQuadrant(kStarCode);
+    }
 
     return;
 }
@@ -120,6 +155,7 @@ void Game::intro() {
 }
 
 void Game::newGame() {
+    gameOver_ = false;
     initialize();
     newQuadrant();
     shortRangeScan();
@@ -139,7 +175,7 @@ void Game::newGame() {
 
         display_->write("Command? ");
         char buffer[256];
-        int len = input_->readLine(buffer, (int)sizeof(buffer));
+        int len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
         if (len < 0) {
             // End of input: treat as resign.
             resignCommand();
@@ -180,6 +216,7 @@ void Game::newGame() {
             display_->writeln("  xxx - Resign Command");
             display_->writeln("");
         }
+        if (gameOver_) return;
     }
 }
 
@@ -188,6 +225,8 @@ void Game::initialize() {
 
     t0_ = (int)t_;
     t9_ = 25 + random_->next(10);
+    k9_ = 0;
+    b9_ = 0;
 
     // Initialize Enterprise
     d0_ = 0;
@@ -282,7 +321,7 @@ void Game::courseControl() {
     const char* sX = "8";
 
     display_->write("Course (0-9): ");
-    int len = input_->readLine(buffer, (int)sizeof(buffer));
+    int len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     display_->writeln("");
 
@@ -290,7 +329,7 @@ void Game::courseControl() {
 
     if (c1 == 9.0) c1 = 1.0;
 
-    if (c1 < 0.0 || c1 > 9.0) {
+    if (c1 < 1.0 || c1 > 9.0) {
         display_->writeln("Lt. Sulu roports:");
         display_->writeln("  Incorrect course data, sir!\n");
         return;
@@ -304,13 +343,13 @@ void Game::courseControl() {
     display_->write(sX);
     display_->writeln("): ");
 
-    len = input_->readLine(buffer, (int)sizeof(buffer));
+    len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     display_->writeln("");
 
     double w1 = atof(buffer);
 
-    if (ship_.deviceDamage(Device::kWarpEngines) < 0.0 && w1 > 0.21) {
+    if (ship_.deviceDamage(Device::kWarpEngines) < 0.0 && w1 > 0.2) {
         display_->writeln("Warp Engines are damaged. ");
         display_->writeln("Maximum speed = Warp 0.2.\n");
         return;
@@ -318,7 +357,7 @@ void Game::courseControl() {
 
     if (w1 <= 0.0) return;
 
-    if (w1 > 8.1) {
+    if (w1 > 8.0) {
         display_->writeln("Chief Engineer Scott reports:");
         char line[128];
         snprintf(line, sizeof(line), "  The engines won't take warp %4.1f!\n\n", w1);
@@ -347,7 +386,8 @@ void Game::courseControl() {
     }
 
     klingonsMove();
-    repairDamage();
+    if (gameOver_) return;
+    repairDamage(w1);
 
     // Remove Enterprise from old sector
     z1_ = cint(ship_.sectorX());
@@ -357,17 +397,15 @@ void Game::courseControl() {
 
     // Compute movement vector from course table (1-based, index c..c+1)
     static const int cx[10] = {0, 0, -1, -1, -1, 0, 1, 1, 1, 0};
-    static const int cy[10] = {0, 1, 1, 1, 0, -1, -1, -1, 0, 1};
+    static const int cy[10] = {0, 1, 1, 0, -1, -1, -1, 0, 1, 1};
     int c2 = (int)c1;
     double x1 = (double)cx[c2] + ((double)cx[c2 + 1] - (double)cx[c2]) * (c1 - (double)c2);
     double x2 = (double)cy[c2] + ((double)cy[c2 + 1] - (double)cy[c2]) * (c1 - (double)c2);
 
     double x = ship_.sectorX();
     double y = ship_.sectorY();
-    int q4 = ship_.quadrantX();
-    int q5 = ship_.quadrantY();
-    (void)q4;
-    (void)q5;
+    double endX = x + (double)n * x1;
+    double endY = y + (double)n * x2;
 
     for (int i = 1; i <= n; i++) {
         x = x + x1;
@@ -377,8 +415,7 @@ void Game::courseControl() {
         z2_ = cint(y);
 
         if (z1_ < 1 || z1_ >= 9 || z2_ < 1 || z2_ >= 9) {
-            exceedQuadrantLimits();
-            completeManeuver();
+            exceedQuadrantLimits(endX, endY, w1);
             return;
         }
 
@@ -396,18 +433,22 @@ void Game::courseControl() {
     }
 
     ship_.setSector(x, y);
-    completeManeuver();
+    completeManeuver(w1);
 }
 
-void Game::completeManeuver() {
+void Game::completeManeuver(double warpFactor) {
+    int distance = cint(warpFactor * 8.0);
     z1_ = cint(ship_.sectorX());
     z2_ = cint(ship_.sectorY());
     strcpy(currentCode_, kEntCode);
     insertInQuadrant(kEntCode);
 
-    maneuverEnergy();
+    maneuverEnergy(distance);
 
     double t8 = 1.0;
+    if (warpFactor < 1.0) {
+        t8 = 0.1 * (double)(int)(10.0 * warpFactor);
+    }
     t_ = t_ + t8;
 
     double endTime = (double)(t0_ + t9_);
@@ -419,15 +460,18 @@ void Game::completeManeuver() {
     shortRangeScan();
 }
 
-void Game::exceedQuadrantLimits() {
+void Game::exceedQuadrantLimits(double endX, double endY, double warpFactor) {
+    int distance = cint(warpFactor * 8.0);
     int x5 = 0;
+    int oldQx = ship_.quadrantX();
+    int oldQy = ship_.quadrantY();
 
-    // Compute absolute position in galaxy (8 sectors per quadrant)
-    double x = (8.0 * (double)ship_.quadrantX()) + ship_.sectorX();
-    double y = (8.0 * (double)ship_.quadrantY()) + ship_.sectorY();
+    // Compute absolute position in the galaxy (8 sectors per quadrant).
+    double x = (8.0 * (double)oldQx) + endX;
+    double y = (8.0 * (double)oldQy) + endY;
 
-    int q1 = cint(x / 8.0);
-    int q2 = cint(y / 8.0);
+    int q1 = (int)floor(x / 8.0);
+    int q2 = (int)floor(y / 8.0);
 
     double s1 = x - (double)(q1 * 8);
     double s2 = y - (double)(q2 * 8);
@@ -460,31 +504,45 @@ void Game::exceedQuadrantLimits() {
         display_->writeln(line);
     }
 
-    maneuverEnergy();
+    int newSx = cint(s1);
+    int newSy = cint(s2);
+    if (newSx < 1) newSx = 1;
+    if (newSx > 8) newSx = 8;
+    if (newSy < 1) newSy = 1;
+    if (newSy > 8) newSy = 8;
+    ship_.setQuadrant(q1, q2);
+    ship_.setSector((double)newSx, (double)newSy);
+
+    maneuverEnergy(distance);
 
     double endTime = (double)(t0_ + t9_);
+    if (q1 == oldQx && q2 == oldQy) {
+        completeManeuver(warpFactor);
+        return;
+    }
+
+    t_ = t_ + 1.0;
     if (t_ > endTime) {
         endOfTime();
         return;
     }
 
-    t_ = t_ + 1.0;
     newQuadrant();
+    shortRangeScan();
 }
 
-void Game::maneuverEnergy() {
-    // Approximate the number of sectors traveled as 1.
-    int n = 1;
-    ship_.addEnergy(-n - 10);
-
-    if (ship_.energy() >= 0) return;
+void Game::maneuverEnergy(int distance) {
+    int remaining = ship_.energy() - distance - 10;
+    if (remaining >= 0) {
+        ship_.setEnergy(remaining);
+        return;
+    }
 
     display_->writeln("Shield Control supplies energy to complete maneuver.\n");
 
-    int s = ship_.shields() + ship_.energy();
+    int s = ship_.shields() + remaining;
     ship_.setEnergy(0);
     ship_.setShields(s);
-    if (ship_.shields() <= 0) ship_.setShields(0);
 }
 
 void Game::shortRangeScan() {
@@ -497,8 +555,10 @@ void Game::shortRangeScan() {
     d0_ = 0;
 
     // Check for docking (adjacent to starbase)
-    for (i = (int)(ship_.sectorX() - 1); i <= (int)(ship_.sectorX() + 1); i++) {
-        for (j = (int)(ship_.sectorY() - 1); j <= (int)(ship_.sectorY() + 1); j++) {
+    int shipX = cint(ship_.sectorX());
+    int shipY = cint(ship_.sectorY());
+    for (i = shipX - 1; i <= shipX + 1; i++) {
+        for (j = shipY - 1; j <= shipY + 1; j++) {
             if (i >= 1 && i <= 8 && j >= 1 && j <= 8) {
                 if (quadrant_.contentAt(i, j) == Quadrant::kStarbase) {
                     d0_ = 1;
@@ -532,7 +592,7 @@ void Game::shortRangeScan() {
         display_->write(row);
 
         if (i == 0) {
-            snprintf(line, sizeof(line), "    Stardate            %d\n", (int)t_);
+            snprintf(line, sizeof(line), "    Stardate            %.1f\n", t_);
             display_->write(line);
         }
         if (i == 1) {
@@ -622,7 +682,7 @@ void Game::phaserControl() {
 
     display_->write("Number of units to fire: ");
     char buffer[256];
-    int len = input_->readLine(buffer, (int)sizeof(buffer));
+    int len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     display_->writeln("");
 
@@ -710,7 +770,7 @@ void Game::photonTorpedoes() {
 
     display_->write("Course (0-9): ");
     char buffer[256];
-    int len = input_->readLine(buffer, (int)sizeof(buffer));
+    int len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     display_->writeln("");
 
@@ -729,7 +789,7 @@ void Game::photonTorpedoes() {
 
     int c2 = (int)c1;
     static const int cx[10] = {0, 0, -1, -1, -1, 0, 1, 1, 1, 0};
-    static const int cy[10] = {0, 1, 1, 1, 0, -1, -1, -1, 0, 1};
+    static const int cy[10] = {0, 1, 1, 0, -1, -1, -1, 0, 1, 1};
     double x1 = (double)cx[c2] + ((double)cx[c2 + 1] - (double)cx[c2]) * (c1 - (double)c2);
     double x2 = (double)cy[c2] + ((double)cy[c2 + 1] - (double)cy[c2]) * (c1 - (double)c2);
 
@@ -751,6 +811,7 @@ void Game::photonTorpedoes() {
 
         z1_ = x3;
         z2_ = y3;
+        strcpy(currentCode_, kEmptyCode);
         stringCompare();
 
         if (z3_ == 0) {
@@ -774,53 +835,57 @@ void Game::torpedoHit() {
     int x3 = z1_;
     int y3 = z2_;
 
-    z3_ = 0;
-    strcpy(currentCode_, kStarCode);
-    insertInQuadrant(kStarCode);
-    stringCompare();
-    if (z3_ == 1) {
-        char line[128];
-        snprintf(line, sizeof(line), "Star at %d, %d absorbed torpedo energy.\n\n", x3, y3);
-        display_->writeln(line);
-        return;
-    }
-
     strcpy(currentCode_, kKlingonCode);
-    insertInQuadrant(kKlingonCode);
     stringCompare();
     if (z3_ == 1) {
         display_->writeln("*** Klingon Destroyed ***\n");
         k3_--;
         k9_--;
+        for (int i = 1; i <= 3; i++) {
+            if (x3 == klingons_[i].sectorX() && y3 == klingons_[i].sectorY()) {
+                klingons_[i].destroy();
+                break;
+            }
+        }
         if (k9_ <= 0) {
+            z1_ = x3;
+            z2_ = y3;
+            strcpy(currentCode_, kEmptyCode);
+            insertInQuadrant(kEmptyCode);
+            int code = (k3_ * 100) + (b3_ * 10) + s3_;
+            galaxy_.setQuadrantCode(ship_.quadrantX(), ship_.quadrantY(), code);
+            galaxy_.setRecordCode(ship_.quadrantX(), ship_.quadrantY(), code);
             wonGame();
             return;
         }
-        for (int i = 0; i <= 3; i++) {
-            if (x3 == klingons_[i].sectorX() && y3 == klingons_[i].sectorY()) {
-                klingons_[i].destroy();
-            }
-        }
-    }
-
-    strcpy(currentCode_, kStarbaseCode);
-    insertInQuadrant(kStarbaseCode);
-    stringCompare();
-    if (z3_ == 1) {
-        display_->writeln("*** Starbase Destroyed ***");
-        b3_--;
-        b9_--;
-        if (b9_ <= 0 && k9_ <= (int)(t_ - t0_ - t9_)) {
-            display_->writeln("That does it, Captain!!");
-            display_->writeln("You are hereby relieved of command");
-            display_->writeln("and sentanced to 99 stardates of hard");
-            display_->writeln("labor on Cygnus 12!!");
-            resignCommand();
+    } else {
+        strcpy(currentCode_, kStarCode);
+        stringCompare();
+        if (z3_ == 1) {
+            char line[128];
+            snprintf(line, sizeof(line), "Star at %d, %d absorbed torpedo energy.\n\n", x3, y3);
+            display_->writeln(line);
             return;
         }
-        display_->writeln("Starfleet Command reviewing your record to consider");
-        display_->writeln("court martial!\n");
-        d0_ = 0; // Undock
+
+        strcpy(currentCode_, kStarbaseCode);
+        stringCompare();
+        if (z3_ == 1) {
+            display_->writeln("*** Starbase Destroyed ***");
+            b3_--;
+            b9_--;
+            if (b9_ <= 0 && k9_ <= (int)(t_ - t0_ - t9_)) {
+                display_->writeln("That does it, Captain!!");
+                display_->writeln("You are hereby relieved of command");
+                display_->writeln("and sentanced to 99 stardates of hard");
+                display_->writeln("labor on Cygnus 12!!");
+                resignCommand();
+                return;
+            }
+            display_->writeln("Starfleet Command reviewing your record to consider");
+            display_->writeln("court martial!\n");
+            d0_ = 0; // Undock
+        }
     }
 
     z1_ = x3;
@@ -857,7 +922,7 @@ void Game::damageControl() {
         display_->write(line);
 
         char buffer[256];
-        int len = input_->readLine(buffer, (int)sizeof(buffer));
+        int len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
         if (len < 0) return;
         display_->writeln("");
 
@@ -907,7 +972,7 @@ void Game::shieldControl() {
 
     display_->write("Input number of units to shields: ");
     char buffer[256];
-    int len = input_->readLine(buffer, (int)sizeof(buffer));
+    int len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     display_->writeln("");
 
@@ -933,6 +998,10 @@ void Game::shieldControl() {
 }
 
 void Game::libraryComputer() {
+    if (ship_.deviceDamage(Device::kLibraryComputer) < 0.0) {
+        display_->writeln("Computer disabled");
+        return;
+    }
     LibraryComputer computer;
     computer.run(*this, *display_, *input_);
 }
@@ -1036,60 +1105,70 @@ void Game::setNavData(double x, double y, double c1, double a) {
 }
 
 void Game::computeVector(Display& display) {
-    double x = navX_ - navA_;
+    double x = navY_ - navA_;
     double a = navC1_ - navX_;
 
-    if (x <= 0.0) {
+    if (x < 0.0) {
         if (a > 0.0) {
-            navC1_ = 3.0;
+            navBase_ = 3.0;
             sub2(display);
             return;
         } else {
-            navC1_ = 5.0;
+            navBase_ = 5.0;
             sub1(display);
             return;
         }
     } else if (a < 0.0) {
-        navC1_ = 7.0;
+        navBase_ = 7.0;
         sub2(display);
         return;
     } else {
-        navC1_ = 1.0;
+        navBase_ = 1.0;
         sub1(display);
         return;
     }
 }
 
 void Game::sub1(Display& display) {
-    double x = fabs(navX_ - navA_);
+    double x = fabs(navY_ - navA_);
     double a = fabs(navC1_ - navX_);
+    double direction = 0.0;
 
     char line[128];
-    if (a <= x) {
-        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", navC1_ + (a / x));
+    if (x == 0.0 && a == 0.0) {
+        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", direction);
+    } else if (a <= x) {
+        direction = navBase_ + (a / x);
+        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", direction);
     } else {
-        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", navC1_ + (((a * 2.0) - x) / a));
+        direction = navBase_ + (((a * 2.0) - x) / a);
+        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", direction);
     }
     display.writeln(line);
 
-    double dist = (x > a) ? x : a;
+    double dist = sqrt(x * x + a * a);
     snprintf(line, sizeof(line), "  DISTANCE = %4.2f\n\n", dist);
     display.writeln(line);
 }
 
 void Game::sub2(Display& display) {
-    double x = fabs(navX_ - navA_);
+    double x = fabs(navY_ - navA_);
     double a = fabs(navC1_ - navX_);
+    double direction = 0.0;
 
     char line[128];
-    if (a >= x) {
-        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", navC1_ + (x / a));
+    if (x == 0.0 && a == 0.0) {
+        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", direction);
+    } else if (a >= x) {
+        direction = navBase_ + (x / a);
+        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", direction);
     } else {
-        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", navC1_ + (((x * 2.0) - a) / x));
+        direction = navBase_ + (((x * 2.0) - a) / x);
+        snprintf(line, sizeof(line), "  DIRECTION = %4.2f\n", direction);
     }
     display.writeln(line);
 
-    double dist = (x > a) ? x : a;
+    double dist = sqrt(x * x + a * a);
     snprintf(line, sizeof(line), "  DISTANCE = %4.2f\n\n", dist);
     display.writeln(line);
 }
@@ -1097,7 +1176,7 @@ void Game::sub2(Display& display) {
 void Game::endOfTime() {
     display_->writeln("");
     char line[128];
-    snprintf(line, sizeof(line), "It is stardate %d.\n\n", (int)t_);
+    snprintf(line, sizeof(line), "It is stardate %.1f.\n\n", t_);
     display_->writeln(line);
     resignCommand();
 }
@@ -1128,17 +1207,19 @@ void Game::wonGame() {
 }
 
 void Game::endOfGame() {
+    gameOver_ = true;
     display_->writeln("The Federation is in need of a new starship commander");
     display_->writeln(" for a similar mission.");
     display_->write("If there is a volunteer, let him step forward and");
     display_->write(" enter 'aye': ");
 
     char buffer[256];
-    int len = input_->readLine(buffer, (int)sizeof(buffer));
+    int len = readNonEmpty(input_, buffer, (int)sizeof(buffer));
     if (len < 0) return;
     display_->writeln("");
 
     if (strncmp(buffer, "aye", 3) == 0) {
+        intro();
         newGame();
     }
 }
@@ -1163,7 +1244,7 @@ void Game::klingonsMove() {
 }
 
 void Game::klingonsShoot() {
-    if (k3_ <= 0) return;
+    if (gameOver_ || k3_ <= 0) return;
 
     if (d0_ != 0) {
         display_->writeln("Starbase shields protect the Enterprise\n");
@@ -1181,6 +1262,7 @@ void Game::klingonsShoot() {
             ship_.setShields(ship_.shields() - h);
 
             int newPower = (int)((double)klingons_[i].power() / (3.0 + random_->fraction()));
+            if (newPower < 1) newPower = 1;
             klingons_[i].setPower(newPower);
 
             char line[128];
@@ -1202,7 +1284,7 @@ void Game::klingonsShoot() {
             display_->writeln(line);
 
             if (h >= 20) {
-                if (random_->fraction() <= 0.6 || ((double)h / (double)ship_.shields()) > 0.2) {
+                if (random_->fraction() <= 0.6 || ((double)h / (double)ship_.shields()) > 0.02) {
                     int r1 = random_->next(8);
                     double dmg = ship_.deviceDamage(r1) - ((double)h / (double)ship_.shields()) - (0.5 * random_->fraction());
                     ship_.setDeviceDamage(r1, dmg);
@@ -1227,8 +1309,8 @@ void Game::klingonsShoot() {
     }
 }
 
-void Game::repairDamage() {
-    double d6 = 0.1; // small repair factor (warp factor not tracked)
+void Game::repairDamage(double warpFactor) {
+    double d6 = warpFactor >= 1.0 ? 1.0 : warpFactor;
 
     for (int i = 1; i <= 8; i++) {
         if (ship_.deviceDamage(i) < 0.0) {
@@ -1305,7 +1387,6 @@ void Game::findEmptyPlace() {
         z2_ = random_->next(8);
 
         strcpy(currentCode_, kEmptyCode);
-        insertInQuadrant(kEmptyCode);
         stringCompare();
     } while (z3_ == 0);
 
@@ -1328,7 +1409,7 @@ void Game::stringCompare() {
     z3_ = match ? 1 : 0;
 }
 
-void Game::quadrantName(int x, int y, char* buffer, int capacity) {
+void Game::quadrantName(int x, int y, char* buffer, int capacity, bool regionOnly) {
     static const char* quadName[] = {"", "Antares", "Rigel", "Procyon", "Vega",
         "Canopus", "Altair", "Sagittarius", "Pollux", "Sirius", "Deneb", "Capella",
         "Betelgeuse", "Aldebaran", "Regulus", "Arcturus", "Spica"};
@@ -1349,7 +1430,7 @@ void Game::quadrantName(int x, int y, char* buffer, int capacity) {
         strcpy(buffer, quadName[x + 8]);
     }
 
-    if (g5_ != 1) {
+    if (!regionOnly && g5_ != 1) {
         int y2 = y;
         if (y2 > 4) y2 = y2 - 4;
         strcat(buffer, sectName[y2]);

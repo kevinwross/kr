@@ -66,7 +66,7 @@ Optional variables:
 |---|---|
 | `WORK` | Output directory, default `examples/stng/build` |
 | `LEVEL` | Optimisation level for every compile, for example `-O2` |
-| `RUNTIME_DIR` | Guest runtime sources, default `../../../../krc/targets/kr232/runtime` |
+| `RUNTIME_DIR` | Guest runtime sources, default `runtime/kr232` in this release tree (falling back to the compiler-tree location) |
 | `VM`, `INPUT_FILE`, `MAX_STEPS` | Also run the image with the given stdin script |
 
 ## Run
@@ -78,21 +78,18 @@ cmake -DKRC=... -DKRLD=... `
       -P examples\stng\build.cmake
 ```
 
-The VM is started with `--max-steps`, `--console` and `--display=null` (presentation
+The VM is started with `--max-steps`, `--console` and `--display null` (presentation
 is on by default, so a scripted run opts out of the window), and its exit status is
 the script's. Without `INPUT_FILE` the image is built but not run.
 
 ## Status
 
-The eighteen objects compile and the image links (about 3.66 MB). It now
-constructs its objects and runs roughly 140,000 instructions before trapping at
-address `0x00000000`, so the run path is still opt-in. Two compiler defects that
-had blocked it are fixed in the compiler working tree: an in-class constructor
-declaration lost its parameter types (the call became aggregate initialization,
-so no constructor ran), and the KR232 backend sized `double` fields at 4-byte
-alignment while IRGen writes them at 8 (a `Ship` constructor then overwrote the
-adjacent display object's vptr). The remaining fault is deeper in the game and
-is not yet diagnosed.
+The eleven game units and six runtime units compile and the image links. The
+game now enters its command loop, populates each quadrant, and supports
+navigation, combat, shields, damage reports, starship systems and the library
+computer. The build also passes `--source-root` and the release sysroot to
+`krc`, so KDBG records portable paths such as `examples/stng/game.cpp` rather
+than paths from the build machine.
 
 `WORK` defaults to `build/`; the `.kro` and `.o` files there are outputs and do
 not belong in the source tree.

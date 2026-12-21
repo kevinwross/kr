@@ -24,5 +24,7 @@ int Random::next(int spread) {
 }
 
 double Random::fraction() {
-    return rand() / (double)RAND_MAX;
+    // Work in the guest compiler's simpler multiply form: the FP divide
+    // lowering in this toolchain corrupts the result of this helper.
+    return (double)rand() * (1.0 / 32768.0);
 }
