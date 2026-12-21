@@ -45,6 +45,16 @@
             { "path": "runtime/fileio_full.s", "kind": "source" },
             { "path": "runtime/eh.s", "kind": "source" }
           ]
+        },
+        {
+          "id": "user",
+          "label": "User runtime",
+          "description": "User-mode startup and minimal C runtime for a kernel pair: crt0_user, libc_user and the syscall trampolines. Requires the minimal kernel and the user packages (select the Syscall stubs library too); no stdio or allocator.",
+          "units": [
+            { "path": "runtime/crt0_user.s", "kind": "source" },
+            { "path": "runtime/libc_user.c", "kind": "source" },
+            { "path": "runtime/syscall.s", "kind": "source" }
+          ]
         }
       ]
     },

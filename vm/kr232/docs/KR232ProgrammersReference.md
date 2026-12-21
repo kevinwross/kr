@@ -2582,6 +2582,17 @@ release tree's `kros/kr232/images/kernel.kr232`). `cons_user.kro` calls
 writes files or uses `gfx_user` adds the other user `.kro` objects; a user
 program that uses `printf` or `malloc` has no user-mode library to call.
 
+The shipped `krc/targets/kr232/examples/mandelbrot.cpp` uses this user tier. It
+renders pixels into a user-RAM buffer, copies them to the framebuffer's back
+surface with the user `gfx_upload` command, presents with `gfx_present` (one
+`FLIP`), and uses `cons_puts`/`cons_getc` for the prompt and `q` input. It never
+touches the aperture or MMIO pages and does not use the kernel-only
+`<krc/display.h>` `SYS 5` binding. In a v2 project select Runtime = User
+runtime, Boot = minimal kernel, and libraries `cons`, `fb`, `gfx` and
+`syscall6` (`input` optional; `display` is kernel-only); Build & Debug loads
+the kernel/user pair. The kernel installs vector 9 and the vector table before
+entering the user image, so the vector table is not part of the program.
+
 ### 12.4 Drawing into the framebuffer
 
 ```c

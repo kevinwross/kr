@@ -67,9 +67,13 @@ defines the target's runtime choices, exclusive and multi-select library
 groups, optional boot/kernel entries, memory regions and examples. The
 compiler's target profile remains the authority for code generation. There are
 no user or project catalog overlays. kr32 and kr216 have their runtime groups;
-kr232 has `standard` (fallback to the full runtime on a failed link) and
-`full`, the `cons`/`display`/`fb`/`gfx`/`input`/`syscall6` libraries, and the
-optional minimal kernel. A project with a selected boot kernel builds the
+kr232 has `standard` (fallback to the full runtime on a failed link), `full`,
+and `user` (user-mode startup `crt0_user.s`, `libc_user.c` and the syscall
+trampolines; no stdio or allocator), the `cons`/`display`/`fb`/`gfx`/`input`/
+`syscall6` libraries, and the optional minimal kernel. `standard`/`full` are
+kernel-mode tiers; a user program under the minimal kernel selects `user`, the
+`*_user` packages and `syscall6` (not the kernel-mode `display` binding). A
+project with a selected boot kernel builds the
 kernel separately; when `base` is empty the user image defaults to the
 catalog's user region start (`0x08000000` for kr232). kr32 BIOS/kernel loading
 is deferred and kr216 has no boot group.

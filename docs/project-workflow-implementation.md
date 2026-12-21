@@ -59,6 +59,17 @@ outside-root and unsupported-extension diagnostics unchanged). Changing to a
 different folder clears previously added sources; re-picking the same folder keeps
 them. CREATE still requires at least one selected source.
 
+**Fourth follow-up (2026-12-21):** kr232 catalog adds the exclusive runtime item
+`user` (`crt0_user.s`, `libc_user.c`, `syscall.s`) for programs under the minimal
+kernel; `syscall6` remains the selectable six-argument stub package and `display`
+remains kernel-only. The Mandelbrot example (both `krc/targets/kr232/examples` and
+`vm/kr232/examples`) is now a true user-mode program: it renders into user RAM,
+uploads with `gfx_upload`, presents with `gfx_present` (SYSCALL 17), and uses
+`cons_puts`/`cons_getc`; it has no aperture/MMIO writes and no `display_*`/`SYS 5`
+calls. A project selecting Runtime = user, Boot = minimal and libraries
+`cons`/`fb`/`gfx`/`syscall6` builds and runs the kernel/user pair; the kernel,
+not the program, installs vector 9 and the vector table.
+
 ## 1. Outcomes
 
 - **Home:** Continue plus the last five unique recents, a single Open File, Open Project, New Project, model-aware Examples and a clear model context.
