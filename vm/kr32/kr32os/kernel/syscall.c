@@ -159,6 +159,9 @@ static int display_required_words(int command) {
     if (command == 12) return 0;  /* CLEAR_TO_EOL */
     if (command == 13) return 3;  /* GET_CURSOR */
     if (command == 14) return 3;  /* READ_LINE_PREFILL */
+    if (command == 15) return 4;  /* SET_VIEWPORT */
+    if (command == 16) return 4;  /* GET_VIEWPORT */
+    if (command == 17) return 0;  /* RESET_VIEWPORT */
     return -1;
 }
 

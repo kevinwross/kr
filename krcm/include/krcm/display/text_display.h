@@ -58,17 +58,37 @@ public:
     void set_grid_fixed(bool fixed) noexcept { grid_fixed_ = fixed; }
     [[nodiscard]] bool grid_fixed() const noexcept { return grid_fixed_; }
 
-    // Erases up to count cells starting at the cursor, in the current row only. A blank is
-    // code 0 with the current colours. The cursor does not move and nothing wraps or scrolls.
-    // A count past the row end clips at the last cell.
+    // The active absolute rectangle for text output. It starts as the full grid. Text output,
+    // erase, scroll, cursor movement and the line editor stay inside it; cells outside it are
+    // never changed by those operations. Host clear() remains a full-screen operation.
+    [[nodiscard]] Viewport viewport() const noexcept { return viewport_; }
+    // True only while the viewport covers the whole current grid.
+    [[nodiscard]] bool viewport_full() const noexcept {
+        return viewport_.row == 0 && viewport_.col == 0 && viewport_.rows == rows_ &&
+               viewport_.cols == cols_;
+    }
+    // Applies a rectangle that must be wholly inside the current grid with non-zero extents.
+    // False with nothing changed means the rectangle was invalid. Setting the identical
+    // rectangle is a no-op (an active editor survives); changing to a different valid
+    // rectangle cancels an active editor (like a grid change) and clamps the cursor into it.
+    bool set_viewport(const Viewport& viewport);
+    // Restores the full-grid rectangle without clearing cells. A no-op when already full.
+    void reset_viewport();
+
+    // Erases up to count cells starting at the cursor, in the current row only, clipped at the
+    // viewport's right edge. A blank is code 0 with the current colours. The cursor does not
+    // move and nothing wraps or scrolls.
     void clear_cells(std::uint32_t count);
-    // clear_cells() from the cursor through the last column of the current row.
+    // clear_cells() from the cursor through the viewport's last column in the current row.
     void clear_to_eol();
 
     // ---- screen and colours ---------------------------------------------------------
-    // Fills every cell with the current colours and code 0. The cursor and the input queues
-    // are left alone; reset() is the full device reset.
+    // Host full-screen clear: fills every cell with the current colours and code 0. The cursor,
+    // viewport and input queues are left alone; reset() is the full device reset.
     void clear();
+    // Fills only the active viewport with the current colours and code 0. The cursor, the line
+    // editor and the input queues are left alone.
+    void clear_viewport();
     // Clears the screen back to the configured default colours, homes and shows the cursor,
     // and drops the input queues, the line editor and any completed line.
     void reset();
@@ -79,15 +99,16 @@ public:
     [[nodiscard]] std::uint32_t foreground() const noexcept { return foreground_; }
     [[nodiscard]] std::uint32_t background() const noexcept { return background_; }
 
-    // Writes one cell code at the cursor and advances it. 0x08, 0x09, 0x0A and 0x0D are
-    // control codes (backspace, tab, newline, carriage return) and are not stored. A write
-    // past the last column wraps; a write past the last row scrolls the screen up one row.
+    // Writes one cell code at the cursor and advances it inside the viewport. 0x08, 0x09, 0x0A
+    // and 0x0D are control codes (backspace, tab, newline, carriage return) and are not stored.
+    // Wrapping and scrolling stop at the viewport's right/bottom edges; tab stops and column
+    // zero are relative to the viewport's left edge. Cells outside the viewport never change.
     void put(std::uint16_t code);
     // Writes each byte as a 16-bit cell code. Bytes are 8-bit ASCII today.
     void put_string(std::string_view text);
 
     // ---- cursor ---------------------------------------------------------------------
-    // Requests outside the screen are clamped to its last row or column.
+    // Requests outside the viewport are clamped to its last row or column.
     void set_cursor(std::uint16_t row, std::uint16_t col) noexcept;
     void set_cursor_visible(bool visible) noexcept { cursor_visible_ = visible; }
     [[nodiscard]] std::uint16_t cursor_row() const noexcept { return cursor_row_; }
@@ -142,6 +163,12 @@ private:
     void line_feed();
     void advance();
     void fill_row(std::uint16_t row);
+    [[nodiscard]] std::uint16_t viewport_right() const noexcept {
+        return static_cast<std::uint16_t>(viewport_.col + viewport_.cols - 1);
+    }
+    [[nodiscard]] std::uint16_t viewport_bottom() const noexcept {
+        return static_cast<std::uint16_t>(viewport_.row + viewport_.rows - 1);
+    }
     void handle_editor_key(std::uint16_t code);
     void render_editor_line();
     void place_editor_cursor();
@@ -155,6 +182,7 @@ private:
     std::uint32_t foreground_;
     std::uint32_t background_;
     std::vector<Cell> cells_;
+    Viewport viewport_;
     bool grid_locked_ = false;
     bool grid_fixed_ = false;
 

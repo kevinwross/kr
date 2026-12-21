@@ -252,9 +252,13 @@ front end (the VM's own presenter in a plain run, or a debugger) renders it.
 
 A cell is 10x20 pixels (the same atlas `DRAW_TEXT` uses). The grid is `columns = WIDTH / 10` and
 `rows = HEIGHT / 20` of the *committed* framebuffer mode: the default 800x600 gives 80x30. A mode
-change resets the grid and homes the cursor; a guest that changes the mode should expect to redraw.
+change resets the grid and homes the cursor, and restores the full-grid viewport (§7.5); a guest
+that changes the mode should expect to redraw.
 
 ### 7.2 Character handling
+
+These actions are relative to the active viewport (§7.5); with the default full-grid viewport it
+is the whole grid.
 
 - `0x0A` newline: move to the first column of the next row; at the last row the grid scrolls up
   one line.
@@ -312,6 +316,21 @@ through the existing terminal and console packages, not through this hypercall d
 API is the normal way a kernel-mode program uses cursor positioning and querying, per-cell
 colours, cell erasure, line reading, key/click polling, and grid request/lock; `examples/ttt.c`
 is the reference user.
+
+The display ABI is version 4 (`INFO` reports 4). Version 4 adds the absolute viewport
+(`SET_VIEWPORT` 15, `GET_VIEWPORT` 16, `RESET_VIEWPORT` 17): the rectangle `row, col, rows,
+cols` of 0-based screen cells, default the full grid. `CLEAR`, erase, text output and its
+controls, `CURSOR` validation and the line editor's row width stay inside it; cursor and click
+coordinates stay absolute, and `SET_GRID` keeps a full viewport full while a custom rectangle
+intersects the new grid (or falls back to the full new grid when that intersection is empty).
+Because the terminal page (§7) is a front end over the same shared `TextDisplay`, the viewport
+is shared state: terminal output wraps, scrolls, tabs, backspaces and returns inside it, the
+terminal clear (`COMMAND` 1, `0x0C`, and the clear step of `COMMAND` 2) clears only the active
+viewport and homes the cursor to its top-left cell, and the terminal cursor is the
+viewport-clamped absolute position. `COMMAND` 2 re-applies the page's reset control and colour
+values and then runs that clear; it does not widen the viewport. A committed mode change
+installs a new grid and restores the full-grid viewport. The full rules are
+`krcm/docs/display-abi.md` §6.17–§6.20.
 
 ## 8. Graphics commands — page 9 (`0xFFF09000`)
 

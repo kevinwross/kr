@@ -72,11 +72,14 @@ TEST_CASE("the canonical word counts are fixed") {
     CHECK(DisplayService::required_words(Command::ClearCells) == 1);
     CHECK(DisplayService::required_words(Command::ClearToEol) == 0);
     CHECK(DisplayService::required_words(Command::GetCursor) == 3);
+    CHECK(DisplayService::required_words(Command::SetViewport) == 4);
+    CHECK(DisplayService::required_words(Command::GetViewport) == 4);
+    CHECK(DisplayService::required_words(Command::ResetViewport) == 0);
 }
 
 TEST_CASE("an unknown command or a wrong block size is a status") {
     Fixture fixture;
-    CHECK(fixture.call(static_cast<Command>(15), 0) == kStatusUnknownCommand);
+    CHECK(fixture.call(static_cast<Command>(18), 0) == kStatusUnknownCommand);
     CHECK(fixture.call(Command::Info, 3) == kStatusBadArgument);
     CHECK(fixture.call(Command::Clear, 1) == kStatusBadArgument);
     CHECK(fixture.call(Command::GetKey, 1) == kStatusBadArgument);
@@ -85,7 +88,7 @@ TEST_CASE("an unknown command or a wrong block size is a status") {
 TEST_CASE("INFO answers the abi version and geometry") {
     Fixture fixture;
     CHECK(fixture.call(Command::Info, 4) == kStatusOk);
-    CHECK(krcm::display::kAbiVersion == 3);
+    CHECK(krcm::display::kAbiVersion == 4);
     CHECK(fixture.block[0] == krcm::display::kAbiVersion);
     CHECK(fixture.block[1] == 30);
     CHECK(fixture.block[2] == 80);
@@ -446,4 +449,129 @@ TEST_CASE("queued keys drain before GET_KEY reports end of input") {
     CHECK(fixture.call(Command::GetKey, 0) == kStatusEndOfInput);
     // Clicks are a separate device and never report end of input.
     CHECK(fixture.call(Command::GetClick, 3) == kStatusNotReady);
+}
+
+TEST_CASE("SET_VIEWPORT, GET_VIEWPORT and RESET_VIEWPORT round-trip") {
+    Fixture fixture;
+    fixture.block[0] = 2;
+    fixture.block[1] = 3;
+    fixture.block[2] = 4;
+    fixture.block[3] = 5;
+    CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
+    const krcm::display::Viewport viewport = fixture.display.viewport();
+    CHECK(viewport.row == 2);
+    CHECK(viewport.col == 3);
+    CHECK(viewport.rows == 4);
+    CHECK(viewport.cols == 5);
+
+    fixture.block[0] = fixture.block[1] = fixture.block[2] = fixture.block[3] = 0;
+    CHECK(fixture.call(Command::GetViewport, 4) == kStatusOk);
+    CHECK(fixture.block[0] == 2);
+    CHECK(fixture.block[1] == 3);
+    CHECK(fixture.block[2] == 4);
+    CHECK(fixture.block[3] == 5);
+
+    CHECK(fixture.call(Command::ResetViewport, 0) == kStatusOk);
+    CHECK(fixture.display.viewport_full());
+    CHECK(fixture.call(Command::GetViewport, 4) == kStatusOk);
+    CHECK(fixture.block[0] == 0);
+    CHECK(fixture.block[1] == 0);
+    CHECK(fixture.block[2] == fixture.display.rows());
+    CHECK(fixture.block[3] == fixture.display.cols());
+}
+
+TEST_CASE("invalid SET_VIEWPORT leaves the rectangle unchanged") {
+    Fixture fixture;
+    fixture.block[0] = 2;
+    fixture.block[1] = 3;
+    fixture.block[2] = 4;
+    fixture.block[3] = 5;
+    CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
+    const krcm::display::Viewport before = fixture.display.viewport();
+
+    const std::uint32_t invalid[][4] = {
+        {0, 0, 0, 1}, {0, 0, 1, 0}, {30, 0, 1, 1}, {0, 80, 1, 1},
+        {28, 0, 3, 1}, {0, 78, 1, 3}, {0x10000u, 0, 1, 1}, {0, 0, 0x10000u, 1},
+    };
+    for (const auto& fields : invalid) {
+        for (std::size_t index = 0; index < 4; ++index) {
+            fixture.block[index] = fields[index];
+        }
+        CHECK(fixture.call(Command::SetViewport, 4) == kStatusBadArgument);
+        const krcm::display::Viewport after = fixture.display.viewport();
+        CHECK(after.row == before.row);
+        CHECK(after.col == before.col);
+        CHECK(after.rows == before.rows);
+        CHECK(after.cols == before.cols);
+    }
+}
+
+TEST_CASE("viewport bounds CURSOR, CLEAR, erase and line editing") {
+    Fixture fixture;
+    // Outside markers are written before the viewport is narrowed.
+    fixture.display.set_cursor(2, 2);
+    fixture.display.put('O');
+    fixture.display.set_cursor(2, 7);
+    fixture.display.put('R');
+    fixture.display.set_cursor(4, 0);
+    fixture.display.put('X');
+    fixture.block[0] = 2;
+    fixture.block[1] = 3;
+    fixture.block[2] = 2;
+    fixture.block[3] = 4;
+    CHECK(fixture.call(Command::SetViewport, 4) == kStatusOk);
+
+    // CURSOR is absolute and must land inside the active rectangle.
+    fixture.block[0] = 2;
+    fixture.block[1] = 2;
+    fixture.block[2] = 1;
+    CHECK(fixture.call(Command::Cursor, 3) == kStatusBadArgument);
+    fixture.block[0] = 2;
+    fixture.block[1] = 4;
+    CHECK(fixture.call(Command::Cursor, 3) == kStatusOk);
+    CHECK(fixture.call(Command::GetCursor, 3) == kStatusOk);
+    CHECK(fixture.block[0] == 2);
+    CHECK(fixture.block[1] == 4);
+
+    // CLEAR only blanks the rectangle.
+    CHECK(fixture.call(Command::Clear, 0) == kStatusOk);
+    CHECK(fixture.display.cell(2, 2).code == 'O');
+    CHECK(fixture.display.cell(2, 3).code == 0);
+    CHECK(fixture.display.cell(2, 7).code == 'R');
+    CHECK(fixture.display.cell(4, 0).code == 'X');
+
+    // CLEAR_TO_EOL clips at the viewport's right edge (column 6).
+    fixture.display.set_cursor(2, 3);
+    fixture.display.put('a');
+    fixture.display.set_cursor(2, 4);
+    fixture.display.put('b');
+    fixture.display.set_cursor(2, 3);
+    CHECK(fixture.call(Command::ClearToEol, 0) == kStatusOk);
+    CHECK(fixture.display.cell(2, 3).code == 0);
+    CHECK(fixture.display.cell(2, 4).code == 0);
+    fixture.display.set_cursor(2, 6);
+    fixture.display.put('Q');
+    fixture.display.set_cursor(2, 5);
+    fixture.block[0] = 1;
+    CHECK(fixture.call(Command::ClearCells, 1) == kStatusOk);
+    CHECK(fixture.display.cell(2, 6).code == 'Q');
+
+    // PREFILL may not be wider than the columns left in the viewport row.
+    const char prefill[] = "abcd";
+    for (std::size_t index = 0; index < sizeof prefill; ++index) {
+        fixture.memory.bytes[0x200 + index] = static_cast<std::uint8_t>(prefill[index]);
+    }
+    fixture.display.set_cursor(2, 4);
+    fixture.block[0] = 0x300;
+    fixture.block[1] = 16;
+    fixture.block[2] = 0x200;
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusBadArgument);
+    CHECK_FALSE(fixture.display.editor_active());
+    fixture.display.set_cursor(2, 3);
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == kStatusNotReady);
+    CHECK(fixture.display.editor_active());
+    CHECK(fixture.display.cell(2, 3).code == 'a');
+    CHECK(fixture.display.cell(2, 6).code == 'd');
+    fixture.display.push_text("\n");
+    CHECK(fixture.call(Command::ReadLinePrefill, 3) == 4);
 }

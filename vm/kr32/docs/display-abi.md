@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Implemented; the kr32 binding of display ABI version 3 |
+| Status | Implemented; the kr32 binding of display ABI version 4 |
 | Authority | [`../../krcm/docs/display-abi.md`](../../krcm/docs/display-abi.md) owns the command set, block layout, statuses and semantics. This document owns only the kr32 binding, the host implementation and the guest packaging. |
 | Applies to | `vm/kr32` (host device, marshalling, presentation, `--dump display`), `krc/targets/kr32/runtime/display.c` and `display_call.s`, and the staged `kr32/lib` runtime |
 
@@ -43,7 +43,18 @@ The block is the canonical **32-bit little-endian word** block of
 `docs/display-abi.md` §3 — no 16-bit marshalling is needed because kr32 pointers and
 registers are 32-bit. Word counts are exact: INFO 4, CLEAR 0, SET_COLOR 2, GET_COLOR 2,
 PUT_CHAR 1, PUT_STRING 2, CURSOR 3, READ_LINE 2, GET_KEY 0, GET_CLICK 3, SET_GRID 3,
-CLEAR_CELLS 1, CLEAR_TO_EOL 0, GET_CURSOR 3, READ_LINE_PREFILL 3.
+CLEAR_CELLS 1, CLEAR_TO_EOL 0, GET_CURSOR 3, READ_LINE_PREFILL 3, SET_VIEWPORT 4,
+GET_VIEWPORT 4, RESET_VIEWPORT 0.
+
+Commands 15–17 are the viewport family. `SET_VIEWPORT` and `GET_VIEWPORT` carry the canonical
+four 32-bit words `row, col, rows, cols` in absolute 0-based screen cells; `RESET_VIEWPORT`
+carries no block. The guest struct is `display_viewport { uint16_t row, col, rows, cols; }`.
+The shared `TextDisplay` owns the active rectangle and implements the rules of
+`krcm/docs/display-abi.md` §6.17–§6.20; kr32 adds only the block words and the wrappers
+`display_set_viewport`, `display_get_viewport` and `display_reset_viewport`. The default is the
+full grid, so a version-3 guest is unaffected. The four viewport fields are 16-bit quantities
+on every binding: `display_set_viewport` takes `uint16_t` arguments, and the shared service
+answers `-1` for a canonical word above `0xFFFF`.
 
 The dispatcher (in `vm/kr32/src/vm/display_bridge.cpp`, shared by the `kr32 vm` host
 and the `kr32 dbg` adapter) validates and copies the block itself:
@@ -51,8 +62,8 @@ and the `kr32 dbg` adapter) validates and copies the block itself:
 - a command with a block requires `R2 == words * 4` and an accessible guest range for
   the whole block; a wrong length or an inaccessible block is `DISPLAY_BAD_ARGUMENT`
   (-1) and the command does not run;
-- a command with no block ignores `R1`/`R2` (CLEAR, GET_KEY and CLEAR_TO_EOL answer
-  normally with arbitrary block registers);
+- a command with no block ignores `R1`/`R2` (CLEAR, GET_KEY, CLEAR_TO_EOL and RESET_VIEWPORT
+  answer normally with arbitrary block registers);
 - an unknown command number answers `DISPLAY_UNKNOWN_COMMAND` (-3) rather than trapping;
 - output words are copied back for every command that carries a block, including on
   `-2`/`-4` where they are unchanged.
@@ -90,7 +101,8 @@ block, R2 byte length) through the `<kr32/sys.h>` `sys_display` trampoline in
 interrupt reaches the kernel's vector table. `sys_display` then:
 
 - rejects a known command whose byte length is not its exact word count, or whose block
-  is not a mapped, writable user range, with -1;
+  is not a mapped, writable user range, with -1; the table includes the viewport commands
+  (15 `SET_VIEWPORT` and 16 `GET_VIEWPORT` are four words; 17 `RESET_VIEWPORT` has no block);
 - validates each guest buffer the command names against the user page tables: the
   `PUT_STRING` string, the `READ_LINE` output buffer, and the `READ_LINE_PREFILL` buffer
   and seed. The walk requires the page-table present and user bits everywhere, plus the
@@ -139,7 +151,8 @@ a program that only writes through `display_*` is visible without a FLIP. The gr
 rendered by `krcm::presenter` with the embedded font, and a screenshot works for either
 content. `--display-source framebuffer` forces the frame. A run with a text screen
 prints `display: text <w>x<h> hash <hash>`; a run with a committed frame keeps the
-existing `display: framebuffer ...` line.
+existing `display: framebuffer ...` line. The viewport affects guest output only: the window
+and `--dump display` still show the whole grid.
 
 `--dump display` prints the MMIO terminal transcript under `transcript:` and then the
 common display grid under `display:`, one trimmed row per line with cells outside
@@ -149,10 +162,14 @@ rows use, and it keeps the two devices distinguishable.
 ## 7. Guest runtime and packaging
 
 - `krc/targets/kr32/runtime/display.c` implements every `<krc/display.h>` wrapper over
-  the canonical 32-bit block and calls `__krc_display`. The wrappers validate the C-level
-  bounds before the hypercall: a cell code outside `0x0000`–`0xFFFF`, a line capacity
-  outside `1`–`0xFFFF`, and a required `NULL` pointer are `DISPLAY_BAD_ARGUMENT` without a
-  SYS 60 call. `CLEAR_CELLS` has no upper count bound: a large count clips at the row end.
+  the canonical 32-bit block and calls `__krc_display`, including `display_set_viewport`,
+  `display_get_viewport` and `display_reset_viewport` for commands 15–17. The wrappers
+  validate the C-level bounds before the hypercall: a cell code outside `0x0000`–`0xFFFF`, a
+  line capacity outside `1`–`0xFFFF`, and a required `NULL` pointer (including
+  `display_get_viewport`) are `DISPLAY_BAD_ARGUMENT` without a SYS 60 call. The host validates
+  a viewport rectangle and answers `DISPLAY_BAD_ARGUMENT` (-1) without changing anything when
+  it is not wholly inside the current grid. `CLEAR_CELLS` has no upper count bound: a large
+  count clips at the active viewport's row end.
 - `krc/targets/kr32/runtime/display_call.s` is the trampoline: the kr32 C ABI already
   passes `command, block, length` in `R0/R1/R2` and takes the result from `R0`, so it
   only names `SYSCALL #60`.

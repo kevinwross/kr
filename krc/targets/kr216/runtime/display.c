@@ -54,6 +54,13 @@ struct display_set_grid_block {
     uint16_t locked;
 };
 
+struct display_viewport_block {
+    uint16_t row;
+    uint16_t column;
+    uint16_t rows;
+    uint16_t cols;
+};
+
 struct display_cells_block {
     uint16_t count;
 };
@@ -122,6 +129,36 @@ int display_set_grid(uint16_t rows, uint16_t cols, int locked) {
     block.cols = cols;
     block.locked = (uint16_t)(locked != 0);
     return __krc_display(DISPLAY_CMD_SET_GRID, &block, sizeof block);
+}
+
+int display_set_viewport(uint16_t row, uint16_t col, uint16_t rows, uint16_t cols) {
+    struct display_viewport_block block;
+    block.row = row;
+    block.column = col;
+    block.rows = rows;
+    block.cols = cols;
+    return __krc_display(DISPLAY_CMD_SET_VIEWPORT, &block, sizeof block);
+}
+
+int display_get_viewport(struct display_viewport *viewport) {
+    struct display_viewport_block block;
+    int status;
+    if (viewport == 0) {
+        return DISPLAY_BAD_ARGUMENT;
+    }
+    status = __krc_display(DISPLAY_CMD_GET_VIEWPORT, &block, sizeof block);
+    if (status != DISPLAY_OK) {
+        return status;
+    }
+    viewport->row = block.row;
+    viewport->col = block.column;
+    viewport->rows = block.rows;
+    viewport->cols = block.cols;
+    return DISPLAY_OK;
+}
+
+int display_reset_viewport(void) {
+    return __krc_display(DISPLAY_CMD_RESET_VIEWPORT, 0, 0);
 }
 
 int display_set_color(uint32_t foreground, uint32_t background) {

@@ -15,8 +15,10 @@ namespace krcm::display {
 // not know. Version 2 adds kStatusEndOfInput: READ_LINE and GET_KEY answer it when the host
 // input source has been closed. Version 3 adds SET_GRID, CLEAR_CELLS, CLEAR_TO_EOL,
 // GET_CURSOR and READ_LINE_PREFILL, and the kStatusGridFixed refusal; a host enables the
-// fixed-policy refusal with TextDisplay::set_grid_fixed.
-inline constexpr std::uint16_t kAbiVersion = 3;
+// fixed-policy refusal with TextDisplay::set_grid_fixed. Version 4 adds SET_VIEWPORT,
+// GET_VIEWPORT and RESET_VIEWPORT; the default full-screen viewport preserves version-3
+// behaviour.
+inline constexpr std::uint16_t kAbiVersion = 4;
 
 // Reference geometry and colours. The surface is host state; these are the defaults a device
 // starts with and the values the reference machines use.
@@ -42,6 +44,9 @@ enum class Command : std::uint16_t {
     ClearToEol = 12,  // no block
     GetCursor = 13,   // out: row, column, visible
     ReadLinePrefill = 14,  // in/out: buffer address, capacity, prefill address
+    SetViewport = 15,  // in: row, col, rows, cols (absolute screen cells)
+    GetViewport = 16,  // out: row, col, rows, cols
+    ResetViewport = 17,  // no block; restore the full-grid viewport
 };
 
 // Status or result in R2/the VM's result register, sign-extended. A non-negative READ_LINE or
@@ -102,6 +107,16 @@ struct Click {
 
 struct Info {
     std::uint16_t abi_version = kAbiVersion;
+    std::uint16_t rows = kDefaultRows;
+    std::uint16_t cols = kDefaultCols;
+};
+
+// The active text-display rectangle, in absolute 0-based screen cells. A default-constructed
+// Viewport is the full default 30x80 grid; TextDisplay::viewport() is authoritative after
+// construction or resize.
+struct Viewport {
+    std::uint16_t row = 0;
+    std::uint16_t col = 0;
     std::uint16_t rows = kDefaultRows;
     std::uint16_t cols = kDefaultCols;
 };

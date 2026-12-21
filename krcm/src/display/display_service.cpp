@@ -45,6 +45,12 @@ std::uint32_t DisplayService::required_words(Command command) noexcept {
         return 3;
     case Command::ReadLinePrefill:
         return 3;
+    case Command::SetViewport:
+        return 4;
+    case Command::GetViewport:
+        return 4;
+    case Command::ResetViewport:
+        return 0;
     }
     return 0;
 }
@@ -66,7 +72,7 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         return kStatusOk;
     }
     case Command::Clear:
-        display.clear();
+        display.clear_viewport();
         return kStatusOk;
     case Command::SetColor:
         display.set_color(block[0], block[1]);
@@ -107,8 +113,11 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         const std::uint32_t row = block[0];
         const std::uint32_t col = block[1];
         const std::uint32_t visible = block[2];
-        if (row > 0xFFFFu || col > 0xFFFFu || row >= display.rows() ||
-            col >= display.cols() || visible > 1) {
+        const Viewport viewport = display.viewport();
+        if (row > 0xFFFFu || col > 0xFFFFu || visible > 1 ||
+            row < viewport.row || col < viewport.col ||
+            row >= static_cast<std::uint32_t>(viewport.row) + viewport.rows ||
+            col >= static_cast<std::uint32_t>(viewport.col) + viewport.cols) {
             return kStatusBadArgument;
         }
         display.set_cursor(static_cast<std::uint16_t>(row), static_cast<std::uint16_t>(col));
@@ -161,8 +170,10 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
                     prefill.push_back(static_cast<char>(byte));
                 }
                 if (prefill.size() >= capacity) return kStatusBadArgument;
+                const Viewport viewport = display.viewport();
                 if (prefill.size() >
-                    static_cast<std::size_t>(display.cols()) - display.cursor_col()) {
+                    static_cast<std::size_t>(viewport.col) + viewport.cols -
+                        display.cursor_col()) {
                     return kStatusBadArgument;
                 }
             }
@@ -228,6 +239,30 @@ std::int32_t DisplayService::execute(TextDisplay& display, DisplayMemory& memory
         block[0] = display.cursor_row();
         block[1] = display.cursor_col();
         block[2] = display.cursor_visible() ? 1u : 0u;
+        return kStatusOk;
+    case Command::SetViewport: {
+        if (block[0] > kMaximumFieldValue || block[1] > kMaximumFieldValue ||
+            block[2] > kMaximumFieldValue || block[3] > kMaximumFieldValue) {
+            return kStatusBadArgument;
+        }
+        const Viewport viewport{
+            static_cast<std::uint16_t>(block[0]), static_cast<std::uint16_t>(block[1]),
+            static_cast<std::uint16_t>(block[2]), static_cast<std::uint16_t>(block[3])};
+        if (!display.set_viewport(viewport)) {
+            return kStatusBadArgument;
+        }
+        return kStatusOk;
+    }
+    case Command::GetViewport: {
+        const Viewport viewport = display.viewport();
+        block[0] = viewport.row;
+        block[1] = viewport.col;
+        block[2] = viewport.rows;
+        block[3] = viewport.cols;
+        return kStatusOk;
+    }
+    case Command::ResetViewport:
+        display.reset_viewport();
         return kStatusOk;
     }
     return kStatusUnknownCommand;

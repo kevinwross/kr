@@ -1653,28 +1653,36 @@ ranges must be in `0x0100`–`0xFEFF`; a zero length is valid at any address.
 | 12 | `CLEAR_TO_EOL` | none | 0 |
 | 13 | `GET_CURSOR` | out: 6 bytes (row, column, visible) | 0; block written |
 | 14 | `READ_LINE_PREFILL` | in: 6 bytes (buffer, capacity, prefill) | length, `-2`, `-4` or `-1` |
+| 15 | `SET_VIEWPORT` | in: 8 bytes (row, col, rows, cols) | 0 or `-1` |
+| 16 | `GET_VIEWPORT` | out: 8 bytes (row, col, rows, cols) | 0; block written |
+| 17 | `RESET_VIEWPORT` | none | 0 |
 
-Statuses: `0` success; `-1` bad block/pointer/length/value; `-2` not ready (no
-key or click queued, or a line is still being edited); `-3` unknown command;
-`-4` end of input (`READ_LINE`/`GET_KEY` only); `-5` grid fixed (`SET_GRID`
-only). Any other command number is `-3`.
+Statuses: `0` success; `-1` bad block/pointer/length/value (including an invalid
+viewport); `-2` not ready (no key or click queued, or a line is still being edited);
+`-3` unknown command; `-4` end of input (`READ_LINE`/`GET_KEY` only); `-5` grid
+fixed (`SET_GRID` only). Any other command number is `-3`, and a version-3 host
+answers `-3` for the version-4 viewport commands.
 
 - **Text and colours.** The default grid is 80 columns by 30 rows; a cell is
   `{u16 code, u32 fg, u32 bg}`, XRGB8888; the high byte of a colour is stored and
   not interpreted. Cell code 0 renders blank; codes `0x08` (Backspace), `0x09` (Tab),
   `0x0A` (Line feed) and `0x0D` (Carriage return) are control actions, not cells.
-  Writing past the last column moves to column 0 of the next row; writing past
-  the last row scrolls up one row. `CLEAR` clears with the current colours and
-  leaves the cursor alone. `PUT_STRING` takes a byte address and count; each byte
-  is a 16-bit cell code, and the bytes need not be NUL-terminated.
-- **Cursor and grid.** `CURSOR` sets row/column/visible; an out-of-range value is
-  `-1` and changes nothing. `SET_GRID` asks for rows, columns and a lock flag;
-  the host may refuse a geometry change with `-5` when its grid policy is fixed,
-  while a lock-only change is accepted. `INFO` reports the actual geometry; a
-  guest can always unlock with `locked = 0`. `CLEAR_CELLS` erases up to count
-  cells from the cursor in the current row; `CLEAR_TO_EOL` erases to the end of
-  the row; neither moves the cursor or wraps. `GET_CURSOR` returns the stored
-  position and visibility.
+  Writing past the viewport's last column moves to its first column of the next row;
+  writing past its last row scrolls its rows up one. `CLEAR` clears the active
+  viewport with the current colours and leaves the cursor alone; cells outside it are
+  unchanged. `PUT_STRING` takes a byte address and count; each byte is a 16-bit cell
+  code, and the bytes need not be NUL-terminated.
+- **Cursor and grid.** `CURSOR` sets row/column/visible; row and column are absolute
+  screen cells inside the active viewport, and an out-of-range value is `-1` and
+  changes nothing. `SET_GRID` asks for rows, columns and a lock flag; the host may
+  refuse a geometry change with `-5` when its grid policy is fixed, while a lock-only
+  change is accepted. `INFO` reports the actual geometry; a guest can always unlock
+  with `locked = 0`. `CLEAR_CELLS` erases up to count cells from the cursor in the
+  current row, clipped at the active viewport's last column; `CLEAR_TO_EOL` erases
+  to that column; neither moves the cursor or wraps. `GET_CURSOR` returns the stored
+  absolute position, always inside the viewport, and visibility. A grid resize keeps
+  a full-grid viewport full; a custom viewport becomes the intersection with the new
+  grid, or the full new grid when that intersection is empty.
 - **Input.** The host owns a line editor. The first `READ_LINE` that finds no
   completed line arms it and returns `-2`; while it is active every call returns
   `-2`; once a line is complete, the next call copies the bytes (no terminator),
@@ -1684,18 +1692,31 @@ only). Any other command number is `-3`.
   scripted `--display-input` runs out, or the window's close gesture), a
   non-empty draft is delivered first and then `READ_LINE`/`GET_KEY` answer `-4`.
   `READ_LINE_PREFILL` seeds the editor with a NUL-terminated printable string
-  bounded by capacity and the row. `GET_KEY` returns queued key codes
+  bounded by capacity and the columns left in the active viewport row; the editor's
+  echo and Enter scroll stay inside the viewport. `GET_KEY` returns queued key codes
   (`0x08`, `0x09`, `0x0D`, `0x1B`, printable ASCII, `0x0102` Left, `0x0103`
-  Right) or `-2`/`-4`; `GET_CLICK` returns cell row/column and a button mask
-  (left 1, right 2, middle 4) or `-2`. Input is polled: no device raises an
-  interrupt.
+  Right) or `-2`/`-4`; `GET_CLICK` returns absolute screen cell row/column and a
+  button mask (left 1, right 2, middle 4) or `-2`. Input is polled: no device raises
+  an interrupt.
+- **Viewport.** Version 4 adds `SET_VIEWPORT` (15), `GET_VIEWPORT` (16) and
+  `RESET_VIEWPORT` (17): an absolute rectangle `row, col, rows, cols` in 0-based
+  screen cells, default the full grid. A zero extent or a rectangle outside the
+  grid is `-1` and changes nothing; setting the identical rectangle is a no-op, and
+  a different valid rectangle cancels an active line editor and clamps the cursor
+  into it. `CLEAR`, erase, text output and its controls, `CURSOR` validation and the
+  line editor's row width are viewport-local; cursor and click coordinates remain
+  absolute, `INFO` still reports the full grid and `GET_VIEWPORT` the rectangle, and
+  `SET_COLOR`/`GET_COLOR`, `GET_KEY` and the input queues are unaffected.
+  `RESET_VIEWPORT` — and a device reset — restores the full grid. The full rules are
+  `krcm/docs/display-abi.md` §6.17–§6.20 and `../kr216-display.md` §4.15–§4.18.
 - **No readback, no UTF-8.** There is no command that returns a cell; every
   write is a hypercall, and the host renders. Cell codes are 16-bit, but guest
   strings are 8-bit bytes today; UTF-8 strings are deferred.
 - **Capability probe.** A guest that wants to detect the display issues `INFO`
-  and compares the ABI version (3 for this binding) or treats a failed call as
+  and compares the ABI version (4 for this binding) or treats a failed call as
   "no display". An old host traps `SYS 5` as an unknown call; a new host and an
-  old image are unaffected.
+  old image are unaffected. A version-3 host answers `-3` to `SET_VIEWPORT`,
+  `GET_VIEWPORT` and `RESET_VIEWPORT`, so a guest reads `INFO` before using them.
 
 ### 11.3 The family memory hypercall (`SYS 6`)
 

@@ -95,6 +95,22 @@ int main(void) {
     }
 
     /* Bad arguments are statuses, and the screen is left unchanged. */
+    {
+        struct display_viewport viewport;
+        check(display_get_viewport(0) == DISPLAY_BAD_ARGUMENT);
+        check(display_get_viewport(&viewport) == DISPLAY_OK);
+        check(viewport.row == 0 && viewport.col == 0 &&
+              viewport.rows == 30 && viewport.cols == 80);
+        check(display_set_viewport(1, 2, 5, 6) == DISPLAY_OK);
+        check(display_get_viewport(&viewport) == DISPLAY_OK);
+        check(viewport.row == 1 && viewport.col == 2 &&
+              viewport.rows == 5 && viewport.cols == 6);
+        check(display_set_viewport(0, 0, 0, 1) == DISPLAY_BAD_ARGUMENT);
+        check(display_reset_viewport() == DISPLAY_OK);
+        check(display_get_viewport(&viewport) == DISPLAY_OK);
+        check(viewport.row == 0 && viewport.col == 0 &&
+              viewport.rows == 30 && viewport.cols == 80);
+    }
     check(display_get_grid(0) == DISPLAY_BAD_ARGUMENT);
     check(display_get_color(0, 0) == DISPLAY_OK);
     check(display_set_grid(0, 0, 0) == DISPLAY_BAD_ARGUMENT);

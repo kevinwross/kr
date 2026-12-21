@@ -1231,7 +1231,7 @@ retained KR32OS kernel leaves them to the host.
 
 ### 10.4 Common display, input and presentation
 
-Vector 60 is the common display family (display ABI version 3). On entry `R0`
+Vector 60 is the common display family (display ABI version 4). On entry `R0`
 is the command, `R1` the guest address of the canonical 32-bit argument block
 and `R2` its byte length; `R0` returns the status or result and `R3` is
 untouched. One vector covers every command; the command numbers, block layout
@@ -1242,12 +1242,13 @@ packaging. A wrong block length, an inaccessible block or a bad guest buffer
 returns `-1` (`DISPLAY_BAD_ARGUMENT`) without running the command; an unknown
 command returns `-3`; neither traps. The guest API is `<krc/display.h>`
 (`display_puts`, `display_putc`, `display_read_line`, `display_get_key`,
-`display_get_cursor`, ...), implemented in `krc/targets/kr32/runtime/display.c`
+`display_get_cursor`, `display_set_viewport`, `display_get_viewport`,
+`display_reset_viewport`, ...), implemented in `krc/targets/kr32/runtime/display.c`
 with `__krc_display` in `display_call.s`. `libkrcrt.kro` references that runtime, so
 link `display.kro` and `display_call.s` with it (§1.4).
 
-The host owns the grid, cursor, line editor and input queues; the guest has no
-screen memory. The default grid is 30 rows by 80 columns; the text
+The host owns the grid, active viewport, cursor, line editor and input queues; the
+guest has no screen memory. The default grid is 30 rows by 80 columns; the text
 presentation is 800x630 at the default 130% font scale (10x21-cell metrics).
 `--display auto` presents a committed framebuffer once the guest has flipped and
 the text grid before that; `--display-source framebuffer` forces the frame.
@@ -1255,6 +1256,17 @@ the text grid before that; `--display-source framebuffer` forces the frame.
 `display: text <w>x<h> hash <hash>` and a committed frame keeps
 `display: framebuffer ...`. `--display null` disables the window, not the
 device: `display_*` calls still work and `--dump display` prints the grid.
+
+The version-4 viewport commands, `SET_VIEWPORT` (15), `GET_VIEWPORT` (16) and
+`RESET_VIEWPORT` (17), select an absolute rectangle `row, col, rows, cols` of 0-based
+screen cells; the default is the full grid. `CLEAR`, erase, text output and its
+controls, `CURSOR` validation and the line editor's row width stay inside it; cursor
+and click coordinates stay absolute screen cells, and `SET_COLOR`/`GET_COLOR`,
+`GET_KEY` and the input queues are unaffected. `SET_GRID` keeps a full viewport full
+and otherwise intersects a custom rectangle with the new grid; `RESET_VIEWPORT`
+restores the full grid. The window and `--dump display` still show the whole grid.
+The rules are in [`krcm/docs/display-abi.md`](../../../krcm/docs/display-abi.md)
+§6.17–§6.20 and [display-abi.md](display-abi.md) §2.
 
 Input is the key queue, the click queue and the line editor (`READ_LINE`,
 `READ_LINE_PREFILL`, `GET_KEY`, `GET_CLICK`). Scripted input comes from

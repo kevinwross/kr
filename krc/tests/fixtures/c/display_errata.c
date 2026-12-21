@@ -25,6 +25,7 @@ int main(void) {
     struct display_cursor_info after;
     struct display_cursor_info shown;
     char line[16];
+    struct display_viewport viewport;
     int row = 0;
     int column = 0;
     int buttons = 0;
@@ -99,6 +100,23 @@ int main(void) {
     check(display_set_grid(30, 80, 0) == DISPLAY_OK);
     check(display_get_grid(&grid) == DISPLAY_OK);
     check(grid.rows == 30 && grid.cols == 80);
+
+    /* Viewport: all wrappers compile and round-trip on every target; NULL and invalid
+       rectangles are rejected without moving the default full-grid rectangle. */
+    check(display_get_viewport(0) == DISPLAY_BAD_ARGUMENT);
+    check(display_get_viewport(&viewport) == DISPLAY_OK);
+    check(viewport.row == 0 && viewport.col == 0 &&
+          viewport.rows == 30 && viewport.cols == 80);
+    check(display_set_viewport(0, 0, 0, 1) == DISPLAY_BAD_ARGUMENT);
+    check(display_set_viewport(1, 2, 5, 6) == DISPLAY_OK);
+    check(display_get_viewport(&viewport) == DISPLAY_OK);
+    check(viewport.row == 1 && viewport.col == 2 &&
+          viewport.rows == 5 && viewport.cols == 6);
+    check(display_set_viewport(26, 0, 5, 1) == DISPLAY_BAD_ARGUMENT);
+    check(display_reset_viewport() == DISPLAY_OK);
+    check(display_get_viewport(&viewport) == DISPLAY_OK);
+    check(viewport.row == 0 && viewport.col == 0 &&
+          viewport.rows == 30 && viewport.cols == 80);
 
     return failures;
 }

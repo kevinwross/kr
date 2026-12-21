@@ -14,6 +14,7 @@ using krcm::display::kKeyLeft;
 using krcm::display::kKeyRight;
 using krcm::display::kStatusNotReady;
 using krcm::display::TextDisplay;
+using krcm::display::Viewport;
 
 TEST_CASE("the default display is 80x30 white on black") {
     TextDisplay display;
@@ -451,4 +452,221 @@ TEST_CASE("reset reopens a closed input source") {
     display.arm_line_editor(8);
     display.push_text("ok\n");
     CHECK(display.line_ready());
+}
+
+TEST_CASE("viewport defaults full, validates, preserves identical and cancels on change") {
+    TextDisplay display;
+    const Viewport initial = display.viewport();
+    CHECK(initial.row == 0);
+    CHECK(initial.col == 0);
+    CHECK(initial.rows == kDefaultRows);
+    CHECK(initial.cols == kDefaultCols);
+    CHECK(display.viewport_full());
+
+    CHECK_FALSE(display.set_viewport(Viewport{0, 0, 0, 1}));
+    CHECK_FALSE(display.set_viewport(Viewport{0, 0, 1, 0}));
+    CHECK_FALSE(display.set_viewport(Viewport{30, 0, 1, 1}));
+    CHECK_FALSE(display.set_viewport(Viewport{0, 80, 1, 1}));
+    CHECK_FALSE(display.set_viewport(Viewport{28, 0, 3, 1}));
+    CHECK_FALSE(display.set_viewport(Viewport{0, 78, 1, 3}));
+    CHECK(display.viewport_full());
+
+    display.set_cursor(5, 5);
+    display.arm_line_editor(8);
+    display.push_text("ab");
+    CHECK(display.cell(5, 5).code == 'a');
+    CHECK(display.set_viewport(Viewport{2, 3, 5, 10}));
+    CHECK_FALSE(display.editor_active());
+    CHECK(display.cell(5, 5).code == 0);
+    CHECK(display.cell(5, 6).code == 0);
+    CHECK(display.cursor_row() == 5);
+    CHECK(display.cursor_col() == 5);
+
+    display.set_cursor(2, 3);
+    display.arm_line_editor(8);
+    display.push_text("x");
+    CHECK(display.editor_active());
+    CHECK(display.set_viewport(Viewport{2, 3, 5, 10}));
+    CHECK(display.editor_active());
+    CHECK(display.cell(2, 3).code == 'x');
+    CHECK(display.set_viewport(Viewport{2, 3, 4, 10}));
+    CHECK_FALSE(display.editor_active());
+    CHECK(display.cell(2, 3).code == 0);
+
+    display.set_cursor(99, 99);
+    CHECK(display.cursor_row() == 5);
+    CHECK(display.cursor_col() == 12);
+    display.reset_viewport();
+    CHECK(display.viewport_full());
+    display.reset();
+    CHECK(display.viewport_full());
+}
+
+TEST_CASE("viewport clear and erase leave outside cells untouched") {
+    TextDisplay display(8, 12);
+    display.set_cursor(1, 1);
+    display.put('O');
+    display.set_cursor(2, 6);
+    display.put('Q');
+    display.set_cursor(2, 8);
+    display.put('R');
+    display.set_cursor(5, 3);
+    display.put('X');
+    CHECK(display.set_viewport(Viewport{2, 3, 2, 3}));
+    display.set_color(0x00112233u, 0x00445566u);
+    display.set_cursor(2, 4);
+    display.clear_viewport();
+    CHECK(display.cell(2, 4).code == 0);
+    CHECK(display.cell(2, 4).foreground == 0x00112233u);
+    CHECK(display.cell(2, 4).background == 0x00445566u);
+    CHECK(display.cell(3, 5).code == 0);
+    CHECK(display.cell(1, 1).code == 'O');
+    CHECK(display.cell(2, 6).code == 'Q');
+    CHECK(display.cell(2, 8).code == 'R');
+    CHECK(display.cell(5, 3).code == 'X');
+    CHECK(display.cursor_row() == 2);
+    CHECK(display.cursor_col() == 4);
+
+    display.set_cursor(2, 3);
+    display.put('a');
+    display.set_cursor(2, 4);
+    display.clear_cells(99);
+    CHECK(display.cell(2, 3).code == 'a');
+    CHECK(display.cell(2, 4).code == 0);
+    CHECK(display.cell(2, 5).code == 0);
+    CHECK(display.cell(2, 6).code == 'Q');
+    CHECK(display.cursor_col() == 4);
+
+    display.set_cursor(2, 3);
+    display.put('b');
+    display.put('c');
+    display.set_cursor(2, 4);
+    display.clear_to_eol();
+    CHECK(display.cell(2, 3).code == 'b');
+    CHECK(display.cell(2, 4).code == 0);
+    CHECK(display.cell(2, 5).code == 0);
+    CHECK(display.cell(2, 6).code == 'Q');
+
+    // Host clear() remains full-screen and does not change the selected viewport.
+    display.clear();
+    CHECK(display.cell(1, 1).code == 0);
+    CHECK(display.cell(2, 8).code == 0);
+    const Viewport viewport = display.viewport();
+    CHECK(viewport.row == 2);
+    CHECK(viewport.col == 3);
+    CHECK(viewport.rows == 2);
+    CHECK(viewport.cols == 3);
+}
+
+TEST_CASE("viewport put wraps, tabs and returns inside the rectangle") {
+    TextDisplay display(6, 14);
+    display.set_cursor(2, 3);
+    display.put('A');
+    CHECK(display.set_viewport(Viewport{2, 3, 3, 5}));
+    display.set_cursor(2, 6);
+    display.put('B');
+    display.put('C');
+    CHECK(display.cell(2, 6).code == 'B');
+    CHECK(display.cell(2, 7).code == 'C');
+    CHECK(display.cursor_row() == 3);
+    CHECK(display.cursor_col() == 3);
+
+    display.set_cursor(2, 3);
+    display.put(0x09);  // tab relative to the viewport's left edge
+    CHECK(display.cursor_row() == 3);
+    CHECK(display.cursor_col() == 3);
+    display.set_cursor(2, 4);
+    display.put(0x08);
+    CHECK(display.cursor_col() == 3);
+    display.put(0x08);
+    CHECK(display.cursor_col() == 3);
+    display.set_cursor(2, 5);
+    display.put(0x0D);
+    CHECK(display.cursor_row() == 2);
+    CHECK(display.cursor_col() == 3);
+    display.set_cursor(2, 5);
+    display.put(0x0A);
+    CHECK(display.cursor_row() == 3);
+    CHECK(display.cursor_col() == 3);
+}
+
+TEST_CASE("viewport scroll moves only rectangle rows and columns") {
+    TextDisplay display(6, 10);
+    display.set_cursor(0, 3);
+    display.put('O');
+    display.set_cursor(2, 6);
+    display.put('R');
+    display.set_cursor(1, 6);
+    display.put('S');
+    display.set_cursor(3, 2);
+    display.put('L');
+    CHECK(display.set_viewport(Viewport{2, 3, 2, 3}));
+    display.set_cursor(3, 4);
+    display.put('Z');
+    display.put('W');
+    CHECK(display.cursor_row() == 3);
+    CHECK(display.cursor_col() == 3);
+    CHECK(display.cell(2, 4).code == 'Z');
+    CHECK(display.cell(2, 5).code == 'W');
+    CHECK(display.cell(3, 3).code == 0);
+    CHECK(display.cell(3, 4).code == 0);
+    CHECK(display.cell(3, 5).code == 0);
+    CHECK(display.cell(0, 3).code == 'O');
+    CHECK(display.cell(2, 6).code == 'R');
+    CHECK(display.cell(1, 6).code == 'S');
+    CHECK(display.cell(3, 2).code == 'L');
+}
+
+TEST_CASE("viewport line editor is confined to the rectangle") {
+    TextDisplay display(8, 12);
+    CHECK(display.set_viewport(Viewport{2, 3, 2, 5}));
+    display.set_cursor(2, 6);
+    display.arm_line_editor(16);
+    display.push_text("abcd");
+    CHECK(display.cell(2, 6).code == 'a');
+    CHECK(display.cell(2, 7).code == 'b');
+    CHECK(display.cell(2, 8).code == 0);
+    CHECK(display.cursor_row() == 2);
+    CHECK(display.cursor_col() == 7);
+    display.push_text("\n");
+    CHECK(display.pending_line_length() == 2);
+    CHECK(display.take_line() == std::string("ab"));
+    CHECK(display.cursor_row() == 3);
+    CHECK(display.cursor_col() == 3);
+
+    TextDisplay scrolling(6, 10);
+    CHECK(scrolling.set_viewport(Viewport{2, 3, 2, 4}));
+    scrolling.set_cursor(3, 4);
+    scrolling.arm_line_editor(16);
+    scrolling.push_text("xy\n");
+    CHECK(scrolling.pending_line_length() == 2);
+    CHECK(scrolling.cell(2, 4).code == 'x');
+    CHECK(scrolling.cell(2, 5).code == 'y');
+    CHECK(scrolling.cursor_row() == 3);
+    CHECK(scrolling.cursor_col() == 3);
+}
+
+TEST_CASE("viewport follows a full-grid resize and intersects a custom one") {
+    TextDisplay display(8, 12);
+    CHECK(display.resize(10, 16));
+    CHECK(display.viewport_full());
+    CHECK(display.viewport().rows == 10);
+    CHECK(display.viewport().cols == 16);
+
+    CHECK(display.set_viewport(Viewport{2, 3, 4, 5}));
+    display.set_cursor(5, 7);
+    CHECK(display.resize(4, 6));
+    Viewport viewport = display.viewport();
+    CHECK(viewport.row == 2);
+    CHECK(viewport.col == 3);
+    CHECK(viewport.rows == 2);
+    CHECK(viewport.cols == 3);
+    CHECK(display.cursor_row() == 3);
+    CHECK(display.cursor_col() == 5);
+
+    // The custom rectangle no longer meets the grid, so the full grid replaces it.
+    CHECK(display.resize(2, 3));
+    CHECK(display.viewport_full());
+    CHECK(display.cursor_row() == 1);
+    CHECK(display.cursor_col() == 2);
 }

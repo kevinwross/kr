@@ -3,12 +3,17 @@
 // The cross-VM display-parity matrix.
 //
 // One behavioural table for the display family's guest binding (docs/display-abi.md):
-// line editor, end of input, keys, clicks and the grid. A VM's suite supplies a Binding
+// line editor, end of input, keys, clicks, the grid and — since ABI version 4 — the active
+// viewport. A VM's suite supplies a Binding
 // over its own hypercall front end (the guest block marshalling and the guest memory
 // map) plus the shared TextDisplay it drives; the matrix then asserts the documented
 // family behaviour through that binding. The same case list therefore runs on kr32, kr216,
 // kr232 and on the reference service binding in krcm's own suite, so a binding that drifts
 // fails at the case that names the rule, and nothing is asserted twice with two meanings.
+//
+// The viewport cases marshal their four-field block themselves (Runner::viewport_command)
+// in the binding's own word width, so kr216's four 16-bit words and the 32-bit bindings'
+// four 32-bit words are both exercised end to end, including GET_VIEWPORT's output block.
 //
 // The matrix is framework-neutral: it records failures in an Outcome and the hosting suite
 // converts them to its own CHECK. It is header-only so every suite includes the one table;
@@ -111,6 +116,51 @@ public:
     }
     std::int32_t raw(Command command, std::uint32_t block_address, std::uint32_t block_length) {
         return binding_.execute_raw(command, block_address, block_length);
+    }
+
+    // The v4 viewport commands carry an exact block: SET_VIEWPORT writes four canonical
+    // fields (row, col, rows, cols), GET_VIEWPORT returns the same four, RESET_VIEWPORT
+    // carries none. The matrix marshals that block into the binding's guest memory itself —
+    // four little-endian 32-bit words on a 32-bit binding, four zero-extended 16-bit words
+    // on kr216 (its four-field 16-bit layout) — and reads the answer back the same way, so
+    // both guest layouts are covered end to end. `out`, when given, receives the four
+    // canonical out fields read back from the guest block.
+    std::int32_t viewport_command(Command command, std::vector<std::uint32_t> fields = {},
+                                  std::vector<std::uint32_t>* out = nullptr) {
+        const std::uint32_t word_bytes = binding_.wide_block() ? 4u : 2u;
+        const std::size_t wanted = out != nullptr ? 4u : 0u;
+        const std::size_t words = fields.size() > wanted ? fields.size() : wanted;
+        const std::uint32_t base = binding_.block_address();
+        for (std::size_t index = 0; index < words; ++index) {
+            const std::uint32_t value = index < fields.size() ? fields[index] : 0u;
+            std::uint8_t bytes[4] = {};
+            for (std::uint32_t byte = 0; byte < word_bytes; ++byte) {
+                bytes[byte] = static_cast<std::uint8_t>((value >> (8u * byte)) & 0xFFu);
+            }
+            if (!binding_.write_guest(base + static_cast<std::uint32_t>(index) * word_bytes,
+                                      bytes, word_bytes)) {
+                return krcm::display::kStatusBadArgument;
+            }
+        }
+        const std::int32_t status = binding_.execute_raw(
+            command, base, static_cast<std::uint32_t>(words * word_bytes));
+        if (out != nullptr) {
+            out->assign(4, 0);
+            for (std::size_t index = 0; index < 4; ++index) {
+                std::uint8_t bytes[4] = {};
+                if (!binding_.read_guest(
+                        base + static_cast<std::uint32_t>(index) * word_bytes,
+                        bytes, word_bytes)) {
+                    continue;
+                }
+                std::uint32_t value = 0;
+                for (std::uint32_t byte = 0; byte < word_bytes; ++byte) {
+                    value |= static_cast<std::uint32_t>(bytes[byte]) << (8u * byte);
+                }
+                (*out)[index] = value;
+            }
+        }
+        return status;
     }
 
     bool write_guest(std::uint32_t address, std::string_view bytes) {
@@ -736,6 +786,742 @@ inline void a_bad_guest_range_is_a_status_not_a_fault(Runner& r) {
     r.check(!r.display().editor_active(), "a rejected READ_LINE does not arm the editor");
 }
 
+// ---- viewport (v4) ---------------------------------------------------------------
+
+// GET_VIEWPORT and compare the four absolute fields with `expected`.
+inline void expect_viewport(Runner& r, const std::vector<std::uint32_t>& expected,
+                            const std::string& what) {
+    std::vector<std::uint32_t> viewport;
+    r.check_equal(r.viewport_command(Command::GetViewport, {}, &viewport),
+                  krcm::display::kStatusOk, what + ": GET_VIEWPORT answers ok");
+    r.check_equal_u(viewport.size(), 4, what + ": GET_VIEWPORT carries four fields");
+    if (viewport.size() == 4 && expected.size() == 4) {
+        r.check_equal_u(viewport[0], expected[0], what + ": row");
+        r.check_equal_u(viewport[1], expected[1], what + ": column");
+        r.check_equal_u(viewport[2], expected[2], what + ": rows");
+        r.check_equal_u(viewport[3], expected[3], what + ": columns");
+    }
+}
+
+// Moves the cursor to (row, col) and stores `code` there. Used to place the outside
+// markers before the viewport narrows, so the rectangle's own writes can be checked for
+// leaving them alone.
+inline void mark_cell(Runner& r, std::uint32_t row, std::uint32_t col, std::uint32_t code) {
+    r.check_equal(r.call(Command::Cursor, {row, col, 1}), krcm::display::kStatusOk,
+                  "CURSOR moves to a marker cell");
+    r.check_equal(r.call(Command::PutChar, {code}), krcm::display::kStatusOk,
+                  "PUT_CHAR writes a marker cell");
+}
+
+inline void viewport_defaults_to_the_full_grid(Runner& r) {
+    expect_viewport(r, {0, 0, krcm::display::kDefaultRows, krcm::display::kDefaultCols},
+                    "the default viewport is the full grid");
+    std::vector<std::uint32_t> info;
+    r.check_equal(r.call_out(Command::Info, {}, info), krcm::display::kStatusOk,
+                  "INFO answers on a fresh display");
+    if (info.size() == 4) {
+        r.check_equal_u(info[1], krcm::display::kDefaultRows,
+                        "INFO still reports the full grid rows");
+        r.check_equal_u(info[2], krcm::display::kDefaultCols,
+                        "INFO still reports the full grid columns");
+    }
+}
+
+inline void viewport_set_round_trips_absolute_cells(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 10, 20}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT applies a rectangle inside the grid");
+    expect_viewport(r, {5, 7, 10, 20}, "after SET_VIEWPORT");
+    // The rectangle is in absolute screen cells: the cursor it clamps is at (5, 7), while
+    // INFO still reports the full grid rather than the rectangle.
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after SET_VIEWPORT");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 5, "the cursor clamps to the rectangle's absolute row");
+        r.check_equal_u(cursor[1], 7, "the cursor clamps to the rectangle's absolute column");
+        r.check_equal_u(cursor[2], 1, "the cursor stays visible");
+    }
+    std::vector<std::uint32_t> info;
+    r.check_equal(r.call_out(Command::Info, {}, info), krcm::display::kStatusOk,
+                  "INFO answers after SET_VIEWPORT");
+    if (info.size() == 4) {
+        r.check_equal_u(info[1], krcm::display::kDefaultRows, "INFO still reports the grid rows");
+        r.check_equal_u(info[2], krcm::display::kDefaultCols, "INFO still reports the grid columns");
+    }
+    r.check_equal(r.viewport_command(Command::ResetViewport), krcm::display::kStatusOk,
+                  "RESET_VIEWPORT applies");
+    expect_viewport(r, {0, 0, krcm::display::kDefaultRows, krcm::display::kDefaultCols},
+                    "after RESET_VIEWPORT");
+}
+
+inline void viewport_invalid_set_leaves_the_rectangle_unchanged(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 10, 20}),
+                  krcm::display::kStatusOk, "the starting rectangle is applied");
+    r.check_equal(r.call(Command::Cursor, {6, 8, 1}), krcm::display::kStatusOk,
+                  "CURSOR places the cursor inside the rectangle");
+    const std::vector<std::vector<std::uint32_t>> invalid = {
+        {5, 7, 0, 20},    // zero rows
+        {5, 7, 10, 0},    // zero columns
+        {30, 0, 1, 10},   // row at the grid height
+        {0, 80, 1, 10},   // column at the grid width
+        {25, 7, 10, 20},  // row extent past the grid
+        {5, 75, 10, 20},  // column extent past the grid
+    };
+    for (const auto& fields : invalid) {
+        r.check_equal(r.viewport_command(Command::SetViewport, fields),
+                      krcm::display::kStatusBadArgument,
+                      "a zero-extent or out-of-grid rectangle is bad-argument");
+    }
+    if (r.binding().wide_block()) {
+        r.check_equal(r.viewport_command(Command::SetViewport, {0, 0, 0x10000u, 80}),
+                      krcm::display::kStatusBadArgument,
+                      "a row count above the 16-bit field bound is bad-argument");
+        r.check_equal(r.viewport_command(Command::SetViewport, {0, 0, 1, 0x10000u}),
+                      krcm::display::kStatusBadArgument,
+                      "a column count above the 16-bit field bound is bad-argument");
+    }
+    expect_viewport(r, {5, 7, 10, 20}, "after every rejected SET_VIEWPORT");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the rejected calls");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 6, "a rejected SET_VIEWPORT leaves the cursor row alone");
+        r.check_equal_u(cursor[1], 8, "a rejected SET_VIEWPORT leaves the cursor column alone");
+    }
+}
+
+inline void viewport_identical_set_keeps_the_editor(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {2, 3, 5, 10}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT applies");
+    r.check_equal(r.call(Command::Cursor, {2, 4, 1}), krcm::display::kStatusOk,
+                  "CURSOR places the cursor inside the rectangle");
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms");
+    r.display().push_text("ab");
+    r.check(r.display().editor_active(), "the editor is active before the identical set");
+    r.check_equal(r.viewport_command(Command::SetViewport, {2, 3, 5, 10}),
+                  krcm::display::kStatusOk, "an identical SET_VIEWPORT answers ok");
+    r.check(r.display().editor_active(), "an identical SET_VIEWPORT is a no-op for the editor");
+    r.check_equal_u(r.display().cell(2, 4).code, 'a', "the draft echo survives the identical set");
+    r.check_equal_u(r.display().cell(2, 5).code, 'b', "the whole echo survives the identical set");
+    r.check_equal_u(r.display().pending_line_length(), 0,
+                    "no line is completed by the identical set");
+    r.display().push_text("\n");
+    r.check_equal(r.call(Command::ReadLine, {r.binding().buffer_address(), 16}), 2,
+                  "the edited line is still delivered after the identical set");
+    r.check_text(r.read_guest(r.binding().buffer_address(), 2), "ab",
+                 "the delivered line holds the draft");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the delivery");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 3, "Enter advances the cursor row inside the rectangle");
+        r.check_equal_u(cursor[1], 3, "Enter returns the cursor to the rectangle's left edge");
+    }
+}
+
+inline void viewport_changed_set_cancels_the_editor_and_clamps_the_cursor(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {2, 3, 5, 10}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT applies");
+    r.check_equal(r.call(Command::Cursor, {2, 4, 1}), krcm::display::kStatusOk,
+                  "CURSOR places the cursor inside the rectangle");
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms");
+    r.display().push_text("ab");
+    r.check(r.display().editor_active(), "the editor is active before the change");
+    r.check_equal(r.viewport_command(Command::SetViewport, {4, 5, 10, 20}),
+                  krcm::display::kStatusOk, "a different rectangle is applied");
+    r.check(!r.display().editor_active(), "a changed SET_VIEWPORT cancels the active editor");
+    r.check(!r.display().line_ready(), "the cancelled editor leaves no line");
+    r.check_equal_u(r.display().cell(2, 4).code, 0, "the cancelled echo is erased");
+    r.check_equal_u(r.display().cell(2, 5).code, 0, "the whole cancelled echo is erased");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the change");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 4, "the cursor clamps to the new rectangle's top row");
+        r.check_equal_u(cursor[1], 5, "the cursor clamps to the new rectangle's left column");
+    }
+    // Shrinking to a rectangle above/left of the cursor clamps the other way, to its
+    // bottom-right cell.
+    r.check_equal(r.viewport_command(Command::SetViewport, {0, 0, 4, 4}),
+                  krcm::display::kStatusOk, "a smaller rectangle is applied");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the shrink");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 3, "the cursor clamps to the rectangle's bottom row");
+        r.check_equal_u(cursor[1], 3, "the cursor clamps to the rectangle's right column");
+    }
+}
+
+inline void viewport_cursor_is_checked_and_reported_absolute(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 10, 20}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT applies");
+    r.check_equal(r.call(Command::Cursor, {5, 7, 1}), krcm::display::kStatusOk,
+                  "CURSOR accepts the rectangle's top-left cell");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 5, "GET_CURSOR reports the absolute row");
+        r.check_equal_u(cursor[1], 7, "GET_CURSOR reports the absolute column");
+        r.check_equal_u(cursor[2], 1, "GET_CURSOR reports visibility");
+    }
+    r.check_equal(r.call(Command::Cursor, {4, 7, 1}), krcm::display::kStatusBadArgument,
+                  "CURSOR rejects a row above the rectangle");
+    r.check_equal(r.call(Command::Cursor, {5, 6, 1}), krcm::display::kStatusBadArgument,
+                  "CURSOR rejects a column left of the rectangle");
+    r.check_equal(r.call(Command::Cursor, {15, 7, 1}), krcm::display::kStatusBadArgument,
+                  "CURSOR rejects a row below the rectangle");
+    r.check_equal(r.call(Command::Cursor, {5, 27, 1}), krcm::display::kStatusBadArgument,
+                  "CURSOR rejects a column right of the rectangle");
+    r.check_equal(r.call(Command::Cursor, {14, 26, 1}), krcm::display::kStatusOk,
+                  "CURSOR accepts the rectangle's bottom-right cell");
+    r.check_equal(r.call(Command::Cursor, {14, 26, 2}), krcm::display::kStatusBadArgument,
+                  "CURSOR still rejects a visibility outside 0/1");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers at the bottom-right");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 14, "the bottom-right row is absolute");
+        r.check_equal_u(cursor[1], 26, "the bottom-right column is absolute");
+        r.check_equal_u(cursor[2], 1, "the rejected visibility left the cursor visible");
+    }
+    r.check_equal(r.call(Command::Cursor, {14, 26, 0}), krcm::display::kStatusOk,
+                  "CURSOR hides the cursor at the bottom-right");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after hiding");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[2], 0, "GET_CURSOR reports the hidden flag");
+    }
+}
+
+inline void viewport_clear_blanks_only_the_rectangle(Runner& r) {
+    // Markers above, below, left and right of the rectangle on the full grid first.
+    mark_cell(r, 0, 0, 'o');
+    mark_cell(r, 4, 7, 'T');
+    mark_cell(r, 5, 6, 'L');
+    mark_cell(r, 5, 13, 'R');
+    mark_cell(r, 9, 7, 'B');
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 4, 6}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 5..8, columns 7..12");
+    r.check_equal(r.call(Command::Cursor, {5, 7, 1}), krcm::display::kStatusOk,
+                  "CURSOR places the cursor at the rectangle's top-left");
+    r.check(r.write_guest(r.binding().string_address(), "abcd"),
+            "the text is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 4}),
+                  krcm::display::kStatusOk, "PUT_STRING writes inside the rectangle");
+    mark_cell(r, 8, 11, 'X');
+    r.check_equal(r.call(Command::SetColor, {0x00112233u, 0x00445566u}),
+                  krcm::display::kStatusOk, "SET_COLOR takes effect");
+    r.check_equal(r.call(Command::Clear), krcm::display::kStatusOk, "CLEAR applies");
+    r.check_equal_u(r.display().cell(5, 7).code, 0, "CLEAR blanks the rectangle's first cell");
+    r.check_equal_u(r.display().cell(5, 10).code, 0, "CLEAR blanks the rest of the rectangle row");
+    r.check_equal_u(r.display().cell(8, 11).code, 0, "CLEAR blanks the rectangle's last written cell");
+    r.check_equal_u(r.display().cell(8, 12).code, 0, "CLEAR blanks the rectangle's last column");
+    r.check_equal_u(r.display().cell(5, 7).foreground, 0x00112233u,
+                    "CLEAR paints the rectangle with the current foreground");
+    r.check_equal_u(r.display().cell(5, 7).background, 0x00445566u,
+                    "CLEAR paints the rectangle with the current background");
+    r.check_equal_u(r.display().cell(0, 0).code, 'o',
+                    "CLEAR leaves the screen above the rectangle untouched");
+    r.check_equal_u(r.display().cell(4, 7).code, 'T',
+                    "CLEAR leaves the row above the rectangle untouched");
+    r.check_equal_u(r.display().cell(5, 6).code, 'L',
+                    "CLEAR leaves the column left of the rectangle untouched");
+    r.check_equal_u(r.display().cell(5, 13).code, 'R',
+                    "CLEAR leaves the column right of the rectangle untouched");
+    r.check_equal_u(r.display().cell(9, 7).code, 'B',
+                    "CLEAR leaves the row below the rectangle untouched");
+    r.check_equal_u(r.display().cell(5, 6).background, krcm::display::kDefaultBackground,
+                    "an outside cell keeps the colours it was written with");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after CLEAR");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 8, "CLEAR does not move the cursor row");
+        r.check_equal_u(cursor[1], 12, "CLEAR does not move the cursor column");
+    }
+}
+
+inline void viewport_put_wraps_at_the_rectangle_edge(Runner& r) {
+    mark_cell(r, 3, 4, 'L');
+    mark_cell(r, 3, 9, 'R');
+    r.check_equal(r.viewport_command(Command::SetViewport, {3, 5, 3, 4}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 3..5, columns 5..8");
+    r.check_equal(r.call(Command::Cursor, {3, 5, 1}), krcm::display::kStatusOk,
+                  "CURSOR places the cursor at the rectangle's top-left");
+    r.check(r.write_guest(r.binding().string_address(), "abcdef"),
+            "the text is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 6}),
+                  krcm::display::kStatusOk, "PUT_STRING writes six cells");
+    r.check_equal_u(r.display().cell(3, 5).code, 'a', "the first byte lands on the rectangle's first row");
+    r.check_equal_u(r.display().cell(3, 8).code, 'd', "the fourth byte lands on the rectangle's last column");
+    r.check_equal_u(r.display().cell(4, 5).code, 'e', "the fifth byte wraps to the next row at the left edge");
+    r.check_equal_u(r.display().cell(4, 6).code, 'f', "the sixth byte follows on the wrapped row");
+    r.check_equal_u(r.display().cell(3, 4).code, 'L',
+                    "the marker just left of the rectangle survives the wrap");
+    r.check_equal_u(r.display().cell(3, 9).code, 'R',
+                    "the marker just right of the rectangle survives the wrap");
+    r.check_equal_u(r.display().cell(4, 4).code, 0,
+                    "the wrap does not write the column left of the rectangle");
+    r.check_equal_u(r.display().cell(2, 6).code, 0,
+                    "the wrap does not write the row above the rectangle");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the wrap");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 4, "the wrap leaves the cursor on the wrapped row");
+        r.check_equal_u(cursor[1], 7, "the wrap leaves the cursor after the last byte");
+    }
+}
+
+inline void viewport_scroll_stays_inside_the_rectangle(Runner& r) {
+    // Markers on each side, including left/right on the rows the scroll will move.
+    mark_cell(r, 3, 3, 'T');
+    mark_cell(r, 4, 2, 'L');
+    mark_cell(r, 4, 8, 'R');
+    mark_cell(r, 7, 3, 'B');
+    r.check_equal(r.viewport_command(Command::SetViewport, {4, 3, 3, 5}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 4..6, columns 3..7");
+    r.check_equal(r.call(Command::Cursor, {4, 3, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check(r.write_guest(r.binding().string_address(), "r4"), "the text is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 2}),
+                  krcm::display::kStatusOk, "row 4 is written");
+    r.check_equal(r.call(Command::Cursor, {5, 3, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check(r.write_guest(r.binding().string_address(), "r5"), "the text is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 2}),
+                  krcm::display::kStatusOk, "row 5 is written");
+    r.check_equal(r.call(Command::Cursor, {6, 3, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check(r.write_guest(r.binding().string_address(), "last"), "the text is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 4}),
+                  krcm::display::kStatusOk, "the bottom row is written");
+    // 'X' fills the bottom-right cell; its advance scrolls the rectangle up one row.
+    r.check_equal(r.call(Command::PutChar, {'X'}), krcm::display::kStatusOk,
+                  "PUT_CHAR writes the rectangle's bottom-right cell");
+    r.check_equal_u(r.display().cell(4, 3).code, 'r', "the scroll moved row 5 to row 4");
+    r.check_equal_u(r.display().cell(4, 4).code, '5', "the whole row 5 moved to row 4");
+    r.check_equal_u(r.display().cell(4, 5).code, 0, "row 4 has only the moved row's cells");
+    r.check_equal_u(r.display().cell(5, 3).code, 'l', "the scroll moved row 6 to row 5");
+    r.check_equal_u(r.display().cell(5, 6).code, 't', "the bottom row's text moved up");
+    r.check_equal_u(r.display().cell(5, 7).code, 'X', "the bottom-right byte moved up with its row");
+    r.check_equal_u(r.display().cell(6, 3).code, 0, "the scroll blanked the old bottom row");
+    r.check_equal_u(r.display().cell(6, 7).code, 0, "the old bottom row is blank to the right edge");
+    r.check_equal_u(r.display().cell(3, 3).code, 'T', "the scroll left the row above untouched");
+    r.check_equal_u(r.display().cell(4, 2).code, 'L',
+                    "the scroll left the column left of the rectangle untouched");
+    r.check_equal_u(r.display().cell(4, 8).code, 'R',
+                    "the scroll left the column right of the rectangle untouched");
+    r.check_equal_u(r.display().cell(7, 3).code, 'B', "the scroll left the row below untouched");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the scroll");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 6, "the scroll leaves the cursor on the rectangle's bottom row");
+        r.check_equal_u(cursor[1], 3, "the scroll returns the cursor to the rectangle's left edge");
+    }
+}
+
+inline void viewport_controls_are_relative_to_the_rectangle(Runner& r) {
+    mark_cell(r, 0, 5, 'T');
+    mark_cell(r, 1, 4, 'L');
+    mark_cell(r, 1, 15, 'R');
+    mark_cell(r, 3, 5, 'B');
+    r.check_equal(r.viewport_command(Command::SetViewport, {1, 5, 2, 10}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 1..2, columns 5..14");
+    std::vector<std::uint32_t> cursor;
+    // Tab stops are at offsets 8 and 16 from the rectangle's left edge, not from column 0.
+    r.check_equal(r.call(Command::Cursor, {1, 5, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::PutChar, {krcm::display::kKeyTab}), krcm::display::kStatusOk,
+                  "a tab from the rectangle's left edge applies");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the first tab");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 1, "the first tab stays on the row");
+        r.check_equal_u(cursor[1], 13, "the first tab stops eight columns from the rectangle's left edge");
+    }
+    r.check_equal(r.call(Command::PutChar, {krcm::display::kKeyTab}), krcm::display::kStatusOk,
+                  "a tab from the last stop applies");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the second tab");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 2, "a tab past the right edge wraps to the next row");
+        r.check_equal_u(cursor[1], 5, "the wrapped tab returns to the rectangle's left edge");
+    }
+    // Backspace never crosses the left edge; CR returns to it; LF goes to the next row.
+    r.check_equal(r.call(Command::Cursor, {1, 5, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::PutChar, {krcm::display::kKeyBackspace}), krcm::display::kStatusOk,
+                  "Backspace at the rectangle's left edge applies");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after Backspace");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[1], 5, "Backspace stops at the rectangle's left edge");
+    }
+    r.check_equal(r.call(Command::Cursor, {1, 9, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::PutChar, {0x0D}), krcm::display::kStatusOk,
+                  "Carriage return applies");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after carriage return");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 1, "carriage return stays on the row");
+        r.check_equal_u(cursor[1], 5, "carriage return moves to the rectangle's left edge");
+    }
+    r.check_equal(r.call(Command::Cursor, {1, 9, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::PutChar, {0x0A}), krcm::display::kStatusOk, "Line feed applies");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after line feed");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 2, "line feed moves to the next row");
+        r.check_equal_u(cursor[1], 5, "line feed moves to the rectangle's left edge");
+    }
+    // PUT_STRING follows the same rules: a tab lands on the relative stop and 'X' is stored
+    // there; an embedded CR repositions the bytes that follow it.
+    r.check_equal(r.call(Command::Cursor, {2, 5, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check(r.write_guest(r.binding().string_address(), "\tX"),
+            "the control string is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 2}),
+                  krcm::display::kStatusOk, "PUT_STRING applies a tab");
+    r.check_equal_u(r.display().cell(2, 13).code, 'X', "the byte after the tab lands on the relative stop");
+    r.check_equal_u(r.display().cell(2, 12).code, 0, "the tab leaves the skipped cells blank");
+    r.check_equal(r.call(Command::Cursor, {1, 5, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check(r.write_guest(r.binding().string_address(), "ab\rcd"),
+            "the control string is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 5}),
+                  krcm::display::kStatusOk, "PUT_STRING applies an embedded carriage return");
+    r.check_equal_u(r.display().cell(1, 5).code, 'c', "the bytes after CR start at the rectangle's left edge");
+    r.check_equal_u(r.display().cell(1, 6).code, 'd', "the bytes after CR continue on the same row");
+    r.check_equal_u(r.display().cell(1, 7).code, 0, "the embedded CR leaves the row's rest blank");
+    r.check_equal_u(r.display().cell(0, 5).code, 'T', "the controls left the row above untouched");
+    r.check_equal_u(r.display().cell(1, 4).code, 'L', "the controls left the column left untouched");
+    r.check_equal_u(r.display().cell(1, 15).code, 'R', "the controls left the column right untouched");
+    r.check_equal_u(r.display().cell(3, 5).code, 'B', "the controls left the row below untouched");
+}
+
+inline void viewport_clear_cells_and_to_eol_clip_at_the_rectangle_edge(Runner& r) {
+    mark_cell(r, 2, 3, 'L');
+    mark_cell(r, 2, 10, 'R');
+    mark_cell(r, 3, 6, 'D');
+    r.check_equal(r.viewport_command(Command::SetViewport, {2, 4, 3, 6}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 2..4, columns 4..9");
+    r.check_equal(r.call(Command::Cursor, {2, 4, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check(r.write_guest(r.binding().string_address(), "abcdef"),
+            "the text is writable guest memory");
+    r.check_equal(r.call(Command::PutString, {r.binding().string_address(), 6}),
+                  krcm::display::kStatusOk, "the rectangle row is filled");
+    // CLEAR_CELLS from column 6 erases two cells and stops; the cursor does not move.
+    r.check_equal(r.call(Command::Cursor, {2, 6, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::ClearCells, {2}), krcm::display::kStatusOk,
+                  "CLEAR_CELLS with an in-row count applies");
+    r.check_equal_u(r.display().cell(2, 6).code, 0, "CLEAR_CELLS blanks its first cell");
+    r.check_equal_u(r.display().cell(2, 7).code, 0, "CLEAR_CELLS blanks its second cell");
+    r.check_equal_u(r.display().cell(2, 5).code, 'b', "CLEAR_CELLS leaves the cell before its span");
+    r.check_equal_u(r.display().cell(2, 8).code, 'e', "CLEAR_CELLS leaves the cell after its span");
+    r.check_equal_u(r.display().cell(2, 3).code, 'L', "CLEAR_CELLS leaves the column left of the rectangle");
+    r.check_equal_u(r.display().cell(2, 10).code, 'R', "CLEAR_CELLS leaves the column right of the rectangle");
+    // CLEAR_TO_EOL from column 8 clips at the rectangle's right edge (column 9).
+    r.check_equal(r.call(Command::Cursor, {2, 8, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::ClearToEol), krcm::display::kStatusOk,
+                  "CLEAR_TO_EOL applies");
+    r.check_equal_u(r.display().cell(2, 8).code, 0, "CLEAR_TO_EOL blanks from the cursor");
+    r.check_equal_u(r.display().cell(2, 9).code, 0, "CLEAR_TO_EOL clips at the rectangle's right edge");
+    r.check_equal_u(r.display().cell(2, 10).code, 'R',
+                    "CLEAR_TO_EOL leaves the column right of the rectangle");
+    r.check_equal_u(r.display().cell(2, 4).code, 'a', "CLEAR_TO_EOL leaves the cells before the cursor");
+    // An unbounded count clips at the same right edge and never leaves the row.
+    r.check_equal(r.call(Command::Cursor, {2, 4, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::ClearCells, {0xFFFFu}), krcm::display::kStatusOk,
+                  "CLEAR_CELLS with a large count clips and succeeds");
+    r.check_equal_u(r.display().cell(2, 4).code, 0, "the clipped clear starts at the cursor");
+    r.check_equal_u(r.display().cell(2, 9).code, 0, "the clipped clear reaches the rectangle's right edge");
+    r.check_equal_u(r.display().cell(2, 3).code, 'L', "the clipped clear leaves the column left untouched");
+    r.check_equal_u(r.display().cell(2, 10).code, 'R', "the clipped clear leaves the column right untouched");
+    r.check_equal_u(r.display().cell(3, 6).code, 'D', "the clipped clear never leaves the rectangle's row");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the clears");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 2, "the clears do not move the cursor row");
+        r.check_equal_u(cursor[1], 4, "the clears do not move the cursor column");
+    }
+}
+
+inline void viewport_read_line_is_limited_to_the_rectangle_row(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 3, 5}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 5..7, columns 7..11");
+    r.check_equal(r.call(Command::Cursor, {5, 9, 1}), krcm::display::kStatusOk,
+                  "CURSOR leaves three columns to the rectangle's right edge");
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms");
+    r.display().push_text("abcdef\n");
+    r.check_equal(r.call(Command::ReadLine, {r.binding().buffer_address(), 16}), 3,
+                  "READ_LINE delivers only as many bytes as the rectangle row has left");
+    r.check_text(r.read_guest(r.binding().buffer_address(), 3), "abc",
+                 "the delivered line is the prefix that fits the rectangle row");
+    r.check_equal_u(r.display().cell(5, 9).code, 'a', "the echo starts at the arming cell");
+    r.check_equal_u(r.display().cell(5, 11).code, 'c', "the echo reaches the rectangle's right edge");
+    r.check_equal_u(r.display().cell(5, 8).code, 0,
+                    "the echo does not write the column left of the rectangle");
+    r.check_equal_u(r.display().cell(5, 12).code, 0,
+                    "the echo does not write the column right of the rectangle");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after Enter");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 6, "Enter moves to the next row inside the rectangle");
+        r.check_equal_u(cursor[1], 7, "Enter returns to the rectangle's left edge");
+    }
+    // At the rectangle's rightmost cell only one byte fits.
+    r.check_equal(r.call(Command::Cursor, {5, 11, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms at the last column");
+    r.display().push_text("xyz\n");
+    r.check_equal(r.call(Command::ReadLine, {r.binding().buffer_address(), 16}), 1,
+                  "READ_LINE at the rectangle's last column delivers one byte");
+    r.check_text(r.read_guest(r.binding().buffer_address(), 1), "x",
+                 "the one delivered byte is the first typed byte");
+    r.check_equal_u(r.display().cell(5, 12).code, 0,
+                    "the one-byte line does not spill past the rectangle");
+}
+
+inline void viewport_read_line_at_the_bottom_row_scrolls_the_rectangle(Runner& r) {
+    mark_cell(r, 1, 4, 'T');
+    mark_cell(r, 2, 2, 'L');
+    mark_cell(r, 2, 7, 'R');
+    mark_cell(r, 4, 4, 'B');
+    r.check_equal(r.viewport_command(Command::SetViewport, {2, 3, 2, 4}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 2..3, columns 3..6");
+    r.check_equal(r.call(Command::Cursor, {3, 4, 1}), krcm::display::kStatusOk,
+                  "CURSOR places the cursor on the rectangle's bottom row");
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms");
+    r.display().push_text("xy\n");
+    r.check_equal_u(r.display().pending_line_length(), 2, "Enter completes the two-byte line");
+    r.check_equal_u(r.display().cell(2, 4).code, 'x',
+                    "Enter at the bottom row scrolls the echo into the row above");
+    r.check_equal_u(r.display().cell(2, 5).code, 'y', "the whole echo moved up");
+    r.check_equal_u(r.display().cell(2, 3).code, 0, "the scrolled row starts at the rectangle's left edge");
+    r.check_equal_u(r.display().cell(3, 4).code, 0, "the rectangle's old bottom row is blank");
+    r.check_equal_u(r.display().cell(1, 4).code, 'T', "the editor scroll left the row above untouched");
+    r.check_equal_u(r.display().cell(2, 2).code, 'L',
+                    "the editor scroll left the column left of the rectangle untouched");
+    r.check_equal_u(r.display().cell(2, 7).code, 'R',
+                    "the editor scroll left the column right of the rectangle untouched");
+    r.check_equal_u(r.display().cell(4, 4).code, 'B', "the editor scroll left the row below untouched");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after Enter");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 3, "the completed line leaves the cursor on the bottom row");
+        r.check_equal_u(cursor[1], 3, "the completed line returns the cursor to the rectangle's left edge");
+    }
+    r.check_equal(r.call(Command::ReadLine, {r.binding().buffer_address(), 16}), 2,
+                  "the completed line is delivered");
+    r.check_text(r.read_guest(r.binding().buffer_address(), 2), "xy",
+                 "the delivered line holds the typed bytes");
+}
+
+inline void viewport_prefill_is_limited_to_the_rectangle_row(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 3, 5}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT narrows to rows 5..7, columns 7..11");
+    // At column 8 the rectangle row has four columns left (8..11).
+    r.check_equal(r.call(Command::Cursor, {5, 8, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check(r.binding().write_guest(r.binding().string_address(), "abcde\0", 6),
+            "the wider prefill is writable guest memory");
+    r.check_equal(r.call(Command::ReadLinePrefill,
+                         {r.binding().buffer_address(), 16, r.binding().string_address()}),
+                  krcm::display::kStatusBadArgument,
+                  "a prefill wider than the columns left in the rectangle row is bad-argument");
+    r.check(!r.display().editor_active(), "a rejected prefill does not arm the editor");
+    r.check(r.binding().write_guest(r.binding().string_address(), "ab\0", 3),
+            "the fitting prefill is writable guest memory");
+    r.check_equal(r.call(Command::ReadLinePrefill,
+                         {r.binding().buffer_address(), 16, r.binding().string_address()}),
+                  krcm::display::kStatusNotReady, "a prefill that fits the rectangle row arms");
+    r.check(r.display().editor_active(), "the fitting prefill arms the editor");
+    r.check_equal_u(r.display().cell(5, 8).code, 'a', "the prefill echoes at the cursor");
+    r.check_equal_u(r.display().cell(5, 9).code, 'b', "the second prefill byte echoes after it");
+    r.display().push_text("c\n");
+    r.check_equal(r.call(Command::ReadLine, {r.binding().buffer_address(), 16}), 3,
+                  "the edited prefill is delivered within the rectangle row");
+    r.check_text(r.read_guest(r.binding().buffer_address(), 3), "abc",
+                 "the delivered line is the prefill plus the edit");
+    r.check_equal_u(r.display().cell(5, 12).code, 0,
+                    "the delivered line does not spill past the rectangle");
+}
+
+inline void viewport_leaves_keys_and_clicks_unchanged(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 10, 20}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT applies");
+    r.display().push_key('A');
+    r.display().push_key(krcm::display::kKeyLeft);
+    r.display().push_click(3, 4, krcm::display::kButtonLeft);        // outside the rectangle
+    r.display().push_click(7, 9, krcm::display::kButtonRight);       // inside the rectangle
+    r.display().push_click(200, 300, krcm::display::kButtonMiddle);  // outside the grid
+    r.check_equal(r.call(Command::GetKey), 'A', "GET_KEY returns the oldest queued key");
+    r.check_equal(r.call(Command::GetKey), krcm::display::kKeyLeft,
+                  "GET_KEY returns the extended key");
+    r.check_equal(r.call(Command::GetKey), krcm::display::kStatusNotReady,
+                  "the key queue is empty");
+    std::vector<std::uint32_t> click;
+    r.check_equal(r.call_out(Command::GetClick, {}, click), krcm::display::kStatusOk,
+                  "the first click is delivered");
+    if (click.size() == 3) {
+        r.check_equal_u(click[0], 3, "a click outside the rectangle keeps its absolute row");
+        r.check_equal_u(click[1], 4, "a click outside the rectangle keeps its absolute column");
+        r.check_equal_u(click[2], krcm::display::kButtonLeft,
+                        "the first click keeps its buttons");
+    }
+    r.check_equal(r.call_out(Command::GetClick, {}, click), krcm::display::kStatusOk,
+                  "the second click is delivered");
+    if (click.size() == 3) {
+        r.check_equal_u(click[0], 7, "a click inside the rectangle keeps its absolute row");
+        r.check_equal_u(click[1], 9, "a click inside the rectangle keeps its absolute column");
+        r.check_equal_u(click[2], krcm::display::kButtonRight,
+                        "the second click keeps its buttons");
+    }
+    r.check_equal(r.call_out(Command::GetClick, {}, click), krcm::display::kStatusOk,
+                  "the out-of-grid click is delivered");
+    if (click.size() == 3) {
+        r.check_equal_u(click[0], 200, "an out-of-grid click keeps its queued row");
+        r.check_equal_u(click[1], 300, "an out-of-grid click keeps its queued column");
+        r.check_equal_u(click[2], krcm::display::kButtonMiddle,
+                        "the out-of-grid click keeps its buttons");
+    }
+    r.display().close_input();
+    r.check_equal(r.call(Command::GetKey), krcm::display::kStatusEndOfInput,
+                  "GET_KEY still reports end-of-input under a rectangle");
+    r.check_equal(r.call(Command::GetClick), krcm::display::kStatusNotReady,
+                  "GET_CLICK still reports not-ready after the close");
+    expect_viewport(r, {5, 7, 10, 20}, "the rectangle is unchanged by keys and clicks");
+}
+
+inline void viewport_set_grid_makes_a_full_viewport_follow_the_grid(Runner& r) {
+    r.check_equal(r.call(Command::SetGrid, {20, 40, 0}), krcm::display::kStatusOk,
+                  "SET_GRID resizes the full grid");
+    expect_viewport(r, {0, 0, 20, 40}, "a full viewport follows the new grid");
+    std::vector<std::uint32_t> info;
+    r.check_equal(r.call_out(Command::Info, {}, info), krcm::display::kStatusOk, "INFO answers");
+    if (info.size() == 4) {
+        r.check_equal_u(info[1], 20, "INFO reports the resized rows");
+        r.check_equal_u(info[2], 40, "INFO reports the resized columns");
+    }
+}
+
+inline void viewport_custom_rectangle_intersects_a_grid_resize(Runner& r) {
+    r.check_equal(r.call(Command::SetGrid, {20, 40, 0}), krcm::display::kStatusOk,
+                  "SET_GRID starts from a full 20x40 grid");
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 10, 20}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT selects rows 5..14, columns 7..26");
+    r.check_equal(r.call(Command::Cursor, {14, 26, 1}), krcm::display::kStatusOk,
+                  "CURSOR moves to the rectangle's bottom-right cell");
+    // New grid 12x18: rows 5..14 intersect rows 0..11 as 5..11 (7 rows); columns 7..26
+    // intersect columns 0..17 as 7..17 (11 columns).
+    r.check_equal(r.call(Command::SetGrid, {12, 18, 0}), krcm::display::kStatusOk,
+                  "SET_GRID shrinks the grid under the rectangle");
+    expect_viewport(r, {5, 7, 7, 11}, "the custom rectangle intersects the smaller grid");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the intersected resize");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 11, "the cursor clamps to the intersected rectangle's bottom row");
+        r.check_equal_u(cursor[1], 17, "the cursor clamps to the intersected rectangle's right column");
+    }
+    // New grid 4x10: the rectangle's origin (row 5) is outside the new rows, so the full
+    // new grid replaces it.
+    r.check_equal(r.call(Command::SetGrid, {4, 10, 0}), krcm::display::kStatusOk,
+                  "SET_GRID shrinks the grid above the rectangle's origin");
+    expect_viewport(r, {0, 0, 4, 10}, "a rectangle whose origin leaves the grid becomes full");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after the full replacement");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 3, "the cursor clamps to the new full grid's bottom row");
+        r.check_equal_u(cursor[1], 9, "the cursor clamps to the new full grid's right column");
+    }
+    // New grid 4x5: a rectangle starting at column 6 is outside the new columns, so it
+    // becomes full as well.
+    r.check_equal(r.viewport_command(Command::SetViewport, {0, 6, 2, 4}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT selects rows 0..1, columns 6..9");
+    r.check_equal(r.call(Command::SetGrid, {4, 5, 0}), krcm::display::kStatusOk,
+                  "SET_GRID shrinks the grid left of the rectangle's origin");
+    expect_viewport(r, {0, 0, 4, 5}, "a rectangle whose origin leaves the columns becomes full");
+}
+
+inline void viewport_reset_viewport_restores_full_and_cancels_the_editor(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 10, 20}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT applies");
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms in the rectangle");
+    r.display().push_text("ab");
+    r.check(r.display().editor_active(), "the editor is active before RESET_VIEWPORT");
+    r.check_equal(r.viewport_command(Command::ResetViewport), krcm::display::kStatusOk,
+                  "RESET_VIEWPORT applies");
+    r.check(!r.display().editor_active(), "RESET_VIEWPORT cancels the active editor");
+    r.check(!r.display().line_ready(), "the cancelled editor leaves no line");
+    r.check_equal_u(r.display().cell(5, 7).code, 0, "RESET_VIEWPORT erases the editor echo");
+    r.check_equal_u(r.display().cell(5, 8).code, 0, "RESET_VIEWPORT erases the whole echo");
+    expect_viewport(r, {0, 0, krcm::display::kDefaultRows, krcm::display::kDefaultCols},
+                    "after RESET_VIEWPORT from a rectangle");
+    // With the viewport already full, RESET_VIEWPORT is a no-op: an active editor survives.
+    r.check_equal(r.arm_line(16), krcm::display::kStatusNotReady, "READ_LINE arms on the full grid");
+    r.display().push_text("q");
+    r.check_equal(r.viewport_command(Command::ResetViewport), krcm::display::kStatusOk,
+                  "RESET_VIEWPORT on a full viewport applies");
+    r.check(r.display().editor_active(), "RESET_VIEWPORT on a full viewport is a no-op for the editor");
+    r.display().push_text("\n");
+    r.check_equal(r.call(Command::ReadLine, {r.binding().buffer_address(), 16}), 1,
+                  "the editor survives the no-op RESET_VIEWPORT");
+    r.check_text(r.read_guest(r.binding().buffer_address(), 1), "q",
+                 "the delivered line holds the typed byte");
+}
+
+inline void viewport_reset_returns_to_the_full_viewport(Runner& r) {
+    r.check_equal(r.viewport_command(Command::SetViewport, {5, 7, 10, 20}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT applies");
+    r.check_equal(r.call(Command::Cursor, {6, 8, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.display().reset();
+    expect_viewport(r, {0, 0, krcm::display::kDefaultRows, krcm::display::kDefaultCols},
+                    "reset restores the full viewport");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers after reset");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 0, "reset homes the cursor row");
+        r.check_equal_u(cursor[1], 0, "reset homes the cursor column");
+        r.check_equal_u(cursor[2], 1, "reset shows the cursor");
+    }
+}
+
+inline void viewport_block_marshals_fields_above_a_byte(Runner& r) {
+    // A grid large enough that viewport and cursor fields carry bytes above the low byte.
+    r.check_equal(r.call(Command::SetGrid, {300, 300, 0}), krcm::display::kStatusOk,
+                  "SET_GRID grows the grid to 300x300");
+    expect_viewport(r, {0, 0, 300, 300}, "the full viewport follows the 300x300 grid");
+    // row 256 (0x0100) and cols 280 (0x0118) need the high byte of a 16-bit viewport word.
+    r.check_equal(r.viewport_command(Command::SetViewport, {256, 20, 44, 280}),
+                  krcm::display::kStatusOk, "SET_VIEWPORT carries 16-bit fields above 255");
+    expect_viewport(r, {256, 20, 44, 280}, "GET_VIEWPORT returns the 16-bit fields whole");
+    r.check_equal(r.call(Command::Cursor, {256, 20, 1}), krcm::display::kStatusOk,
+                  "CURSOR accepts the rectangle's top-left at row 256");
+    std::vector<std::uint32_t> cursor;
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers at row 256");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 256, "GET_CURSOR returns the row above a byte");
+        r.check_equal_u(cursor[1], 20, "GET_CURSOR returns the column");
+        r.check_equal_u(cursor[2], 1, "GET_CURSOR returns visibility");
+    }
+    r.check_equal(r.call(Command::Cursor, {299, 299, 1}), krcm::display::kStatusOk,
+                  "CURSOR accepts the rectangle's bottom-right cell");
+    r.check_equal(r.call_out(Command::GetCursor, {}, cursor), krcm::display::kStatusOk,
+                  "GET_CURSOR answers at row 299");
+    if (cursor.size() == 3) {
+        r.check_equal_u(cursor[0], 299, "GET_CURSOR returns the bottom row above a byte");
+        r.check_equal_u(cursor[1], 299, "GET_CURSOR returns the bottom column above a byte");
+    }
+    // The rectangle still bounds output at the high coordinates: a write just inside it
+    // lands on the absolute cell and the cell just outside stays blank.
+    r.check_equal(r.call(Command::Cursor, {257, 21, 1}), krcm::display::kStatusOk, "CURSOR moves");
+    r.check_equal(r.call(Command::PutChar, {'A'}), krcm::display::kStatusOk,
+                  "PUT_CHAR writes inside the high-coordinate rectangle");
+    r.check_equal_u(r.display().cell(257, 21).code, 'A',
+                    "the byte lands on the absolute high-coordinate cell");
+    r.check_equal_u(r.display().cell(255, 21).code, 0,
+                    "a cell outside the high-coordinate rectangle stays untouched");
+}
+
 }  // namespace cases
 
 inline const std::vector<Case>& all_cases() {
@@ -785,6 +1571,44 @@ inline const std::vector<Case>& all_cases() {
          cases::grid_host_resize_is_visible_to_the_guest},
         {"ABI: a malformed block is a status", cases::a_malformed_block_is_a_status_not_a_trap},
         {"ABI: a bad guest range is a status", cases::a_bad_guest_range_is_a_status_not_a_fault},
+        {"viewport: defaults to the full grid", cases::viewport_defaults_to_the_full_grid},
+        {"viewport: SET_VIEWPORT round-trips absolute cells",
+         cases::viewport_set_round_trips_absolute_cells},
+        {"viewport: invalid SET_VIEWPORT leaves the rectangle unchanged",
+         cases::viewport_invalid_set_leaves_the_rectangle_unchanged},
+        {"viewport: an identical SET_VIEWPORT keeps the editor",
+         cases::viewport_identical_set_keeps_the_editor},
+        {"viewport: a changed SET_VIEWPORT cancels the editor and clamps the cursor",
+         cases::viewport_changed_set_cancels_the_editor_and_clamps_the_cursor},
+        {"viewport: CURSOR is checked and GET_CURSOR is absolute",
+         cases::viewport_cursor_is_checked_and_reported_absolute},
+        {"viewport: CLEAR blanks only the rectangle", cases::viewport_clear_blanks_only_the_rectangle},
+        {"viewport: PUT_STRING wraps at the rectangle edge",
+         cases::viewport_put_wraps_at_the_rectangle_edge},
+        {"viewport: scrolling stays inside the rectangle",
+         cases::viewport_scroll_stays_inside_the_rectangle},
+        {"viewport: controls are relative to the rectangle",
+         cases::viewport_controls_are_relative_to_the_rectangle},
+        {"viewport: CLEAR_CELLS and CLEAR_TO_EOL clip at the rectangle edge",
+         cases::viewport_clear_cells_and_to_eol_clip_at_the_rectangle_edge},
+        {"viewport: READ_LINE is limited to the rectangle row",
+         cases::viewport_read_line_is_limited_to_the_rectangle_row},
+        {"viewport: READ_LINE at the bottom row scrolls the rectangle",
+         cases::viewport_read_line_at_the_bottom_row_scrolls_the_rectangle},
+        {"viewport: prefill is limited to the rectangle row",
+         cases::viewport_prefill_is_limited_to_the_rectangle_row},
+        {"viewport: keys and clicks ignore the rectangle",
+         cases::viewport_leaves_keys_and_clicks_unchanged},
+        {"viewport: a full viewport follows a grid resize",
+         cases::viewport_set_grid_makes_a_full_viewport_follow_the_grid},
+        {"viewport: a custom rectangle intersects a grid resize",
+         cases::viewport_custom_rectangle_intersects_a_grid_resize},
+        {"viewport: RESET_VIEWPORT restores full and cancels the editor",
+         cases::viewport_reset_viewport_restores_full_and_cancels_the_editor},
+        {"viewport: reset returns to the full viewport",
+         cases::viewport_reset_returns_to_the_full_viewport},
+        {"viewport: the block carries fields above a byte",
+         cases::viewport_block_marshals_fields_above_a_byte},
     };
     return table;
 }

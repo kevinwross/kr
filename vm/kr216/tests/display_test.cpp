@@ -382,7 +382,7 @@ void test_bounds_and_unknown() {
     check(h.call(static_cast<std::uint16_t>(krcm::display::Command::Info), kBlock, 10) == -1,
           "INFO rejects a block of the wrong length");
 
-    check(h.call(0x000F) == -3, "an unknown display command reports -3");
+    check(h.call(0x0012) == -3, "an unknown display command reports -3");
     check(h.machine.state().r[2] == 0xFFFD, "the unknown-command status is -3 in R2");
 
     // A no-block command ignores R3/R4.
@@ -724,6 +724,11 @@ std::uint32_t ParityBinding::block_bytes(Command command) const {
         case Command::GetCursor:
         case Command::ReadLinePrefill:
             return 6;
+        case Command::SetViewport:
+        case Command::GetViewport:
+            return 8;
+        case Command::ResetViewport:
+            return 0;
     }
     return 6;
 }

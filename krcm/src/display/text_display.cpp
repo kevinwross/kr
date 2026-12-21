@@ -31,7 +31,8 @@ TextDisplay::TextDisplay(std::uint16_t rows, std::uint16_t cols, std::uint32_t f
       default_foreground_(foreground),
       default_background_(background),
       foreground_(foreground),
-      background_(background) {
+      background_(background),
+      viewport_{0, 0, rows, cols} {
     if (!valid_geometry(rows, cols)) {
         throw std::invalid_argument(
             "TextDisplay: the geometry must be 1-32767 rows and columns within 4,000,000 cells");
@@ -58,6 +59,11 @@ bool TextDisplay::resize(std::uint16_t rows, std::uint16_t cols) {
     if (rows == rows_ && cols == cols_) {
         return true;
     }
+    const bool was_full = viewport_full();
+    const std::uint32_t old_right =
+        static_cast<std::uint32_t>(viewport_.col) + viewport_.cols;
+    const std::uint32_t old_bottom =
+        static_cast<std::uint32_t>(viewport_.row) + viewport_.rows;
     if (editor_active_) {
         // The echo is anchored in the old geometry; cancel it before changing the grid so a
         // resize cannot leave the editor writing outside the new cells.
@@ -76,9 +82,49 @@ bool TextDisplay::resize(std::uint16_t rows, std::uint16_t cols) {
     cells_ = std::move(resized);
     rows_ = rows;
     cols_ = cols;
-    if (cursor_row_ >= rows_) cursor_row_ = static_cast<std::uint16_t>(rows_ - 1);
-    if (cursor_col_ >= cols_) cursor_col_ = static_cast<std::uint16_t>(cols_ - 1);
+    if (was_full) {
+        viewport_ = Viewport{0, 0, rows_, cols_};
+    } else if (viewport_.row >= rows_ || viewport_.col >= cols_) {
+        // The custom rectangle no longer meets the grid at all.
+        viewport_ = Viewport{0, 0, rows_, cols_};
+    } else {
+        viewport_.rows = static_cast<std::uint16_t>(
+            std::min<std::uint32_t>(old_bottom, rows_) - viewport_.row);
+        viewport_.cols = static_cast<std::uint16_t>(
+            std::min<std::uint32_t>(old_right, cols_) - viewport_.col);
+    }
+    set_cursor(cursor_row_, cursor_col_);
     return true;
+}
+
+bool TextDisplay::set_viewport(const Viewport& viewport) {
+    if (viewport.rows == 0 || viewport.cols == 0 || viewport.row >= rows_ ||
+        viewport.col >= cols_ ||
+        static_cast<std::uint32_t>(viewport.row) + viewport.rows > rows_ ||
+        static_cast<std::uint32_t>(viewport.col) + viewport.cols > cols_) {
+        return false;
+    }
+    if (viewport.row == viewport_.row && viewport.col == viewport_.col &&
+        viewport.rows == viewport_.rows && viewport.cols == viewport_.cols) {
+        return true;
+    }
+    if (editor_active_) {
+        cancel_editor_line();
+    }
+    viewport_ = viewport;
+    set_cursor(cursor_row_, cursor_col_);
+    return true;
+}
+
+void TextDisplay::reset_viewport() {
+    if (viewport_full()) {
+        return;
+    }
+    if (editor_active_) {
+        cancel_editor_line();
+    }
+    viewport_ = Viewport{0, 0, rows_, cols_};
+    set_cursor(cursor_row_, cursor_col_);
 }
 
 bool TextDisplay::set_grid(std::uint16_t rows, std::uint16_t cols, bool locked) {
@@ -97,7 +143,7 @@ bool TextDisplay::set_grid(std::uint16_t rows, std::uint16_t cols, bool locked) 
 
 void TextDisplay::clear_cells(std::uint32_t count) {
     const std::uint32_t available =
-        static_cast<std::uint32_t>(cols_) - cursor_col_;
+        static_cast<std::uint32_t>(viewport_.col) + viewport_.cols - cursor_col_;
     const std::uint32_t cleared = std::min(count, available);
     for (std::uint32_t offset = 0; offset < cleared; ++offset) {
         cells_[index(cursor_row_,
@@ -107,7 +153,7 @@ void TextDisplay::clear_cells(std::uint32_t count) {
 }
 
 void TextDisplay::clear_to_eol() {
-    clear_cells(static_cast<std::uint32_t>(cols_) - cursor_col_);
+    clear_cells(static_cast<std::uint32_t>(viewport_.col) + viewport_.cols - cursor_col_);
 }
 
 const Cell& TextDisplay::cell(std::uint16_t row, std::uint16_t col) const {
@@ -118,6 +164,16 @@ const Cell& TextDisplay::cell(std::uint16_t row, std::uint16_t col) const {
 void TextDisplay::clear() {
     for (Cell& cell : cells_) {
         cell = Cell{0, foreground_, background_};
+    }
+}
+
+void TextDisplay::clear_viewport() {
+    const std::uint16_t right = viewport_right();
+    const std::uint16_t bottom = viewport_bottom();
+    for (std::uint16_t row = viewport_.row; row <= bottom; ++row) {
+        for (std::uint16_t col = viewport_.col; col <= right; ++col) {
+            cells_[index(row, col)] = Cell{0, foreground_, background_};
+        }
     }
 }
 
@@ -139,6 +195,7 @@ void TextDisplay::reset() {
     completed_line_.reset();
     input_closed_ = false;
     grid_locked_ = false;
+    viewport_ = Viewport{0, 0, rows_, cols_};
     clear();
 }
 
@@ -148,32 +205,37 @@ void TextDisplay::set_color(std::uint32_t foreground, std::uint32_t background) 
 }
 
 void TextDisplay::scroll() {
-    for (std::uint16_t row = 1; row < rows_; ++row) {
-        const auto source = cells_.begin() + static_cast<std::ptrdiff_t>(index(row, 0));
-        const auto destination = cells_.begin() + static_cast<std::ptrdiff_t>(index(row - 1, 0));
-        std::copy_n(source, cols_, destination);
+    const std::uint16_t right = viewport_right();
+    const std::uint16_t bottom = viewport_bottom();
+    for (std::uint32_t row = static_cast<std::uint32_t>(viewport_.row) + 1; row <= bottom;
+         ++row) {
+        for (std::uint16_t col = viewport_.col; col <= right; ++col) {
+            cells_[index(static_cast<std::uint16_t>(row - 1), col)] =
+                cells_[index(static_cast<std::uint16_t>(row), col)];
+        }
     }
-    fill_row(static_cast<std::uint16_t>(rows_ - 1));
+    fill_row(bottom);
 }
 
 void TextDisplay::fill_row(std::uint16_t row) {
-    for (std::uint16_t col = 0; col < cols_; ++col) {
+    const std::uint16_t right = viewport_right();
+    for (std::uint16_t col = viewport_.col; col <= right; ++col) {
         cells_[index(row, col)] = Cell{0, foreground_, background_};
     }
 }
 
 void TextDisplay::line_feed() {
     ++cursor_row_;
-    if (cursor_row_ >= rows_) {
+    if (cursor_row_ > viewport_bottom()) {
         scroll();
-        cursor_row_ = static_cast<std::uint16_t>(rows_ - 1);
+        cursor_row_ = viewport_bottom();
     }
 }
 
 void TextDisplay::advance() {
     ++cursor_col_;
-    if (cursor_col_ >= cols_) {
-        cursor_col_ = 0;
+    if (cursor_col_ > viewport_right()) {
+        cursor_col_ = viewport_.col;
         line_feed();
     }
 }
@@ -181,24 +243,26 @@ void TextDisplay::advance() {
 void TextDisplay::put(std::uint16_t code) {
     switch (code) {
     case kCellBackspace:
-        if (cursor_col_ > 0) --cursor_col_;
+        if (cursor_col_ > viewport_.col) --cursor_col_;
         return;
     case kCellTab: {
-        const auto next = static_cast<std::uint16_t>((cursor_col_ / kTabWidth + 1) * kTabWidth);
-        if (next >= cols_) {
-            cursor_col_ = 0;
+        const std::uint32_t relative =
+            static_cast<std::uint32_t>(cursor_col_ - viewport_.col);
+        const std::uint32_t next = (relative / kTabWidth + 1) * kTabWidth;
+        if (next >= viewport_.cols) {
+            cursor_col_ = viewport_.col;
             line_feed();
         } else {
-            cursor_col_ = next;
+            cursor_col_ = static_cast<std::uint16_t>(viewport_.col + next);
         }
         return;
     }
     case kCellLineFeed:
-        cursor_col_ = 0;
+        cursor_col_ = viewport_.col;
         line_feed();
         return;
     case kCellCarriageReturn:
-        cursor_col_ = 0;
+        cursor_col_ = viewport_.col;
         return;
     default:
         cells_[index(cursor_row_, cursor_col_)] = Cell{code, foreground_, background_};
@@ -214,8 +278,14 @@ void TextDisplay::put_string(std::string_view text) {
 }
 
 void TextDisplay::set_cursor(std::uint16_t row, std::uint16_t col) noexcept {
-    cursor_row_ = row < rows_ ? row : static_cast<std::uint16_t>(rows_ - 1);
-    cursor_col_ = col < cols_ ? col : static_cast<std::uint16_t>(cols_ - 1);
+    const std::uint16_t top = viewport_.row;
+    const std::uint16_t left = viewport_.col;
+    const std::uint16_t bottom = viewport_bottom();
+    const std::uint16_t right = viewport_right();
+    cursor_row_ = row < top ? top
+                            : (row > bottom ? bottom : row);
+    cursor_col_ = col < left ? left
+                             : (col > right ? right : col);
 }
 
 void TextDisplay::push_key(std::uint16_t code) {
@@ -284,7 +354,8 @@ void TextDisplay::arm_line_editor(std::uint16_t capacity, std::string_view prefi
     // smaller capacity on a later poll does not truncate the line the guest already has: the
     // line is delivered only when the caller's buffer can hold it (docs/display-abi.md).
     const std::size_t from_capacity = capacity > 0 ? capacity - 1u : 0u;
-    const std::size_t on_row = static_cast<std::size_t>(cols_ - editor_col_);
+    const std::size_t on_row =
+        static_cast<std::size_t>(viewport_.col) + viewport_.cols - editor_col_;
     editor_limit_ = std::min(from_capacity, on_row);
     if (caret_ > line_.size()) caret_ = line_.size();
     render_editor_line();
@@ -341,9 +412,10 @@ void TextDisplay::handle_editor_key(std::uint16_t code) {
 
 void TextDisplay::render_editor_line() {
     const std::size_t span = std::max(echoed_, line_.size());
+    const std::uint16_t right = viewport_right();
     for (std::size_t offset = 0; offset < span; ++offset) {
         const auto col = static_cast<std::uint16_t>(editor_col_ + offset);
-        if (col >= cols_) break;
+        if (col > right) break;
         const auto code = offset < line_.size()
                               ? static_cast<std::uint16_t>(
                                     static_cast<unsigned char>(line_[offset]))
@@ -356,8 +428,8 @@ void TextDisplay::render_editor_line() {
 void TextDisplay::place_editor_cursor() {
     cursor_row_ = editor_row_;
     const auto col = static_cast<std::size_t>(editor_col_) + caret_;
-    cursor_col_ = col < cols_ ? static_cast<std::uint16_t>(col)
-                              : static_cast<std::uint16_t>(cols_ - 1);
+    const std::uint16_t right = viewport_right();
+    cursor_col_ = col <= right ? static_cast<std::uint16_t>(col) : right;
 }
 
 void TextDisplay::complete_editor_line() {
@@ -369,18 +441,19 @@ void TextDisplay::complete_editor_line() {
     editor_limit_ = 0;
     // The typed line stays on screen and the cursor moves to the start of the next row.
     ++editor_row_;
-    if (editor_row_ >= rows_) {
+    if (editor_row_ > viewport_bottom()) {
         scroll();
-        editor_row_ = static_cast<std::uint16_t>(rows_ - 1);
+        editor_row_ = viewport_bottom();
     }
     cursor_row_ = editor_row_;
-    cursor_col_ = 0;
+    cursor_col_ = viewport_.col;
 }
 
 void TextDisplay::cancel_editor_line() {
+    const std::uint16_t right = viewport_right();
     for (std::size_t offset = 0; offset < echoed_; ++offset) {
         const auto col = static_cast<std::uint16_t>(editor_col_ + offset);
-        if (col >= cols_) break;
+        if (col > right) break;
         cells_[index(editor_row_, col)] = Cell{0, foreground_, background_};
     }
     editor_active_ = false;

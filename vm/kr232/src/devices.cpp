@@ -332,7 +332,7 @@ void Devices::terminal_sync_geometry() noexcept {
 
 void Devices::terminal_clear() noexcept {
     terminal_sync_geometry();
-    display_->clear();
+    display_->clear_viewport();
     display_->set_cursor(0, 0);
 }
 

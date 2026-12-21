@@ -24,7 +24,7 @@
 
 #include <stdint.h>
 
-#define DISPLAY_ABI_VERSION 3
+#define DISPLAY_ABI_VERSION 4
 
 #define DISPLAY_CMD_INFO 0
 #define DISPLAY_CMD_CLEAR 1
@@ -41,6 +41,9 @@
 #define DISPLAY_CMD_CLEAR_TO_EOL 12
 #define DISPLAY_CMD_GET_CURSOR 13
 #define DISPLAY_CMD_READ_LINE_PREFILL 14
+#define DISPLAY_CMD_SET_VIEWPORT 15
+#define DISPLAY_CMD_GET_VIEWPORT 16
+#define DISPLAY_CMD_RESET_VIEWPORT 17
 
 #define DISPLAY_OK 0
 #define DISPLAY_BAD_ARGUMENT (-1)
@@ -77,7 +80,17 @@ struct display_cursor_info {
     uint16_t visible;   /* 0 hidden, 1 visible */
 };
 
-/* Fills the screen with the current colours. */
+/* Absolute text-output rectangle in screen cells. The default is the full grid. Output,
+   erasing, wrapping, scrolling, cursor movement and the line editor stay inside it; cells
+   outside are untouched. */
+struct display_viewport {
+    uint16_t row;
+    uint16_t col;
+    uint16_t rows;
+    uint16_t cols;
+};
+
+/* Fills the active viewport with the current colours. The cursor and input are unchanged. */
 int display_clear(void);
 
 /* The screen geometry from INFO, or a negative status when the VM has no display. */
@@ -91,17 +104,30 @@ int display_get_grid(struct display_grid *grid);
    DISPLAY_GRID_FIXED; the actual result is read back with display_get_grid(). */
 int display_set_grid(uint16_t rows, uint16_t cols, int locked);
 
+/* Sets the absolute viewport rectangle. It must be non-empty and wholly inside the grid;
+   otherwise DISPLAY_BAD_ARGUMENT and nothing changes. Re-applying the same rectangle is a
+   no-op; changing the rectangle cancels an active line editor and clamps the cursor into it. */
+int display_set_viewport(uint16_t row, uint16_t col, uint16_t rows, uint16_t cols);
+
+/* Reads the active viewport. NULL is DISPLAY_BAD_ARGUMENT. */
+int display_get_viewport(struct display_viewport *viewport);
+
+/* Restores the full-grid viewport without clearing cells or moving the cursor. */
+int display_reset_viewport(void);
+
 /* The colours used for new text. The high byte is stored but not interpreted. */
 int display_set_color(uint32_t foreground, uint32_t background);
 int display_get_color(uint32_t *foreground, uint32_t *background);
 
-/* Writes text at the cursor, wrapping and scrolling the host screen. 0x08, 0x09, 0x0A and
-   0x0D act as backspace, tab, newline and carriage return, not as cells. */
+/* Writes text at the cursor, wrapping and scrolling inside the active viewport. 0x08, 0x09,
+   0x0A and 0x0D act as backspace, tab, newline and carriage return, not as cells. Tab stops
+   and column zero are relative to the viewport's left edge. */
 int display_putc(int code);
 int display_puts(const char *text);
 
-/* Moves the cursor and shows or hides it; visible is 0 or 1. The struct form is the only
-   setter; a NULL pointer is DISPLAY_BAD_ARGUMENT. */
+/* Moves the cursor inside the active viewport and shows or hides it; visible is 0 or 1. A
+   position outside the viewport is DISPLAY_BAD_ARGUMENT and changes nothing. The struct form
+   is the only setter; a NULL pointer is DISPLAY_BAD_ARGUMENT. */
 int display_cursor(const struct display_cursor_info *cursor);
 
 /* Reads the current cursor row, column and visibility. NULL is DISPLAY_BAD_ARGUMENT. */
@@ -109,19 +135,19 @@ int display_get_cursor(struct display_cursor_info *cursor);
 
 /* Erases up to count cells starting at the cursor, in the current row only. A blank is
    code 0 with the current foreground/background. The cursor does not move; no wrap or
-   scroll. A count past the row end clips at the last cell. count 0 is a no-op and a
+   scroll. A count past the viewport row end clips at its last cell. count 0 is a no-op and a
    negative count is DISPLAY_BAD_ARGUMENT. */
 int display_clear_cells(int count);
 
-/* Erases from the cursor through the last column of the current row. The cursor does not
-   move. At the last column this clears that one cell. */
+/* Erases from the cursor through the last column of the active viewport row. The cursor does
+   not move. At the viewport's last column this clears that one cell. */
 int display_clear_to_eol(void);
 
 /* Host line editing. The first call returns DISPLAY_NOT_READY and arms the editor; the host
    echoes typing at the cursor. prefill is NULL for an empty line, or a NUL-terminated
    printable-ASCII string that seeds the editor with the caret after its last character.
    The prefill is read only when the editor is armed. It must fit both capacity-1 bytes and
-   the columns left on the current row; otherwise the call returns DISPLAY_BAD_ARGUMENT
+   the columns left in the active viewport row; otherwise the call returns DISPLAY_BAD_ARGUMENT
    without arming. When Enter completes the line the next call copies it to buffer (without a
    terminator), NUL-terminates it when capacity leaves room, and returns the length. Escape
    cancels the line, so the next call arms a new one and returns DISPLAY_NOT_READY again. On

@@ -26,7 +26,7 @@ Related documents, each the owner of its subject:
 | Device registers, display, framebuffer, keyboard, terminal, graphics, blitter, block device | [kr232-devices.md](../kr232-devices.md) (`vm/kr232/kr232-devices.md`) |
 | Guest ABI: data model, registers, calling convention, frames, aggregates, vtables, exceptions | [abi-kr232.md](../../../krc/docs/abi-kr232.md) (`krc/docs/abi-kr232.md`) |
 | Compiler, assembler, linker, sysroot and runtime recipes | [KrcKrldUserGuide.md](../../../krc/docs/KrcKrldUserGuide.md) (current); [krc-user-manual.md](../../../krc/docs/krc-user-manual.md) is the imported pre-merge manual; [object.md](../../../krc/docs/object.md), [symbols.md](../../../krc/docs/symbols.md) |
-| Common display ABI (v3) and family memory hypercall | [display-abi.md](../../../krcm/docs/display-abi.md), [memory-abi.md](../../../krcm/docs/memory-abi.md) |
+| Common display ABI (v4) and family memory hypercall | [display-abi.md](../../../krcm/docs/display-abi.md), [memory-abi.md](../../../krcm/docs/memory-abi.md) |
 | CLI surface 2: grammar, option table, exit policy | [cli-contract.md](../../../cli-contract.md) |
 | In-VM debugger command, window, DAP endpoint | [KRDbgUserGuide.md](../../../debugger/docs/KRDbgUserGuide.md) (current guide), [dbg-command.md](../../../docs/dbg-command.md) (design), [dap.md](../../../debugger/docs/dap.md) |
 | Migration plan, gap register, release layout trial | [migration.md](../../../migration.md), [gaps.md](../../../gaps.md), the release tree's `examples/README.md`, `runtime/README.md`, `kros/README.md` and `docs/release-layout-trial.md` |
@@ -1943,12 +1943,22 @@ the shared `krcm::display` text display; the presenter renders it.
 | `0x3C` | `ID` | RO | — | `0x5445524D` (`TERM`) |
 
 The grid is `columns = committed WIDTH / 10`, `rows = committed HEIGHT / 20`; the
-default 800×600 gives 80×30. A mode change resets the grid and homes the cursor.
-`0x0A` moves to column 0 of the next row and scrolls at the bottom; `0x0D` moves
-to column 0; `0x08` moves left one column without erasing; `0x09` advances to the
-next multiple of 8 columns; `0x0C` clears the grid and homes the cursor. Other
-bytes below `0x20` and `0x7F` are ignored; there are no escape sequences.
-Writing at the right margin wraps and writing at the bottom scrolls.
+default 800×600 gives 80×30. A mode change installs a new grid and homes the cursor; it also
+restores the full-grid viewport. Within the active viewport, `0x0A` moves to its first column
+of the next row and scrolls it at the bottom; `0x0D` moves to its first column; `0x08` moves
+left one column without erasing and stops at its left edge; `0x09` advances to the next
+multiple of 8 columns counted from its left edge; `0x0C` clears the viewport and homes the
+cursor to its top-left cell. Other bytes below `0x20` and `0x7F` are ignored; there are no
+escape sequences. Writing at the viewport's right margin wraps to its first column of the next
+row, and writing at its bottom scrolls its rows.
+
+The terminal page is a register front end over the same `krcm::display::TextDisplay` that the
+`SYS 5` display ABI (§10.7) drives, so the viewport is shared state: a viewport set with
+`SET_VIEWPORT` through `SYS 5` also limits terminal-page output, and the page's `COMMAND = 1`
+clear (or `0x0C` form feed) clears only the active viewport. The terminal cursor position the
+page exposes (`terminal_cursor_x`/`terminal_cursor_y`) is the viewport-clamped cursor, in
+absolute screen cells. The default viewport is the full grid, so a program that never sets one
+sees the whole terminal grid.
 
 `COLOR` selects from a fixed 16-entry palette; a cell keeps the colours current
 when it was written, and changing `COLOR` does not recolour existing cells:
@@ -2121,18 +2131,20 @@ the command must be atomic. The blitter is kernel-only; user mode uses
 Reserved registers on a populated page read as zero and ignore writes; a read of
 an undefined offset on a populated page is an address error.
 
-### 10.7 Display ABI v3 and `<krc/display.h>`
+### 10.7 Display ABI v4 and `<krc/display.h>`
 
 The common guest display API lives in `<krc/display.h>` and is shared with
 kr216/kr32; [display-abi.md](../../../krcm/docs/display-abi.md) owns its command
 semantics. Its KR232 binding is **`SYS 5`**: `R2` is the command and then the
 result, `R3` is the guest address of the canonical 32-bit word block, and `R4`
 is the block's byte length. A block of the wrong length, a bad pointer or a bad
-argument is `-1`. No-block commands (`CLEAR`, `GET_KEY`) ignore `R3`/`R4`.
+argument is `-1`. No-block commands (`CLEAR`, `GET_KEY`, `CLEAR_TO_EOL` and
+`RESET_VIEWPORT`) ignore `R3`/`R4`. The command set is version 4; the default
+full-grid viewport keeps the version-3 behaviour.
 
 | Command | # | Block words | In / out |
 | --- | ---: | ---: | --- |
-| `INFO` | 0 | 4 | out: ABI version (3), rows, cols, reserved (0) |
+| `INFO` | 0 | 4 | out: ABI version (4), rows, cols, reserved (0) |
 | `CLEAR` | 1 | 0 | — |
 | `SET_COLOR` | 2 | 2 | in: foreground, background (XRGB8888) |
 | `GET_COLOR` | 3 | 2 | out: foreground, background |
@@ -2147,6 +2159,9 @@ argument is `-1`. No-block commands (`CLEAR`, `GET_KEY`) ignore `R3`/`R4`.
 | `CLEAR_TO_EOL` | 12 | 0 | — |
 | `GET_CURSOR` | 13 | 3 | out: row, column, visible (0/1) |
 | `READ_LINE_PREFILL` | 14 | 3 | in: buffer address, capacity, prefill address (0 = none); out: length or status |
+| `SET_VIEWPORT` | 15 | 4 | in: row, col, rows, cols (absolute screen cells) |
+| `GET_VIEWPORT` | 16 | 4 | out: row, col, rows, cols |
+| `RESET_VIEWPORT` | 17 | 0 | — |
 
 Statuses are `0` (`OK`), `-1` (`BAD_ARGUMENT`), `-2` (`NOT_READY`), `-3`
 (`UNKNOWN_COMMAND`), `-4` (`END_OF_INPUT`, for `READ_LINE*`/`GET_KEY` only) and
@@ -2158,12 +2173,27 @@ draft first, then delivers `-4`. The line editor echoes and edits in the host
 returns `-2` while the click queue is empty and is not closed by `-4`; buttons
 are left 1, right 2, middle 4.
 
+Version 4 adds the absolute viewport (`display-abi.md` §6.17–§6.20). `SET_VIEWPORT`
+(15) takes the four words `row, col, rows, cols` in absolute 0-based screen cells;
+`GET_VIEWPORT` (16) writes the same four words out; `RESET_VIEWPORT` (17) has no block
+and restores the full grid. The rectangle must be non-empty and wholly inside the grid,
+otherwise the answer is `-1` and nothing changes. Re-applying the active rectangle is a
+no-op; a different valid rectangle cancels an active line editor and clamps the cursor
+into it. `CLEAR`, erase, text output (wrap, scroll, Backspace/Tab/CR/LF), `CURSOR`
+validation and the line editor's row width are viewport-local; cursor and click
+coordinates stay absolute screen cells; `INFO` still reports the full grid, and
+`GET_KEY`, the input queues and `SET_COLOR`/`GET_COLOR` are unaffected. The viewport is
+shared with the terminal page (§10.3): the page's output, clear and cursor follow it,
+and a committed mode change restores the full-grid viewport.
+
 The C wrappers (`display_clear`, `display_rows`, `display_cols`,
-`display_get_grid`, `display_set_grid`, `display_set_color`, `display_get_color`,
-`display_putc`, `display_puts`, `display_cursor`, `display_get_cursor`,
-`display_clear_cells`, `display_clear_to_eol`, `display_read_line`,
-`display_get_key`, `display_get_click`) are in `display.c` over
-`display_call.s` (`__krc_display`, `ld r7, #5; sys`). `SYS 5` is kernel-only:
+`display_get_grid`, `display_set_grid`, `display_set_viewport`, `display_get_viewport`,
+`display_reset_viewport`, `display_set_color`, `display_get_color`, `display_putc`,
+`display_puts`, `display_cursor`, `display_get_cursor`, `display_clear_cells`,
+`display_clear_to_eol`, `display_read_line`, `display_get_key`, `display_get_click`) are
+in `display.c` over `display_call.s` (`__krc_display`, `ld r7, #5; sys`). The guest
+struct `display_viewport { uint16_t row, col, rows, cols; }` is in `<krc/display.h>`;
+the four viewport fields are 16-bit quantities in every binding. `SYS 5` is kernel-only:
 `<krc/display.h>` is the kernel-mode API. A user-mode program uses the
 `<kr232/cons.h>`, `<kr232/gfx.h>` and `<kr232/input.h>` packages and their
 `SYSCALL` numbers (§10.9); the sample kernel does not forward call 5. No in-tree

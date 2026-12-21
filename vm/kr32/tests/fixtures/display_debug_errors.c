@@ -55,7 +55,7 @@ int main(void) {
     info.cols = 0;
     info.reserved = 0;
     check(__krc_display(DISPLAY_CMD_INFO, &info, sizeof info) == DISPLAY_OK);
-    check(info.abi_version == 3);
+    check(info.abi_version == 4);
     check(info.rows == 30 && info.cols == 80);
 
     /* A block with the wrong byte length, an unmapped block and a null block are

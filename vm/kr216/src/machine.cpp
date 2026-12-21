@@ -775,6 +775,7 @@ void Machine::do_display_sys() {
     case krcm::display::Command::Clear:
     case krcm::display::Command::GetKey:
     case krcm::display::Command::ClearToEol:
+    case krcm::display::Command::ResetViewport:
         block_bytes = 0;
         break;
     case krcm::display::Command::PutChar:
@@ -793,6 +794,10 @@ void Machine::do_display_sys() {
     case krcm::display::Command::SetGrid:
     case krcm::display::Command::ReadLinePrefill:
         block_bytes = 6;
+        break;
+    case krcm::display::Command::SetViewport:
+    case krcm::display::Command::GetViewport:
+        block_bytes = 8;
         break;
     default:
         finish(krcm::display::kStatusUnknownCommand);
@@ -852,6 +857,12 @@ void Machine::do_display_sys() {
     case krcm::display::Command::ClearCells:
         words[0] = word(block);
         break;
+    case krcm::display::Command::SetViewport:
+        words[0] = word(block);
+        words[1] = word(static_cast<std::uint16_t>(block + 2));
+        words[2] = word(static_cast<std::uint16_t>(block + 4));
+        words[3] = word(static_cast<std::uint16_t>(block + 6));
+        break;
     default:
         break;
     }
@@ -893,6 +904,15 @@ void Machine::do_display_sys() {
                               static_cast<std::uint16_t>(words[1]));
             write_memory_word(static_cast<std::uint16_t>(block + 4),
                               static_cast<std::uint16_t>(words[2]));
+            break;
+        case krcm::display::Command::GetViewport:
+            write_memory_word(block, static_cast<std::uint16_t>(words[0]));
+            write_memory_word(static_cast<std::uint16_t>(block + 2),
+                              static_cast<std::uint16_t>(words[1]));
+            write_memory_word(static_cast<std::uint16_t>(block + 4),
+                              static_cast<std::uint16_t>(words[2]));
+            write_memory_word(static_cast<std::uint16_t>(block + 6),
+                              static_cast<std::uint16_t>(words[3]));
             break;
         default:
             break;
